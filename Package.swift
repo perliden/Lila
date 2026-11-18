@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "LilaCompiler", targets: ["LilaCompiler"]),
+        .executable(name: "lila", targets: ["LilaCLI"]),
     ],
     dependencies: [
         // Pinned to the 0.15.x line so API drift in later releases cannot break the build.
@@ -17,6 +18,10 @@ let package = Package(
             dependencies: [
                 .product(name: "Parsing", package: "swift-parsing"),
             ]
+        ),
+        .executableTarget(
+            name: "LilaCLI",
+            dependencies: ["LilaCompiler"]
         ),
         .testTarget(
             name: "LilaCompilerTests",
