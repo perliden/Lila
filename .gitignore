@@ -1,0 +1,10 @@
+# Swift Package Manager
+.build/
+
+# macOS metadata
+.DS_Store
+
+# IDE and Editor files
+.vscode/
+.idea/
+*.swp
