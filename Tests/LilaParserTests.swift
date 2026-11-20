@@ -190,9 +190,256 @@ final class LilaParserTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "let x: Int32 := 2147483648"))
     }
 
-    func testUnaryMinusOnNonLiteralIsRejected() {
-        XCTAssertThrowsError(try parseLila(source: "let x: Int32 := -a"))
-        XCTAssertThrowsError(try parseLila(source: "let x: Int32 := -(1)"))
+    func testUnaryMinusOnNonLiteralIsSupported() throws {
+        XCTAssertEqual(try parseLila(source: "let x: Int32 := -a"), [
+            .letDecl(name: "x", type: .int32, value: .unary(op: .negate, expr: .variable("a"))),
+        ])
+        XCTAssertEqual(try parseLila(source: "let x: Int32 := -(1)"), [
+            .letDecl(name: "x", type: .int32, value: .unary(op: .negate, expr: .integer(1))),
+        ])
+    }
+
+    // MARK: Comments
+
+    func testLineComments() throws {
+        let source = """
+        // Leading comment
+        let x: Int32 := 10 // Trailing comment
+        // Middle comment
+        let y: Int32 := 20
+        // Trailing comment without newline
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(name: "x", type: .int32, value: .integer(10)),
+            .letDecl(name: "y", type: .int32, value: .integer(20)),
+        ])
+    }
+
+    func testBlockComments() throws {
+        let source = """
+        /* Multi-line
+           comment */
+        let x: /* inline comment */ Int32 := 10 + /* inline */ 5
+        /* Trailing block comment */
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(
+                name: "x",
+                type: .int32,
+                value: .binary(op: .add, lhs: .integer(10), rhs: .integer(5))
+            ),
+        ])
+    }
+
+    func testNestedBlockComments() throws {
+        let source = "/* outer /* inner /* deep */ */ back */ let x: Int32 := 42"
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(name: "x", type: .int32, value: .integer(42)),
+        ])
+    }
+
+    func testUnterminatedBlockComment() {
+        XCTAssertThrowsError(try parseLila(source: "/* not closed"))
+    }
+
+    // MARK: Reassignment
+
+    func testVariableReassignment() throws {
+        let source = "x := 42"
+        XCTAssertEqual(try parseLila(source: source), [
+            .assignment(name: "x", value: .integer(42)),
+        ])
+    }
+
+    func testMemberReassignment() throws {
+        let source = "p.x := 10"
+        XCTAssertEqual(try parseLila(source: source), [
+            .memberAssignment(target: .variable("p"), member: "x", value: .integer(10)),
+        ])
+    }
+
+    // MARK: Loops and Control Flow
+
+    func testWhileLoopParsing() throws {
+        let source = """
+        while count > 0 {
+            count := count - 1
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .whileLoop(
+                cond: .binary(op: .greaterThan, lhs: .variable("count"), rhs: .integer(0)),
+                body: [
+                    .assignment(
+                        name: "count",
+                        value: .binary(op: .subtract, lhs: .variable("count"), rhs: .integer(1))
+                    ),
+                ]
+            ),
+        ])
+    }
+
+    func testForLoopParsing() throws {
+        let source = """
+        for i in 1..5 {
+            println(i)
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .forLoop(
+                varName: "i",
+                start: .integer(1),
+                end: .integer(5),
+                body: [.builtInCall(name: "println", arg: .variable("i"))]
+            ),
+        ])
+    }
+
+    func testBreakAndContinueParsing() throws {
+        let source = """
+        while true {
+            if false {
+                continue
+            }
+            break
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .whileLoop(
+                cond: .boolean(true),
+                body: [
+                    .ifElse(
+                        cond: .boolean(false),
+                        thenBranch: [.continueStmt],
+                        elseBranch: nil
+                    ),
+                    .breakStmt,
+                ]
+            ),
+        ])
+    }
+
+    // MARK: Logical Operators
+
+    func testLogicalAndAndOrParsing() throws {
+        let source = "let b: Bool := true && false || !true"
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(
+                name: "b",
+                type: .bool,
+                value: .binary(
+                    op: .logicalOr,
+                    lhs: .binary(op: .logicalAnd, lhs: .boolean(true), rhs: .boolean(false)),
+                    rhs: .unary(op: .not, expr: .boolean(true))
+                )
+            ),
+        ])
+    }
+
+    // MARK: Functions
+
+    func testFuncDeclarationParsing() throws {
+        let source = """
+        func add(a: Int32, b: Int32) -> Int32 {
+            return a + b
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .funcDecl(
+                name: "add",
+                params: [
+                    LilaParam(name: "a", type: .int32),
+                    LilaParam(name: "b", type: .int32),
+                ],
+                returnType: .int32,
+                body: [
+                    .returnStmt(.binary(op: .add, lhs: .variable("a"), rhs: .variable("b"))),
+                ]
+            ),
+        ])
+    }
+
+    func testFuncDeclarationVoidParsing() throws {
+        let source = """
+        func greet() {
+            println("hi")
+            return
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .funcDecl(
+                name: "greet",
+                params: [],
+                returnType: .void,
+                body: [
+                    .builtInCall(name: "println", arg: .string("hi")),
+                    .returnStmt(nil),
+                ]
+            ),
+        ])
+    }
+
+    func testFunctionCallParsing() throws {
+        let source = "let x: Int32 := add(1, 2)"
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(
+                name: "x",
+                type: .int32,
+                value: .call(name: "add", args: [
+                    LilaCallArg(label: nil, expr: .integer(1)),
+                    LilaCallArg(label: nil, expr: .integer(2)),
+                ])
+            ),
+        ])
+    }
+
+    // MARK: Structs
+
+    func testStructDeclarationCommaParsing() throws {
+        let source = "struct Point { x: Int32, y: Int32 }"
+        XCTAssertEqual(try parseLila(source: source), [
+            .structDecl(name: "Point", fields: [
+                LilaStructField(name: "x", type: .int32),
+                LilaStructField(name: "y", type: .int32),
+            ]),
+        ])
+    }
+
+    func testStructDeclarationNewlineParsing() throws {
+        let source = """
+        struct Point {
+            x: Int32
+            y: Int32
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .structDecl(name: "Point", fields: [
+                LilaStructField(name: "x", type: .int32),
+                LilaStructField(name: "y", type: .int32),
+            ]),
+        ])
+    }
+
+    func testStructInstantiationAndMemberAccessParsing() throws {
+        let source = """
+        let p: Point := Point(x: 10, y: 20)
+        let px: Int32 := p.x
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(
+                name: "p",
+                type: .custom("Point"),
+                value: .call(name: "Point", args: [
+                    LilaCallArg(label: "x", expr: .integer(10)),
+                    LilaCallArg(label: "y", expr: .integer(20)),
+                ])
+            ),
+            .letDecl(
+                name: "px",
+                type: .int32,
+                value: .memberAccess(target: .variable("p"), member: "x")
+            ),
+        ])
     }
 
     // MARK: Strings

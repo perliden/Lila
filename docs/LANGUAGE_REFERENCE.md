@@ -1,20 +1,59 @@
-# LILA Language Reference (Current Implementation)
+# LILA Language Reference
 
-This document describes the exact grammar, type system, operators, statements, and runtime semantics currently implemented in the **LILA** prototype compiler and interpreter.
+This document describes the exact grammar, type system, operators, statements, program structure, and runtime semantics implemented in the **LILA** compiler and interpreter.
 
 ---
 
-## 1. Types & Literals
+## 1. Program Structure & Entry Point
+
+### Program Structure
+A LILA program consists of top-level declarations:
+- **Variable Declarations**: Global constants (`let`) and global variables (`var`).
+- **Struct Declarations**: Custom record types (`struct`).
+- **Function Declarations**: User-defined subroutines (`func`), including the required entry point `main()`.
+
+> [!IMPORTANT]
+> **No Top-Level Executable Statements**:
+> Executable statements (such as `if`, `while`, `for`, assignments, function calls, and expressions) are **not permitted** at the top level of a file. All executable code must reside inside functions. Placing an executable statement outside a function raises a runtime error.
+
+### Entry Point (`func main`)
+Execution of a LILA program begins with the `main` function:
+```lila
+func main() {
+    println("Hello, world!")
+}
+```
+
+- **Parameters**: `main` takes no parameters (`func main()`).
+- **Return Type & Exit Codes**:
+  - `main` may omit the return type or return `Void`: the program exits with code `0`.
+  - `main` may return an `Int32`: the returned value becomes the process exit code.
+    ```lila
+    func main() -> Int32 {
+        println("Exiting with status 0")
+        return 0
+    }
+    ```
+- **Missing Entry Point**: If a file does not define `func main()`, the runtime halts with a `missing entry point 'main'` error.
+- **Global Initialization**: Global `let` and `var` bindings are initialized in declaration order before `main()` is invoked. They are accessible throughout `main()` and all other functions.
+
+### Interactive Mode (REPL)
+In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`.
+
+---
+
+## 2. Types & Literals
 
 ### Types
-LILA currently recognizes three primitive types and open custom type names:
+LILA recognizes four primitive types and user-defined custom struct types:
 
 | Type Name | Description | Example Values |
 |---|---|---|
 | `Int32` | 32-bit signed integer | `-2147483648` to `2147483647` |
 | `String` | UTF-8 double-quoted string | `"Hello, world!\n"` |
 | `Bool` | Boolean truth value | `true`, `false` |
-| `<Identifier>` | Custom type name (e.g., `Point`) | *Syntax accepted in annotations; not yet instantiable* |
+| `Void` | Unit / no return value | *Return type for side-effecting functions* |
+| `<Identifier>` | Custom struct type name (e.g., `Point`) | Instances constructed via `Point(x: 10, y: 20)` |
 
 ### Literals
 - **Integer Literals**: Decimal integers within signed 32-bit bounds (`-2147483648` .. `2147483647`). Literals exceeding bounds are rejected at parse time.
@@ -30,29 +69,35 @@ LILA currently recognizes three primitive types and open custom type names:
 
 ---
 
-## 2. Operators & Precedence
+## 3. Operators & Precedence
 
 Operators are evaluated according to the following precedence levels (highest to lowest):
 
 | Level | Operators | Associativity | Description | Type Rules |
 |---|---|---|---|---|
-| **1. Primary** | `(expr)`, literals, variables | N/A | Grouping and atomic values | - |
-| **2. Multiplicative** | `*`, `/` | **Left** | Multiplication and integer division | `Int32 * Int32 -> Int32`<br>`Int32 / Int32 -> Int32` |
-| **3. Additive & Concat** | `+`, `-`, `++` | **Left** | Arithmetic add/subtract and string concatenation | `Int32 + Int32 -> Int32`<br>`Int32 - Int32 -> Int32`<br>`String ++ String -> String` |
-| **4. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`<br>`T != T -> Bool`<br>`Int32 [<, <=, >, >=] Int32 -> Bool` |
+| **1. Primary & Postfix** | `(expr)`, literals, variables, `f(...)`, `p.x` | Left | Grouping, atomic values, calls, and member access | - |
+| **2. Unary** | `-`, `!` | **Right** | Arithmetic negation and logical NOT | `-Int32 -> Int32`<br>`!Bool -> Bool` |
+| **3. Multiplicative** | `*`, `/` | **Left** | Multiplication and integer division | `Int32 * Int32 -> Int32`<br>`Int32 / Int32 -> Int32` |
+| **4. Additive & Concat** | `+`, `-`, `++` | **Left** | Arithmetic add/subtract and string concatenation | `Int32 + Int32 -> Int32`<br>`Int32 - Int32 -> Int32`<br>`String ++ String -> String` |
+| **5. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`<br>`T != T -> Bool`<br>`Int32 [<, <=, >, >=] Int32 -> Bool` |
+| **6. Logical AND** | `&&` | **Left** | Short-circuiting logical conjunction | `Bool && Bool -> Bool` |
+| **7. Logical OR** | `\|\|` | **Left** | Short-circuiting logical disjunction | `Bool \|\| Bool -> Bool` |
 
-> [!IMPORTANT]
-> **Minus Handling**:
-> - `-` immediately preceding digits in operand position is part of a negative literal (e.g., `-5`).
-> - After an operand, `-` is binary subtraction (`10 - 5`, `a - 5`, `a - -5`).
-> - Unary minus on variables or parenthesized expressions (e.g. `-x`, `-(a + b)`) is **not supported** and produces a parse error.
+> [!NOTE]
+> **Short-Circuit Evaluation**:
+> - `&&` evaluates its left operand first; if `false`, the right operand is not evaluated.
+> - `||` evaluates its left operand first; if `true`, the right operand is not evaluated.
+>
+> **Unary Minus & Literals**:
+> - `-` immediately followed by digits in operand position parses as a negative literal (e.g., `-2147483648`).
+> - `-` applied to variables or subexpressions (e.g., `-x`, `-(a + b)`) evaluates unary arithmetic negation with signed 32-bit overflow checking (negating `-2147483648` throws an overflow runtime error).
 >
 > **Non-associative Comparisons**:
-> - Chaining comparisons such as `a < b < c` is rejected at parse time. You must write `(a < b)` explicitly or combine them once logical operators exist.
+> - Chaining comparisons such as `a < b < c` is rejected at parse time. Use logical operators instead: `(a < b) && (b < c)`.
 
 ---
 
-## 3. Statements & Declarations
+## 4. Statements & Declarations
 
 ### Variable Declarations
 Variables are declared with an explicit type annotation and initialized with `:=`:
@@ -63,12 +108,104 @@ var message: String := "Status: " ++ "active"
 let isReady: Bool := true
 ```
 
-- **`let`**: Immutable binding.
-- **`var`**: Mutable variable (mutation statements `message := ...` are slated for a future update).
+- **`let`**: Immutable binding. Attempting to reassign raises a runtime error.
+- **`var`**: Mutable variable binding.
 
-### Built-in Functions
-- `print(expr)`: Evaluates `expr` and writes its string representation without a trailing newline.
-- `println(expr)`: Evaluates `expr` and writes its string representation followed by a newline `\n`.
+### Variable Reassignment
+Mutable variables declared with `var` can be reassigned with `:=`:
+
+```lila
+var count: Int32 := 0
+count := count + 1
+```
+
+Reassigning to a `let` binding throws `cannotAssignToImmutableVariable`. Assigning a value of mismatched type throws `typeMismatch`.
+
+### Struct Declarations & Instantiation
+Structs define composite types with named, typed fields:
+
+```lila
+// Field declarations can be newline-separated or comma-separated
+struct Point {
+    x: Int32
+    y: Int32
+}
+
+struct Size { width: Int32, height: Int32 }
+```
+
+- **Instantiation**:
+  Constructed using the struct name as a constructor call, with labeled arguments or positional arguments matching field order:
+  ```lila
+  let p1: Point := Point(x: 10, y: 20)
+  let p2: Point := Point(10, 20)
+  ```
+- **Member Access**:
+  Access fields via dot syntax: `p1.x`.
+- **Field Mutation**:
+  If the struct variable was declared with `var`, individual fields can be mutated:
+  ```lila
+  var origin: Point := Point(x: 0, y: 0)
+  origin.x := 100
+  ```
+
+### Functions
+User-defined functions are declared with `func`:
+
+```lila
+func add(a: Int32, b: Int32) -> Int32 {
+    return a + b
+}
+
+func greet(name: String) {
+    println("Hello, " ++ name ++ "!")
+}
+```
+
+- **Return Type**:
+  - Specified with `-> ReturnType`.
+  - Omitted for void procedures (defaults to `Void`).
+- **Return Statement**:
+  - `return expr` returns a value matching the declared return type.
+  - Bare `return` exits a void function early.
+- **Recursion**: Functions can call themselves recursively and resolve through lexical scoping.
+
+### Loops & Loop Control
+LILA provides both `while` loops and range-based closed `for` loops:
+
+#### While Loops
+```lila
+var count: Int32 := 5
+while count > 0 {
+    count := count - 1
+}
+```
+
+#### Range-based For Loops (Closed Range)
+Iterates over a closed integer range from `start` up to and including `end`:
+
+```lila
+for i in 1..5 {
+    println(i)
+}
+```
+If `start > end`, the loop executes 0 times. The loop variable is an immutable local binding scoped to each iteration.
+
+#### Loop Control (`break` and `continue`)
+- `break`: Immediately terminates the innermost loop.
+- `continue`: Skips to the next iteration of the innermost loop.
+
+```lila
+for i in 1..10 {
+    if i == 3 {
+        continue
+    }
+    if i == 7 {
+        break
+    }
+    println(i)
+}
+```
 
 ### Conditional Branching (`if` / `else`)
 ```lila
@@ -79,87 +216,97 @@ if count > 0 {
 }
 ```
 
-- Condition must evaluate to a `Bool` (non-boolean conditions produce a runtime `typeMismatch`).
-- Empty blocks `{}` are permitted.
-- **Same-line `else` rule**: `else` must appear on the same line as the closing `}` of the `if` block (`} else {`). Placing `else` on a newline is rejected because a newline terminates the `if` statement.
-- **No `else if`**: `else if` is disallowed. Use nested blocks instead:
-  ```lila
-  if a > 0 {
-      println("positive")
-  } else {
-      if a < 0 {
-          println("negative")
-      } else {
-          println("zero")
-      }
-  }
-  ```
+- Condition must evaluate to a `Bool`.
+- **Same-line `else` rule**: `else` must appear on the same line as the closing `}` of the `if` block (`} else {`).
+- **No `else if`**: Use nested blocks inside `else { if ... }`.
+
+### Built-in Functions
+- `print(expr)`: Evaluates `expr` and writes its string representation without a trailing newline.
+- `println(expr)`: Evaluates `expr` and writes its string representation followed by a newline `\n`.
 
 ---
 
-## 4. Whitespace, Separators & Scoping
+## 5. Comments, Whitespace & Scoping
+
+### Comments
+- **Line Comments**: Start with `//` and continue to the end of the line or end of file:
+  ```lila
+  // This is a line comment
+  let x: Int32 := 10 // trailing comment
+  ```
+- **Block Comments**: Enclosed in `/* ... */`, can span multiple lines, and support nesting:
+  ```lila
+  /* Multi-line comment
+     /* Nested comment block */
+     End of outer comment */
+  let y: Int32 := 20
+  ```
 
 ### Statement Terminators
 - Newlines (`\n`, `\r\n`) and semicolons (`;`) serve as statement terminators.
-- Multiple consecutive blank lines and semicolons collapse into a single terminator.
-- Inside parentheses `( ... )`, newlines are ignored, allowing multi-line expressions.
+- Inside parentheses `( ... )`, newlines are ignored, allowing multi-line parameter and argument lists.
 - The final statement before a closing `}` or at the end of a file does not require a terminator.
 
 ### Lexical Scoping
-- Blocks (`{ ... }`) introduce a new nested scope.
+- Blocks (`{ ... }`), loops, and function bodies introduce a new nested scope.
 - Inner scopes can **shadow** variables from outer scopes.
-- Declaring two variables with the same name in the **same** local scope throws a `duplicateVariable` error.
-- Variables declared inside an inner block are cleaned up upon block exit and cannot be accessed from outside.
+- Declaring two variables or parameters with the same name in the same scope throws a duplicate declaration error.
+- Variables declared in inner blocks are deallocated upon block exit.
 
 ---
 
-## 5. Complete Code Examples
+## 6. Complete Code Examples
 
-### Example 1: Multi-line Program with Branching
+### Example 1: Functions, Structs, and Field Mutation
 ```lila
-let count: Int32 := 20
-var name: String := "Hello " ++ "world"
+struct Vector2D {
+    x: Int32
+    y: Int32
+}
 
-if count == 20 {
-    println(name)
-} else {
-    print("No")
+func addVectors(v1: Vector2D, v2: Vector2D) -> Vector2D {
+    return Vector2D(x: v1.x + v2.x, y: v1.y + v2.y)
+}
+
+var position: Vector2D := Vector2D(x: 0, y: 0)
+let velocity: Vector2D := Vector2D(x: 5, y: 10)
+
+func main() {
+    for step in 1..3 {
+        position := addVectors(position, velocity)
+    }
+
+    println(position.x) // Prints 15
+    println(position.y) // Prints 30
 }
 ```
 
-### Example 2: Operator Precedence & Parentheses
+### Example 2: Recursive Factorial with While and Exit Code
 ```lila
-let a: Int32 := 10 + 2 * 5       // a = 20 (multiplication first)
-let b: Int32 := (10 + 2) * 5     // b = 60 (parentheses override)
-let c: Int32 := 24 / 4 / 2       // c = 3  (left-associative: (24 / 4) / 2)
-let s: String := "Total: " ++ "100"
-
-println(s)
-println(b)
-```
-
-### Example 3: Scoping and Shadowing
-```lila
-let x: Int32 := 10
-
-if x == 10 {
-    let x: Int32 := 99    // Shadows outer x inside this block
-    println(x)            // Prints 99
+func factorial(n: Int32) -> Int32 {
+    if n <= 1 {
+        return 1
+    }
+    return n * factorial(n - 1)
 }
 
-println(x)                // Prints 10 (outer x is unaffected)
+func main() -> Int32 {
+    var i: Int32 := 1
+    while i <= 5 && true {
+        print(i)
+        print("! = ")
+        println(factorial(i))
+        i := i + 1
+    }
+    return 0
+}
 ```
 
 ---
 
-## 6. What is NOT Yet Implemented
+## 7. What is NOT Yet Implemented
 
-The following features were intentionally excluded from this initial subset:
-1. **Comments**: Neither `//` nor `/* ... */` are recognized yet.
-2. **Variable Reassignment**: No `name := expr` statement yet for `var` bindings.
-3. **Loops**: No `while`, `for`, or loop control statements (`break`, `continue`).
-4. **Logical Operators**: No short-circuit `&&` or `||`, and no unary `!`.
-5. **Unary Minus / Negation**: `-x` is not supported (only negative literals like `-5`).
-6. **Functions**: No user-defined `func` or custom subroutines.
-7. **Custom Type Instantiation**: Custom type names parse in annotations, but structs/constructors do not yet exist.
-8. **Arrays & Collections**: No list/tuple/map literals or indexing.
+The following features remain outside the current language version:
+1. **Arrays & Collections**: No list/tuple/map literals or array indexing (`arr[i]`).
+2. **Methods on Structs**: Functions are currently top-level subroutines; member functions (`p.magnitude()`) are not yet supported.
+3. **Pointers & Reference Semantics**: All types operate with value/copy semantics.

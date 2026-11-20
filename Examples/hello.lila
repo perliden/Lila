@@ -1,8 +1,10 @@
 let count: Int32 := 20
 var name: String := "Hello " ++ "LILA world!"
 
-if count == 20 {
-    println(name)
-} else {
-    println("Count was not 20")
+func main() {
+    if count == 20 {
+        println(name)
+    } else {
+        println("Count was not 20")
+    }
 }

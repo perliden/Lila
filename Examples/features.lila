@@ -1,0 +1,86 @@
+// Example testing items 1-7 in Lila with main entry point
+
+/*
+  Feature 7: Struct declaration
+  Supports comma-separated or newline-separated fields.
+*/
+struct Point {
+    x: Int32
+    y: Int32
+}
+
+/*
+  Feature 6: Functions
+*/
+func fibonacci(n: Int32) -> Int32 {
+    if n <= 1 {
+        return n
+    }
+    return fibonacci(n - 1) + fibonacci(n - 2)
+}
+
+func printHeader(title: String) {
+    println("=== " ++ title ++ " ===")
+}
+
+// Global variable declarations
+var counter: Int32 := 0
+
+func main() -> Int32 {
+    printHeader("Testing Lila Features")
+
+    // Feature 1: Comments are working (as seen here)
+
+    // Feature 2: Variable Reassignment
+    counter := counter + 10
+    print("Counter after reassignment: ")
+    println(counter)
+
+    // Feature 4: Logical Operators
+    let isOk: Bool := (counter == 10) && !(counter < 5) || false
+    if isOk {
+        println("Logical operators work!")
+    }
+
+    // Feature 5: Unary Minus
+    let negVal: Int32 := -counter
+    print("Negated counter: ")
+    println(negVal)
+
+    // Feature 3: Loops (for, while, break, continue)
+    print("For loop: ")
+    for i in 1..5 {
+        print(i)
+        print(" ")
+    }
+    println("")
+
+    print("While with continue and break: ")
+    var w: Int32 := 0
+    while w < 10 {
+        w := w + 1
+        if w == 2 {
+            continue
+        }
+        if w == 6 {
+            break
+        }
+        print(w)
+        print(" ")
+    }
+    println("")
+
+    // Feature 6: Calling function
+    print("Fibonacci(7): ")
+    println(fibonacci(7))
+
+    // Feature 7: Struct instantiation and field mutation
+    var pt: Point := Point(x: 10, y: 20)
+    print("Original point: ")
+    println(pt)
+    pt.x := 99
+    print("Mutated point: ")
+    println(pt)
+
+    return 0
+}
