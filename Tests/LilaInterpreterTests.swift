@@ -711,4 +711,488 @@ final class LilaInterpreterTests: XCTestCase {
             XCTAssertEqual(error as? LilaRuntimeError, .undefinedMember(type: "Point", member: "z"))
         }
     }
+
+    func testStructDoesNotAllowMethods() {
+        XCTAssertThrowsError(try parseLila(source: "struct Point { x: Int32\n func foo() {} }"))
+    }
+
+    // MARK: - Objects
+
+    func testObjectInitAndMethods() throws {
+        let source = """
+        object Person {
+            private var age: Int32
+            public func init(age: Int32) {
+                self.age := age
+            }
+            public func getAge() -> Int32 {
+                return self.age
+            }
+            public mutating func setAge(age: Int32) -> Int32 {
+                self.age := age
+                return self.age
+            }
+        }
+        func main() {
+            var p: Person := Person(30)
+            println(p.getAge())
+            let updated: Int32 := p.setAge(31)
+            println(updated)
+            println(p.getAge())
+        }
+        """
+        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        XCTAssertEqual(output, "30\n31\n31\n")
+    }
+
+    func testObjectDefaultInitializersAndAutomaticConstructor() throws {
+        let source = """
+        object Person {
+            private var age: Int32 := 18
+            public let name: String := "Anonymous"
+        }
+        func main() {
+            let p1: Person := Person()
+            let p2: Person := Person(30)
+            let p3: Person := Person(name: "Alice")
+            let p4: Person := Person(age: 40, name: "Bob")
+            println(p1.name)
+            println(p2)
+            println(p3)
+            println(p4)
+        }
+        """
+        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        XCTAssertEqual(output, "Anonymous\nPerson(age: 30, name: Anonymous)\nPerson(age: 18, name: Alice)\nPerson(age: 40, name: Bob)\n")
+    }
+
+    func testObjectAutomaticConstructorErrors() {
+        let missingField = """
+        object Person {
+            private var age: Int32
+            private var name: String := "A"
+        }
+        func main() {
+            let p: Person := Person(name: "Bob")
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingField)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .missingObjectField(objectName: "Person", fieldName: "age"))
+        }
+
+        let unknownField = """
+        object Person {
+            private var age: Int32 := 0
+        }
+        func main() {
+            let p: Person := Person(height: 180)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: unknownField)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .unknownObjectField(objectName: "Person", fieldName: "height"))
+        }
+    }
+
+    func testObjectExplicitInitFieldRules() {
+        let uninitialized = """
+        object Person {
+            private var age: Int32
+            func init() {}
+        }
+        func main() {
+            let p: Person := Person()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: uninitialized)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .uninitializedField(type: "Person", field: "age"))
+        }
+
+        let letAssignedTwiceInInit = """
+        object Person {
+            private let id: Int32
+            func init() {
+                self.id := 1
+                self.id := 2
+            }
+        }
+        func main() {
+            let p: Person := Person()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: letAssignedTwiceInInit)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableField(type: "Person", field: "id"))
+        }
+
+        let returnExprInInit = """
+        object Person {
+            func init() {
+                return 1
+            }
+        }
+        func main() {
+            let p: Person := Person()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: returnExprInInit)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .typeMismatch(expected: "Void", actual: "Int32"))
+        }
+    }
+
+    func testObjectLetFieldAllowedOnceInInitAndImmutableLater() throws {
+        let source = """
+        object Person {
+            public let id: Int32
+            func init(id: Int32) {
+                self.id := id
+            }
+            public mutating func tryChange(newId: Int32) {
+                self.id := newId
+            }
+        }
+        func main() {
+            var p: Person := Person(10)
+            println(p.id)
+            p.tryChange(20)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableField(type: "Person", field: "id"))
+        }
+    }
+
+    func testObjectVisibilityRules() throws {
+        let sameTypeSuccess = """
+        object Person {
+            var age: Int32
+            func init(age: Int32) {
+                self.age := age
+            }
+            func secretAdd(delta: Int32) -> Int32 {
+                return self.age + delta
+            }
+            public func combinedAge(other: Person) -> Int32 {
+                return self.secretAdd(other.age)
+            }
+        }
+        func main() {
+            let a: Person := Person(20)
+            let b: Person := Person(22)
+            println(a.combinedAge(b))
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: sameTypeSuccess), "42\n")
+
+        // Private field read externally
+        let privateFieldRead = """
+        object Person {
+            var age: Int32 := 10
+        }
+        func main() {
+            let p: Person := Person()
+            println(p.age)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateFieldRead)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Person", member: "age"))
+        }
+
+        // Private field write externally
+        let privateFieldWrite = """
+        object Person {
+            var age: Int32 := 10
+        }
+        func main() {
+            var p: Person := Person()
+            p.age := 20
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateFieldWrite)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Person", member: "age"))
+        }
+
+        // Private method call externally
+        let privateMethodCall = """
+        object Person {
+            var age: Int32 := 10
+            func secret() -> Int32 { return self.age }
+        }
+        func main() {
+            let p: Person := Person()
+            println(p.secret())
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateMethodCall)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Person", member: "secret"))
+        }
+
+        // Private init externally vs factory method
+        let privateInitFail = """
+        object Token {
+            public let code: Int32
+            private func init(code: Int32) {
+                self.code := code
+            }
+        }
+        func main() {
+            let t: Token := Token(99)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateInitFail)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Token", member: "init"))
+        }
+
+        let otherObjectPrivateAccess = """
+        object A {
+            private var x: Int32 := 1
+        }
+        object B {
+            public func peek(a: A) -> Int32 {
+                return a.x
+            }
+        }
+        func main() {
+            let a: A := A()
+            let b: B := B()
+            println(b.peek(a))
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: otherObjectPrivateAccess)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "A", member: "x"))
+        }
+    }
+
+    func testObjectSelfRequirementAndErrors() {
+        let implicitFieldAccess = """
+        object Person {
+            private var age: Int32 := 10
+            public func getAge() -> Int32 {
+                return age
+            }
+        }
+        func main() {
+            let p: Person := Person()
+            println(p.getAge())
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: implicitFieldAccess)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .undefinedVariable("age"))
+        }
+
+        let implicitMethodCall = """
+        object Person {
+            func helper() -> Int32 { return 5 }
+            public func run() -> Int32 { return helper() }
+        }
+        func main() {
+            let p: Person := Person()
+            println(p.run())
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: implicitMethodCall)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .undefinedFunction("helper"))
+        }
+
+        let selfOutside = """
+        func main() {
+            println(self)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: selfOutside)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .selfOutsideObject)
+        }
+    }
+
+    func testObjectMutabilityAndMutatingMethods() throws {
+        // Mutating method on let variable fails
+        let mutateLetObject = """
+        object Counter {
+            public var count: Int32 := 0
+            public mutating func inc() {
+                self.count := self.count + 1
+            }
+        }
+        func main() {
+            let c: Counter := Counter()
+            c.inc()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutateLetObject)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableVariable("c"))
+        }
+
+        // Public var field assignment on let variable fails
+        let assignPublicFieldOnLet = """
+        object Counter {
+            public var count: Int32 := 0
+        }
+        func main() {
+            let c: Counter := Counter()
+            c.count := 5
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: assignPublicFieldOnLet)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableVariable("c"))
+        }
+
+        // Mutating method on temporary fails
+        let mutateTemporary = """
+        object Counter {
+            public var count: Int32 := 0
+            public mutating func inc() {
+                self.count := self.count + 1
+            }
+        }
+        func main() {
+            Counter().inc()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutateTemporary)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .cannotMutateTemporary(method: "inc"))
+        }
+
+        // Mutating field inside non-mutating method fails
+        let mutateInNonMutating = """
+        object Counter {
+            public var count: Int32 := 0
+            public func badInc() {
+                self.count := self.count + 1
+            }
+        }
+        func main() {
+            var c: Counter := Counter()
+            c.badInc()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutateInNonMutating)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .mutatingInNonMutatingMethod(member: "count"))
+        }
+
+        // Calling self.mutatingMethod() inside non-mutating method fails
+        let callMutatingFromNonMutating = """
+        object Counter {
+            public var count: Int32 := 0
+            mutating func inc() {
+                self.count := self.count + 1
+            }
+            public func badCaller() {
+                self.inc()
+            }
+        }
+        func main() {
+            var c: Counter := Counter()
+            c.badCaller()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: callMutatingFromNonMutating)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .mutatingInNonMutatingMethod(member: "inc"))
+        }
+
+        // Calling self.mutatingMethod() inside mutating method succeeds and propagates
+        let nestedSelfMutating = """
+        object Counter {
+            public var count: Int32 := 0
+            mutating func inc() {
+                self.count := self.count + 1
+            }
+            public mutating func incTwice() -> Int32 {
+                self.inc()
+                self.inc()
+                return self.count
+            }
+        }
+        func main() {
+            var c: Counter := Counter()
+            println(c.incTwice())
+            println(c.count)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: nestedSelfMutating), "2\n2\n")
+    }
+
+    func testObjectValueSemanticsAndNestedMutation() throws {
+        let source = """
+        object Person {
+            private var age: Int32
+            func init(age: Int32) {
+                self.age := age
+            }
+            public func getAge() -> Int32 {
+                return self.age
+            }
+            public mutating func setAge(age: Int32) {
+                self.age := age
+            }
+        }
+        object Wrapper {
+            public var person: Person
+            public let fixedPerson: Person
+        }
+        func tryMutateArg(p: Person) {
+            // Parameter is a local mutable copy; caller should remain unaffected
+            p.setAge(99)
+        }
+        func main() {
+            var p1: Person := Person(20)
+            var p2: Person := p1
+            println(p1 == p2)
+            p2.setAge(30)
+            println(p1.getAge())
+            println(p2.getAge())
+            println(p1 != p2)
+
+            tryMutateArg(p1)
+            println(p1.getAge())
+
+            var w: Wrapper := Wrapper(person: p1, fixedPerson: p1)
+            w.person.setAge(55)
+            println(w.person.getAge())
+            println(p1.getAge())
+        }
+        """
+        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        XCTAssertEqual(output, "true\n20\n30\ntrue\n20\n55\n20\n")
+
+        // Mutating through immutable object field fails
+        let nestedImmutableField = """
+        object Person {
+            private var age: Int32
+            func init(age: Int32) { self.age := age }
+            public mutating func setAge(age: Int32) { self.age := age }
+        }
+        object Wrapper {
+            public let fixedPerson: Person
+        }
+        func main() {
+            var w: Wrapper := Wrapper(fixedPerson: Person(20))
+            w.fixedPerson.setAge(25)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: nestedImmutableField)) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableField(type: "Wrapper", field: "fixedPerson"))
+        }
+    }
+
+    func testInteractiveModeSupportsObjects() throws {
+        let env = LilaEnvironment()
+        let objDecl = """
+        object Person {
+            private var age: Int32 := 0
+            public func init(age: Int32) {
+                self.age := age
+            }
+            public func getAge() -> Int32 {
+                return self.age
+            }
+            public mutating func setAge(age: Int32) {
+                self.age := age
+            }
+        }
+        """
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: objDecl, environment: env)
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "var p: Person := Person(25)", environment: env)
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "p.setAge(26)", environment: env)
+        let (out, val) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "p.getAge()", environment: env)
+        XCTAssertEqual(out, "26\n")
+        XCTAssertEqual(val, .integer(26))
+    }
 }

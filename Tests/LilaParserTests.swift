@@ -442,6 +442,154 @@ final class LilaParserTests: XCTestCase {
         ])
     }
 
+    // MARK: Objects
+
+    func testObjectDeclarationParsing() throws {
+        let source = """
+        object Person {
+            private var age: Int32 := 0
+            public let name: String
+            var hiddenTag: String := "none"
+
+            func init(name: String, age: Int32) {
+                self.name := name
+                self.age := age
+            }
+
+            public func getAge() -> Int32 {
+                return self.age
+            }
+
+            public mutating func setAge(age: Int32) {
+                self.age := age
+            }
+
+            func helper() {
+                self.setAge(1)
+            }
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .objectDecl(
+                name: "Person",
+                fields: [
+                    LilaObjectField(visibility: .private, isMutable: true, name: "age", type: .int32, defaultValue: .integer(0)),
+                    LilaObjectField(visibility: .public, isMutable: false, name: "name", type: .string, defaultValue: nil),
+                    LilaObjectField(visibility: .private, isMutable: true, name: "hiddenTag", type: .string, defaultValue: .string("none")),
+                ],
+                initializer: LilaObjectInit(
+                    visibility: .public,
+                    params: [
+                        LilaParam(name: "name", type: .string),
+                        LilaParam(name: "age", type: .int32),
+                    ],
+                    body: [
+                        .memberAssignment(target: .selfRef, member: "name", value: .variable("name")),
+                        .memberAssignment(target: .selfRef, member: "age", value: .variable("age")),
+                    ]
+                ),
+                methods: [
+                    LilaObjectMethod(
+                        visibility: .public,
+                        isMutating: false,
+                        name: "getAge",
+                        params: [],
+                        returnType: .int32,
+                        body: [.returnStmt(.memberAccess(target: .selfRef, member: "age"))]
+                    ),
+                    LilaObjectMethod(
+                        visibility: .public,
+                        isMutating: true,
+                        name: "setAge",
+                        params: [LilaParam(name: "age", type: .int32)],
+                        returnType: .void,
+                        body: [.memberAssignment(target: .selfRef, member: "age", value: .variable("age"))]
+                    ),
+                    LilaObjectMethod(
+                        visibility: .private,
+                        isMutating: false,
+                        name: "helper",
+                        params: [],
+                        returnType: .void,
+                        body: [.expr(.methodCall(target: .selfRef, method: "setAge", args: [LilaCallArg(expr: .integer(1))]))]
+                    ),
+                ]
+            ),
+        ])
+    }
+
+    func testObjectInitExplicitVisibilitiesAndEmptyObject() throws {
+        let source = """
+        object Empty {}
+        object Secret {
+            private func init() {}
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .objectDecl(name: "Empty", fields: [], initializer: nil, methods: []),
+            .objectDecl(
+                name: "Secret",
+                fields: [],
+                initializer: LilaObjectInit(visibility: .private, params: [], body: []),
+                methods: []
+            ),
+        ])
+    }
+
+    func testMethodCallAndChainingParsing() throws {
+        let source = """
+        let a: Int32 := p.getAge()
+        let b: Int32 := Person(30).getAge()
+        p.setAge(31)
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(
+                name: "a",
+                type: .int32,
+                value: .methodCall(target: .variable("p"), method: "getAge", args: [])
+            ),
+            .letDecl(
+                name: "b",
+                type: .int32,
+                value: .methodCall(
+                    target: .call(name: "Person", args: [LilaCallArg(expr: .integer(30))]),
+                    method: "getAge",
+                    args: []
+                )
+            ),
+            .expr(.methodCall(target: .variable("p"), method: "setAge", args: [LilaCallArg(expr: .integer(31))])),
+        ])
+    }
+
+    func testObjectSyntaxErrors() {
+        // Field without let/var
+        XCTAssertThrowsError(try parseLila(source: "object P { private age: Int32 }"))
+        // Method without func
+        XCTAssertThrowsError(try parseLila(source: "object P { public getAge() -> Int32 { return 1 } }"))
+        // Init without func
+        XCTAssertThrowsError(try parseLila(source: "object P { public init() {} }"))
+        // Mutating init
+        XCTAssertThrowsError(try parseLila(source: "object P { mutating func init() {} }"))
+        // Init with return type
+        XCTAssertThrowsError(try parseLila(source: "object P { func init() -> Int32 {} }"))
+        // Duplicate init
+        XCTAssertThrowsError(try parseLila(source: "object P { func init() {}\n func init(x: Int32) {} }"))
+        // Duplicate member names (field and method)
+        XCTAssertThrowsError(try parseLila(source: "object P { var age: Int32\n func age() {} }"))
+        // Mutating on field
+        XCTAssertThrowsError(try parseLila(source: "object P { mutating var age: Int32 }"))
+        // Missing terminator between members on same line
+        XCTAssertThrowsError(try parseLila(source: "object P { var a: Int32 var b: Int32 }"))
+        // Assigning directly to self
+        XCTAssertThrowsError(try parseLila(source: "object P { mutating func f() { self := p } }"))
+        // Visibility or mutating keywords outside object
+        XCTAssertThrowsError(try parseLila(source: "public let x: Int32 := 1"))
+        XCTAssertThrowsError(try parseLila(source: "private func foo() {}"))
+        XCTAssertThrowsError(try parseLila(source: "mutating func foo() {}"))
+        // Calling p.init()
+        XCTAssertThrowsError(try parseLila(source: "p.init()"))
+    }
+
     // MARK: Strings
 
     func testStringEscapes() throws {

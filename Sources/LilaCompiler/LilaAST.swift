@@ -90,15 +90,81 @@ public struct LilaStructField: Equatable, Sendable {
     }
 }
 
+public enum LilaVisibility: Equatable, Sendable {
+    case `public`
+    case `private`
+}
+
+public struct LilaObjectField: Equatable, Sendable {
+    public let visibility: LilaVisibility
+    public let isMutable: Bool
+    public let name: String
+    public let type: LilaType
+    public let defaultValue: LilaExpr?
+
+    public init(
+        visibility: LilaVisibility = .private,
+        isMutable: Bool,
+        name: String,
+        type: LilaType,
+        defaultValue: LilaExpr? = nil
+    ) {
+        self.visibility = visibility
+        self.isMutable = isMutable
+        self.name = name
+        self.type = type
+        self.defaultValue = defaultValue
+    }
+}
+
+public struct LilaObjectInit: Equatable, Sendable {
+    public let visibility: LilaVisibility
+    public let params: [LilaParam]
+    public let body: [LilaStmt]
+
+    public init(visibility: LilaVisibility = .public, params: [LilaParam], body: [LilaStmt]) {
+        self.visibility = visibility
+        self.params = params
+        self.body = body
+    }
+}
+
+public struct LilaObjectMethod: Equatable, Sendable {
+    public let visibility: LilaVisibility
+    public let isMutating: Bool
+    public let name: String
+    public let params: [LilaParam]
+    public let returnType: LilaType
+    public let body: [LilaStmt]
+
+    public init(
+        visibility: LilaVisibility = .private,
+        isMutating: Bool = false,
+        name: String,
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    ) {
+        self.visibility = visibility
+        self.isMutating = isMutating
+        self.name = name
+        self.params = params
+        self.returnType = returnType
+        self.body = body
+    }
+}
+
 public indirect enum LilaExpr: Equatable, Sendable {
     case integer(Int32)
     case string(String)
     case boolean(Bool)
     case variable(String)
+    case selfRef
     case unary(op: LilaUnaryOp, expr: LilaExpr)
     case binary(op: LilaBinaryOp, lhs: LilaExpr, rhs: LilaExpr)
     case call(name: String, args: [LilaCallArg])
     case memberAccess(target: LilaExpr, member: String)
+    case methodCall(target: LilaExpr, method: String, args: [LilaCallArg])
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
@@ -115,5 +181,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case funcDecl(name: String, params: [LilaParam], returnType: LilaType, body: [LilaStmt])
     case returnStmt(LilaExpr?)
     case structDecl(name: String, fields: [LilaStructField])
+    case objectDecl(name: String, fields: [LilaObjectField], initializer: LilaObjectInit?, methods: [LilaObjectMethod])
     case expr(LilaExpr)
 }

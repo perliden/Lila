@@ -65,6 +65,7 @@ enum LilaLexicon {
     static let keywords: Set<String> = [
         "let", "var", "if", "else", "print", "println", "true", "false",
         "while", "for", "in", "break", "continue", "func", "return", "struct",
+        "object", "public", "private", "mutating", "self", "init",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -457,6 +458,7 @@ struct AtomicParser: Parser {
             switch word {
             case "true": return .boolean(true)
             case "false": return .boolean(false)
+            case "self": return .selfRef
             default:
                 guard !LilaLexicon.keywords.contains(word) else {
                     throw LilaSyntaxError("keyword '\(word)' cannot be used as an expression", at: start)
@@ -529,6 +531,11 @@ struct PostfixParser: Parser {
                     input = lookahead
                     let args = try CallArgsParser().parse(&input)
                     expr = .call(name: name, args: args)
+                    continue
+                } else if case .memberAccess(let target, let member) = expr {
+                    input = lookahead
+                    let args = try CallArgsParser().parse(&input)
+                    expr = .methodCall(target: target, method: member, args: args)
                     continue
                 }
                 break
@@ -800,13 +807,9 @@ struct ContinueStatementParser: Parser {
     }
 }
 
-/// `func name(p1: T1, p2: T2) [-> TR] block`
-struct FuncDeclarationParser: Parser {
-    func parse(_ input: inout Substring) throws -> LilaStmt {
-        try Spaces().parse(&input)
-        try Keyword("func").parse(&input)
-        try Spaces().parse(&input)
-        let name = try Name(role: "function name").parse(&input)
+/// `(p1: T1, p2: T2)` parameter list shared by free functions, methods, and `init`.
+struct ParamListParser: Parser {
+    func parse(_ input: inout Substring) throws -> [LilaParam] {
         try Spaces(includesLineBreaks: true).parse(&input)
         try Symbol("(").parse(&input)
         try Spaces(includesLineBreaks: true).parse(&input)
@@ -843,6 +846,18 @@ struct FuncDeclarationParser: Parser {
         } else {
             input = input.dropFirst()
         }
+        return params
+    }
+}
+
+/// `func name(p1: T1, p2: T2) [-> TR] block`
+struct FuncDeclarationParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("func").parse(&input)
+        try Spaces().parse(&input)
+        let name = try Name(role: "function name").parse(&input)
+        let params = try ParamListParser().parse(&input)
         try Spaces().parse(&input)
         var returnType = LilaType.void
         if input.hasPrefix("->") {
@@ -919,6 +934,158 @@ struct StructDeclarationParser: Parser {
     }
 }
 
+/// `object Name { members }`
+/// Members may be fields (`[public|private] (let|var) name: Type [:= expr]`),
+/// an explicit initializer (`[public|private] func init(...) { ... }`), or
+/// methods (`[public|private] [mutating] func name(...) [-> Type] { ... }`).
+struct ObjectDeclarationParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("object").parse(&input)
+        try Spaces().parse(&input)
+        let name = try Name(role: "object name").parse(&input)
+        try BlockOpen().parse(&input)
+
+        var fields: [LilaObjectField] = []
+        var initializer: LilaObjectInit? = nil
+        var methods: [LilaObjectMethod] = []
+        var seenMembers = Set<String>()
+
+        _ = try StatementSeparators().parse(&input)
+        while !isAtBlockClose(input) {
+            try Spaces().parse(&input)
+
+            var explicitVisibility: LilaVisibility? = nil
+            var visProbe = input
+            if let first = visProbe.first, LilaLexicon.isIdentifierStart(first),
+               let firstWord = try? Word().parse(&visProbe),
+               firstWord == "public" || firstWord == "private" {
+                explicitVisibility = (firstWord == "public") ? .public : .private
+                input = visProbe
+                try Spaces().parse(&input)
+            }
+
+            guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
+                throw LilaSyntaxError("expected member declaration ('let', 'var', 'func', or 'mutating func')", at: input)
+            }
+            var kwProbe = input
+            let kw = try Word().parse(&kwProbe)
+
+            switch kw {
+            case "let", "var":
+                let isMutable = (kw == "var")
+                input = kwProbe
+                try Spaces().parse(&input)
+                let fieldPos = input
+                let fieldName = try Name(role: "field name").parse(&input)
+                guard !seenMembers.contains(fieldName) else {
+                    throw LilaSyntaxError("duplicate member name '\(fieldName)' in object '\(name)'", at: fieldPos)
+                }
+                seenMembers.insert(fieldName)
+                try Spaces().parse(&input)
+                try Symbol(":").parse(&input)
+                try Spaces().parse(&input)
+                let fieldType = try TypeAnnotation().parse(&input)
+
+                var defaultValue: LilaExpr? = nil
+                var defaultProbe = input
+                try Spaces(includesLineBreaks: false).parse(&defaultProbe)
+                if defaultProbe.hasPrefix(":=") {
+                    defaultProbe = defaultProbe.dropFirst(2)
+                    input = defaultProbe
+                    defaultValue = try ExpressionParser().parse(&input)
+                }
+
+                fields.append(LilaObjectField(
+                    visibility: explicitVisibility ?? .private,
+                    isMutable: isMutable,
+                    name: fieldName,
+                    type: fieldType,
+                    defaultValue: defaultValue
+                ))
+
+            case "mutating", "func":
+                var isMutating = false
+                if kw == "mutating" {
+                    isMutating = true
+                    input = kwProbe
+                    try Spaces().parse(&input)
+                    try Keyword("func").parse(&input)
+                } else {
+                    input = kwProbe
+                }
+                try Spaces().parse(&input)
+                let memberPos = input
+                var initProbe = input
+                if let nextWord = try? Word().parse(&initProbe), nextWord == "init" {
+                    if isMutating {
+                        throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
+                    }
+                    guard initializer == nil else {
+                        throw LilaSyntaxError("duplicate 'init' in object '\(name)'", at: memberPos)
+                    }
+                    input = initProbe
+                    let params = try ParamListParser().parse(&input)
+                    var retProbe = input
+                    try Spaces().parse(&retProbe)
+                    if retProbe.hasPrefix("->") {
+                        throw LilaSyntaxError("'init' cannot specify a return type", at: retProbe)
+                    }
+                    let body = try BlockParser().parse(&input)
+                    initializer = LilaObjectInit(
+                        visibility: explicitVisibility ?? .public,
+                        params: params,
+                        body: body
+                    )
+                } else {
+                    let methodName = try Name(role: "method name").parse(&input)
+                    guard !seenMembers.contains(methodName) else {
+                        throw LilaSyntaxError("duplicate member name '\(methodName)' in object '\(name)'", at: memberPos)
+                    }
+                    seenMembers.insert(methodName)
+                    let params = try ParamListParser().parse(&input)
+                    try Spaces().parse(&input)
+                    var returnType = LilaType.void
+                    if input.hasPrefix("->") {
+                        input = input.dropFirst(2)
+                        try Spaces().parse(&input)
+                        returnType = try TypeAnnotation().parse(&input)
+                    }
+                    let body = try BlockParser().parse(&input)
+                    methods.append(LilaObjectMethod(
+                        visibility: explicitVisibility ?? .private,
+                        isMutating: isMutating,
+                        name: methodName,
+                        params: params,
+                        returnType: returnType,
+                        body: body
+                    ))
+                }
+
+            default:
+                throw LilaSyntaxError(
+                    "expected member declaration ('let', 'var', 'func', or 'mutating func'), found '\(kw)'",
+                    at: input
+                )
+            }
+
+            let separators = try StatementSeparators().parse(&input)
+            if isAtBlockClose(input) { break }
+            guard separators > 0 else {
+                throw LilaSyntaxError("expected end of object member (newline or ';')", at: input)
+            }
+        }
+
+        try BlockClose().parse(&input)
+        return .objectDecl(name: name, fields: fields, initializer: initializer, methods: methods)
+    }
+
+    private func isAtBlockClose(_ input: Substring) -> Bool {
+        var probe = input
+        return (try? BlockClose().parse(&probe)) != nil
+    }
+}
+
 /// Statement dispatcher.
 struct StatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -943,7 +1110,10 @@ struct StatementParser: Parser {
             case "func": return try FuncDeclarationParser().parse(&input)
             case "return": return try ReturnStatementParser().parse(&input)
             case "struct": return try StructDeclarationParser().parse(&input)
+            case "object": return try ObjectDeclarationParser().parse(&input)
             case "print", "println": return try BuiltInCall().parse(&input)
+            case "public", "private", "mutating":
+                throw LilaSyntaxError("'\(word)' can only be used inside an 'object' declaration", at: probe)
             case "else":
                 throw LilaSyntaxError(
                     "'else' must follow the closing '\(LilaLexicon.blockClose)' of an 'if' block on the same line",
@@ -965,6 +1135,8 @@ struct StatementParser: Parser {
                 return .assignment(name: name, value: val)
             } else if case .memberAccess(let target, let member) = expr {
                 return .memberAssignment(target: target, member: member, value: val)
+            } else if case .selfRef = expr {
+                throw LilaSyntaxError("cannot assign directly to 'self'", at: probe)
             } else {
                 throw LilaSyntaxError("invalid assignment target", at: probe)
             }

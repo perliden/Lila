@@ -9,12 +9,13 @@ This document describes the exact grammar, type system, operators, statements, p
 ### Program Structure
 A LILA program consists of top-level declarations:
 - **Variable Declarations**: Global constants (`let`) and global variables (`var`).
-- **Struct Declarations**: Custom record types (`struct`).
+- **Struct Declarations**: Lightweight value record types (`struct`) with public fields and no methods.
+- **Object Declarations**: Encapsulated value types (`object`) with visibility modifiers, fields, constructors, and methods.
 - **Function Declarations**: User-defined subroutines (`func`), including the required entry point `main()`.
 
 > [!IMPORTANT]
 > **No Top-Level Executable Statements**:
-> Executable statements (such as `if`, `while`, `for`, assignments, function calls, and expressions) are **not permitted** at the top level of a file. All executable code must reside inside functions. Placing an executable statement outside a function raises a runtime error.
+> Executable statements (such as `if`, `while`, `for`, assignments, function/method calls, and expressions) are **not permitted** at the top level of a file. All executable code must reside inside functions or object methods/initializers. Placing an executable statement at the top level raises a runtime error.
 
 ### Entry Point (`func main`)
 Execution of a LILA program begins with the `main` function:
@@ -35,7 +36,7 @@ func main() {
     }
     ```
 - **Missing Entry Point**: If a file does not define `func main()`, the runtime halts with a `missing entry point 'main'` error.
-- **Global Initialization**: Global `let` and `var` bindings are initialized in declaration order before `main()` is invoked. They are accessible throughout `main()` and all other functions.
+- **Global Initialization**: Global `let` and `var` bindings are initialized in declaration order before `main()` is invoked. They are accessible throughout `main()` and all other functions and object methods.
 
 ### Interactive Mode (REPL)
 In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`.
@@ -45,15 +46,15 @@ In interactive REPL mode (`lila`), immediate statements and expressions can be e
 ## 2. Types & Literals
 
 ### Types
-LILA recognizes four primitive types and user-defined custom struct types:
+LILA recognizes four primitive types and user-defined custom `struct` and `object` types:
 
 | Type Name | Description | Example Values |
 |---|---|---|
 | `Int32` | 32-bit signed integer | `-2147483648` to `2147483647` |
 | `String` | UTF-8 double-quoted string | `"Hello, world!\n"` |
 | `Bool` | Boolean truth value | `true`, `false` |
-| `Void` | Unit / no return value | *Return type for side-effecting functions* |
-| `<Identifier>` | Custom struct type name (e.g., `Point`) | Instances constructed via `Point(x: 10, y: 20)` |
+| `Void` | Unit / no return value | *Return type for side-effecting functions and methods* |
+| `<Identifier>` | Custom `struct` or `object` type name (e.g., `Point`, `Person`) | `Point(x: 10, y: 20)`, `Person(30)` |
 
 ### Literals
 - **Integer Literals**: Decimal integers within signed 32-bit bounds (`-2147483648` .. `2147483647`). Literals exceeding bounds are rejected at parse time.
@@ -75,7 +76,7 @@ Operators are evaluated according to the following precedence levels (highest to
 
 | Level | Operators | Associativity | Description | Type Rules |
 |---|---|---|---|---|
-| **1. Primary & Postfix** | `(expr)`, literals, variables, `f(...)`, `p.x` | Left | Grouping, atomic values, calls, and member access | - |
+| **1. Primary & Postfix** | `(expr)`, literals, variables, `self`, `f(...)`, `p.x`, `p.m(...)` | Left | Grouping, atomic values, calls, member access, and method calls | - |
 | **2. Unary** | `-`, `!` | **Right** | Arithmetic negation and logical NOT | `-Int32 -> Int32`<br>`!Bool -> Bool` |
 | **3. Multiplicative** | `*`, `/` | **Left** | Multiplication and integer division | `Int32 * Int32 -> Int32`<br>`Int32 / Int32 -> Int32` |
 | **4. Additive & Concat** | `+`, `-`, `++` | **Left** | Arithmetic add/subtract and string concatenation | `Int32 + Int32 -> Int32`<br>`Int32 - Int32 -> Int32`<br>`String ++ String -> String` |
@@ -122,7 +123,7 @@ count := count + 1
 Reassigning to a `let` binding throws `cannotAssignToImmutableVariable`. Assigning a value of mismatched type throws `typeMismatch`.
 
 ### Struct Declarations & Instantiation
-Structs define composite types with named, typed fields:
+Structs define lightweight composite value types with always-public mutable fields and no methods:
 
 ```lila
 // Field declarations can be newline-separated or comma-separated
@@ -140,14 +141,49 @@ struct Size { width: Int32, height: Int32 }
   let p1: Point := Point(x: 10, y: 20)
   let p2: Point := Point(10, 20)
   ```
-- **Member Access**:
-  Access fields via dot syntax: `p1.x`.
-- **Field Mutation**:
-  If the struct variable was declared with `var`, individual fields can be mutated:
-  ```lila
-  var origin: Point := Point(x: 0, y: 0)
-  origin.x := 100
-  ```
+- **Member Access & Mutation**:
+  Access fields via dot syntax (`p1.x`). If the variable was declared with `var`, individual fields can be mutated (`origin.x := 100`).
+
+### Objects & Methods (`object`)
+Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, and methods:
+
+```lila
+object Person {
+    private var age: Int32 := 0
+    public let name: String
+
+    func init(name: String, age: Int32) {
+        self.name := name
+        self.age := age
+    }
+
+    public func getAge() -> Int32 {
+        return self.age
+    }
+
+    public mutating func setAge(age: Int32) {
+        self.age := age
+    }
+}
+```
+
+- **Visibility (`public` / `private`)**:
+  - Fields and methods default to **`private`** when visibility is omitted.
+  - `func init` defaults to **`public`** when visibility is omitted.
+  - Privacy is type-level: an object's methods and `init` may access `private` fields and methods on `self` and on other instances of the same object type, while external code and other object types cannot.
+- **Fields (`let` / `var`)**:
+  - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`).
+- **Constructors (`func init` vs. Automatic Constructor)**:
+  - Explicit initializers must be written `[public | private] func init(...) { ... }` (cannot be marked `mutating` and cannot specify a `-> ReturnType`).
+  - Default field initializers are evaluated before the `init` body. Inside `init`, both `var` and `let` fields may be assigned via `self.field := expr` (a `let` field can be assigned at most once during `init`). Every field must be initialized by the end of `init`.
+  - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts labeled arguments (overriding defaults) or positional arguments (with trailing defaulted fields optional).
+- **`self` & Methods**:
+  - All member methods inside `object` require `func`.
+  - Inside methods and `init`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
+- **Mutating Methods & Value Semantics**:
+  - Objects currently use **value semantics**: assignment and parameter passing copy the value, and `==` / `!=` compare structurally.
+  - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating func` on `p` is allowed.
+  - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating func`. Calling a `mutating func` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at runtime.
 
 ### Functions
 User-defined functions are declared with `func`:
@@ -248,7 +284,7 @@ if count > 0 {
 - The final statement before a closing `}` or at the end of a file does not require a terminator.
 
 ### Lexical Scoping
-- Blocks (`{ ... }`), loops, and function bodies introduce a new nested scope.
+- Blocks (`{ ... }`), loops, and function/method bodies introduce a new nested scope.
 - Inner scopes can **shadow** variables from outer scopes.
 - Declaring two variables or parameters with the same name in the same scope throws a duplicate declaration error.
 - Variables declared in inner blocks are deallocated upon block exit.
@@ -257,7 +293,35 @@ if count > 0 {
 
 ## 6. Complete Code Examples
 
-### Example 1: Functions, Structs, and Field Mutation
+### Example 1: Objects, Encapsulation, and Mutating Methods
+```lila
+object Person {
+    private var age: Int32 := 0
+    public let name: String
+
+    func init(name: String, age: Int32) {
+        self.name := name
+        self.age := age
+    }
+
+    public func getAge() -> Int32 {
+        return self.age
+    }
+
+    public mutating func haveBirthday() {
+        self.age := self.age + 1
+    }
+}
+
+func main() {
+    var alice: Person := Person("Alice", 30)
+    alice.haveBirthday()
+    println(alice.name)     // Prints Alice
+    println(alice.getAge()) // Prints 31
+}
+```
+
+### Example 2: Functions, Structs, and Field Mutation
 ```lila
 struct Vector2D {
     x: Int32
@@ -281,7 +345,7 @@ func main() {
 }
 ```
 
-### Example 2: Recursive Factorial with While and Exit Code
+### Example 3: Recursive Factorial with While and Exit Code
 ```lila
 func factorial(n: Int32) -> Int32 {
     if n <= 1 {
@@ -308,5 +372,5 @@ func main() -> Int32 {
 
 The following features remain outside the current language version:
 1. **Arrays & Collections**: No list/tuple/map literals or array indexing (`arr[i]`).
-2. **Methods on Structs**: Functions are currently top-level subroutines; member functions (`p.magnitude()`) are not yet supported.
-3. **Pointers & Reference Semantics**: All types operate with value/copy semantics.
+2. **References & Reference Semantics**: Objects and structs currently operate with value/copy semantics.
+3. **Inheritance / Protocols**: Objects do not yet support inheritance or interfaces/protocols.

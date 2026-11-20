@@ -1,0 +1,76 @@
+// Example demonstrating object features in LILA:
+// - public / private visibility (default: private for fields/methods, public for init)
+// - let / var fields and default field initializers
+// - explicit func init and automatic constructor
+// - self.field and self.method(...)
+// - mutating func vs non-mutating func
+// - value semantics
+
+object Person {
+    private var age: Int32 := 0
+    public let name: String
+
+    func init(name: String, age: Int32) {
+        self.name := name
+        self.age := age
+    }
+
+    public func getAge() -> Int32 {
+        return self.age
+    }
+
+    public mutating func haveBirthday() -> Int32 {
+        self.incrementAge()
+        return self.age
+    }
+
+    mutating func incrementAge() {
+        self.age := self.age + 1
+    }
+
+    public func isSameAgeAs(other: Person) -> Bool {
+        // Type-level privacy allows reading `other.age` on another `Person`
+        return self.age == other.age
+    }
+}
+
+object Counter {
+    public var value: Int32 := 10
+    private let step: Int32 := 5
+
+    public mutating func advance() {
+        self.value := self.value + self.step
+    }
+}
+
+func main() -> Int32 {
+    var alice: Person := Person("Alice", 30)
+    let bob: Person := Person(name: "Bob", age: 31)
+
+    print(alice.name)
+    print(" initial age: ")
+    println(alice.getAge())
+
+    let newAge: Int32 := alice.haveBirthday()
+    print("After birthday: ")
+    println(newAge)
+
+    print("Same age as Bob: ")
+    println(alice.isSameAgeAs(bob))
+
+    // Value semantics: copying makes an independent value
+    var clone: Person := alice
+    clone.haveBirthday()
+    print("Original Alice age: ")
+    println(alice.getAge())
+    print("Clone age: ")
+    println(clone.getAge())
+
+    // Automatic constructor with default field initializers
+    var c: Counter := Counter()
+    c.advance()
+    print("Counter value: ")
+    println(c.value)
+
+    return 0
+}
