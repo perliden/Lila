@@ -806,4 +806,188 @@ final class LilaStep4Tests: XCTestCase {
         XCTAssertEqual(out, "77\n")
         XCTAssertEqual(val, .int64(77))
     }
+
+    // MARK: - 14. Regression Tests for Type Checker Review Findings
+
+    func testGlobalsDeclaredAfterFunctionsAreVisibleEverywhere() throws {
+        let source = """
+        func getValue() -> Int {
+            return globalValue
+        }
+
+        object Reader {
+            public func readBoth() -> Int {
+                return globalValue + inferredGlobal
+            }
+        }
+
+        let initialPoint: Point := makePoint()
+
+        struct Point { x: Int, y: Int }
+
+        func makePoint() -> Point {
+            return Point(x: 3, y: 4)
+        }
+
+        let globalValue: Int := 42
+        var inferredGlobal := 8
+
+        func main() {
+            let r := Reader()
+            println(getValue())
+            println(r.readBoth())
+            println(initialPoint.x + initialPoint.y)
+        }
+        """
+        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        XCTAssertEqual(output, "42\n50\n7\n")
+
+        // Earlier global initializer referencing a later global must still fail statically.
+        let forwardGlobalInit = """
+        let a := b + 1
+        let b := 10
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: forwardGlobalInit)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("b"))
+        }
+    }
+
+    func testInteractiveModeFunctionAliasAcrossLines() throws {
+        let env = LilaEnvironment()
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "func calculate() -> Int { return 42 }",
+            environment: env
+        )
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "alias compute = calculate",
+            environment: env
+        )
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "alias compute2 = compute",
+            environment: env
+        )
+        let (out1, val1) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "compute()", environment: env)
+        XCTAssertEqual(out1, "42\n")
+        XCTAssertEqual(val1, .int64(42))
+
+        let (out2, val2) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "compute2()", environment: env)
+        XCTAssertEqual(out2, "42\n")
+        XCTAssertEqual(val2, .int64(42))
+    }
+
+    func testSharedNamespaceDuplicateDeclarationsAcrossCategories() throws {
+        let varBeforeFunc = """
+        let calculate := 10
+        func calculate() {}
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: varBeforeFunc)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("calculate"))
+        }
+
+        let funcBeforeVar = """
+        func calculate() {}
+        let calculate := 10
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: funcBeforeVar)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("calculate"))
+        }
+
+        let varBeforeType = """
+        var Item := 1
+        struct Item { x: Int }
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: varBeforeType)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("Item"))
+        }
+
+        // Cross-line REPL duplicate between variable and function
+        let env = LilaEnvironment()
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "let calc := 10", environment: env)
+        XCTAssertThrowsError(
+            try LilaInterpreter.runInteractiveAndCaptureOutput(source: "func calc() {}", environment: env)
+        ) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("calc"))
+        }
+    }
+
+    func testDuplicateConstructorLabelsAndAstMembersRejected() throws {
+        let dupStructLabel = """
+        struct Point { x: Int, y: Int }
+        func main() {
+            let p := Point(x: 1, x: 2, y: 3)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: dupStructLabel)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateArgumentLabel(type: "Point", label: "x"))
+        }
+
+        let dupObjectLabel = """
+        object Person {
+            public var age: Int := 0
+        }
+        func main() {
+            let p := Person(age: 1, age: 2)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: dupObjectLabel)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateArgumentLabel(type: "Person", label: "age"))
+        }
+
+        // Overriding a default field value once with a single labeled argument must remain valid.
+        let singleOverride = """
+        object Person {
+            public var age: Int := 0
+        }
+        func main() {
+            let p := Person(age: 40)
+            println(p.age)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: singleOverride), "40\n")
+
+        // Defensive AST-level checks in LilaTypeChecker for duplicate fields, methods, and parameters.
+        let dupStructFieldAST: [LilaStmt] = [
+            .structDecl(name: "Point", fields: [
+                LilaStructField(name: "x", type: .int64),
+                LilaStructField(name: "x", type: .float64),
+            ]),
+            .funcDecl(name: "main", params: [], returnType: .void, body: []),
+        ]
+        XCTAssertThrowsError(try LilaTypeChecker.checkProgram(dupStructFieldAST)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateMember(type: "Point", member: "x"))
+        }
+
+        let dupObjectMethodAST: [LilaStmt] = [
+            .objectDecl(
+                name: "Box",
+                fields: [],
+                initializer: nil,
+                methods: [
+                    LilaObjectMethod(visibility: .public, name: "run", params: [], returnType: .void, body: []),
+                    LilaObjectMethod(visibility: .public, name: "run", params: [], returnType: .void, body: []),
+                ]
+            ),
+            .funcDecl(name: "main", params: [], returnType: .void, body: []),
+        ]
+        XCTAssertThrowsError(try LilaTypeChecker.checkProgram(dupObjectMethodAST)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateMember(type: "Box", member: "run"))
+        }
+
+        let dupFuncParamAST: [LilaStmt] = [
+            .funcDecl(
+                name: "f",
+                params: [LilaParam(name: "a", type: .int64), LilaParam(name: "a", type: .int64)],
+                returnType: .void,
+                body: []
+            ),
+            .funcDecl(name: "main", params: [], returnType: .void, body: []),
+        ]
+        XCTAssertThrowsError(try LilaTypeChecker.checkProgram(dupFuncParamAST)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .duplicateParameter("a"))
+        }
+    }
 }

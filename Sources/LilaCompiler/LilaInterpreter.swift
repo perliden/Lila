@@ -110,6 +110,7 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
     case uninitializedField(type: String, field: String)
     case missingObjectField(objectName: String, fieldName: String)
     case unknownObjectField(objectName: String, fieldName: String)
+    case duplicateArgumentLabel(type: String, label: String)
 
     public var description: String {
         switch self {
@@ -165,6 +166,8 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
             return "runtime error: missing field '\(fieldName)' for object '\(objectName)'"
         case .unknownObjectField(let objectName, let fieldName):
             return "runtime error: unknown field '\(fieldName)' for object '\(objectName)'"
+        case .duplicateArgumentLabel(let type, let label):
+            return "runtime error: duplicate argument label '\(label)' in constructor for '\(type)'"
         }
     }
 }
@@ -577,6 +580,7 @@ public final class LilaInterpreter: Sendable {
                 var fieldsDict: [String: LilaValue] = [:]
                 let hasLabels = args.contains { $0.label != nil }
                 if hasLabels {
+                    var seenLabels = Set<String>()
                     for arg in args {
                         guard let label = arg.label else {
                             throw LilaRuntimeError.unknownStructField(structName: name, fieldName: "(positional)")
@@ -584,6 +588,10 @@ public final class LilaInterpreter: Sendable {
                         guard let fieldDef = def.fields.first(where: { $0.name == label }) else {
                             throw LilaRuntimeError.unknownStructField(structName: name, fieldName: label)
                         }
+                        guard !seenLabels.contains(label) else {
+                            throw LilaRuntimeError.duplicateArgumentLabel(type: name, label: label)
+                        }
+                        seenLabels.insert(label)
                         let val = try evaluate(expr: arg.expr, in: env)
                         guard fieldDef.type.matches(value: val) else {
                             throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
@@ -788,6 +796,7 @@ public final class LilaInterpreter: Sendable {
             var fieldsDict = initialFields
             let hasLabels = args.contains { $0.label != nil }
             if hasLabels {
+                var seenLabels = Set<String>()
                 for arg in args {
                     guard let label = arg.label else {
                         throw LilaRuntimeError.unknownObjectField(objectName: name, fieldName: "(positional)")
@@ -795,6 +804,10 @@ public final class LilaInterpreter: Sendable {
                     guard let fieldDef = objectDef.fields.first(where: { $0.name == label }) else {
                         throw LilaRuntimeError.unknownObjectField(objectName: name, fieldName: label)
                     }
+                    guard !seenLabels.contains(label) else {
+                        throw LilaRuntimeError.duplicateArgumentLabel(type: name, label: label)
+                    }
+                    seenLabels.insert(label)
                     let val = try evaluate(expr: arg.expr, in: callerEnv)
                     guard fieldDef.type.matches(value: val) else {
                         throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)

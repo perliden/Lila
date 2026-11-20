@@ -13,6 +13,9 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case undefinedVariable(String)
     case duplicateVariable(String)
     case duplicateDeclaration(String)
+    case duplicateMember(type: String, member: String)
+    case duplicateParameter(String)
+    case duplicateArgumentLabel(type: String, label: String)
     case cannotAssignToImmutableVariable(String)
     case undefinedFunction(String)
     case undefinedType(String)
@@ -52,6 +55,12 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: variable '\(name)' has already been declared in this scope"
         case .duplicateDeclaration(let name):
             return "compile error: '\(name)' has already been declared in this scope"
+        case .duplicateMember(let type, let member):
+            return "compile error: duplicate member '\(member)' in '\(type)'"
+        case .duplicateParameter(let name):
+            return "compile error: duplicate parameter name '\(name)'"
+        case .duplicateArgumentLabel(let type, let label):
+            return "compile error: duplicate argument label '\(label)' in constructor for '\(type)'"
         case .cannotAssignToImmutableVariable(let name):
             return "compile error: cannot assign to immutable variable '\(name)'"
         case .undefinedFunction(let name):
@@ -309,7 +318,8 @@ public enum LilaTypeChecker {
 
     private enum ResolvedScopeSymbol {
         case type(LilaType)
-        case function(name: String, isLocalRaw: Bool)
+        case localRawFunction(name: String)
+        case existingFunction(CheckedFunctionSig)
     }
 
     private struct RawScopeDecls {
@@ -374,7 +384,7 @@ public enum LilaTypeChecker {
         }
 
         var ctx = CheckContext(env: LilaTypeEnv())
-        let lowered = try checkStatementList(statements, ctx: &ctx)
+        let lowered = try checkStatementList(statements, isTopLevelProgram: true, ctx: &ctx)
 
         // 2. Ensure `main` entry point exists (either directly or via function alias).
         guard let mainSig = ctx.env.lookupFunctionOrAlias("main") else {
@@ -410,6 +420,7 @@ public enum LilaTypeChecker {
 
     private static func checkStatementList(
         _ statements: [LilaStmt],
+        isTopLevelProgram: Bool = false,
         ctx: inout CheckContext
     ) throws -> [LilaStmt] {
         // Pass 1: Collect raw declarations in the current scope.
@@ -421,7 +432,7 @@ public enum LilaTypeChecker {
             if LilaType.builtInTypeNames.contains(name) {
                 throw LilaCompileError.cannotRedefineBuiltInType(name)
             }
-            if declaredSymbols.contains(name) || currentScope.hasDeclarationNamed(name) || currentScope.variables[name] != nil {
+            if declaredSymbols.contains(name) || raw.varNames.contains(name) || currentScope.hasDeclarationNamed(name) || currentScope.variables[name] != nil {
                 throw LilaCompileError.duplicateDeclaration(name)
             }
             declaredSymbols.insert(name)
@@ -473,7 +484,7 @@ public enum LilaTypeChecker {
                 switch sym {
                 case .type(let t):
                     return t
-                case .function:
+                case .localRawFunction, .existingFunction:
                     throw LilaCompileError.undefinedType(targetName)
                 }
             }
@@ -540,7 +551,7 @@ public enum LilaTypeChecker {
             }
 
             if raw.funcs[name] != nil {
-                return .function(name: name, isLocalRaw: true)
+                return .localRawFunction(name: name)
             }
 
             if raw.varNames.contains(name) {
@@ -573,10 +584,10 @@ public enum LilaTypeChecker {
                     return .type(.custom(name))
                 }
                 if let fn = scope.functions[name] {
-                    return .function(name: fn.canonicalName, isLocalRaw: false)
+                    return .existingFunction(fn)
                 }
                 if let fnAlias = scope.functionAliases[name] {
-                    return .function(name: fnAlias.canonicalName, isLocalRaw: false)
+                    return .existingFunction(fnAlias)
                 }
             }
 
@@ -603,21 +614,28 @@ public enum LilaTypeChecker {
         for (name, ntDef) in resolvedNewtypes {
             ctx.env.scopes[scopeIdx].newtypes[name] = ntDef
         }
-        var pendingFunctionAliases: [(aliasName: String, targetName: String, isLocalRaw: Bool)] = []
+        var pendingLocalFunctionAliases: [(aliasName: String, targetName: String)] = []
         for aliasName in raw.aliasOrder {
             guard let resolved = resolvedAliases[aliasName] else { continue }
             switch resolved {
             case .type(let resolvedType):
                 ctx.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
-            case .function(let targetName, let isLocalRaw):
-                pendingFunctionAliases.append((aliasName, targetName, isLocalRaw))
+            case .localRawFunction(let targetName):
+                pendingLocalFunctionAliases.append((aliasName, targetName))
+            case .existingFunction(let sig):
+                ctx.env.scopes[scopeIdx].functionAliases[aliasName] = sig
             }
         }
 
-        // Pass 3: Resolve struct, object, and function signatures, plus function aliases.
+        // Pass 3: Resolve struct, object, and function signatures, plus local function aliases.
         for structName in raw.structOrder {
             let rawFields = raw.structs[structName]!
+            var seenFields = Set<String>()
             let resolvedFields = try rawFields.map { field in
+                if seenFields.contains(field.name) {
+                    throw LilaCompileError.duplicateMember(type: structName, member: field.name)
+                }
+                seenFields.insert(field.name)
                 let t = try resolveTypeInRaw(field.type)
                 if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
                     throw LilaCompileError.voidVariable(field.name)
@@ -629,7 +647,12 @@ public enum LilaTypeChecker {
 
         for objectName in raw.objectOrder {
             let rawObj = raw.objects[objectName]!
+            var seenMembers = Set<String>()
             let resolvedFields = try rawObj.fields.map { field in
+                if seenMembers.contains(field.name) {
+                    throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
+                }
+                seenMembers.insert(field.name)
                 let t = try resolveTypeInRaw(field.type)
                 if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
                     throw LilaCompileError.voidVariable(field.name)
@@ -644,7 +667,12 @@ public enum LilaTypeChecker {
             }
             let resolvedInit: LilaObjectInit?
             if let initDef = rawObj.initializer {
+                var seenParams = Set<String>()
                 let resolvedParams = try initDef.params.map { param in
+                    if seenParams.contains(param.name) {
+                        throw LilaCompileError.duplicateParameter(param.name)
+                    }
+                    seenParams.insert(param.name)
                     let t = try resolveTypeInRaw(param.type)
                     if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
                         throw LilaCompileError.voidVariable(param.name)
@@ -657,7 +685,16 @@ public enum LilaTypeChecker {
             }
             var methodMap: [String: LilaObjectMethod] = [:]
             for method in rawObj.methods {
+                if seenMembers.contains(method.name) {
+                    throw LilaCompileError.duplicateMember(type: objectName, member: method.name)
+                }
+                seenMembers.insert(method.name)
+                var seenParams = Set<String>()
                 let resolvedParams = try method.params.map { param in
+                    if seenParams.contains(param.name) {
+                        throw LilaCompileError.duplicateParameter(param.name)
+                    }
+                    seenParams.insert(param.name)
                     let t = try resolveTypeInRaw(param.type)
                     if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
                         throw LilaCompileError.voidVariable(param.name)
@@ -684,7 +721,12 @@ public enum LilaTypeChecker {
 
         for funcName in raw.funcOrder {
             let rawFn = raw.funcs[funcName]!
+            var seenParams = Set<String>()
             let resolvedParams = try rawFn.params.map { param in
+                if seenParams.contains(param.name) {
+                    throw LilaCompileError.duplicateParameter(param.name)
+                }
+                seenParams.insert(param.name)
                 let t = try resolveTypeInRaw(param.type)
                 if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
                     throw LilaCompileError.voidVariable(param.name)
@@ -705,33 +747,43 @@ public enum LilaTypeChecker {
             )
         }
 
-        for entry in pendingFunctionAliases {
-            if entry.isLocalRaw {
-                guard let sig = ctx.env.scopes[scopeIdx].functions[entry.targetName] else {
-                    throw LilaCompileError.unresolvedAliasTarget(alias: entry.aliasName, target: entry.targetName)
-                }
-                ctx.env.scopes[scopeIdx].functionAliases[entry.aliasName] = sig
-            } else {
-                // Find target by canonicalName in outer scopes
-                var foundSig: CheckedFunctionSig? = nil
-                for scope in ctx.env.scopes.dropLast().reversed() {
-                    if let fn = scope.functions.values.first(where: { $0.canonicalName == entry.targetName }) {
-                        foundSig = fn
-                        break
-                    }
-                    if let fnAlias = scope.functionAliases.values.first(where: { $0.canonicalName == entry.targetName }) {
-                        foundSig = fnAlias
-                        break
-                    }
-                }
-                guard let sig = foundSig else {
-                    throw LilaCompileError.unresolvedAliasTarget(alias: entry.aliasName, target: entry.targetName)
-                }
-                ctx.env.scopes[scopeIdx].functionAliases[entry.aliasName] = sig
+        for entry in pendingLocalFunctionAliases {
+            guard let sig = ctx.env.scopes[scopeIdx].functions[entry.targetName] else {
+                throw LilaCompileError.unresolvedAliasTarget(alias: entry.aliasName, target: entry.targetName)
             }
+            ctx.env.scopes[scopeIdx].functionAliases[entry.aliasName] = sig
         }
 
-        // Pass 4: Type-check and lower statements sequentially.
+        // Pass 4: Type-check and lower statements.
+        // At top level in a program file, check & register global bindings in declaration order first
+        // so all functions and object methods can reference globals declared anywhere in the file,
+        // while emitting type/function declarations before globals so global initializers run cleanly in order.
+        if isTopLevelProgram {
+            var loweredGlobals: [LilaStmt] = []
+            for stmt in statements {
+                switch stmt {
+                case .letDecl, .varDecl:
+                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                        loweredGlobals.append(lowered)
+                    }
+                default:
+                    break
+                }
+            }
+            var loweredDecls: [LilaStmt] = []
+            for stmt in statements {
+                switch stmt {
+                case .letDecl, .varDecl:
+                    continue
+                default:
+                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                        loweredDecls.append(lowered)
+                    }
+                }
+            }
+            return loweredDecls + loweredGlobals
+        }
+
         var loweredStatements: [LilaStmt] = []
         for stmt in statements {
             if let lowered = try checkStatement(stmt, ctx: &ctx) {
@@ -1606,6 +1658,9 @@ public enum LilaTypeChecker {
                 guard let fieldDef = structDef.fields.first(where: { $0.name == label }) else {
                     throw LilaCompileError.unknownStructField(structName: name, fieldName: label)
                 }
+                if seenFields.contains(label) {
+                    throw LilaCompileError.duplicateArgumentLabel(type: name, label: label)
+                }
                 let (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: fieldDef.type, ctx: &ctx)
                 guard valType == fieldDef.type else {
                     throw LilaCompileError.typeMismatch(expected: fieldDef.type.descriptionName, actual: valType.descriptionName)
@@ -1652,6 +1707,7 @@ public enum LilaTypeChecker {
             var loweredArgs: [LilaCallArg] = []
             let hasLabels = args.contains { $0.label != nil }
             if hasLabels {
+                var seenLabels = Set<String>()
                 for arg in args {
                     guard let label = arg.label else {
                         throw LilaCompileError.unknownObjectField(objectName: name, fieldName: "(positional)")
@@ -1659,6 +1715,10 @@ public enum LilaTypeChecker {
                     guard let fieldDef = objDef.fields.first(where: { $0.name == label }) else {
                         throw LilaCompileError.unknownObjectField(objectName: name, fieldName: label)
                     }
+                    if seenLabels.contains(label) {
+                        throw LilaCompileError.duplicateArgumentLabel(type: name, label: label)
+                    }
+                    seenLabels.insert(label)
                     let (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: fieldDef.type, ctx: &ctx)
                     guard valType == fieldDef.type else {
                         throw LilaCompileError.typeMismatch(expected: fieldDef.type.descriptionName, actual: valType.descriptionName)
