@@ -9,7 +9,14 @@ import Foundation
 
 /// Runtime value representation for LILA.
 public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
-    case integer(Int32)
+    case int16(Int16)
+    case int32(Int32)
+    case int64(Int64)
+    case uint16(UInt16)
+    case uint32(UInt32)
+    case uint64(UInt64)
+    case float32(Float)
+    case float64(Double)
     case string(String)
     case boolean(Bool)
     case void
@@ -18,8 +25,14 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .integer(let v):
-            return String(v)
+        case .int16(let v): return String(v)
+        case .int32(let v): return String(v)
+        case .int64(let v): return String(v)
+        case .uint16(let v): return String(v)
+        case .uint32(let v): return String(v)
+        case .uint64(let v): return String(v)
+        case .float32(let v): return String(v)
+        case .float64(let v): return String(v)
         case .string(let v):
             return v
         case .boolean(let v):
@@ -35,11 +48,35 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
 
     public var typeName: String {
         switch self {
-        case .integer: return "Int32"
+        case .int16: return "Int16"
+        case .int32: return "Int32"
+        case .int64: return "Int64"
+        case .uint16: return "UInt16"
+        case .uint32: return "UInt32"
+        case .uint64: return "UInt64"
+        case .float32: return "Float32"
+        case .float64: return "Float64"
         case .string: return "String"
         case .boolean: return "Bool"
         case .void: return "Void"
         case .structInstance(let type, _), .objectInstance(let type, _): return type
+        }
+    }
+
+    public var lilaType: LilaType {
+        switch self {
+        case .int16: return .int16
+        case .int32: return .int32
+        case .int64: return .int64
+        case .uint16: return .uint16
+        case .uint32: return .uint32
+        case .uint64: return .uint64
+        case .float32: return .float32
+        case .float64: return .float64
+        case .string: return .string
+        case .boolean: return .bool
+        case .void: return .void
+        case .structInstance(let type, _), .objectInstance(let type, _): return .custom(type)
         }
     }
 }
@@ -59,6 +96,7 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
     case typeMismatch(expected: String, actual: String)
     case divisionByZero
     case integerOverflow
+    case conversionOverflow(from: String, to: String)
     case invalidControlFlow(String)
     case returnOutsideFunction
     case missingEntryPoint(String)
@@ -99,6 +137,8 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
             return "runtime error: division by zero"
         case .integerOverflow:
             return "runtime error: integer arithmetic overflow"
+        case .conversionOverflow(let from, let to):
+            return "runtime error: numeric conversion from '\(from)' to '\(to)' overflowed"
         case .invalidControlFlow(let msg):
             return "runtime error: \(msg)"
         case .returnOutsideFunction:
@@ -143,10 +183,18 @@ extension LilaType {
     /// Checks whether a runtime value matches this declared type.
     public func matches(value: LilaValue) -> Bool {
         switch (self, value) {
-        case (.int32, .integer): return true
-        case (.string, .string): return true
-        case (.bool, .boolean): return true
-        case (.void, .void): return true
+        case (.int16, .int16),
+             (.int32, .int32),
+             (.int64, .int64),
+             (.uint16, .uint16),
+             (.uint32, .uint32),
+             (.uint64, .uint64),
+             (.float32, .float32),
+             (.float64, .float64),
+             (.string, .string),
+             (.bool, .boolean),
+             (.void, .void):
+            return true
         case (.custom(let expectedName), .structInstance(let actualName, _)),
              (.custom(let expectedName), .objectInstance(let actualName, _)):
             return expectedName == actualName
@@ -253,6 +301,7 @@ public final class LilaEnvironment: @unchecked Sendable {
     private var objects: [String: LilaObjectDef] = [:]
     public let parent: LilaEnvironment?
     public let selfContext: LilaSelfContext?
+    public var typeEnv: LilaTypeEnv = LilaTypeEnv()
 
     public init(parent: LilaEnvironment? = nil, selfContext: LilaSelfContext? = nil) {
         self.parent = parent
@@ -422,8 +471,30 @@ public final class LilaInterpreter: Sendable {
     /// Evaluates an expression within a given environment.
     public func evaluate(expr: LilaExpr, in env: LilaEnvironment) throws -> LilaValue {
         switch expr {
-        case .integer(let n):
-            return .integer(n)
+        case .intLiteral(let raw):
+            guard let v = Int64(raw) else {
+                throw LilaRuntimeError.integerOverflow
+            }
+            return .int64(v)
+
+        case .floatLiteral(let raw):
+            guard let d = Double(raw), d.isFinite else {
+                throw LilaRuntimeError.typeMismatch(expected: "Float64", actual: raw)
+            }
+            return .float64(d)
+
+        case .int16(let v): return .int16(v)
+        case .int32(let v): return .int32(v)
+        case .int64(let v): return .int64(v)
+        case .uint16(let v): return .uint16(v)
+        case .uint32(let v): return .uint32(v)
+        case .uint64(let v): return .uint64(v)
+        case .float32(let v): return .float32(v)
+        case .float64(let v): return .float64(v)
+
+        case .numericConvert(let target, let innerExpr):
+            let val = try evaluate(expr: innerExpr, in: env)
+            return try convertNumeric(val, to: target)
 
         case .string(let s):
             return .string(s)
@@ -449,12 +520,26 @@ public final class LilaInterpreter: Sendable {
                 }
                 return .boolean(!b)
             case .negate:
-                guard case .integer(let n) = val else {
-                    throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: val.typeName)
+                switch val {
+                case .int16(let n):
+                    let (res, overflow) = (0 as Int16).subtractingReportingOverflow(n)
+                    guard !overflow else { throw LilaRuntimeError.integerOverflow }
+                    return .int16(res)
+                case .int32(let n):
+                    let (res, overflow) = (0 as Int32).subtractingReportingOverflow(n)
+                    guard !overflow else { throw LilaRuntimeError.integerOverflow }
+                    return .int32(res)
+                case .int64(let n):
+                    let (res, overflow) = (0 as Int64).subtractingReportingOverflow(n)
+                    guard !overflow else { throw LilaRuntimeError.integerOverflow }
+                    return .int64(res)
+                case .float32(let f):
+                    return .float32(-f)
+                case .float64(let d):
+                    return .float64(-d)
+                default:
+                    throw LilaRuntimeError.typeMismatch(expected: "signed numeric type", actual: val.typeName)
                 }
-                let (res, overflow) = (0 as Int32).subtractingReportingOverflow(n)
-                guard !overflow else { throw LilaRuntimeError.integerOverflow }
-                return .integer(res)
             }
 
         case .binary(let op, let lhsExpr, let rhsExpr):
@@ -800,11 +885,11 @@ public final class LilaInterpreter: Sendable {
         switch statement {
         case .letDecl(let name, let type, let valueExpr):
             let value = try evaluate(expr: valueExpr, in: env)
-            try env.define(name: name, value: value, type: type, isMutable: false)
+            try env.define(name: name, value: value, type: type ?? value.lilaType, isMutable: false)
 
         case .varDecl(let name, let type, let valueExpr):
             let value = try evaluate(expr: valueExpr, in: env)
-            try env.define(name: name, value: value, type: type, isMutable: true)
+            try env.define(name: name, value: value, type: type ?? value.lilaType, isMutable: true)
 
         case .assignment(let name, let valueExpr):
             let value = try evaluate(expr: valueExpr, in: env)
@@ -863,32 +948,22 @@ public final class LilaInterpreter: Sendable {
 
         case .forLoop(let varName, let startExpr, let endExpr, let body):
             let startVal = try evaluate(expr: startExpr, in: env)
-            guard case .integer(let startInt) = startVal else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: startVal.typeName)
-            }
             let endVal = try evaluate(expr: endExpr, in: env)
-            guard case .integer(let endInt) = endVal else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: endVal.typeName)
-            }
-
-            if startInt <= endInt {
-                var current = startInt
-                while true {
-                    let loopEnv = LilaEnvironment(parent: env)
-                    try loopEnv.define(name: varName, value: .integer(current), type: .int32, isMutable: false)
-                    var shouldBreak = false
-                    do {
-                        for stmt in body {
-                            try execute(statement: stmt, in: loopEnv)
-                        }
-                    } catch LilaControlFlow.breakSignal {
-                        shouldBreak = true
-                    } catch LilaControlFlow.continueSignal {
-                        // continue to next step
-                    }
-                    if shouldBreak || current == endInt { break }
-                    current += 1
-                }
+            switch (startVal, endVal) {
+            case (.int16(let s), .int16(let e)):
+                try executeForLoop(varName: varName, start: s, end: e, type: .int16, wrap: { .int16($0) }, body: body, in: env)
+            case (.int32(let s), .int32(let e)):
+                try executeForLoop(varName: varName, start: s, end: e, type: .int32, wrap: { .int32($0) }, body: body, in: env)
+            case (.int64(let s), .int64(let e)):
+                try executeForLoop(varName: varName, start: s, end: e, type: .int64, wrap: { .int64($0) }, body: body, in: env)
+            case (.uint16(let s), .uint16(let e)):
+                try executeForLoop(varName: varName, start: s, end: e, type: .uint16, wrap: { .uint16($0) }, body: body, in: env)
+            case (.uint32(let s), .uint32(let e)):
+                try executeForLoop(varName: varName, start: s, end: e, type: .uint32, wrap: { .uint32($0) }, body: body, in: env)
+            case (.uint64(let s), .uint64(let e)):
+                try executeForLoop(varName: varName, start: s, end: e, type: .uint64, wrap: { .uint64($0) }, body: body, in: env)
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: startVal.typeName, actual: endVal.typeName)
             }
 
         case .breakStmt:
@@ -924,8 +999,41 @@ public final class LilaInterpreter: Sendable {
             )
             env.defineObject(def)
 
+        case .newtypeDecl, .aliasDecl:
+            break
+
         case .expr(let expr):
             _ = try evaluate(expr: expr, in: env)
+        }
+    }
+
+    private func executeForLoop<T: FixedWidthInteger>(
+        varName: String,
+        start: T,
+        end: T,
+        type: LilaType,
+        wrap: (T) -> LilaValue,
+        body: [LilaStmt],
+        in env: LilaEnvironment
+    ) throws {
+        if start <= end {
+            var current = start
+            while true {
+                let loopEnv = LilaEnvironment(parent: env)
+                try loopEnv.define(name: varName, value: wrap(current), type: type, isMutable: false)
+                var shouldBreak = false
+                do {
+                    for stmt in body {
+                        try execute(statement: stmt, in: loopEnv)
+                    }
+                } catch LilaControlFlow.breakSignal {
+                    shouldBreak = true
+                } catch LilaControlFlow.continueSignal {
+                    // continue to next step
+                }
+                if shouldBreak || current == end { break }
+                current += 1
+            }
         }
     }
 
@@ -1010,41 +1118,16 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
-    /// Executes a program starting from global declarations, then invokes `main()`.
+    /// Type-checks, lowers, and executes a program starting from global declarations, then invokes `main()`.
     /// - Returns: The integer exit code returned by `main()` (or 0 if `main()` returns `Void`).
     @discardableResult
     public func run(statements: [LilaStmt], environment: LilaEnvironment = LilaEnvironment()) throws -> Int32 {
-        // 1. Validate top-level statements: only declarations allowed
-        for stmt in statements {
-            switch stmt {
-            case .letDecl, .varDecl, .funcDecl, .structDecl, .objectDecl:
-                continue
-            case .ifElse:
-                throw LilaRuntimeError.invalidTopLevelStatement("if")
-            case .whileLoop:
-                throw LilaRuntimeError.invalidTopLevelStatement("while")
-            case .forLoop:
-                throw LilaRuntimeError.invalidTopLevelStatement("for")
-            case .breakStmt:
-                throw LilaRuntimeError.invalidTopLevelStatement("break")
-            case .continueStmt:
-                throw LilaRuntimeError.invalidTopLevelStatement("continue")
-            case .returnStmt:
-                throw LilaRuntimeError.invalidTopLevelStatement("return")
-            case .assignment(let name, _):
-                throw LilaRuntimeError.invalidTopLevelStatement("assignment to '\(name)'")
-            case .memberAssignment:
-                throw LilaRuntimeError.invalidTopLevelStatement("member assignment")
-            case .builtInCall(let name, _):
-                throw LilaRuntimeError.invalidTopLevelStatement("call to '\(name)'")
-            case .expr:
-                throw LilaRuntimeError.invalidTopLevelStatement("expression statement")
-            }
-        }
+        // 1. Static type check, alias/newtype resolution, and AST lowering
+        let checked = try LilaTypeChecker.checkProgram(statements)
 
-        // 2. Execute top-level declarations in order
+        // 2. Execute lowered top-level declarations in order
         do {
-            for stmt in statements {
+            for stmt in checked.statements {
                 try execute(statement: stmt, in: environment)
             }
         } catch LilaControlFlow.breakSignal {
@@ -1055,29 +1138,21 @@ public final class LilaInterpreter: Sendable {
             throw LilaRuntimeError.returnOutsideFunction
         }
 
-        // 3. Ensure 'main' entry point exists
-        guard let mainFn = environment.lookupFunction(name: "main") else {
-            throw LilaRuntimeError.missingEntryPoint("main")
-        }
+        // 3. Invoke entry point ('main' or function aliased to 'main')
+        let mainCallResult = try evaluate(expr: .call(name: checked.mainName, args: []), in: environment)
 
-        // 4. Validate 'main' parameters
-        guard mainFn.params.isEmpty else {
-            throw LilaRuntimeError.invalidEntryPoint("entry point 'main' must take no parameters")
-        }
-
-        // 5. Validate 'main' return type
-        guard mainFn.returnType == .void || mainFn.returnType == .int32 else {
-            throw LilaRuntimeError.invalidEntryPoint("entry point 'main' must return 'Void' or 'Int32', found '\(mainFn.returnType.descriptionName)'")
-        }
-
-        // 6. Invoke 'main'
-        let mainCallResult = try evaluate(expr: .call(name: "main", args: []), in: environment)
-
-        // 7. Return exit code
-        if case .integer(let code) = mainCallResult {
+        // 4. Return exit code
+        switch mainCallResult {
+        case .int32(let code):
             return code
+        case .int64(let code):
+            guard let exitCode = Int32(exactly: code) else {
+                throw LilaRuntimeError.conversionOverflow(from: "Int64", to: "Int32")
+            }
+            return exitCode
+        default:
+            return 0
         }
-        return 0
     }
 
     /// Parses and executes a LILA program.
@@ -1091,9 +1166,10 @@ public final class LilaInterpreter: Sendable {
     @discardableResult
     public func runInteractive(source: String, environment: LilaEnvironment) throws -> LilaValue? {
         let statements = try parseLila(source: source)
+        let (checkedStmts, nextTypeEnv) = try LilaTypeChecker.checkInteractive(statements, in: environment.typeEnv)
         var lastValue: LilaValue? = nil
         do {
-            for stmt in statements {
+            for stmt in checkedStmts {
                 if case .expr(let expr) = stmt {
                     let val = try evaluate(expr: expr, in: environment)
                     lastValue = val
@@ -1111,6 +1187,7 @@ public final class LilaInterpreter: Sendable {
         } catch LilaControlFlow.returnSignal {
             throw LilaRuntimeError.returnOutsideFunction
         }
+        environment.typeEnv = nextTypeEnv
         return lastValue
     }
 
@@ -1156,42 +1233,175 @@ public final class LilaInterpreter: Sendable {
         return (collector.buffer, val)
     }
 
-    // MARK: - Binary Operations Helper
+    // MARK: - Numeric Conversions & Binary Operations Helpers
+
+    private func convertInt<S: BinaryInteger, T: FixedWidthInteger>(
+        _ src: S,
+        from: String,
+        to: T.Type,
+        toName: String
+    ) throws -> T {
+        guard let converted = T(exactly: src) else {
+            throw LilaRuntimeError.conversionOverflow(from: from, to: toName)
+        }
+        return converted
+    }
+
+    private func convertFloatToInt(
+        _ d: Double,
+        from: String,
+        to target: LilaType
+    ) throws -> LilaValue {
+        guard d.isFinite else {
+            throw LilaRuntimeError.conversionOverflow(from: from, to: target.descriptionName)
+        }
+        let truncated = d.rounded(.towardZero)
+        switch target {
+        case .int16:
+            guard truncated >= -32768.0 && truncated <= 32767.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "Int16")
+            }
+            return .int16(Int16(truncated))
+        case .int32:
+            guard truncated >= -2147483648.0 && truncated <= 2147483647.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "Int32")
+            }
+            return .int32(Int32(truncated))
+        case .int64:
+            guard truncated >= -9223372036854775808.0 && truncated < 9223372036854775808.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "Int64")
+            }
+            return .int64(Int64(truncated))
+        case .uint16:
+            guard d >= 0.0 && truncated <= 65535.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "UInt16")
+            }
+            return .uint16(UInt16(truncated))
+        case .uint32:
+            guard d >= 0.0 && truncated <= 4294967295.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "UInt32")
+            }
+            return .uint32(UInt32(truncated))
+        case .uint64:
+            guard d >= 0.0 && truncated < 18446744073709551616.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "UInt64")
+            }
+            return .uint64(UInt64(truncated))
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: target.descriptionName, actual: from)
+        }
+    }
+
+    private func convertFromInteger<S: BinaryInteger>(_ src: S, fromName: String, to target: LilaType) throws -> LilaValue {
+        switch target {
+        case .int16: return .int16(try convertInt(src, from: fromName, to: Int16.self, toName: "Int16"))
+        case .int32: return .int32(try convertInt(src, from: fromName, to: Int32.self, toName: "Int32"))
+        case .int64: return .int64(try convertInt(src, from: fromName, to: Int64.self, toName: "Int64"))
+        case .uint16: return .uint16(try convertInt(src, from: fromName, to: UInt16.self, toName: "UInt16"))
+        case .uint32: return .uint32(try convertInt(src, from: fromName, to: UInt32.self, toName: "UInt32"))
+        case .uint64: return .uint64(try convertInt(src, from: fromName, to: UInt64.self, toName: "UInt64"))
+        case .float32: return .float32(Float(src))
+        case .float64: return .float64(Double(src))
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: target.descriptionName, actual: fromName)
+        }
+    }
+
+    private func convertNumeric(_ value: LilaValue, to target: LilaType) throws -> LilaValue {
+        if value.lilaType == target {
+            return value
+        }
+        switch value {
+        case .int16(let v): return try convertFromInteger(v, fromName: "Int16", to: target)
+        case .int32(let v): return try convertFromInteger(v, fromName: "Int32", to: target)
+        case .int64(let v): return try convertFromInteger(v, fromName: "Int64", to: target)
+        case .uint16(let v): return try convertFromInteger(v, fromName: "UInt16", to: target)
+        case .uint32(let v): return try convertFromInteger(v, fromName: "UInt32", to: target)
+        case .uint64(let v): return try convertFromInteger(v, fromName: "UInt64", to: target)
+        case .float32(let f):
+            if target == .float64 {
+                return .float64(Double(f))
+            }
+            return try convertFloatToInt(Double(f), from: "Float32", to: target)
+        case .float64(let d):
+            if target == .float32 {
+                let f = Float(d)
+                if d.isFinite && !f.isFinite {
+                    throw LilaRuntimeError.conversionOverflow(from: "Float64", to: "Float32")
+                }
+                return .float32(f)
+            }
+            return try convertFloatToInt(d, from: "Float64", to: target)
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: "numeric", actual: value.typeName)
+        }
+    }
+
+    private func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+        switch op {
+        case .add:
+            let (res, overflow) = l.addingReportingOverflow(r)
+            guard !overflow else { throw LilaRuntimeError.integerOverflow }
+            return res
+        case .subtract:
+            let (res, overflow) = l.subtractingReportingOverflow(r)
+            guard !overflow else { throw LilaRuntimeError.integerOverflow }
+            return res
+        case .multiply:
+            let (res, overflow) = l.multipliedReportingOverflow(by: r)
+            guard !overflow else { throw LilaRuntimeError.integerOverflow }
+            return res
+        case .divide:
+            guard r != 0 else { throw LilaRuntimeError.divisionByZero }
+            let (res, overflow) = l.dividedReportingOverflow(by: r)
+            guard !overflow else { throw LilaRuntimeError.integerOverflow }
+            return res
+        default:
+            fatalError("unexpected arithmetic op \(op)")
+        }
+    }
+
+    private func floatBinary<T: FloatingPoint>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+        switch op {
+        case .add: return l + r
+        case .subtract: return l - r
+        case .multiply: return l * r
+        case .divide:
+            guard r != 0 else { throw LilaRuntimeError.divisionByZero }
+            return l / r
+        default:
+            fatalError("unexpected arithmetic op \(op)")
+        }
+    }
+
+    private func compareNumericValues<T: Comparable>(_ op: LilaBinaryOp, _ l: T, _ r: T) -> Bool {
+        switch op {
+        case .lessThan: return l < r
+        case .lessThanOrEqual: return l <= r
+        case .greaterThan: return l > r
+        case .greaterThanOrEqual: return l >= r
+        default: fatalError("unexpected comparison op \(op)")
+        }
+    }
 
     private func evaluateBinary(op: LilaBinaryOp, lhs: LilaValue, rhs: LilaValue) throws -> LilaValue {
         switch op {
-        case .add:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
+        case .add, .subtract, .multiply, .divide:
+            switch (lhs, rhs) {
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r))
+            case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
+            case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(
+                    expected: lhs.lilaType.isNumeric ? lhs.typeName : "numeric",
+                    actual: lhs.lilaType.isNumeric ? rhs.typeName : lhs.typeName
+                )
             }
-            let (result, overflow) = l.addingReportingOverflow(r)
-            guard !overflow else { throw LilaRuntimeError.integerOverflow }
-            return .integer(result)
-
-        case .subtract:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
-            }
-            let (result, overflow) = l.subtractingReportingOverflow(r)
-            guard !overflow else { throw LilaRuntimeError.integerOverflow }
-            return .integer(result)
-
-        case .multiply:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
-            }
-            let (result, overflow) = l.multipliedReportingOverflow(by: r)
-            guard !overflow else { throw LilaRuntimeError.integerOverflow }
-            return .integer(result)
-
-        case .divide:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
-            }
-            guard r != 0 else { throw LilaRuntimeError.divisionByZero }
-            let (result, overflow) = l.dividedReportingOverflow(by: r)
-            guard !overflow else { throw LilaRuntimeError.integerOverflow }
-            return .integer(result)
 
         case .concat:
             guard case .string(let l) = lhs, case .string(let r) = rhs else {
@@ -1211,29 +1421,22 @@ public final class LilaInterpreter: Sendable {
             }
             return .boolean(lhs != rhs)
 
-        case .lessThan:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
+        case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
+            switch (lhs, rhs) {
+            case (.int16(let l), .int16(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.int32(let l), .int32(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.int64(let l), .int64(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.uint16(let l), .uint16(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.uint32(let l), .uint32(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.uint64(let l), .uint64(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.float32(let l), .float32(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.float64(let l), .float64(let r)): return .boolean(compareNumericValues(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(
+                    expected: lhs.lilaType.isNumeric ? lhs.typeName : "numeric",
+                    actual: lhs.lilaType.isNumeric ? rhs.typeName : lhs.typeName
+                )
             }
-            return .boolean(l < r)
-
-        case .lessThanOrEqual:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
-            }
-            return .boolean(l <= r)
-
-        case .greaterThan:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
-            }
-            return .boolean(l > r)
-
-        case .greaterThanOrEqual:
-            guard case .integer(let l) = lhs, case .integer(let r) = rhs else {
-                throw LilaRuntimeError.typeMismatch(expected: "Int32", actual: lhs.isInt ? rhs.typeName : lhs.typeName)
-            }
-            return .boolean(l >= r)
 
         case .logicalAnd, .logicalOr:
             fatalError("logical operators are evaluated with short-circuiting")
@@ -1242,11 +1445,6 @@ public final class LilaInterpreter: Sendable {
 }
 
 private extension LilaValue {
-    var isInt: Bool {
-        if case .integer = self { return true }
-        return false
-    }
-
     var isString: Bool {
         if case .string = self { return true }
         return false

@@ -24,6 +24,9 @@ func runFile(path: String) {
     } catch let error as LilaParseError {
         printError("Parse \(error.description)")
         exit(1)
+    } catch let error as LilaCompileError {
+        printError(error.description)
+        exit(1)
     } catch let error as LilaRuntimeError {
         printError(error.description)
         exit(1)
@@ -53,6 +56,8 @@ func runREPL() {
             try interpreter.runInteractive(source: line, environment: environment)
         } catch let error as LilaParseError {
             print("Parse \(error.description)")
+        } catch let error as LilaCompileError {
+            print(error.description)
         } catch let error as LilaRuntimeError {
             print(error.description)
         } catch {

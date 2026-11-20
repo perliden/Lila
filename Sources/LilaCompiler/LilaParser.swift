@@ -66,6 +66,7 @@ enum LilaLexicon {
         "let", "var", "if", "else", "print", "println", "true", "false",
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "mutating", "self", "init",
+        "newtype", "alias",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -357,27 +358,60 @@ struct TypeAnnotation: Parser {
     }
 }
 
-/// Signed 32-bit integer literal.
-struct IntegerLiteral: Parser {
-    func parse(_ input: inout Substring) throws -> Int32 {
+/// Decimal integer or floating-point literal (range checking happens during type checking).
+struct NumericLiteral: Parser {
+    func parse(_ input: inout Substring) throws -> LilaExpr {
+        let startInput = input
         var rest = input
         var isNegative = false
         if rest.first == "-" {
             isNegative = true
             rest = rest.dropFirst()
         }
-        let digits = rest.prefix(while: LilaLexicon.isDigit)
-        guard !digits.isEmpty else {
-            throw LilaSyntaxError("expected integer literal", at: input)
+        let intDigits = rest.prefix(while: LilaLexicon.isDigit)
+        guard !intDigits.isEmpty else {
+            throw LilaSyntaxError("expected numeric literal", at: startInput)
         }
-        if let next = rest[digits.endIndex...].first, LilaLexicon.isIdentifierContinue(next) {
-            throw LilaSyntaxError("invalid integer literal", at: input)
+        let afterInt = rest[intDigits.endIndex...]
+
+        // Check for floating-point fractional part, avoiding `..` range operator (`1..5`).
+        if afterInt.first == "." && !afterInt.hasPrefix("..") {
+            let afterDot = afterInt.dropFirst()
+            if let nextAfterDot = afterDot.first, LilaLexicon.isDigit(nextAfterDot) {
+                let fracDigits = afterDot.prefix(while: LilaLexicon.isDigit)
+                var cursor = afterDot[fracDigits.endIndex...]
+
+                var exponentPart = ""
+                if let expChar = cursor.first, expChar == "e" || expChar == "E" {
+                    var expCursor = cursor.dropFirst()
+                    var expSign = ""
+                    if let signChar = expCursor.first, signChar == "+" || signChar == "-" {
+                        expSign = String(signChar)
+                        expCursor = expCursor.dropFirst()
+                    }
+                    let expDigits = expCursor.prefix(while: LilaLexicon.isDigit)
+                    guard !expDigits.isEmpty else {
+                        throw LilaSyntaxError("invalid floating-point literal", at: startInput)
+                    }
+                    exponentPart = "\(expChar)\(expSign)\(expDigits)"
+                    cursor = expCursor[expDigits.endIndex...]
+                }
+
+                if let trailing = cursor.first, LilaLexicon.isIdentifierContinue(trailing) {
+                    throw LilaSyntaxError("invalid floating-point literal", at: startInput)
+                }
+
+                input = cursor
+                let sign = isNegative ? "-" : ""
+                return .floatLiteral("\(sign)\(intDigits).\(fracDigits)\(exponentPart)")
+            }
         }
-        guard let value = Int32((isNegative ? "-" : "") + String(digits)) else {
-            throw LilaSyntaxError("integer literal is out of range for Int32", at: input)
+
+        if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
+            throw LilaSyntaxError("invalid integer literal", at: startInput)
         }
-        input = rest[digits.endIndex...]
-        return value
+        input = afterInt
+        return .intLiteral((isNegative ? "-" : "") + String(intDigits))
     }
 }
 
@@ -445,12 +479,12 @@ struct AtomicParser: Parser {
         if first == "-" {
             let rest = input.dropFirst()
             if let next = rest.first, LilaLexicon.isDigit(next) {
-                return .integer(try IntegerLiteral().parse(&input))
+                return try NumericLiteral().parse(&input)
             }
             throw LilaSyntaxError("expected expression, found '-'", at: input)
         }
         if LilaLexicon.isDigit(first) {
-            return .integer(try IntegerLiteral().parse(&input))
+            return try NumericLiteral().parse(&input)
         }
         if LilaLexicon.isIdentifierStart(first) {
             let start = input
@@ -667,20 +701,22 @@ public struct ExpressionParser: Parser {
 
 // MARK: - Statements
 
-/// `name: Type := expr`, shared by `let` and `var`.
+/// `name [: Type] := expr`, shared by `let` and `var`.
 struct BindingClause: Parser {
-    var body: some Parser<Substring, (String, LilaType, LilaExpr)> {
-        Parse(input: Substring.self) {
-            Spaces()
-            Name(role: "variable name")
-            Spaces()
-            Symbol(":")
-            Spaces()
-            TypeAnnotation()
-            Spaces()
-            Symbol(":=")
-            ExpressionParser()
+    func parse(_ input: inout Substring) throws -> (String, LilaType?, LilaExpr) {
+        try Spaces().parse(&input)
+        let name = try Name(role: "variable name").parse(&input)
+        try Spaces().parse(&input)
+        var type: LilaType? = nil
+        if input.first == ":" && !input.hasPrefix(":=") {
+            input = input.dropFirst()
+            try Spaces().parse(&input)
+            type = try TypeAnnotation().parse(&input)
+            try Spaces().parse(&input)
         }
+        try Symbol(":=").parse(&input)
+        let value = try ExpressionParser().parse(&input)
+        return (name, type, value)
     }
 }
 
@@ -1086,6 +1122,42 @@ struct ObjectDeclarationParser: Parser {
     }
 }
 
+/// `newtype NewTypeName = ExistingType`
+struct NewtypeDeclarationParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("newtype").parse(&input)
+        try Spaces().parse(&input)
+        let name = try Name(role: "newtype name").parse(&input)
+        try Spaces().parse(&input)
+        guard input.first == "=" && !input.hasPrefix("==") else {
+            throw LilaSyntaxError("expected '=' in newtype declaration", at: input)
+        }
+        input = input.dropFirst()
+        try Spaces().parse(&input)
+        let underlying = try TypeAnnotation().parse(&input)
+        return .newtypeDecl(name: name, underlyingType: underlying)
+    }
+}
+
+/// `alias AliasName = ExistingName`
+struct AliasDeclarationParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("alias").parse(&input)
+        try Spaces().parse(&input)
+        let name = try Name(role: "alias name").parse(&input)
+        try Spaces().parse(&input)
+        guard input.first == "=" && !input.hasPrefix("==") else {
+            throw LilaSyntaxError("expected '=' in alias declaration", at: input)
+        }
+        input = input.dropFirst()
+        try Spaces().parse(&input)
+        let target = try Name(role: "alias target").parse(&input)
+        return .aliasDecl(name: name, target: target)
+    }
+}
+
 /// Statement dispatcher.
 struct StatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -1111,6 +1183,8 @@ struct StatementParser: Parser {
             case "return": return try ReturnStatementParser().parse(&input)
             case "struct": return try StructDeclarationParser().parse(&input)
             case "object": return try ObjectDeclarationParser().parse(&input)
+            case "newtype": return try NewtypeDeclarationParser().parse(&input)
+            case "alias": return try AliasDeclarationParser().parse(&input)
             case "print", "println": return try BuiltInCall().parse(&input)
             case "public", "private", "mutating":
                 throw LilaSyntaxError("'\(word)' can only be used inside an 'object' declaration", at: probe)

@@ -1,0 +1,39 @@
+// Example demonstrating basic features step 4 in LILA:
+// - Fixed-width integers (Int16, Int32, Int64, Int, UInt16, UInt32, UInt64)
+// - Fixed-width floats (Float32, Float64, Float)
+// - Type inference on let/var with ':='
+// - Explicit numeric conversions
+// - Nominal newtypes and compile-time type/function aliases
+
+alias UserName = String
+newtype CustomerID = Int
+newtype SpecialCustomerID = CustomerID
+newtype Celsius = Float
+
+func toFahrenheit(temperature: Celsius) -> Float {
+    return Float(temperature) * 1.8 + 32.0
+}
+
+alias toF = toFahrenheit
+
+func main() -> Int {
+    let defaultInt := 100
+    let small: Int16 := -32768
+    let unsignedVal: UInt32 := 4294967295
+    let pi := 3.141592653589793
+    let approxPi := Float32(pi)
+
+    let total: Int64 := Int64(small) + defaultInt + Int64(unsignedVal)
+    println(total)
+    println(approxPi)
+
+    let customer: UserName := "Alice"
+    let id := SpecialCustomerID(42)
+    let rawId := Int(id)
+    let temp := Celsius(20.0)
+
+    println(customer)
+    println(rawId)
+    println(toF(temp))
+    return 0
+}

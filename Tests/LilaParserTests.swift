@@ -14,8 +14,8 @@ final class LilaParserTests: XCTestCase {
                 type: .int32,
                 value: .binary(
                     op: .add,
-                    lhs: .integer(10),
-                    rhs: .binary(op: .multiply, lhs: .integer(2), rhs: .integer(5))
+                    lhs: .intLiteral("10"),
+                    rhs: .binary(op: .multiply, lhs: .intLiteral("2"), rhs: .intLiteral("5"))
                 )
             ),
         ])
@@ -45,14 +45,14 @@ final class LilaParserTests: XCTestCase {
         }
         """
         XCTAssertEqual(try parseLila(source: source), [
-            .letDecl(name: "count", type: .int32, value: .integer(20)),
+            .letDecl(name: "count", type: .int32, value: .intLiteral("20")),
             .varDecl(
                 name: "name",
                 type: .string,
                 value: .binary(op: .concat, lhs: .string("Hello "), rhs: .string("world"))
             ),
             .ifElse(
-                cond: .binary(op: .equal, lhs: .variable("count"), rhs: .integer(20)),
+                cond: .binary(op: .equal, lhs: .variable("count"), rhs: .intLiteral("20")),
                 thenBranch: [.builtInCall(name: "println", arg: .variable("name"))],
                 elseBranch: [.builtInCall(name: "print", arg: .string("No"))]
             ),
@@ -69,8 +69,8 @@ final class LilaParserTests: XCTestCase {
                 type: .int32,
                 value: .binary(
                     op: .subtract,
-                    lhs: .binary(op: .subtract, lhs: .integer(10), rhs: .integer(2)),
-                    rhs: .integer(3)
+                    lhs: .binary(op: .subtract, lhs: .intLiteral("10"), rhs: .intLiteral("2")),
+                    rhs: .intLiteral("3")
                 )
             ),
         ])
@@ -84,8 +84,8 @@ final class LilaParserTests: XCTestCase {
                 type: .int32,
                 value: .binary(
                     op: .multiply,
-                    lhs: .binary(op: .divide, lhs: .integer(8), rhs: .integer(2)),
-                    rhs: .integer(3)
+                    lhs: .binary(op: .divide, lhs: .intLiteral("8"), rhs: .intLiteral("2")),
+                    rhs: .intLiteral("3")
                 )
             ),
         ])
@@ -99,8 +99,8 @@ final class LilaParserTests: XCTestCase {
                 type: .int32,
                 value: .binary(
                     op: .multiply,
-                    lhs: .binary(op: .add, lhs: .integer(1), rhs: .integer(2)),
-                    rhs: .integer(3)
+                    lhs: .binary(op: .add, lhs: .intLiteral("1"), rhs: .intLiteral("2")),
+                    rhs: .intLiteral("3")
                 )
             ),
         ])
@@ -114,8 +114,8 @@ final class LilaParserTests: XCTestCase {
                 type: .int32,
                 value: .binary(
                     op: .multiply,
-                    lhs: .binary(op: .add, lhs: .integer(1), rhs: .integer(2)),
-                    rhs: .integer(3)
+                    lhs: .binary(op: .add, lhs: .intLiteral("1"), rhs: .intLiteral("2")),
+                    rhs: .intLiteral("3")
                 )
             ),
         ])
@@ -129,8 +129,8 @@ final class LilaParserTests: XCTestCase {
                 type: .bool,
                 value: .binary(
                     op: .lessThanOrEqual,
-                    lhs: .binary(op: .add, lhs: .integer(1), rhs: .integer(2)),
-                    rhs: .binary(op: .multiply, lhs: .integer(3), rhs: .integer(4))
+                    lhs: .binary(op: .add, lhs: .intLiteral("1"), rhs: .intLiteral("2")),
+                    rhs: .binary(op: .multiply, lhs: .intLiteral("3"), rhs: .intLiteral("4"))
                 )
             ),
         ])
@@ -144,7 +144,7 @@ final class LilaParserTests: XCTestCase {
         for (symbol, op) in cases {
             let program = try parseLila(source: "let b: Bool := a \(symbol) 1")
             XCTAssertEqual(program, [
-                .letDecl(name: "b", type: .bool, value: .binary(op: op, lhs: .variable("a"), rhs: .integer(1))),
+                .letDecl(name: "b", type: .bool, value: .binary(op: op, lhs: .variable("a"), rhs: .intLiteral("1"))),
             ], "operator \(symbol)")
         }
     }
@@ -163,31 +163,117 @@ final class LilaParserTests: XCTestCase {
         ])
     }
 
-    // MARK: Integers and minus
+    // MARK: Integers, floats, and minus
 
     func testNegativeLiteralVersusSubtraction() throws {
         XCTAssertEqual(try parseLila(source: "let x: Int32 := -5"), [
-            .letDecl(name: "x", type: .int32, value: .integer(-5)),
+            .letDecl(name: "x", type: .int32, value: .intLiteral("-5")),
         ])
         XCTAssertEqual(try parseLila(source: "let x: Int32 := 10 -5"), [
-            .letDecl(name: "x", type: .int32, value: .binary(op: .subtract, lhs: .integer(10), rhs: .integer(5))),
+            .letDecl(name: "x", type: .int32, value: .binary(op: .subtract, lhs: .intLiteral("10"), rhs: .intLiteral("5"))),
         ])
         XCTAssertEqual(try parseLila(source: "let x: Int32 := a-5"), [
-            .letDecl(name: "x", type: .int32, value: .binary(op: .subtract, lhs: .variable("a"), rhs: .integer(5))),
+            .letDecl(name: "x", type: .int32, value: .binary(op: .subtract, lhs: .variable("a"), rhs: .intLiteral("5"))),
         ])
         XCTAssertEqual(try parseLila(source: "let x: Int32 := a - -5"), [
-            .letDecl(name: "x", type: .int32, value: .binary(op: .subtract, lhs: .variable("a"), rhs: .integer(-5))),
+            .letDecl(name: "x", type: .int32, value: .binary(op: .subtract, lhs: .variable("a"), rhs: .intLiteral("-5"))),
         ])
     }
 
-    func testInt32Bounds() throws {
-        XCTAssertEqual(try parseLila(source: "let x: Int32 := -2147483648"), [
-            .letDecl(name: "x", type: .int32, value: .integer(Int32.min)),
+    func testBoundaryAndLargeIntegerLiteralsParse() throws {
+        XCTAssertEqual(try parseLila(source: "let a: Int16 := -32768"), [
+            .letDecl(name: "a", type: .int16, value: .intLiteral("-32768")),
         ])
-        XCTAssertEqual(try parseLila(source: "let x: Int32 := 2147483647"), [
-            .letDecl(name: "x", type: .int32, value: .integer(Int32.max)),
+        XCTAssertEqual(try parseLila(source: "let b: Int32 := -2147483648"), [
+            .letDecl(name: "b", type: .int32, value: .intLiteral("-2147483648")),
         ])
-        XCTAssertThrowsError(try parseLila(source: "let x: Int32 := 2147483648"))
+        XCTAssertEqual(try parseLila(source: "let c: Int64 := -9223372036854775808"), [
+            .letDecl(name: "c", type: .int64, value: .intLiteral("-9223372036854775808")),
+        ])
+        XCTAssertEqual(try parseLila(source: "let u: UInt64 := 18446744073709551615"), [
+            .letDecl(name: "u", type: .uint64, value: .intLiteral("18446744073709551615")),
+        ])
+    }
+
+    func testFloatLiteralsAndDisambiguationFromRanges() throws {
+        XCTAssertEqual(try parseLila(source: "let pi := 3.141592653589793"), [
+            .letDecl(name: "pi", type: nil, value: .floatLiteral("3.141592653589793")),
+        ])
+        XCTAssertEqual(try parseLila(source: "let neg := -0.5"), [
+            .letDecl(name: "neg", type: nil, value: .floatLiteral("-0.5")),
+        ])
+        XCTAssertEqual(try parseLila(source: "let big := 1.0e20"), [
+            .letDecl(name: "big", type: nil, value: .floatLiteral("1.0e20")),
+        ])
+        XCTAssertEqual(try parseLila(source: "for i in 1..5 { println(i) }"), [
+            .forLoop(
+                varName: "i",
+                start: .intLiteral("1"),
+                end: .intLiteral("5"),
+                body: [.builtInCall(name: "println", arg: .variable("i"))]
+            ),
+        ])
+    }
+
+    func testUnsupportedNumericSuffixesRejected() {
+        XCTAssertThrowsError(try parseLila(source: "let a := 100u32"))
+        XCTAssertThrowsError(try parseLila(source: "let b := 100u64"))
+        XCTAssertThrowsError(try parseLila(source: "let c := 1.5f"))
+    }
+
+    func testNumericTypeAnnotationsAndAliases() throws {
+        let source = """
+        let a: Int := 1
+        let b: Int16 := 2
+        let c: Int32 := 3
+        let d: Int64 := 4
+        let e: UInt16 := 5
+        let f: UInt32 := 6
+        let g: UInt64 := 7
+        let h: Float := 8.0
+        let i: Float32 := 9.0
+        let j: Float64 := 10.0
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .letDecl(name: "a", type: .int64, value: .intLiteral("1")),
+            .letDecl(name: "b", type: .int16, value: .intLiteral("2")),
+            .letDecl(name: "c", type: .int32, value: .intLiteral("3")),
+            .letDecl(name: "d", type: .int64, value: .intLiteral("4")),
+            .letDecl(name: "e", type: .uint16, value: .intLiteral("5")),
+            .letDecl(name: "f", type: .uint32, value: .intLiteral("6")),
+            .letDecl(name: "g", type: .uint64, value: .intLiteral("7")),
+            .letDecl(name: "h", type: .float64, value: .floatLiteral("8.0")),
+            .letDecl(name: "i", type: .float32, value: .floatLiteral("9.0")),
+            .letDecl(name: "j", type: .float64, value: .floatLiteral("10.0")),
+        ])
+    }
+
+    func testOptionalTypeAnnotationsAndStrictColonEquals() throws {
+        XCTAssertEqual(try parseLila(source: "let a := 100\nvar b := 3.14"), [
+            .letDecl(name: "a", type: nil, value: .intLiteral("100")),
+            .varDecl(name: "b", type: nil, value: .floatLiteral("3.14")),
+        ])
+        XCTAssertThrowsError(try parseLila(source: "let a = 100"))
+        XCTAssertThrowsError(try parseLila(source: "var a: Int = 100"))
+    }
+
+    func testNewtypeAndAliasParsing() throws {
+        let source = """
+        newtype CustomerID = Int
+        newtype SpecialID = CustomerID
+        alias Text = String
+        alias calc = calculateSomething
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .newtypeDecl(name: "CustomerID", underlyingType: .int64),
+            .newtypeDecl(name: "SpecialID", underlyingType: .custom("CustomerID")),
+            .aliasDecl(name: "Text", target: "String"),
+            .aliasDecl(name: "calc", target: "calculateSomething"),
+        ])
+        XCTAssertThrowsError(try parseLila(source: "newtype A := Int"))
+        XCTAssertThrowsError(try parseLila(source: "alias A := Int"))
+        XCTAssertThrowsError(try parseLila(source: "newtype if = Int"))
+        XCTAssertThrowsError(try parseLila(source: "alias A = 123"))
     }
 
     func testUnaryMinusOnNonLiteralIsSupported() throws {
@@ -195,7 +281,7 @@ final class LilaParserTests: XCTestCase {
             .letDecl(name: "x", type: .int32, value: .unary(op: .negate, expr: .variable("a"))),
         ])
         XCTAssertEqual(try parseLila(source: "let x: Int32 := -(1)"), [
-            .letDecl(name: "x", type: .int32, value: .unary(op: .negate, expr: .integer(1))),
+            .letDecl(name: "x", type: .int32, value: .unary(op: .negate, expr: .intLiteral("1"))),
         ])
     }
 
@@ -210,8 +296,8 @@ final class LilaParserTests: XCTestCase {
         // Trailing comment without newline
         """
         XCTAssertEqual(try parseLila(source: source), [
-            .letDecl(name: "x", type: .int32, value: .integer(10)),
-            .letDecl(name: "y", type: .int32, value: .integer(20)),
+            .letDecl(name: "x", type: .int32, value: .intLiteral("10")),
+            .letDecl(name: "y", type: .int32, value: .intLiteral("20")),
         ])
     }
 
@@ -226,7 +312,7 @@ final class LilaParserTests: XCTestCase {
             .letDecl(
                 name: "x",
                 type: .int32,
-                value: .binary(op: .add, lhs: .integer(10), rhs: .integer(5))
+                value: .binary(op: .add, lhs: .intLiteral("10"), rhs: .intLiteral("5"))
             ),
         ])
     }
@@ -234,7 +320,7 @@ final class LilaParserTests: XCTestCase {
     func testNestedBlockComments() throws {
         let source = "/* outer /* inner /* deep */ */ back */ let x: Int32 := 42"
         XCTAssertEqual(try parseLila(source: source), [
-            .letDecl(name: "x", type: .int32, value: .integer(42)),
+            .letDecl(name: "x", type: .int32, value: .intLiteral("42")),
         ])
     }
 
@@ -247,14 +333,14 @@ final class LilaParserTests: XCTestCase {
     func testVariableReassignment() throws {
         let source = "x := 42"
         XCTAssertEqual(try parseLila(source: source), [
-            .assignment(name: "x", value: .integer(42)),
+            .assignment(name: "x", value: .intLiteral("42")),
         ])
     }
 
     func testMemberReassignment() throws {
         let source = "p.x := 10"
         XCTAssertEqual(try parseLila(source: source), [
-            .memberAssignment(target: .variable("p"), member: "x", value: .integer(10)),
+            .memberAssignment(target: .variable("p"), member: "x", value: .intLiteral("10")),
         ])
     }
 
@@ -268,11 +354,11 @@ final class LilaParserTests: XCTestCase {
         """
         XCTAssertEqual(try parseLila(source: source), [
             .whileLoop(
-                cond: .binary(op: .greaterThan, lhs: .variable("count"), rhs: .integer(0)),
+                cond: .binary(op: .greaterThan, lhs: .variable("count"), rhs: .intLiteral("0")),
                 body: [
                     .assignment(
                         name: "count",
-                        value: .binary(op: .subtract, lhs: .variable("count"), rhs: .integer(1))
+                        value: .binary(op: .subtract, lhs: .variable("count"), rhs: .intLiteral("1"))
                     ),
                 ]
             ),
@@ -288,8 +374,8 @@ final class LilaParserTests: XCTestCase {
         XCTAssertEqual(try parseLila(source: source), [
             .forLoop(
                 varName: "i",
-                start: .integer(1),
-                end: .integer(5),
+                start: .intLiteral("1"),
+                end: .intLiteral("5"),
                 body: [.builtInCall(name: "println", arg: .variable("i"))]
             ),
         ])
@@ -386,8 +472,8 @@ final class LilaParserTests: XCTestCase {
                 name: "x",
                 type: .int32,
                 value: .call(name: "add", args: [
-                    LilaCallArg(label: nil, expr: .integer(1)),
-                    LilaCallArg(label: nil, expr: .integer(2)),
+                    LilaCallArg(label: nil, expr: .intLiteral("1")),
+                    LilaCallArg(label: nil, expr: .intLiteral("2")),
                 ])
             ),
         ])
@@ -430,8 +516,8 @@ final class LilaParserTests: XCTestCase {
                 name: "p",
                 type: .custom("Point"),
                 value: .call(name: "Point", args: [
-                    LilaCallArg(label: "x", expr: .integer(10)),
-                    LilaCallArg(label: "y", expr: .integer(20)),
+                    LilaCallArg(label: "x", expr: .intLiteral("10")),
+                    LilaCallArg(label: "y", expr: .intLiteral("20")),
                 ])
             ),
             .letDecl(
@@ -473,7 +559,7 @@ final class LilaParserTests: XCTestCase {
             .objectDecl(
                 name: "Person",
                 fields: [
-                    LilaObjectField(visibility: .private, isMutable: true, name: "age", type: .int32, defaultValue: .integer(0)),
+                    LilaObjectField(visibility: .private, isMutable: true, name: "age", type: .int32, defaultValue: .intLiteral("0")),
                     LilaObjectField(visibility: .public, isMutable: false, name: "name", type: .string, defaultValue: nil),
                     LilaObjectField(visibility: .private, isMutable: true, name: "hiddenTag", type: .string, defaultValue: .string("none")),
                 ],
@@ -511,7 +597,7 @@ final class LilaParserTests: XCTestCase {
                         name: "helper",
                         params: [],
                         returnType: .void,
-                        body: [.expr(.methodCall(target: .selfRef, method: "setAge", args: [LilaCallArg(expr: .integer(1))]))]
+                        body: [.expr(.methodCall(target: .selfRef, method: "setAge", args: [LilaCallArg(expr: .intLiteral("1"))]))]
                     ),
                 ]
             ),
@@ -552,41 +638,29 @@ final class LilaParserTests: XCTestCase {
                 name: "b",
                 type: .int32,
                 value: .methodCall(
-                    target: .call(name: "Person", args: [LilaCallArg(expr: .integer(30))]),
+                    target: .call(name: "Person", args: [LilaCallArg(expr: .intLiteral("30"))]),
                     method: "getAge",
                     args: []
                 )
             ),
-            .expr(.methodCall(target: .variable("p"), method: "setAge", args: [LilaCallArg(expr: .integer(31))])),
+            .expr(.methodCall(target: .variable("p"), method: "setAge", args: [LilaCallArg(expr: .intLiteral("31"))])),
         ])
     }
 
     func testObjectSyntaxErrors() {
-        // Field without let/var
         XCTAssertThrowsError(try parseLila(source: "object P { private age: Int32 }"))
-        // Method without func
         XCTAssertThrowsError(try parseLila(source: "object P { public getAge() -> Int32 { return 1 } }"))
-        // Init without func
         XCTAssertThrowsError(try parseLila(source: "object P { public init() {} }"))
-        // Mutating init
         XCTAssertThrowsError(try parseLila(source: "object P { mutating func init() {} }"))
-        // Init with return type
         XCTAssertThrowsError(try parseLila(source: "object P { func init() -> Int32 {} }"))
-        // Duplicate init
         XCTAssertThrowsError(try parseLila(source: "object P { func init() {}\n func init(x: Int32) {} }"))
-        // Duplicate member names (field and method)
         XCTAssertThrowsError(try parseLila(source: "object P { var age: Int32\n func age() {} }"))
-        // Mutating on field
         XCTAssertThrowsError(try parseLila(source: "object P { mutating var age: Int32 }"))
-        // Missing terminator between members on same line
         XCTAssertThrowsError(try parseLila(source: "object P { var a: Int32 var b: Int32 }"))
-        // Assigning directly to self
         XCTAssertThrowsError(try parseLila(source: "object P { mutating func f() { self := p } }"))
-        // Visibility or mutating keywords outside object
         XCTAssertThrowsError(try parseLila(source: "public let x: Int32 := 1"))
         XCTAssertThrowsError(try parseLila(source: "private func foo() {}"))
         XCTAssertThrowsError(try parseLila(source: "mutating func foo() {}"))
-        // Calling p.init()
         XCTAssertThrowsError(try parseLila(source: "p.init()"))
     }
 
@@ -609,8 +683,8 @@ final class LilaParserTests: XCTestCase {
 
     func testSemicolonsBlankLinesAndCRLF() throws {
         let expected: [LilaStmt] = [
-            .builtInCall(name: "print", arg: .integer(1)),
-            .builtInCall(name: "print", arg: .integer(2)),
+            .builtInCall(name: "print", arg: .intLiteral("1")),
+            .builtInCall(name: "print", arg: .intLiteral("2")),
         ]
         XCTAssertEqual(try parseLila(source: "print(1); print(2)"), expected)
         XCTAssertEqual(try parseLila(source: "\n\n;print(1);;\n\n print(2) ;\n"), expected)
@@ -634,7 +708,7 @@ final class LilaParserTests: XCTestCase {
 
     func testSingleLineIfAndEmptyBlock() throws {
         XCTAssertEqual(try parseLila(source: "if x { print(1) }"), [
-            .ifElse(cond: .variable("x"), thenBranch: [.builtInCall(name: "print", arg: .integer(1))], elseBranch: nil),
+            .ifElse(cond: .variable("x"), thenBranch: [.builtInCall(name: "print", arg: .intLiteral("1"))], elseBranch: nil),
         ])
         XCTAssertEqual(try parseLila(source: "if x {} else {}"), [
             .ifElse(cond: .variable("x"), thenBranch: [], elseBranch: []),
@@ -655,7 +729,7 @@ final class LilaParserTests: XCTestCase {
                 thenBranch: [
                     .ifElse(
                         cond: .variable("b"),
-                        thenBranch: [.builtInCall(name: "print", arg: .integer(1))],
+                        thenBranch: [.builtInCall(name: "print", arg: .intLiteral("1"))],
                         elseBranch: nil
                     ),
                 ],

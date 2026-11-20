@@ -11,7 +11,7 @@ final class LilaInterpreterTests: XCTestCase {
         func notMain() {}
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .missingEntryPoint("main"))
+            XCTAssertEqual(error as? LilaCompileError, .missingEntryPoint("main"))
         }
     }
 
@@ -20,7 +20,7 @@ final class LilaInterpreterTests: XCTestCase {
         func main(x: Int32) {}
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .invalidEntryPoint("entry point 'main' must take no parameters"))
+            XCTAssertEqual(error as? LilaCompileError, .invalidEntryPoint("entry point 'main' must take no parameters"))
         }
     }
 
@@ -31,7 +31,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .invalidEntryPoint("entry point 'main' must return 'Void' or 'Int32', found 'String'"))
+            XCTAssertEqual(error as? LilaCompileError, .invalidEntryPoint("entry point 'main' must return 'Void', 'Int32', or 'Int', found 'String'"))
         }
     }
 
@@ -58,7 +58,7 @@ final class LilaInterpreterTests: XCTestCase {
     }
 
     func testTopLevelExecutableStatementsRejected() {
-        let badSources: [(String, LilaRuntimeError)] = [
+        let badSources: [(String, LilaCompileError)] = [
             ("println(\"bad\")\nfunc main() {}", .invalidTopLevelStatement("call to 'println'")),
             ("if true {}\nfunc main() {}", .invalidTopLevelStatement("if")),
             ("while true {}\nfunc main() {}", .invalidTopLevelStatement("while")),
@@ -67,7 +67,7 @@ final class LilaInterpreterTests: XCTestCase {
         ]
         for (source, expectedError) in badSources {
             XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-                XCTAssertEqual(error as? LilaRuntimeError, expectedError)
+                XCTAssertEqual(error as? LilaCompileError, expectedError)
             }
         }
     }
@@ -98,11 +98,11 @@ final class LilaInterpreterTests: XCTestCase {
 
         let (out3, val3) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "x", environment: env)
         XCTAssertEqual(out3, "15\n")
-        XCTAssertEqual(val3, .integer(15))
+        XCTAssertEqual(val3, .int32(15))
 
         let (out4, val4) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "2 + 3 * 4", environment: env)
         XCTAssertEqual(out4, "14\n")
-        XCTAssertEqual(val4, .integer(14))
+        XCTAssertEqual(val4, .int64(14))
     }
 
     // MARK: - Arithmetic & Expressions
@@ -222,11 +222,11 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            guard case .typeMismatch(let expected, let actual) = error as? LilaRuntimeError else {
-                XCTFail("Expected typeMismatch error, got \(error)")
+            guard case .typeMismatch(let expected, let actual) = error as? LilaCompileError else {
+                XCTFail("Expected typeMismatch compile error, got \(error)")
                 return
             }
-            XCTAssertEqual(expected, "Int32")
+            XCTAssertEqual(expected, "Int64")
             XCTAssertEqual(actual, "Bool")
         }
     }
@@ -254,7 +254,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .undefinedVariable("unknownVar"))
+            XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("unknownVar"))
         }
     }
 
@@ -266,7 +266,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .duplicateVariable("x"))
+            XCTAssertEqual(error as? LilaCompileError, .duplicateVariable("x"))
         }
     }
 
@@ -280,7 +280,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .undefinedVariable("inner"))
+            XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("inner"))
         }
     }
 
@@ -291,7 +291,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .typeMismatch(expected: "Int32", actual: "String"))
+            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Int32", actual: "String"))
         }
     }
 
@@ -302,7 +302,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .typeMismatch(expected: "MyType", actual: "Int32"))
+            XCTAssertEqual(error as? LilaCompileError, .undefinedType("MyType"))
         }
     }
 
@@ -331,7 +331,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .typeMismatch(expected: "Bool", actual: "Int32"))
+            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Bool", actual: "Int64"))
         }
     }
 
@@ -392,7 +392,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableVariable("x"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("x"))
         }
     }
 
@@ -404,7 +404,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .typeMismatch(expected: "Int32", actual: "String"))
+            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Int32", actual: "String"))
         }
     }
 
@@ -443,7 +443,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testForLoopClosedRange() throws {
         let source = """
         func main() {
-            var sum: Int32 := 0
+            var sum: Int := 0
             for i in 1..5 {
                 sum := sum + i
             }
@@ -488,7 +488,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testContinueInLoop() throws {
         let source = """
         func main() {
-            var sum: Int32 := 0
+            var sum: Int := 0
             for i in 1..5 {
                 if i == 3 {
                     continue
@@ -509,7 +509,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .invalidControlFlow("break outside of loop"))
+            XCTAssertEqual(error as? LilaCompileError, .invalidControlFlow("break outside of loop"))
         }
     }
 
@@ -638,7 +638,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .argumentCountMismatch(expected: 2, actual: 1))
+            XCTAssertEqual(error as? LilaCompileError, .argumentCountMismatch(expected: 2, actual: 1))
         }
     }
 
@@ -692,7 +692,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableVariable("p"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("p"))
         }
     }
 
@@ -708,7 +708,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .undefinedMember(type: "Point", member: "z"))
+            XCTAssertEqual(error as? LilaCompileError, .undefinedMember(type: "Point", member: "z"))
         }
     }
 
@@ -777,7 +777,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingField)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .missingObjectField(objectName: "Person", fieldName: "age"))
+            XCTAssertEqual(error as? LilaCompileError, .missingObjectField(objectName: "Person", fieldName: "age"))
         }
 
         let unknownField = """
@@ -789,7 +789,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: unknownField)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .unknownObjectField(objectName: "Person", fieldName: "height"))
+            XCTAssertEqual(error as? LilaCompileError, .unknownObjectField(objectName: "Person", fieldName: "height"))
         }
     }
 
@@ -834,7 +834,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: returnExprInInit)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .typeMismatch(expected: "Void", actual: "Int32"))
+            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Void", actual: "Int64"))
         }
     }
 
@@ -856,7 +856,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: source)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableField(type: "Person", field: "id"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Person", field: "id"))
         }
     }
 
@@ -893,7 +893,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateFieldRead)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Person", member: "age"))
+            XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Person", member: "age"))
         }
 
         // Private field write externally
@@ -907,7 +907,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateFieldWrite)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Person", member: "age"))
+            XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Person", member: "age"))
         }
 
         // Private method call externally
@@ -922,7 +922,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateMethodCall)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Person", member: "secret"))
+            XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Person", member: "secret"))
         }
 
         // Private init externally vs factory method
@@ -938,7 +938,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateInitFail)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "Token", member: "init"))
+            XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Token", member: "init"))
         }
 
         let otherObjectPrivateAccess = """
@@ -957,7 +957,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: otherObjectPrivateAccess)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .inaccessibleMember(type: "A", member: "x"))
+            XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "A", member: "x"))
         }
     }
 
@@ -975,7 +975,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: implicitFieldAccess)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .undefinedVariable("age"))
+            XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("age"))
         }
 
         let implicitMethodCall = """
@@ -989,7 +989,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: implicitMethodCall)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .undefinedFunction("helper"))
+            XCTAssertEqual(error as? LilaCompileError, .undefinedFunction("helper"))
         }
 
         let selfOutside = """
@@ -998,7 +998,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: selfOutside)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .selfOutsideObject)
+            XCTAssertEqual(error as? LilaCompileError, .selfOutsideObject)
         }
     }
 
@@ -1017,7 +1017,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutateLetObject)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableVariable("c"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("c"))
         }
 
         // Public var field assignment on let variable fails
@@ -1031,7 +1031,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: assignPublicFieldOnLet)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableVariable("c"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("c"))
         }
 
         // Mutating method on temporary fails
@@ -1047,7 +1047,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutateTemporary)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotMutateTemporary(method: "inc"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotMutateTemporary(method: "inc"))
         }
 
         // Mutating field inside non-mutating method fails
@@ -1064,7 +1064,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutateInNonMutating)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .mutatingInNonMutatingMethod(member: "count"))
+            XCTAssertEqual(error as? LilaCompileError, .mutatingInNonMutatingMethod(member: "count"))
         }
 
         // Calling self.mutatingMethod() inside non-mutating method fails
@@ -1084,7 +1084,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: callMutatingFromNonMutating)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .mutatingInNonMutatingMethod(member: "inc"))
+            XCTAssertEqual(error as? LilaCompileError, .mutatingInNonMutatingMethod(member: "inc"))
         }
 
         // Calling self.mutatingMethod() inside mutating method succeeds and propagates
@@ -1168,7 +1168,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: nestedImmutableField)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableField(type: "Wrapper", field: "fixedPerson"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Wrapper", field: "fixedPerson"))
         }
     }
 
@@ -1193,6 +1193,6 @@ final class LilaInterpreterTests: XCTestCase {
         _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "p.setAge(26)", environment: env)
         let (out, val) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "p.getAge()", environment: env)
         XCTAssertEqual(out, "26\n")
-        XCTAssertEqual(val, .integer(26))
+        XCTAssertEqual(val, .int32(26))
     }
 }
