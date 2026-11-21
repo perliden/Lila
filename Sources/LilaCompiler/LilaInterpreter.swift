@@ -216,8 +216,11 @@ extension LilaType {
              (.custom(let expectedName), .objectInstance(let actualName, _)),
              (.custom(let expectedName), .unionInstance(let actualName, _, _, _)):
             return expectedName == actualName
-        case (.function, .function(let fn)):
-            return self == fn.functionType
+        case (.function(let expParams, let expRet, let expEffects, let expPure), .function(let fn)):
+            return expParams == fn.params.map(\.type)
+                && expRet == fn.returnType
+                && fn.effects.isSubset(of: expEffects)
+                && (!expPure || fn.isPure)
         default: return false
         }
     }
@@ -319,17 +322,29 @@ public final class LilaFunction: @unchecked Sendable {
     public let returnType: LilaType
     public let body: [LilaStmt]
     public let closureEnv: LilaEnvironment
+    public let effects: LilaEffectSet
+    public let isPure: Bool
 
-    public init(name: String, params: [LilaParam], returnType: LilaType, body: [LilaStmt], closureEnv: LilaEnvironment) {
+    public init(
+        name: String,
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt],
+        closureEnv: LilaEnvironment,
+        effects: LilaEffectSet = .none,
+        isPure: Bool = false
+    ) {
         self.name = name
         self.params = params
         self.returnType = returnType
         self.body = body
         self.closureEnv = closureEnv
+        self.effects = effects
+        self.isPure = isPure
     }
 
     public var functionType: LilaType {
-        .function(params: params.map(\.type), returnType: returnType)
+        .function(params: params.map(\.type), returnType: returnType, effects: effects, isPure: isPure)
     }
 }
 
@@ -877,6 +892,9 @@ public final class LilaInterpreter: Sendable {
             default:
                 throw LilaRuntimeError.typeMismatch(expected: "object", actual: targetVal.typeName)
             }
+
+        case .comptimeExpr, .compileError, .reflectCall:
+            throw LilaRuntimeError.invalidControlFlow("unlowered comptime expression cannot be evaluated at runtime")
         }
     }
 
@@ -1294,8 +1312,17 @@ public final class LilaInterpreter: Sendable {
         case .continueStmt:
             return .continueLoop
 
-        case .funcDecl(let name, _, let params, let returnType, let body):
-            let fn = LilaFunction(name: name, params: params, returnType: returnType, body: body, closureEnv: env)
+        case .funcDecl(let annotations, _, let name, _, let params, let returnType, let body):
+            let defaultEffects: LilaEffectSet = (name == "main") ? .all : .none
+            let fn = LilaFunction(
+                name: name,
+                params: params,
+                returnType: returnType,
+                body: body,
+                closureEnv: env,
+                effects: annotations.effectiveEffects(default: defaultEffects),
+                isPure: annotations.isPure
+            )
             env.defineFunction(fn)
             return .next
 
@@ -1331,7 +1358,7 @@ public final class LilaInterpreter: Sendable {
             }
             throw LilaRuntimeError.invalidControlFlow("non-exhaustive match at runtime")
 
-        case .objectDecl(let name, _, _, _, _, let fields, let initializer, let methods, _):
+        case .objectDecl(_, let name, _, _, _, _, let fields, let initializer, let methods, _):
             let def = LilaObjectDef(
                 name: name,
                 fields: fields,
@@ -1344,6 +1371,9 @@ public final class LilaInterpreter: Sendable {
 
         case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .extendDecl:
             return .next
+
+        case .comptimeBlock:
+            throw LilaRuntimeError.invalidTopLevelStatement("comptime")
 
         case .expr(let expr):
             _ = try evaluate(expr: expr, in: env)

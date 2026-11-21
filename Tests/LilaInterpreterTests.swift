@@ -639,6 +639,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testVoidFunction() throws {
         let source = """
+        @sideEffects(IO.Console)
         func greet(name: String) {
             println("Hello, " ++ name ++ "!")
         }
@@ -1320,6 +1321,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
 
         let globalInitFailure = """
+        @sideEffects(IO.Console)
         func boom() -> Int {
             println("before boom")
             return 1 / 0

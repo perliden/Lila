@@ -635,6 +635,7 @@ final class LilaStep4Tests: XCTestCase {
         alias calculate = calculateSomething
         alias dbl = calculate
 
+        @sideEffects(IO.Console)
         func start() -> Int {
             let id: CustomerID := 42
             let value: Int := id
@@ -815,7 +816,9 @@ final class LilaStep4Tests: XCTestCase {
             return globalValue
         }
 
+        @sideEffects(State)
         object Reader {
+            @sideEffects(State)
             public func readBoth() -> Int {
                 return globalValue + inferredGlobal
             }

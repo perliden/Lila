@@ -67,7 +67,7 @@ enum LilaLexicon {
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "extend", "sealed", "operator", "comptime",
-        "union", "match",
+        "union", "match", "compileError",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -577,10 +577,13 @@ struct Name: Parser {
     }
 }
 
-/// A single generic argument: a type, or a compile-time constant (integer or Bool literal).
+/// A single generic argument: a type, or a compile-time constant (integer, Bool, or String literal).
 /// Bare function names parse as ordinary names and are classified by the type checker.
 struct TypeArgParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaType {
+        if input.first == "\"" {
+            return .constant(.string(try StringLiteral().parse(&input)))
+        }
         if let first = input.first, first.isASCII, first.isNumber || first == "-" {
             var probe = input
             var text = ""
@@ -637,11 +640,132 @@ struct TypeArgListParser: Parser {
     }
 }
 
+/// Parses one or more `@pure` / `@sideEffects(...)` annotations before declarations or function types.
+struct AnnotationListParser: Parser {
+    var allowNewlinesBetween = true
+
+    func parse(_ input: inout Substring) throws -> LilaAnnotations {
+        let firstPos = input
+        var sideEffects: LilaEffectSet? = nil
+        var isPure = false
+        var rawNames: [String] = []
+
+        while true {
+            if allowNewlinesBetween {
+                _ = try StatementSeparators().parse(&input)
+            } else {
+                try Spaces(includesLineBreaks: false).parse(&input)
+            }
+            guard input.first == "@" else { break }
+
+            let annPos = input
+            let afterAt = input.dropFirst()
+            guard let (annName, afterWord) = LilaLexicon.peekWord(afterAt) else {
+                throw LilaSyntaxError("expected annotation name after '@'", at: annPos)
+            }
+
+            switch annName {
+            case "pure":
+                guard !isPure else {
+                    throw LilaSyntaxError("duplicate '@pure' annotation", at: annPos)
+                }
+                var parenCheck = afterWord
+                try Spaces(includesLineBreaks: false).parse(&parenCheck)
+                if afterWord.first == "(" || (allowNewlinesBetween && parenCheck.first == "(") {
+                    throw LilaSyntaxError("'@pure' does not take arguments", at: afterWord)
+                }
+                isPure = true
+                rawNames.append("pure")
+                input = afterWord
+
+            case "sideEffects":
+                guard sideEffects == nil else {
+                    throw LilaSyntaxError("duplicate '@sideEffects' annotation", at: annPos)
+                }
+                var cursor = afterWord
+                try Spaces(includesLineBreaks: false).parse(&cursor)
+                guard cursor.first == "(" else {
+                    throw LilaSyntaxError("expected '(' after '@sideEffects'", at: cursor)
+                }
+                cursor = cursor.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+                guard cursor.first != ")" else {
+                    throw LilaSyntaxError("expected side-effect category or 'none' in '@sideEffects(...)'", at: cursor)
+                }
+
+                var sawNone = false
+                var effects = Set<LilaEffect>()
+                while true {
+                    try Spaces(includesLineBreaks: true).parse(&cursor)
+                    let itemPos = cursor
+                    let head = try Name(role: "side-effect category").parse(&cursor)
+                    var fullName = head
+                    var dotProbe = cursor
+                    try Spaces(includesLineBreaks: false).parse(&dotProbe)
+                    if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
+                        dotProbe = dotProbe.dropFirst()
+                        try Spaces(includesLineBreaks: false).parse(&dotProbe)
+                        let sub = try Name(role: "side-effect subcategory").parse(&dotProbe)
+                        fullName += ".\(sub)"
+                        cursor = dotProbe
+                    }
+
+                    if fullName == "none" {
+                        sawNone = true
+                    } else if let effect = LilaEffect(sourceName: fullName) {
+                        effects.insert(effect)
+                    } else {
+                        throw LilaSyntaxError("unknown side-effect category '\(fullName)'", at: itemPos)
+                    }
+
+                    try Spaces(includesLineBreaks: true).parse(&cursor)
+                    if cursor.first == "," {
+                        cursor = cursor.dropFirst()
+                        try Spaces(includesLineBreaks: true).parse(&cursor)
+                        if cursor.first == ")" {
+                            throw LilaSyntaxError("expected side-effect category after ',' in '@sideEffects(...)'", at: cursor)
+                        }
+                    } else if cursor.first == ")" {
+                        cursor = cursor.dropFirst()
+                        break
+                    } else {
+                        throw LilaSyntaxError("expected ',' or ')' in '@sideEffects(...)'", at: cursor)
+                    }
+                }
+
+                guard !(sawNone && !effects.isEmpty) else {
+                    throw LilaSyntaxError("'none' cannot be combined with other side-effect categories", at: annPos)
+                }
+                sideEffects = sawNone ? .none : LilaEffectSet(effects: effects)
+                rawNames.append("sideEffects")
+                input = cursor
+
+            default:
+                throw LilaSyntaxError("unknown annotation '@\(annName)'", at: annPos)
+            }
+        }
+
+        if isPure, let explicit = sideEffects, !explicit.isEmpty {
+            throw LilaSyntaxError("'@pure' cannot be combined with non-empty '@sideEffects(\(explicit.description))'", at: firstPos)
+        }
+
+        return LilaAnnotations(sideEffects: sideEffects, isPure: isPure, rawNames: rawNames)
+    }
+}
+
 /// Parses concrete, generic, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
     func parse(_ input: inout Substring) throws -> LilaType {
+        if input.first == "@" {
+            let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+            try Spaces(includesLineBreaks: false).parse(&input)
+            guard input.first == "(" else {
+                throw LilaSyntaxError("annotations in types can only be applied to function types '(...) -> R'", at: input)
+            }
+            return try parseFunctionType(&input, annotations: annotations)
+        }
         if input.first == "(" {
-            return try parseFunctionType(&input)
+            return try parseFunctionType(&input, annotations: .empty)
         }
         let basePos = input
         let baseName = try Name(role: "type name").parse(&input)
@@ -677,7 +801,7 @@ struct TypeAnnotation: Parser {
 
 extension TypeAnnotation {
     /// `(T1, T2) -> R` — right-associative, so `() -> () -> Int` is a function returning a function.
-    func parseFunctionType(_ input: inout Substring) throws -> LilaType {
+    func parseFunctionType(_ input: inout Substring, annotations: LilaAnnotations = .empty) throws -> LilaType {
         let start = input
         input = input.dropFirst()
         var params: [LilaType] = []
@@ -706,7 +830,12 @@ extension TypeAnnotation {
         input = input.dropFirst(2)
         try Spaces(includesLineBreaks: false).parse(&input)
         let returnType = try TypeAnnotation().parse(&input)
-        return .function(params: params, returnType: returnType)
+        return .function(
+            params: params,
+            returnType: returnType,
+            effects: annotations.effectiveEffects(default: .none),
+            isPure: annotations.isPure
+        )
     }
 }
 
@@ -980,6 +1109,11 @@ struct TypespecBodyParser: Parser {
         _ = try StatementSeparators().parse(&input)
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
+            var memberAnnotations = LilaAnnotations.empty
+            if input.first == "@" {
+                memberAnnotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&input)
+                try Spaces().parse(&input)
+            }
 
             if let (firstWord, rest) = LilaLexicon.peekWord(input),
                firstWord == "public" || firstWord == "private" {
@@ -1001,6 +1135,9 @@ struct TypespecBodyParser: Parser {
 
             switch kw {
             case "type":
+                if !memberAnnotations.isEmpty {
+                    throw LilaSyntaxError("annotations cannot be applied to associated type requirements", at: input)
+                }
                 input = kwProbe
                 try Spaces().parse(&input)
                 let pos = input
@@ -1022,6 +1159,9 @@ struct TypespecBodyParser: Parser {
                 members.append(.associatedType(name: assocName, constraint: constraint))
 
             case "let", "var":
+                if !memberAnnotations.isEmpty {
+                    throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
+                }
                 let isMutable = (kw == "var")
                 input = kwProbe
                 try Spaces().parse(&input)
@@ -1073,7 +1213,13 @@ struct TypespecBodyParser: Parser {
                 if bodyProbe.first == LilaLexicon.blockOpen {
                     throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
                 }
-                members.append(.method(isMutating: isMutating, name: methodName, params: params, returnType: returnType))
+                members.append(.method(
+                    annotations: memberAnnotations,
+                    isMutating: isMutating,
+                    name: methodName,
+                    params: params,
+                    returnType: returnType
+                ))
 
             case "operator":
                 input = kwProbe
@@ -1097,7 +1243,12 @@ struct TypespecBodyParser: Parser {
                 if bodyProbe.first == LilaLexicon.blockOpen {
                     throw LilaSyntaxError("typespec operator requirement cannot have a body", at: bodyProbe)
                 }
-                members.append(.operatorReq(op: op, params: params, returnType: returnType))
+                members.append(.operatorReq(
+                    annotations: memberAnnotations,
+                    op: op,
+                    params: params,
+                    returnType: returnType
+                ))
 
             default:
                 throw LilaSyntaxError(
@@ -1236,6 +1387,14 @@ struct AtomicParser: Parser {
             case "true": return .boolean(true)
             case "false": return .boolean(false)
             case "self": return .selfRef
+            case "compileError":
+                try Spaces().parse(&input)
+                try Symbol("(").parse(&input)
+                try Spaces(includesLineBreaks: true).parse(&input)
+                let msgExpr = try ExpressionParser(multiline: true).parse(&input)
+                try Spaces(includesLineBreaks: true).parse(&input)
+                try Symbol(")").parse(&input)
+                return .compileError(msgExpr)
             default:
                 guard !LilaLexicon.keywords.contains(word) else {
                     throw LilaSyntaxError("keyword '\(word)' cannot be used as an expression", at: start)
@@ -1326,8 +1485,27 @@ struct PostfixParser: Parser {
                         return next == 0x28 || (next == 0x2E && !tail.hasPrefix(".."))
                     }
                 }
-            case 0x2B, 0x2A, 0x26, 0x7C, 0x3D, 0x3B, 0x7B, 0x7D, 0x22:
-                // '+', '*', '&', '|', '=', ';', '{', '}', '"' cannot appear inside postfix type arguments.
+            case 0x22: // '"' string literal (e.g., comptime String generic arg)
+                idx = utf8.index(after: idx)
+                var terminated = false
+                while idx < utf8.endIndex {
+                    let sb = utf8[idx]
+                    if sb == 0x5C { // '\'
+                        idx = utf8.index(after: idx)
+                        guard idx < utf8.endIndex else { return false }
+                        idx = utf8.index(after: idx)
+                    } else if sb == 0x22 { // '"'
+                        terminated = true
+                        break
+                    } else if sb == 0x0A || sb == 0x0D {
+                        return false
+                    } else {
+                        idx = utf8.index(after: idx)
+                    }
+                }
+                guard terminated else { return false }
+            case 0x2B, 0x2A, 0x26, 0x7C, 0x3D, 0x3B, 0x7B, 0x7D:
+                // '+', '*', '&', '|', '=', ';', '{', '}' cannot appear inside postfix type arguments.
                 return false
             case 0x2F: // '/' check comments vs division
                 var sub = input[idx...]
@@ -1351,6 +1529,53 @@ struct PostfixParser: Parser {
         return false
     }
 
+    private static let reflectTypeArgMethods: Set<String> = [
+        "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
+        "fields", "variants", "params", "args", "returnType",
+        "annotations", "sideEffects", "hasAnnotation", "isPure",
+        "getFuncSideEffects", "getObjSideEffects",
+    ]
+
+    private static func parseReflectCallArgs(_ input: inout Substring, method: String) throws -> (targetType: LilaType?, args: [LilaExpr]) {
+        if reflectTypeArgMethods.contains(method) {
+            var typeProbe = input
+            try Symbol("(").parse(&typeProbe)
+            try Spaces(includesLineBreaks: true).parse(&typeProbe)
+            if typeProbe.first != ")", let parsedType = try? TypeAnnotation().parse(&typeProbe) {
+                try Spaces(includesLineBreaks: true).parse(&typeProbe)
+                if typeProbe.first == ")" {
+                    input = typeProbe.dropFirst()
+                    return (parsedType, [])
+                } else if typeProbe.first == "," {
+                    typeProbe = typeProbe.dropFirst()
+                    var extraArgs: [LilaExpr] = []
+                    while true {
+                        try Spaces(includesLineBreaks: true).parse(&typeProbe)
+                        if typeProbe.first == ")" {
+                            input = typeProbe.dropFirst()
+                            return (parsedType, extraArgs)
+                        }
+                        extraArgs.append(try ExpressionParser(multiline: true).parse(&typeProbe))
+                        try Spaces(includesLineBreaks: true).parse(&typeProbe)
+                        if typeProbe.first == "," {
+                            typeProbe = typeProbe.dropFirst()
+                        } else if typeProbe.first == ")" {
+                            input = typeProbe.dropFirst()
+                            return (parsedType, extraArgs)
+                        } else {
+                            throw LilaSyntaxError("expected ',' or ')' in reflect argument list", at: typeProbe)
+                        }
+                    }
+                }
+            }
+        }
+        let regularArgs = try CallArgsParser().parse(&input)
+        for arg in regularArgs where arg.label != nil {
+            throw LilaSyntaxError("reflect.\(method) does not take labeled arguments", at: input)
+        }
+        return (nil, regularArgs.map(\.expr))
+    }
+
     func parse(_ input: inout Substring) throws -> LilaExpr {
         var expr = try AtomicParser(multiline: multiline).parse(&input)
         while true {
@@ -1362,6 +1587,11 @@ struct PostfixParser: Parser {
                     input = lookahead
                     let args = try CallArgsParser().parse(&input)
                     expr = .call(name: name, args: args)
+                    continue
+                case .memberAccess(.variable("reflect"), let member):
+                    input = lookahead
+                    let (targetType, reflectArgs) = try Self.parseReflectCallArgs(&input, method: member)
+                    expr = .reflectCall(method: member, targetType: targetType, args: reflectArgs)
                     continue
                 case .memberAccess(let target, let member):
                     input = lookahead
@@ -1441,6 +1671,12 @@ struct UnaryParser: Parser {
             let operand = try UnaryParser(multiline: multiline).parse(&probe)
             input = probe
             return .unary(op: .negate, expr: operand)
+        }
+        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "comptime" {
+            var comptimeCursor = afterWord
+            let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
+            input = comptimeCursor
+            return .comptimeExpr(operand)
         }
         return try PostfixParser(multiline: multiline).parse(&input)
     }
@@ -1722,10 +1958,17 @@ struct ParamListParser: Parser {
     }
 }
 
-/// `func name [<T, ...>] (p1: T1, p2: T2) [-> TR] block`
+/// `[comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] block`
 struct FuncDeclarationParser: Parser {
+    var annotations = LilaAnnotations.empty
+    var isComptime = false
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
+        if isComptime {
+            try Keyword("comptime").parse(&input)
+            try Spaces().parse(&input)
+        }
         try Keyword("func").parse(&input)
         try Spaces().parse(&input)
         let name = try Name(role: "function name").parse(&input)
@@ -1733,7 +1976,15 @@ struct FuncDeclarationParser: Parser {
         let params = try ParamListParser().parse(&input)
         let returnType = try parseOptionalReturnType(&input)
         let body = try BlockParser().parse(&input)
-        return .funcDecl(name: name, typeParams: typeParams, params: params, returnType: returnType, body: body)
+        return .funcDecl(
+            annotations: annotations,
+            isComptime: isComptime,
+            name: name,
+            typeParams: typeParams,
+            params: params,
+            returnType: returnType,
+            body: body
+        )
     }
 }
 
@@ -1807,6 +2058,7 @@ struct StructDeclarationParser: Parser {
 /// `[sealed] object Name [<T, ...>] [implements ...] { members }`
 struct ObjectDeclarationParser: Parser {
     var isSealed = false
+    var annotations = LilaAnnotations.empty
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -1830,6 +2082,11 @@ struct ObjectDeclarationParser: Parser {
         _ = try StatementSeparators().parse(&input)
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
+            var memberAnnotations = LilaAnnotations.empty
+            if input.first == "@" {
+                memberAnnotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&input)
+                try Spaces().parse(&input)
+            }
 
             var explicitVisibility: LilaVisibility? = nil
             if let (firstWord, rest) = LilaLexicon.peekWord(input),
@@ -1850,6 +2107,9 @@ struct ObjectDeclarationParser: Parser {
 
             switch kw {
             case "type":
+                if !memberAnnotations.isEmpty {
+                    throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
+                }
                 if explicitVisibility != nil {
                     throw LilaSyntaxError("visibility modifier cannot be used on associated type binding", at: input)
                 }
@@ -1871,6 +2131,9 @@ struct ObjectDeclarationParser: Parser {
                 associatedTypes.append(LilaAssociatedTypeBinding(name: assocName, type: boundType))
 
             case "let", "var":
+                if !memberAnnotations.isEmpty {
+                    throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
+                }
                 let isMutable = (kw == "var")
                 input = kwProbe
                 try Spaces().parse(&input)
@@ -1933,6 +2196,7 @@ struct ObjectDeclarationParser: Parser {
                     }
                     let body = try BlockParser().parse(&input)
                     initializer = LilaObjectInit(
+                        annotations: memberAnnotations,
                         visibility: explicitVisibility ?? .public,
                         params: params,
                         body: body
@@ -1947,6 +2211,7 @@ struct ObjectDeclarationParser: Parser {
                     let returnType = try parseOptionalReturnType(&input)
                     let body = try BlockParser().parse(&input)
                     methods.append(LilaObjectMethod(
+                        annotations: memberAnnotations,
                         visibility: explicitVisibility ?? .private,
                         isMutating: isMutating,
                         name: methodName,
@@ -1974,6 +2239,7 @@ struct ObjectDeclarationParser: Parser {
                 )
                 let body = try BlockParser().parse(&input)
                 operators.append(LilaOperatorDecl(
+                    annotations: memberAnnotations,
                     visibility: explicitVisibility ?? .private,
                     op: op,
                     params: params,
@@ -1997,6 +2263,7 @@ struct ObjectDeclarationParser: Parser {
 
         try BlockClose().parse(&input)
         return .objectDecl(
+            annotations: annotations,
             name: name,
             isSealed: isSealed,
             typeParams: typeParams,
@@ -2051,7 +2318,7 @@ struct AliasDeclarationParser: Parser {
             return .genericAliasDecl(name: name, typeParams: aliasParams, targetType: target)
         }
         var typeProbe = input
-        if input.first == "(" {
+        if input.first == "(" || input.first == "@" {
             let fnType = try TypeAnnotation().parse(&input)
             return .aliasTypeDecl(name: name, targetType: fnType)
         }
@@ -2166,6 +2433,11 @@ struct ExtendDeclarationParser: Parser {
             _ = try StatementSeparators().parse(&input)
             while !isAtBlockClose(input) {
                 try Spaces().parse(&input)
+                var memberAnnotations = LilaAnnotations.empty
+                if input.first == "@" {
+                    memberAnnotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&input)
+                    try Spaces().parse(&input)
+                }
 
                 var hasExplicitVisibility = false
                 if let (firstWord, rest) = LilaLexicon.peekWord(input),
@@ -2186,6 +2458,9 @@ struct ExtendDeclarationParser: Parser {
 
                 switch kw {
                 case "type":
+                    if !memberAnnotations.isEmpty {
+                        throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
+                    }
                     if hasExplicitVisibility {
                         throw LilaSyntaxError("visibility modifier cannot be used on associated type binding", at: input)
                     }
@@ -2228,6 +2503,7 @@ struct ExtendDeclarationParser: Parser {
                     let returnType = try parseOptionalReturnType(&input)
                     let body = try BlockParser().parse(&input)
                     methods.append(LilaObjectMethod(
+                        annotations: memberAnnotations,
                         visibility: .public,
                         isMutating: false,
                         name: methodName,
@@ -2254,6 +2530,7 @@ struct ExtendDeclarationParser: Parser {
                     )
                     let body = try BlockParser().parse(&input)
                     operators.append(LilaOperatorDecl(
+                        annotations: memberAnnotations,
                         visibility: .public,
                         op: op,
                         params: params,
@@ -2512,6 +2789,38 @@ struct StatementParser: Parser {
             throw LilaSyntaxError("expected statement, found end of input", at: probe)
         }
 
+        if first == "@" {
+            let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
+            input = probe
+            guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
+                  let (targetWord, rest) = LilaLexicon.peekWord(input) else {
+                throw LilaSyntaxError("expected 'func', 'comptime func', or 'object' after annotation", at: input)
+            }
+            switch targetWord {
+            case "func":
+                return try FuncDeclarationParser(annotations: annotations, isComptime: false).parse(&input)
+            case "comptime":
+                var afterComptime = rest
+                try Spaces().parse(&afterComptime)
+                guard LilaLexicon.peekWord(afterComptime)?.word == "func" else {
+                    throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+                }
+                return try FuncDeclarationParser(annotations: annotations, isComptime: true).parse(&input)
+            case "object":
+                return try ObjectDeclarationParser(isSealed: false, annotations: annotations).parse(&input)
+            case "sealed":
+                var afterSealed = rest
+                try Spaces().parse(&afterSealed)
+                guard LilaLexicon.peekWord(afterSealed)?.word == "object" else {
+                    throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: afterSealed)
+                }
+                input = afterSealed
+                return try ObjectDeclarationParser(isSealed: true, annotations: annotations).parse(&input)
+            default:
+                throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+            }
+        }
+
         if LilaLexicon.isIdentifierStart(first) {
             var wordProbe = probe
             let word = try Word().parse(&wordProbe)
@@ -2525,6 +2834,19 @@ struct StatementParser: Parser {
             case "break": return try BreakStatementParser().parse(&input)
             case "continue": return try ContinueStatementParser().parse(&input)
             case "func": return try FuncDeclarationParser().parse(&input)
+            case "comptime":
+                var afterComptime = wordProbe
+                try Spaces().parse(&afterComptime)
+                if LilaLexicon.peekWord(afterComptime)?.word == "func" {
+                    return try FuncDeclarationParser(annotations: .empty, isComptime: true).parse(&input)
+                }
+                if afterComptime.first == LilaLexicon.blockOpen {
+                    input = afterComptime
+                    return .comptimeBlock(try BlockParser().parse(&input))
+                }
+                break
+            case "compileError":
+                break
             case "return": return try ReturnStatementParser().parse(&input)
             case "struct": return try StructDeclarationParser(isSealed: false).parse(&input)
             case "union": return try UnionDeclarationParser(isSealed: false).parse(&input)

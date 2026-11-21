@@ -30,6 +30,7 @@ final class LilaStep7Tests: XCTestCase {
             | EmptyInput
             | OutOfBounds
 
+        @sideEffects(IO.Console)
         func describe(err: ParseError) {
             match err {
                 UnexpectedToken(token, line) => {
@@ -106,6 +107,7 @@ final class LilaStep7Tests: XCTestCase {
 
         alias IntResult = Result<Int, String>
 
+        @sideEffects(IO.Console)
         func showResult(r: Result<Int, String>) {
             match r {
                 Ok(value) => { println(value) }
@@ -550,6 +552,7 @@ final class LilaStep7Tests: XCTestCase {
             }
         }
 
+        @sideEffects(IO.Console)
         func printDesc<T: Describable & Marker>(x: T) {
             println(x.describe())
         }

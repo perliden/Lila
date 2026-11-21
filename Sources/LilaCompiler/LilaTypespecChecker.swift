@@ -17,15 +17,15 @@ extension LilaTypeChecker {
         var isBool = false
         var methods: [String: [LilaObjectMethod]] = [:]
         var fields: [String: (isMutable: Bool, type: LilaType)] = [:]
-        var operators: [OperatorKey: [(params: [LilaType], returnType: LilaType)]] = [:]
+        var operators: [OperatorKey: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)]] = [:]
         var associatedTypes: [String: LilaTypespecExpr?] = [:]
     }
 
     struct FlattenedRequirements {
         var associatedTypes: [(name: String, constraint: LilaTypespecExpr?)] = []
-        var methods: [(isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)] = []
+        var methods: [(annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)] = []
         var fields: [(isMutable: Bool, name: String, type: LilaType)] = []
-        var operators: [(op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)] = []
+        var operators: [(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)] = []
         var unions: [LilaTypespecExpr] = []
     }
 
@@ -52,12 +52,23 @@ extension LilaTypeChecker {
             switch value {
             case .int(let v): return String(v)
             case .bool(let b): return b ? "true" : "false"
+            case .string(let s):
+                let hex = s.utf8.map { byte in
+                    let hi = (byte >> 4) & 0xF
+                    let lo = byte & 0xF
+                    let hexDigits: [Character] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+                    return String([hexDigits[Int(hi)], hexDigits[Int(lo)]])
+                }.joined()
+                return "str:\(s.utf8.count):\(hex)"
             case .function(let name): return "fn:\(name)"
             }
         case .associated(let base, let member):
             return "\(mangleType(base)).\(member)"
-        case .function(let params, let returnType):
-            return "Fn<(\(params.map(mangleType).joined(separator: ","))),\(mangleType(returnType))>"
+        case .function(let params, let returnType, let effects, let isPure):
+            let tag = isPure ? "@pure" : (effects == .none ? "" : "@\(effects.names.joined(separator: "+"))")
+            return "Fn<(\(params.map(mangleType).joined(separator: ","))),\(mangleType(returnType))\(tag)>"
+        case .reflectDescriptor(let r):
+            return r.descriptionName
         }
     }
 
@@ -121,7 +132,7 @@ extension LilaTypeChecker {
             return args.allSatisfy { isConcreteType($0, ctx: ctx) }
         case .associated(let base, _):
             return isConcreteType(base, ctx: ctx)
-        case .function(let params, let returnType):
+        case .function(let params, let returnType, _, _):
             return params.allSatisfy { isConcreteType($0, ctx: ctx) } && isConcreteType(returnType, ctx: ctx)
         default:
             return true
@@ -147,6 +158,7 @@ extension LilaTypeChecker {
         case .associated: return nil
         case .function: return nil
         case .constant: return nil
+        case .reflectDescriptor: return nil
         }
     }
 
@@ -528,12 +540,13 @@ extension LilaTypeChecker {
                 case .field(let isMutable, let name, let type):
                     let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
                     caps.fields[name] = (isMutable, subType)
-                case .method(let isMutating, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
                         LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType))
                     }
                     let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                     let method = LilaObjectMethod(
+                        annotations: annotations,
                         visibility: .public,
                         isMutating: isMutating,
                         name: name,
@@ -542,13 +555,13 @@ extension LilaTypeChecker {
                         body: []
                     )
                     caps.methods[name, default: []].append(method)
-                case .operatorReq(let op, let params, let ret):
+                case .operatorReq(let annotations, let op, let params, let ret):
                     let subParams = params.map {
                         substituteTypeRaw($0.type, map: [:], selfType: selfType)
                     }
                     let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                     let key = OperatorKey(op: op, arity: params.count)
-                    caps.operators[key, default: []].append((subParams, subRet))
+                    caps.operators[key, default: []].append((subParams, subRet, annotations))
                 }
             }
             return caps
@@ -579,14 +592,15 @@ extension LilaTypeChecker {
         caps.isInteger = signedInt || unsignedInt
         caps.isFloat = float
         caps.isNumeric = caps.isInteger || float
+        let pureAnn = LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: true)
         for op in [LilaOperatorSymbol.add, .subtract, .multiply, .divide] {
-            caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], selfType)]
+            caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], selfType, pureAnn)]
         }
         for op in [LilaOperatorSymbol.lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .equal, .notEqual] {
-            caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], .bool)]
+            caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], .bool, pureAnn)]
         }
         if signedInt || float {
-            caps.operators[OperatorKey(op: .subtract, arity: 1)] = [([selfType], selfType)]
+            caps.operators[OperatorKey(op: .subtract, arity: 1)] = [([selfType], selfType, pureAnn)]
         }
         return caps
     }
@@ -644,11 +658,25 @@ extension LilaTypeChecker {
 
         for (name, aMethods) in a.methods {
             if let bMethods = b.methods[name] {
-                let common = aMethods.filter { am in
-                    bMethods.contains { bm in
+                var common: [LilaObjectMethod] = []
+                for am in aMethods {
+                    if let bm = bMethods.first(where: { bm in
                         am.isMutating == bm.isMutating &&
                         am.params.map(\.type) == bm.params.map(\.type) &&
                         am.returnType == bm.returnType
+                    }) {
+                        let mergedEffects = am.annotations.effectiveEffects(default: .none)
+                            .union(bm.annotations.effectiveEffects(default: .none))
+                        let mergedPure = am.annotations.isPure && bm.annotations.isPure
+                        common.append(LilaObjectMethod(
+                            annotations: LilaAnnotations(sideEffects: mergedEffects, isPure: mergedPure),
+                            visibility: am.visibility,
+                            isMutating: am.isMutating,
+                            name: am.name,
+                            params: am.params,
+                            returnType: am.returnType,
+                            body: am.body
+                        ))
                     }
                 }
                 if !common.isEmpty {
@@ -663,8 +691,18 @@ extension LilaTypeChecker {
         }
         for (key, aSigs) in a.operators {
             if let bSigs = b.operators[key] {
-                let common = aSigs.filter { aSig in
-                    bSigs.contains { bSig in aSig.params == bSig.params && aSig.returnType == bSig.returnType }
+                var common: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)] = []
+                for aSig in aSigs {
+                    if let bSig = bSigs.first(where: { $0.params == aSig.params && $0.returnType == aSig.returnType }) {
+                        let mergedEffects = aSig.annotations.effectiveEffects(default: .none)
+                            .union(bSig.annotations.effectiveEffects(default: .none))
+                        let mergedPure = aSig.annotations.isPure && bSig.annotations.isPure
+                        common.append((
+                            params: aSig.params,
+                            returnType: aSig.returnType,
+                            annotations: LilaAnnotations(sideEffects: mergedEffects, isPure: mergedPure)
+                        ))
+                    }
                 }
                 if !common.isEmpty {
                     res.operators[key] = common
@@ -1050,7 +1088,7 @@ extension LilaTypeChecker {
 
         // 3. Verify methods
         for methodReq in reqs.methods {
-            guard let impl = lookupMethodForConformance(name: methodReq.name, on: type, ctx: ctx) else {
+            guard let (impl, implEffects, implIsPure) = lookupMethodForConformance(name: methodReq.name, on: type, ctx: ctx) else {
                 throw LilaCompileError.conformanceViolation(
                     type: type.descriptionName,
                     typespec: typespecDisplay,
@@ -1079,7 +1117,7 @@ extension LilaTypeChecker {
                 )
             }
             for (i, reqP) in methodReq.params.enumerated() {
-                if impl.params[i].type != reqP.type {
+                if !LilaTypeChecker.isTypeAssignable(reqP.type, to: impl.params[i].type) && impl.params[i].type != reqP.type {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
                         typespec: typespecDisplay,
@@ -1087,11 +1125,26 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if impl.returnType != methodReq.returnType {
+            if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: methodReq.returnType) {
                 throw LilaCompileError.conformanceViolation(
                     type: type.descriptionName,
                     typespec: typespecDisplay,
                     reason: "method '\(methodReq.name)' returns '\(impl.returnType.descriptionName)', expected '\(methodReq.returnType.descriptionName)'"
+                )
+            }
+            let reqEffects = methodReq.annotations.effectiveEffects(default: .none)
+            if !implEffects.isSubset(of: reqEffects) {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqEffects.description)'"
+                )
+            }
+            if methodReq.annotations.isPure && !implIsPure {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' must be '@pure'"
                 )
             }
         }
@@ -1100,7 +1153,8 @@ extension LilaTypeChecker {
         for opReq in reqs.operators {
             let key = OperatorKey(op: opReq.op, arity: opReq.params.count)
             let reqParamTypes = opReq.params.map(\.type)
-            if let impl = lookupOperatorForConformance(key: key, on: type, ctx: ctx) {
+            let reqEffects = opReq.annotations.effectiveEffects(default: .none)
+            if let (impl, implEffects, implIsPure) = lookupOperatorForConformance(key: key, on: type, ctx: ctx) {
                 if impl.visibility != .public {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
@@ -1115,11 +1169,25 @@ extension LilaTypeChecker {
                         reason: "operator '\(opReq.op.rawValue)' parameter types do not match requirement"
                     )
                 }
-                if impl.returnType != opReq.returnType {
+                if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: opReq.returnType) {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
                         typespec: typespecDisplay,
                         reason: "operator '\(opReq.op.rawValue)' returns '\(impl.returnType.descriptionName)', expected '\(opReq.returnType.descriptionName)'"
+                    )
+                }
+                if !implEffects.isSubset(of: reqEffects) {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqEffects.description)'"
+                    )
+                }
+                if opReq.annotations.isPure && !implIsPure {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' must be '@pure'"
                     )
                 }
             } else if let builtIn = builtInOperatorSignature(for: type, op: opReq.op, arity: opReq.params.count, env: ctx.env) {
@@ -1165,14 +1233,14 @@ extension LilaTypeChecker {
                     reqs.associatedTypes.append((name, subConstraint))
                 case .field(let isMutable, let name, let type):
                     reqs.fields.append((isMutable, name, resolveReqType(type)))
-                case .method(let isMutating, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let name, let params, let ret):
                     let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type)) }
                     let resolvedRet = resolveReqType(ret)
-                    reqs.methods.append((isMutating, name, resolvedParams, resolvedRet))
-                case .operatorReq(let op, let params, let ret):
+                    reqs.methods.append((annotations, isMutating, name, resolvedParams, resolvedRet))
+                case .operatorReq(let annotations, let op, let params, let ret):
                     let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type)) }
                     let resolvedRet = resolveReqType(ret)
-                    reqs.operators.append((op, resolvedParams, resolvedRet))
+                    reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
                 }
             }
 
@@ -1222,10 +1290,12 @@ extension LilaTypeChecker {
             return .associated(base: resolvedBase, member: member)
         case .generic(let name, let args):
             return .generic(name: name, args: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
-        case .function(let params, let returnType):
+        case .function(let params, let returnType, let effects, let isPure):
             return .function(
                 params: params.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) },
-                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap)
+                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
+                effects: effects,
+                isPure: isPure
             )
         default:
             return type
@@ -1299,11 +1369,12 @@ extension LilaTypeChecker {
         name: String,
         on type: LilaType,
         ctx: CheckContext
-    ) -> LilaObjectMethod? {
+    ) -> (method: LilaObjectMethod, effectiveEffects: LilaEffectSet, isPure: Bool)? {
         switch type {
         case .custom(let typeName):
             if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
-                return m
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (m, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
         case .generic(let typeName, let args):
             if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
@@ -1312,7 +1383,8 @@ extension LilaTypeChecker {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type))
                 }
                 let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
-                return LilaObjectMethod(
+                let subM = LilaObjectMethod(
+                    annotations: m.annotations,
                     visibility: m.visibility,
                     isMutating: m.isMutating,
                     name: m.name,
@@ -1320,6 +1392,8 @@ extension LilaTypeChecker {
                     returnType: subRet,
                     body: m.body
                 )
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (subM, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
         default:
             break
@@ -1331,7 +1405,8 @@ extension LilaTypeChecker {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: bindings, selfType: type))
                 }
                 let subRet = substituteTypeRaw(m.returnType, map: bindings, selfType: type)
-                return LilaObjectMethod(
+                let subM = LilaObjectMethod(
+                    annotations: m.annotations,
                     visibility: m.visibility,
                     isMutating: m.isMutating,
                     name: m.name,
@@ -1339,6 +1414,7 @@ extension LilaTypeChecker {
                     returnType: subRet,
                     body: m.body
                 )
+                return (subM, m.annotations.effectiveEffects(default: .none), m.annotations.isPure)
             }
         }
         return nil
@@ -1348,11 +1424,12 @@ extension LilaTypeChecker {
         key: OperatorKey,
         on type: LilaType,
         ctx: CheckContext
-    ) -> LilaOperatorDecl? {
+    ) -> (decl: LilaOperatorDecl, effectiveEffects: LilaEffectSet, isPure: Bool)? {
         switch type {
         case .custom(let typeName):
             if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
-                return opDecl
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (opDecl, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
             }
         case .generic(let typeName, let args):
             if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
@@ -1361,13 +1438,16 @@ extension LilaTypeChecker {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type))
                 }
                 let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
-                return LilaOperatorDecl(
+                let subOp = LilaOperatorDecl(
+                    annotations: opDecl.annotations,
                     visibility: opDecl.visibility,
                     op: opDecl.op,
                     params: subParams,
                     returnType: subRet,
                     body: opDecl.body
                 )
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (subOp, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
             }
         default:
             break
@@ -1379,13 +1459,15 @@ extension LilaTypeChecker {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: bindings, selfType: type))
                 }
                 let subRet = substituteTypeRaw(opDecl.returnType, map: bindings, selfType: type)
-                return LilaOperatorDecl(
+                let subOp = LilaOperatorDecl(
+                    annotations: opDecl.annotations,
                     visibility: opDecl.visibility,
                     op: opDecl.op,
                     params: subParams,
                     returnType: subRet,
                     body: opDecl.body
                 )
+                return (subOp, opDecl.annotations.effectiveEffects(default: .none), opDecl.annotations.isPure)
             }
         }
         return nil
@@ -1582,7 +1664,7 @@ extension LilaTypeChecker {
         case .custom(let n): return metaVars.contains(n)
         case .generic(_, let args): return args.contains { containsMeta($0, metaVars: metaVars) }
         case .associated(let b, _): return containsMeta(b, metaVars: metaVars)
-        case .function(let params, let ret):
+        case .function(let params, let ret, _, _):
             return params.contains { containsMeta($0, metaVars: metaVars) } || containsMeta(ret, metaVars: metaVars)
         default: return false
         }
@@ -1631,8 +1713,9 @@ extension LilaTypeChecker {
             }
             return true
         }
-        if case .function(let pa, let reta) = ra, case .function(let pb, let retb) = rb,
-           pa.count == pb.count {
+        if case .function(let pa, let reta, let ea, let pureA) = ra,
+           case .function(let pb, let retb, let eb, let pureB) = rb,
+           pa.count == pb.count, ea == eb, pureA == pureB {
             for (x, y) in zip(pa, pb) {
                 if !unifyTwoPatterns(x, y, metaVars: metaVars, bindings: &bindings) {
                     return false
@@ -1680,8 +1763,11 @@ extension LilaTypeChecker {
             }
             return true
 
-        case .function(let pParams, let pRet):
-            guard case .function(let cParams, let cRet) = concrete, pParams.count == cParams.count else {
+        case .function(let pParams, let pRet, let pEffects, let pPure):
+            guard case .function(let cParams, let cRet, let cEffects, let cPure) = concrete,
+                  pParams.count == cParams.count,
+                  cEffects.isSubset(of: pEffects),
+                  (!pPure || cPure) else {
                 return false
             }
             for (pArg, cArg) in zip(pParams, cParams) {
@@ -1721,10 +1807,12 @@ extension LilaTypeChecker {
         case .associated(let base, let member):
             let subBase = substituteTypeRaw(base, map: map, selfType: selfType)
             return .associated(base: subBase, member: member)
-        case .function(let params, let returnType):
+        case .function(let params, let returnType, let effects, let isPure):
             return .function(
                 params: params.map { substituteTypeRaw($0, map: map, selfType: selfType) },
-                returnType: substituteTypeRaw(returnType, map: map, selfType: selfType)
+                returnType: substituteTypeRaw(returnType, map: map, selfType: selfType),
+                effects: effects,
+                isPure: isPure
             )
         default:
             return type
@@ -1748,18 +1836,18 @@ extension LilaTypeChecker {
                     return .associatedType(name: name, constraint: subC)
                 case .field(let isMutable, let name, let type):
                     return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
-                case .method(let isMutating, let name, let params, let ret):
+                case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
                         LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType))
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-                    return .method(isMutating: isMutating, name: name, params: subParams, returnType: subRet)
-                case .operatorReq(let op, let params, let ret):
+                    return .method(annotations: annotations, isMutating: isMutating, name: name, params: subParams, returnType: subRet)
+                case .operatorReq(let annotations, let op, let params, let ret):
                     let subParams = params.map {
                         LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType))
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
-                    return .operatorReq(op: op, params: subParams, returnType: subRet)
+                    return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet)
                 }
             }
             return .behavioral(members: subMembers)
@@ -1810,10 +1898,12 @@ extension LilaTypeChecker {
             let resolvedArgs = try args.map { try resolveAssociatedType($0, ctx: ctx) }
             return .generic(name: name, args: resolvedArgs)
 
-        case .function(let params, let returnType):
+        case .function(let params, let returnType, let effects, let isPure):
             return .function(
                 params: try params.map { try resolveAssociatedType($0, ctx: ctx) },
-                returnType: try resolveAssociatedType(returnType, ctx: ctx)
+                returnType: try resolveAssociatedType(returnType, ctx: ctx),
+                effects: effects,
+                isPure: isPure
             )
 
         default:
@@ -1877,6 +1967,7 @@ extension LilaTypeChecker {
             let subRet = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             return LilaObjectMethod(
+                annotations: m.annotations,
                 visibility: m.visibility,
                 isMutating: m.isMutating,
                 name: m.name,
@@ -1892,6 +1983,7 @@ extension LilaTypeChecker {
             let subRet = try substituteType(op.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try op.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             return LilaOperatorDecl(
+                annotations: op.annotations,
                 visibility: op.visibility,
                 op: op.op,
                 params: subParams,
@@ -1959,14 +2051,22 @@ extension LilaTypeChecker {
         case .returnStmt(let expr):
             return .returnStmt(try expr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
 
-        case .funcDecl(let name, let typeParams, let params, let ret, let body):
+        case .funcDecl(let annotations, let isComptime, let name, let typeParams, let params, let ret, let body):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
                 LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx))
             }
             let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
-            return .funcDecl(name: name, typeParams: subTypeParams, params: subParams, returnType: subRet, body: subBody)
+            return .funcDecl(
+                annotations: annotations,
+                isComptime: isComptime,
+                name: name,
+                typeParams: subTypeParams,
+                params: subParams,
+                returnType: subRet,
+                body: subBody
+            )
 
         case .matchStmt(let subject, let arms):
             let subSubject = try substituteExpr(subject, map: map, selfType: selfType, ctx: ctx)
@@ -2015,7 +2115,7 @@ extension LilaTypeChecker {
                 variants: subVariants
             )
 
-        case .objectDecl(let name, let isSealed, let typeParams, let conformances, let assocTypes, let fields, let initializer, let methods, let operators):
+        case .objectDecl(let annotations, let name, let isSealed, let typeParams, let conformances, let assocTypes, let fields, let initializer, let methods, let operators):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2037,7 +2137,7 @@ extension LilaTypeChecker {
                     LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
                 }
                 let b = try initDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
-                return LilaObjectInit(visibility: initDef.visibility, params: p, body: b)
+                return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: b)
             }
             let (subMethods, subOps) = try substituteMethodsAndOperators(
                 methods: methods,
@@ -2047,6 +2147,7 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
             return .objectDecl(
+                annotations: annotations,
                 name: name,
                 isSealed: isSealed,
                 typeParams: subTypeParams,
@@ -2117,6 +2218,9 @@ extension LilaTypeChecker {
                 methods: subMethods,
                 operators: subOps
             )
+
+        case .comptimeBlock(let body):
+            return .comptimeBlock(try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) })
 
         case .expr(let expr):
             return .expr(try substituteExpr(expr, map: map, selfType: selfType, ctx: ctx))
@@ -2214,6 +2318,17 @@ extension LilaTypeChecker {
                 LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
             return .constructUnion(typeName: typeName, variant: variant, args: subArgs)
+
+        case .comptimeExpr(let inner):
+            return .comptimeExpr(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
+
+        case .compileError(let msg):
+            return .compileError(try substituteExpr(msg, map: map, selfType: selfType, ctx: ctx))
+
+        case .reflectCall(let method, let targetType, let args):
+            let subTarget = try targetType.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
+            let subArgs = try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
+            return .reflectCall(method: method, targetType: subTarget, args: subArgs)
         }
     }
 
@@ -2222,6 +2337,8 @@ extension LilaTypeChecker {
         switch value {
         case .bool(let b):
             return .boolean(b)
+        case .string(let s):
+            return .string(s)
         case .function(let name):
             return .functionRef(name)
         case .int(let v):

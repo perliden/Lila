@@ -746,9 +746,9 @@ final class LilaStep5Tests: XCTestCase {
             switch stmt {
             case .typespecDecl, .extendDecl, .aliasDecl, .aliasTypeDecl, .newtypeDecl:
                 XCTFail("Expected compile-time declaration to be erased, found \(stmt)")
-            case .funcDecl(_, let tp, _, _, _):
+            case .funcDecl(_, _, _, let tp, _, _, _):
                 XCTAssertTrue(tp.isEmpty)
-            case .objectDecl(_, _, let tp, _, _, _, _, _, let ops):
+            case .objectDecl(_, _, _, let tp, _, _, _, _, _, let ops):
                 XCTAssertTrue(tp.isEmpty)
                 XCTAssertTrue(ops.isEmpty)
             default:
@@ -806,20 +806,25 @@ final class LilaStep5Tests: XCTestCase {
         let assocInFunctionType = """
         typespec Container = object {
             type Element
-            func forEach(f: (Element) -> Void)
+            @sideEffects(IO.Console)
+            func forEach(f: @sideEffects(IO.Console) (Element) -> Void)
         }
+        @sideEffects(IO.Console)
         object Pair<T> implements Container {
             type Element = T
             public let a: T
             public let b: T
-            public func forEach(f: (T) -> Void) {
+            @sideEffects(IO.Console)
+            public func forEach(f: @sideEffects(IO.Console) (T) -> Void) {
                 f(self.a)
                 f(self.b)
             }
         }
-        func applyFirst<C: Container>(c: C, f: (C.Element) -> Void) {
+        @sideEffects(IO.Console)
+        func applyFirst<C: Container>(c: C, f: @sideEffects(IO.Console) (C.Element) -> Void) {
             c.forEach(f)
         }
+        @sideEffects(IO.Console)
         func show(n: Int32) { println(n) }
         func main() {
             applyFirst(Pair<Int32>(a: 3, b: 4), show)
@@ -873,6 +878,7 @@ final class LilaStep5Tests: XCTestCase {
             public func ping() -> Int { return 9 }
         }
 
+        @sideEffects(IO.Console)
         func tweak<T: HasXRead & HasXWrite & HasElem & NumElem & PingMut & PingConst>(v: T) -> Int {
             var local := v
             local.x := 10
@@ -981,6 +987,7 @@ final class LilaStep5Tests: XCTestCase {
 
     func testLocalNominalDeclarationsInsideGenericFunctionsMonomorphize() throws {
         let source = """
+        @sideEffects(IO.Console)
         func summarizeLocal<T>(item: T, label: String) -> String {
             alias ValueType = T
             struct Box { val: ValueType }

@@ -6,6 +6,113 @@
 // newlines, semicolons or any other surface syntax. A block is simply `[LilaStmt]`,
 // so the block syntax can change from `{ ... }` to indentation without touching the AST.
 
+/// Built-in compile-time side-effect categories in hierarchical order.
+public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
+    case io = "IO"
+    case ioConsole = "IO.Console"
+    case ioFileSystem = "IO.FileSystem"
+    case ioNetwork = "IO.Network"
+    case environment = "Environment"
+    case time = "Time"
+    case random = "Random"
+    case state = "State"
+
+    public init?(sourceName: String) {
+        self.init(rawValue: sourceName)
+    }
+
+    public var displayName: String { rawValue }
+}
+
+/// Set of permitted side-effect categories with hierarchical subset checks.
+public struct LilaEffectSet: Equatable, Hashable, Sendable {
+    public let effects: Set<LilaEffect>
+
+    public static let none = LilaEffectSet(effects: [])
+    public static let all = LilaEffectSet(effects: [.io, .environment, .time, .random, .state])
+
+    public init(effects: Set<LilaEffect> = []) {
+        self.effects = effects
+    }
+
+    public var isEmpty: Bool { effects.isEmpty }
+
+    public func permits(_ required: LilaEffect) -> Bool {
+        if effects.contains(required) { return true }
+        switch required {
+        case .ioConsole, .ioFileSystem, .ioNetwork:
+            return effects.contains(.io)
+        default:
+            return false
+        }
+    }
+
+    public func isSubset(of allowed: LilaEffectSet) -> Bool {
+        effects.allSatisfy { allowed.permits($0) }
+    }
+
+    public func union(_ other: LilaEffectSet) -> LilaEffectSet {
+        LilaEffectSet(effects: effects.union(other.effects))
+    }
+
+    public var names: [String] {
+        effects.map(\.rawValue).sorted()
+    }
+
+    public var description: String {
+        effects.isEmpty ? "none" : names.joined(separator: ", ")
+    }
+}
+
+/// Annotations attached to a function, object, member, or function type.
+public struct LilaAnnotations: Equatable, Hashable, Sendable {
+    public let sideEffects: LilaEffectSet?
+    public let isPure: Bool
+    public let rawNames: [String]
+
+    public static let empty = LilaAnnotations()
+
+    public init(sideEffects: LilaEffectSet? = nil, isPure: Bool = false, rawNames: [String] = []) {
+        self.sideEffects = sideEffects
+        self.isPure = isPure
+        self.rawNames = rawNames
+    }
+
+    public var isEmpty: Bool {
+        sideEffects == nil && !isPure && rawNames.isEmpty
+    }
+
+    public func effectiveEffects(default defaultSet: LilaEffectSet = .none) -> LilaEffectSet {
+        if isPure { return .none }
+        return sideEffects ?? defaultSet
+    }
+}
+
+/// Compile-time-only descriptor types returned by `reflect.*`.
+public enum LilaReflectType: Equatable, Hashable, Sendable {
+    case fieldList
+    case fieldInfo
+    case variantList
+    case variantInfo
+    case paramList
+    case paramInfo
+    case annotationList
+    case effectList
+
+    public var descriptionName: String {
+        switch self {
+        case .fieldList: return "ReflectFieldList"
+        case .fieldInfo: return "ReflectFieldInfo"
+        case .variantList: return "ReflectVariantList"
+        case .variantInfo: return "ReflectVariantInfo"
+        case .paramList: return "ReflectParamList"
+        case .paramInfo: return "ReflectParamInfo"
+        case .annotationList: return "ReflectAnnotationList"
+        case .effectList: return "ReflectEffectList"
+        }
+    }
+}
+
 public indirect enum LilaType: Equatable, Hashable, Sendable {
     case int16
     case int32
@@ -22,17 +129,24 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [LilaType])
     case associated(base: LilaType, member: String)
-    /// First-class function type: `(P1, P2) -> R`. Parameter names are not part of the type.
-    case function(params: [LilaType], returnType: LilaType)
+    /// First-class function type: `(P1, P2) -> R` with declared effect permissions and purity.
+    case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
     /// Compile-time (non-type) generic argument, e.g. the `16` in `Array<Int, 16>`
     /// or the `ascending` in `sort<Int, ascending>`. Participates in type identity.
     case constant(LilaConstValue)
+    /// Compile-time-only reflection descriptor type (never valid at runtime).
+    case reflectDescriptor(LilaReflectType)
+
+    public static func function(params: [LilaType], returnType: LilaType) -> LilaType {
+        .function(params: params, returnType: returnType, effects: .none, isPure: false)
+    }
 }
 
 /// A compile-time value usable as a non-type generic argument.
 public enum LilaConstValue: Equatable, Hashable, Sendable {
     case int(Int64)
     case bool(Bool)
+    case string(String)
     /// A named, non-generic function, identified by its canonical name.
     case function(String)
 }
@@ -91,14 +205,24 @@ extension LilaType {
             return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
-        case .function(let params, let returnType):
-            return "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
+        case .function(let params, let returnType, let effects, let isPure):
+            let sig = "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
+            if isPure {
+                return "@pure \(sig)"
+            }
+            if !effects.isEmpty {
+                return "@sideEffects(\(effects.description)) \(sig)"
+            }
+            return sig
         case .constant(let value):
             switch value {
             case .int(let v): return String(v)
             case .bool(let b): return b ? "true" : "false"
+            case .string(let s): return "\"\(s)\""
             case .function(let name): return name
             }
+        case .reflectDescriptor(let r):
+            return r.descriptionName
         }
     }
 
@@ -346,11 +470,18 @@ public struct LilaObjectField: Equatable, Sendable {
 }
 
 public struct LilaObjectInit: Equatable, Sendable {
+    public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let params: [LilaParam]
     public let body: [LilaStmt]
 
-    public init(visibility: LilaVisibility = .public, params: [LilaParam], body: [LilaStmt]) {
+    public init(
+        annotations: LilaAnnotations = .empty,
+        visibility: LilaVisibility = .public,
+        params: [LilaParam],
+        body: [LilaStmt]
+    ) {
+        self.annotations = annotations
         self.visibility = visibility
         self.params = params
         self.body = body
@@ -358,6 +489,7 @@ public struct LilaObjectInit: Equatable, Sendable {
 }
 
 public struct LilaObjectMethod: Equatable, Sendable {
+    public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let isMutating: Bool
     public let name: String
@@ -366,6 +498,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public let body: [LilaStmt]
 
     public init(
+        annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .private,
         isMutating: Bool = false,
         name: String,
@@ -373,6 +506,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         returnType: LilaType,
         body: [LilaStmt]
     ) {
+        self.annotations = annotations
         self.visibility = visibility
         self.isMutating = isMutating
         self.name = name
@@ -398,10 +532,27 @@ public struct LilaTypespecRef: Equatable, Hashable, Sendable {
 }
 
 public enum LilaTypespecMember: Equatable, Hashable, Sendable {
-    case method(isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)
+    case method(annotations: LilaAnnotations, isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)
     case field(isMutable: Bool, name: String, type: LilaType)
-    case operatorReq(op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
+    case operatorReq(annotations: LilaAnnotations, op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
     case associatedType(name: String, constraint: LilaTypespecExpr?)
+
+    public static func method(
+        isMutating: Bool,
+        name: String,
+        params: [LilaParam],
+        returnType: LilaType
+    ) -> LilaTypespecMember {
+        .method(annotations: .empty, isMutating: isMutating, name: name, params: params, returnType: returnType)
+    }
+
+    public static func operatorReq(
+        op: LilaOperatorSymbol,
+        params: [LilaParam],
+        returnType: LilaType
+    ) -> LilaTypespecMember {
+        .operatorReq(annotations: .empty, op: op, params: params, returnType: returnType)
+    }
 }
 
 public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
@@ -477,6 +628,7 @@ public struct LilaAssociatedTypeBinding: Equatable, Hashable, Sendable {
 }
 
 public struct LilaOperatorDecl: Equatable, Sendable {
+    public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
     public let op: LilaOperatorSymbol
     public let params: [LilaParam]
@@ -484,12 +636,14 @@ public struct LilaOperatorDecl: Equatable, Sendable {
     public let body: [LilaStmt]
 
     public init(
+        annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .private,
         op: LilaOperatorSymbol,
         params: [LilaParam],
         returnType: LilaType,
         body: [LilaStmt]
     ) {
+        self.annotations = annotations
         self.visibility = visibility
         self.op = op
         self.params = params
@@ -528,6 +682,12 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case qualifiedVariant(typeName: String, typeArgs: [LilaType], variant: String, args: [LilaCallArg]?)
     /// Lowered union value construction (produced by the type checker).
     case constructUnion(typeName: String, variant: String, args: [LilaCallArg])
+    /// `comptime <expr>` — evaluated during compilation and replaced by a constant literal.
+    case comptimeExpr(LilaExpr)
+    /// `compileError(msg)` — aborts compilation with a user diagnostic message during comptime evaluation.
+    case compileError(LilaExpr)
+    /// `reflect.<method>(arg0, ...)` — compile-time reflection query.
+    case reflectCall(method: String, targetType: LilaType?, args: [LilaExpr])
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
@@ -542,6 +702,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case breakStmt
     case continueStmt
     case funcDecl(
+        annotations: LilaAnnotations,
+        isComptime: Bool,
         name: String,
         typeParams: [LilaTypeParam],
         params: [LilaParam],
@@ -565,6 +727,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case matchStmt(subject: LilaExpr, arms: [LilaMatchArm])
     case objectDecl(
+        annotations: LilaAnnotations,
         name: String,
         isSealed: Bool,
         typeParams: [LilaTypeParam],
@@ -600,17 +763,44 @@ public indirect enum LilaStmt: Equatable, Sendable {
         methods: [LilaObjectMethod],
         operators: [LilaOperatorDecl]
     )
+    case comptimeBlock([LilaStmt])
     case expr(LilaExpr)
 }
 
 extension LilaStmt {
     public static func funcDecl(
         name: String,
+        typeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
         body: [LilaStmt]
     ) -> LilaStmt {
-        .funcDecl(name: name, typeParams: [], params: params, returnType: returnType, body: body)
+        .funcDecl(
+            annotations: .empty,
+            isComptime: false,
+            name: name,
+            typeParams: typeParams,
+            params: params,
+            returnType: returnType,
+            body: body
+        )
+    }
+
+    public static func funcDecl(
+        name: String,
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    ) -> LilaStmt {
+        .funcDecl(
+            annotations: .empty,
+            isComptime: false,
+            name: name,
+            typeParams: [],
+            params: params,
+            returnType: returnType,
+            body: body
+        )
     }
 
     public static func structDecl(
@@ -622,11 +812,37 @@ extension LilaStmt {
 
     public static func objectDecl(
         name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    ) -> LilaStmt {
+        .objectDecl(
+            annotations: .empty,
+            name: name,
+            isSealed: isSealed,
+            typeParams: typeParams,
+            conformances: conformances,
+            associatedTypes: associatedTypes,
+            fields: fields,
+            initializer: initializer,
+            methods: methods,
+            operators: operators
+        )
+    }
+
+    public static func objectDecl(
+        name: String,
         fields: [LilaObjectField],
         initializer: LilaObjectInit?,
         methods: [LilaObjectMethod]
     ) -> LilaStmt {
         .objectDecl(
+            annotations: .empty,
             name: name,
             isSealed: false,
             typeParams: [],

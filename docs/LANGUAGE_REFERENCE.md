@@ -16,15 +16,16 @@ A LILA program consists of top-level declarations:
 - **Union Declarations**: Tagged algebraic sum types (`union` / `sealed union`) with variants, associated fields, optional generic parameters, automatic recursive indirection, and optional `implements` clauses.
 - **Object Declarations**: Encapsulated value types (`object` / `sealed object`) with visibility modifiers, fields, constructors, methods, operators, associated type bindings, optional generic parameters, and optional `implements` clauses.
 - **External Conformance Extensions**: Retroactive conformance declarations (`extend`) adding typespec conformance, methods, operators, and associated types to existing or generic types.
-- **Function Declarations**: User-defined subroutines (`func`), including generic functions and the required entry point `main()`.
+- **Function Declarations**: User-defined subroutines (`func`), including generic functions, `comptime func` compile-time functions, and the required entry point `main()`.
+- **Compile-Time Blocks**: Compile-time verification and evaluation blocks (`comptime { ... }`).
 
 > [!IMPORTANT]
 > **Top-Level Declarations vs. Executable Statements**:
-> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) are permitted at the top level. Standalone executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, `print`/`println`, and bare expression statements) are **not permitted** at the top level of a file. All executable code must reside inside functions, object methods/initializers/operators, `extend` methods/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
+> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) and `comptime { ... }` blocks are permitted at the top level. Standalone runtime executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, `print`/`println`, and bare expression statements) are **not permitted** at the top level of a file. All runtime executable code must reside inside functions, object methods/initializers/operators, `extend` methods/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
 
 > [!NOTE]
 > **Compile-Time Checking vs. Runtime Execution**:
-> Before running a program, LILA performs a compile-time type-checking, typespec verification, generic monomorphization, and lowering pass that validates types, resolves `alias` and `newtype` declarations, verifies typespec conformances, generic constraints, and `match` exhaustiveness/reachability, checks literal ranges, and rejects mixed-type arithmetic, visibility violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `extend` blocks, and unspecialized generic templates are completely erased or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `func init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
+> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `extend` blocks, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `func init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
 
 ### Entry Point (`func main`) & Runtime Errors
 Execution of a LILA program begins with the `main` function:
@@ -595,7 +596,8 @@ typespec IndexedContainer<T> = object {
 
 - **Explicit & Inferred Type Arguments**: Type arguments can be passed explicitly (`calculate<Int32>(a, b)`, `CompareBox<Int32>(42)`) or inferred from argument types, expected return/assignment types (`let b: CompareBox<Int32> := CompareBox(42)`), and constrained type parameters (`<E, C: IndexedContainer<E>>`).
 - **Parametric Body Checking & Monomorphization**: Generic bodies are statically checked at declaration time against their parameter constraints, and specialized at compile time into concrete monomorphized code with zero runtime overhead.
-- **Compile-Time Generic Parameters (`comptime`)**: Generic parameter lists may include compile-time constants (`comptime N: Int`, `Bool`, or fixed-width integers) and compile-time non-generic function parameters (`comptime cmp: (T, T) -> Bool`). Compile-time parameters cannot be inferred from value arguments and must be supplied explicitly when instantiating.
+- **Compile-Time Generic Parameters (`comptime`)**: Generic parameter lists may include compile-time constants (`comptime N: Int`, `String`, `Bool`, or fixed-width integers) and compile-time non-generic function parameters (`comptime cmp: (T, T) -> Bool`). Compile-time parameters must follow all type parameters, cannot be inferred from value arguments, and must be supplied explicitly when instantiating.
+- **Typespec Effect & Purity Contracts**: Behavioral `typespec` method and operator requirements may include `@sideEffects(...)` and `@pure` annotations. Implementations must be at least as restrictive (`implEffects ⊆ reqEffects`, and `@pure` when required).
 
 ### Associated Types
 Behavioral typespecs can declare associated types (`type Name` or `type Name: Constraint`) that conforming types bind via `type Name = ConcreteType`:
@@ -626,7 +628,7 @@ Both built-in types (via explicit `extend` conformance with built-in operator su
 
 ## 7. First-Class Functions
 
-Named functions are first-class values. A function type is written `(P1, P2) -> R` (`() -> Int`, `(Int) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`).
+Named functions are first-class values. A function type is written `[@pure | @sideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). When omitted, a function type defaults to `@sideEffects(none)` (non-pure).
 
 ```lila
 alias IntOperation = (Int, Int) -> Int
@@ -651,7 +653,7 @@ func main() {
 ```
 
 - **Representation & Lifetime**: References to named non-generic functions act as lightweight function-pointer values with value/copy semantics and no heap allocation; copying or passing a function value simply copies the function reference. Function values can be stored in globals, local variables, `struct`/`object`/`union` fields (`obj.callback(x)`), and generic type arguments (`Holder<(Int) -> Int>`), and returned freely from functions.
-- **Type Checking & Calls**: Signatures must match exactly, otherwise a compile-time type error is reported. Calls through function values take positional arguments only (no labels).
+- **Type Checking & Calls**: Parameter and return types follow standard compatibility (and function types support effect/purity subtyping: a `@pure` or narrower-effect function can be assigned or passed where a broader effect or non-pure function type is expected). Calls through function values take positional arguments only (no labels), and statically enforce the function type's declared side effects and purity at the call site.
 - **Not Supported**: Anonymous functions/lambdas, closures capturing mutable/local environment state, equality (`==`, `!=`) on function types or un-overridden composites containing function fields, printing function values (`print`/`println`), and passing uninstantiated generic functions as values.
 
 ---
@@ -708,7 +710,103 @@ union List<T> =
 
 ---
 
-## 9. Comments, Whitespace & Scoping
+## 9. Side-Effect & Purity System
+
+LILA verifies external side effects and functional purity statically at compile time via `@sideEffects(...)` and `@pure` annotations.
+
+### Default Permissions
+- **Functions & Objects**: Unannotated functions, `object`s, `extend` methods/operators, and function types default to `@sideEffects(none)` (no external side effects allowed).
+- **Entry Point & REPL**: Unannotated top-level `func main()` and top-level REPL statements default to allowing all effect categories (`@sideEffects(IO, Environment, Time, Random, State)`). Explicit annotations on `func main()` restrict it accordingly.
+
+### Effect Hierarchy
+Built-in effect categories are hierarchical:
+- `IO` (permits all `IO` subcategories)
+  - `IO.Console` (required for built-in `print` and `println`)
+  - `IO.FileSystem`
+  - `IO.Network`
+- `Environment`
+- `Time`
+- `Random`
+- `State` (required inside functions, methods, initializers, and operators to read or modify mutable top-level `var` globals; reading immutable top-level `let` globals requires no effect)
+- `none` (cannot be combined with other categories)
+
+Multiple categories may be comma-separated: `@sideEffects(IO.Console, State)`.
+
+### Object Effect Bounds & Inheritance
+An `object` declaration specifies an upper bound on effects permitted to its members (`@sideEffects(none)` if omitted):
+```lila
+@sideEffects(IO.Console, State)
+object Logger {
+    public func log(msg: String) {        // inherits IO.Console, State
+        println(msg)
+    }
+    @sideEffects(IO.Console)
+    public func printOnly(msg: String) {  // restricts further
+        println(msg)
+    }
+    @pure
+    public func label() -> String {       // restricts to @pure
+        return "logger"
+    }
+}
+```
+Members that declare an explicit `@sideEffects(...)` outside the object's bound fail at compile time.
+
+### Purity (`@pure`)
+Functions, methods, `func init`, operators, `extend` members, and function types marked `@pure` enforce stronger guarantees:
+- Cannot perform any external side effects or call non-`@pure` functions, methods, constructors, or operators.
+- Cannot read or modify mutable top-level `var` globals (reading immutable `let` globals is permitted).
+- Cannot mutate parameters or call `mutating` methods on parameters or `self` (`mutating func` cannot be marked `@pure`; `@pure func init` may initialize `self`'s fields).
+- Cannot combine `@pure` with non-empty `@sideEffects(...)`.
+- Local `var` mutation and pure local helper calls inside a `@pure` body remain allowed.
+
+---
+
+## 10. Compile-Time Execution & Read-Only Reflection
+
+LILA executes compile-time code in **Pass 5**, after static type checking and generic monomorphization.
+
+### `comptime` Constructs
+- **`comptime func`**: Functions marked `comptime func` execute only at compile time, cannot declare runtime side effects or be called/referenced at runtime, and are stripped from the lowered runtime AST.
+- **`comptime <expr>`**: Prefix unary expression that evaluates `<expr>` at compile time (returning primitives, `struct`s, `object`s without a custom `func init`, `union`s, or non-`comptime` function references) and folds the result directly into a constant expression.
+- **`comptime { ... }`**: Compile-time block (at top level or inside functions/objects) that executes statements at compile time (e.g., to validate invariants with `compileError`) and is removed before runtime execution.
+- **`compileError(msg)`**: Valid only in `comptime` contexts; halts compilation with a user-defined `String` error message if executed.
+
+### Restrictions & Resource Bounds
+- Runtime I/O (`print`/`println`) and reading/writing mutable `var` globals are rejected inside `comptime` contexts (immutable `let` globals and ordinary effect-free functions may be evaluated at compile time).
+- Compile-time evaluation enforces a step limit (`100,000` steps) and call recursion depth limit (`128`).
+- Reflection descriptor values cannot escape a `comptime` context to runtime variables, fields, parameters, or return values.
+
+### Read-Only Reflection (`reflect.*`)
+Inside `comptime` contexts (and abstractly inside generic functions, where they evaluate after monomorphization specializes concrete types), `reflect.*` provides read-only inspection:
+
+| Call | Return Type / Value |
+|---|---|
+| `reflect.name(T)` | `String` canonical display name of type `T` |
+| `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, or `"primitive"`) |
+| `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
+| `reflect.fields(T)` | `ReflectFieldList` (`.count()`, `.get(i)` returning `ReflectFieldInfo`: `.name()`, `.typeName()`, `.isMutable()`, `.isPublic()`) |
+| `reflect.variants(T)` | `ReflectVariantList` (`.count()`, `.get(i)` returning `ReflectVariantInfo`: `.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`) |
+| `reflect.params(fn)` / `reflect.args(fn)` | `ReflectParamList` (`.count()`, `.get(i)` returning `ReflectParamInfo`: `.name()`, `.typeName()`) |
+| `reflect.returnType(fn)` | `String` return type name of `fn` |
+| `reflect.annotations(target)` | `ReflectAnnotationList` (`.count()`, `.get(i)`, `.contains(name)`) |
+| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(fn)` / `reflect.getObjSideEffects(T)` | `ReflectEffectList` (`.count()`, `.get(i)`, `.contains(name)` — hierarchy-aware, `.isEmpty()`) |
+| `reflect.hasAnnotation(target, name)` | `Bool` |
+| `reflect.isPure(target)` | `Bool` |
+
+```lila
+struct Config { port: Int32, host: String }
+
+comptime {
+    if reflect.fields(Config).count() != 2 {
+        compileError("Config must have 2 fields")
+    }
+}
+```
+
+---
+
+## 11. Comments, Whitespace & Scoping
 
 ### Comments
 - **Line Comments**: Start with `//` and continue to the end of the line or end of file:
@@ -744,7 +842,7 @@ union List<T> =
 
 ---
 
-## 10. Complete Code Examples
+## 12. Complete Code Examples
 
 ### Example 1: Fixed-Width Numerics, Newtypes, and Aliases
 ```lila
@@ -900,7 +998,7 @@ func main() {
 
 ---
 
-## 11. What is NOT Yet Implemented
+## 13. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
 1. **Arrays & Collections**: No list/tuple/map literals or array indexing (`arr[i]`).

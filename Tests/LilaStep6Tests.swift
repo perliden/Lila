@@ -77,10 +77,11 @@ final class LilaStep6Tests: XCTestCase {
     func testNoArgAndVoidFunctionTypes() throws {
         XCTAssertEqual(try run("""
         func answer() -> Int { return 42 }
+        @sideEffects(IO.Console)
         func hello(n: Int) { println(n) }
         func main() {
             let a: () -> Int := answer
-            let h: (Int) -> Void := hello
+            let h: @sideEffects(IO.Console) (Int) -> Void := hello
             h(a())
         }
         """), "42\n")
