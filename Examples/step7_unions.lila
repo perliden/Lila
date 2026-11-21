@@ -1,0 +1,54 @@
+// Step 7: Union Types, Pattern Matching, and Exhaustiveness Checking
+
+union ParseError =
+    | UnexpectedToken(token: String, line: Int32)
+    | EmptyInput
+    | OutOfBounds
+
+union Result<T, E> =
+    | Ok(value: T)
+    | Err(error: E)
+
+union List<T> =
+    | Empty
+    | Node(value: T, next: List<T>)
+
+func formatError(err: ParseError) -> String {
+    match err {
+        UnexpectedToken(token, line) => {
+            return "Unexpected token '" ++ token ++ "'"
+        }
+        EmptyInput => {
+            return "Empty input"
+        }
+        OutOfBounds => {
+            return "Out of bounds"
+        }
+    }
+}
+
+func sumList(xs: List<Int>) -> Int {
+    match xs {
+        Empty => { return 0 }
+        Node(value, next) => { return value + sumList(next) }
+    }
+}
+
+func main() {
+    let err := UnexpectedToken(token: ";", line: 12)
+    println(formatError(err))
+
+    let ok: Result<Int, String> := Ok(42)
+    let bad := Result<Int, String>.Err("invalid syntax")
+    match ok {
+        Ok(value) => { println(value) }
+        _ => { println("error") }
+    }
+    match bad {
+        Ok(value) => { println(value) }
+        Err(msg) => { println(msg) }
+    }
+
+    let numbers := Node(10, Node(20, Node(12, Empty)))
+    println(sumList(numbers))
+}

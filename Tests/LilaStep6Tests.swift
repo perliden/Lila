@@ -166,6 +166,74 @@ final class LilaStep6Tests: XCTestCase {
         func a() -> Int { return 1 }
         func main() { println(a == a) }
         """)
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        func main() { println(a) }
+        """)
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        func main() { print(a) }
+        """)
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        struct Holder { fn: () -> Int }
+        func main() {
+            let h1 := Holder(fn: a)
+            let h2 := Holder(fn: a)
+            println(h1 == h2)
+        }
+        """)
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        object Worker { public let fn: () -> Int }
+        func main() {
+            let w1 := Worker(fn: a)
+            let w2 := Worker(fn: a)
+            println(w1 != w2)
+        }
+        """)
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        union Action =
+            | Run(fn: () -> Int)
+            | Stop
+        func main() {
+            let x := Run(fn: a)
+            let y := Stop
+            println(x == y)
+        }
+        """)
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        newtype Thunk = () -> Int
+        func main() {
+            let t1 := Thunk(a)
+            let t2 := Thunk(a)
+            println(t1 == t2)
+        }
+        """)
+    }
+
+    func testCustomEqualityAllowedOnObjectWithFunctionField() throws {
+        XCTAssertEqual(try run("""
+        func inc(v: Int) -> Int { return v + 1 }
+        func dec(v: Int) -> Int { return v - 1 }
+        object NamedOp {
+            public let id: Int
+            public let op: (Int) -> Int
+
+            public operator ==(a: Self, b: Self) -> Bool {
+                return a.id == b.id
+            }
+        }
+        func main() {
+            let o1 := NamedOp(id: 1, op: inc)
+            let o2 := NamedOp(id: 1, op: dec)
+            let o3 := NamedOp(id: 2, op: inc)
+            println(o1 == o2)
+            println(o1 == o3)
+        }
+        """), "true\nfalse\n")
     }
 
     func testGenericFunctionAsValueRejected() {

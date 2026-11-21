@@ -22,6 +22,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case void
     case structInstance(type: String, fields: [String: LilaValue])
     case objectInstance(type: String, fields: [String: LilaValue])
+    case unionInstance(type: String, variant: String, fieldNames: [String], fieldValues: [LilaValue])
     /// A reference to a named function. No allocation: it shares the declared function.
     case function(LilaFunction)
 
@@ -45,6 +46,12 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             let sortedFields = fields.sorted(by: { $0.key < $1.key })
             let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
             return "\(type)(\(fieldStrs.joined(separator: ", ")))"
+        case .unionInstance(_, let variant, let fieldNames, let fieldValues):
+            if fieldValues.isEmpty {
+                return variant
+            }
+            let fieldStrs = zip(fieldNames, fieldValues).map { "\($0): \($1.description)" }
+            return "\(variant)(\(fieldStrs.joined(separator: ", ")))"
         case .function(let fn):
             return "<function \(fn.name.split(separator: "#").first.map(String.init) ?? fn.name)>"
         }
@@ -63,7 +70,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .string: return "String"
         case .boolean: return "Bool"
         case .void: return "Void"
-        case .structInstance(let type, _), .objectInstance(let type, _): return type
+        case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return type
         case .function(let fn): return fn.functionType.descriptionName
         }
     }
@@ -81,7 +88,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .string: return .string
         case .boolean: return .bool
         case .void: return .void
-        case .structInstance(let type, _), .objectInstance(let type, _): return .custom(type)
+        case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return .custom(type)
         case .function(let fn): return fn.functionType
         }
     }
@@ -205,7 +212,8 @@ extension LilaType {
              (.void, .void):
             return true
         case (.custom(let expectedName), .structInstance(let actualName, _)),
-             (.custom(let expectedName), .objectInstance(let actualName, _)):
+             (.custom(let expectedName), .objectInstance(let actualName, _)),
+             (.custom(let expectedName), .unionInstance(let actualName, _, _, _)):
             return expectedName == actualName
         case (.function, .function(let fn)):
             return self == fn.functionType
@@ -236,6 +244,16 @@ public struct LilaStructDef: Equatable, Sendable {
     public init(name: String, fields: [LilaStructField]) {
         self.name = name
         self.fields = fields
+    }
+}
+
+public struct LilaUnionDef: Equatable, Sendable {
+    public let name: String
+    public let variants: [LilaUnionVariant]
+
+    public init(name: String, variants: [LilaUnionVariant]) {
+        self.name = name
+        self.variants = variants
     }
 }
 
@@ -318,6 +336,7 @@ public final class LilaEnvironment: @unchecked Sendable {
     private var bindings: [String: LilaBinding] = [:]
     private var functions: [String: LilaFunction] = [:]
     private var structs: [String: LilaStructDef] = [:]
+    private var unions: [String: LilaUnionDef] = [:]
     private var objects: [String: LilaObjectDef] = [:]
     public let parent: LilaEnvironment?
     public let selfContext: LilaSelfContext?
@@ -456,6 +475,19 @@ public final class LilaEnvironment: @unchecked Sendable {
             return s
         }
         return parent?.lookupStruct(name: name)
+    }
+
+    /// Registers a union definition.
+    public func defineUnion(_ def: LilaUnionDef) {
+        unions[def.name] = def
+    }
+
+    /// Looks up a union definition by name.
+    public func lookupUnion(name: String) -> LilaUnionDef? {
+        if let u = unions[name] {
+            return u
+        }
+        return parent?.lookupUnion(name: name)
     }
 
     /// Registers an object definition.
@@ -676,6 +708,34 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.typeMismatch(expected: "function", actual: calleeVal.typeName)
             }
             return try invokeFunction(fn, args: args, callerEnv: env)
+
+        case .qualifiedVariant(let typeName, _, let variant, _):
+            throw LilaRuntimeError.undefinedMember(type: typeName, member: variant)
+
+        case .constructUnion(let typeName, let variantName, let args):
+            guard let unionDef = env.lookupUnion(name: typeName) else {
+                throw LilaRuntimeError.undefinedType(typeName)
+            }
+            guard let variantDef = unionDef.variants.first(where: { $0.name == variantName }) else {
+                throw LilaRuntimeError.undefinedMember(type: typeName, member: variantName)
+            }
+            guard args.count == variantDef.fields.count else {
+                throw LilaRuntimeError.argumentCountMismatch(expected: variantDef.fields.count, actual: args.count)
+            }
+            var fieldValues: [LilaValue] = []
+            for (i, fieldDef) in variantDef.fields.enumerated() {
+                let val = try evaluate(expr: args[i].expr, in: env)
+                guard fieldDef.type.matches(value: val) else {
+                    throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
+                }
+                fieldValues.append(val)
+            }
+            return .unionInstance(
+                type: typeName,
+                variant: variantName,
+                fieldNames: variantDef.fields.map(\.name),
+                fieldValues: fieldValues
+            )
 
         case .memberAccess(let targetExpr, let member):
             let targetVal = try evaluate(expr: targetExpr, in: env)
@@ -1039,6 +1099,30 @@ public final class LilaInterpreter: Sendable {
             let def = LilaStructDef(name: name, fields: fields)
             env.defineStruct(def)
 
+        case .unionDecl(let name, _, _, _, let variants):
+            let def = LilaUnionDef(name: name, variants: variants)
+            env.defineUnion(def)
+
+        case .matchStmt(let subjectExpr, let arms):
+            let subjectVal = try evaluate(expr: subjectExpr, in: env)
+            var matched = false
+            for arm in arms {
+                if let bindings = matchPattern(arm.pattern, value: subjectVal) {
+                    let armEnv = LilaEnvironment(parent: env)
+                    for (bName, bVal) in bindings {
+                        try armEnv.define(name: bName, value: bVal, type: bVal.lilaType, isMutable: false)
+                    }
+                    for stmt in arm.body {
+                        try execute(statement: stmt, in: armEnv)
+                    }
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                throw LilaRuntimeError.invalidControlFlow("non-exhaustive match at runtime")
+            }
+
         case .objectDecl(let name, _, _, _, _, let fields, let initializer, let methods, _):
             let def = LilaObjectDef(
                 name: name,
@@ -1049,11 +1133,38 @@ public final class LilaInterpreter: Sendable {
             )
             env.defineObject(def)
 
-        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .typespecDecl, .extendDecl:
+        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .extendDecl:
             break
 
         case .expr(let expr):
             _ = try evaluate(expr: expr, in: env)
+        }
+    }
+
+    private func matchPattern(_ pattern: LilaPattern, value: LilaValue) -> [(String, LilaValue)]? {
+        switch pattern {
+        case .wildcard:
+            return []
+        case .binding(let name), .identifier(let name):
+            return [(name, value)]
+        case .variant(let expectedType, let expectedVariant, let subpatterns):
+            guard case .unionInstance(let actualType, let actualVariant, _, let fieldValues) = value else {
+                return nil
+            }
+            if let expectedType = expectedType, expectedType != actualType {
+                return nil
+            }
+            guard actualVariant == expectedVariant, fieldValues.count == subpatterns.count else {
+                return nil
+            }
+            var bindings: [(String, LilaValue)] = []
+            for (subpat, fieldVal) in zip(subpatterns, fieldValues) {
+                guard let subBindings = matchPattern(subpat, value: fieldVal) else {
+                    return nil
+                }
+                bindings.append(contentsOf: subBindings)
+            }
+            return bindings
         }
     }
 

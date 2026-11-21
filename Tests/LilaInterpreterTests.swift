@@ -468,6 +468,28 @@ final class LilaInterpreterTests: XCTestCase {
         XCTAssertEqual(output, "false\n")
     }
 
+    func testForLoopMaxIntBoundDoesNotOverflow() throws {
+        let source = """
+        func main() {
+            var count: Int32 := 0
+            let max32: Int32 := 2147483647
+            for i in max32..2147483647 {
+                let bound: Int32 := i
+                println(bound)
+                count := count + 1
+            }
+            for j in 9223372036854775807..9223372036854775807 {
+                let bound64: Int := j
+                println(bound64)
+                count := count + 1
+            }
+            println(count)
+        }
+        """
+        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        XCTAssertEqual(output, "2147483647\n9223372036854775807\n2\n")
+    }
+
     func testBreakInLoop() throws {
         let source = """
         func main() {

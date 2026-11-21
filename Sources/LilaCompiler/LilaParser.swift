@@ -66,7 +66,8 @@ enum LilaLexicon {
         "let", "var", "if", "else", "print", "println", "true", "false",
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "mutating", "self", "init",
-        "newtype", "alias", "typespec", "implements", "extend", "sealed", "operator",
+        "newtype", "alias", "typespec", "implements", "extend", "sealed", "operator", "comptime",
+        "union", "match",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -352,6 +353,34 @@ struct Name: Parser {
     }
 }
 
+/// A single generic argument: a type, or a compile-time constant (integer or Bool literal).
+/// Bare function names parse as ordinary names and are classified by the type checker.
+struct TypeArgParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaType {
+        if let first = input.first, first.isASCII, first.isNumber || first == "-" {
+            var probe = input
+            var text = ""
+            if probe.first == "-" {
+                text = "-"
+                probe = probe.dropFirst()
+                try Spaces(includesLineBreaks: false).parse(&probe)
+            }
+            let digits = probe.prefix(while: { $0.isASCII && $0.isNumber })
+            guard !digits.isEmpty, let value = Int64(text + digits) else {
+                throw LilaSyntaxError("expected a type or integer constant in generic argument list", at: input)
+            }
+            input = probe[digits.endIndex...]
+            return .constant(.int(value))
+        }
+        let word = input.prefix(while: LilaLexicon.isIdentifierContinue)
+        if word == "true" || word == "false" {
+            input = input[word.endIndex...]
+            return .constant(.bool(word == "true"))
+        }
+        return try TypeAnnotation().parse(&input)
+    }
+}
+
 /// `<Type1, Type2, ...>` non-empty generic type argument list.
 struct TypeArgListParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaType] {
@@ -364,7 +393,7 @@ struct TypeArgListParser: Parser {
         var args: [LilaType] = []
         while true {
             try Spaces(includesLineBreaks: true).parse(&input)
-            let arg = try TypeAnnotation().parse(&input)
+            let arg = try TypeArgParser().parse(&input)
             args.append(arg)
             try Spaces(includesLineBreaks: true).parse(&input)
             if input.first == "," {
@@ -625,8 +654,14 @@ struct ConformanceListParser: Parser {
     }
 }
 
-/// `<T, U: Number, V: Container<T> & Iterable>`
+/// `<T, U: Number, V: Container<T> & Iterable, comptime N: Int, comptime cmp: (T, T) -> Bool>`
+///
+/// Type parameters must precede compile-time parameters. Compile-time parameters always
+/// carry a type annotation and never a typespec constraint.
 struct GenericParamListParser: Parser {
+    var allowComptime = true
+    var allowConstraints = true
+
     func parse(_ input: inout Substring) throws -> [LilaTypeParam] {
         try Spaces(includesLineBreaks: false).parse(&input)
         try Symbol("<").parse(&input)
@@ -636,28 +671,59 @@ struct GenericParamListParser: Parser {
         }
         var params: [LilaTypeParam] = []
         var seen = Set<String>()
+        var sawComptime = false
         while true {
             try Spaces(includesLineBreaks: true).parse(&input)
             let pos = input
-            let name = try Name(role: "type parameter name").parse(&input)
+
+            var isComptime = false
+            var kwProbe = input
+            if (try? Keyword("comptime").parse(&kwProbe)) != nil, kwProbe.first.map({ $0 == " " || $0 == "\t" || $0 == "\n" }) == true {
+                guard allowComptime else {
+                    throw LilaSyntaxError("compile-time parameters are not allowed in this declaration", at: input)
+                }
+                isComptime = true
+                input = kwProbe
+                try Spaces(includesLineBreaks: true).parse(&input)
+                sawComptime = true
+            } else if sawComptime {
+                throw LilaSyntaxError("type parameters must come before compile-time parameters", at: input)
+            }
+
+            let namePos = input
+            let name = try Name(role: isComptime ? "compile-time parameter name" : "type parameter name").parse(&input)
             guard !seen.contains(name) else {
-                throw LilaSyntaxError("duplicate type parameter '\(name)'", at: pos)
+                throw LilaSyntaxError("duplicate type parameter '\(name)'", at: namePos)
             }
             seen.insert(name)
+            _ = pos
 
             try Spaces(includesLineBreaks: true).parse(&input)
-            var constraint: LilaTypespecExpr? = nil
-            if input.first == ":" {
-                if input.hasPrefix(":=") {
-                    throw LilaSyntaxError("expected ':' constraint, not ':='", at: input)
+            if isComptime {
+                guard input.first == ":", !input.hasPrefix(":=") else {
+                    throw LilaSyntaxError("compile-time parameter '\(name)' requires a type annotation (':' Type)", at: input)
                 }
                 input = input.dropFirst()
                 try Spaces(includesLineBreaks: true).parse(&input)
-                constraint = try TypespecExprParser(multiline: true).parse(&input)
+                let declared = try TypeAnnotation().parse(&input)
                 try Spaces(includesLineBreaks: true).parse(&input)
+                params.append(.comptime(name: name, type: declared))
+            } else {
+                var constraint: LilaTypespecExpr? = nil
+                if input.first == ":" {
+                    if input.hasPrefix(":=") {
+                        throw LilaSyntaxError("expected ':' constraint, not ':='", at: input)
+                    }
+                    guard allowConstraints else {
+                        throw LilaSyntaxError("constraints are not supported on alias parameters; constrain the aliased type instead", at: input)
+                    }
+                    input = input.dropFirst()
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    constraint = try TypespecExprParser(multiline: true).parse(&input)
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                }
+                params.append(LilaTypeParam(name: name, constraint: constraint))
             }
-
-            params.append(LilaTypeParam(name: name, constraint: constraint))
 
             if input.first == "," {
                 input = input.dropFirst()
@@ -1077,6 +1143,20 @@ struct PostfixParser: Parser {
                             input = genericProbe
                             let args = try CallArgsParser().parse(&input)
                             expr = .genericCall(name: name, typeArgs: typeArgs, args: args)
+                            continue
+                        } else if genericProbe.first == "." && !genericProbe.hasPrefix("..") {
+                            genericProbe = genericProbe.dropFirst()
+                            try Spaces(includesLineBreaks: false).parse(&genericProbe)
+                            let variant = try Name(role: "variant name").parse(&genericProbe)
+                            var callProbe = genericProbe
+                            try Spaces(includesLineBreaks: false).parse(&callProbe)
+                            var args: [LilaCallArg]? = nil
+                            if callProbe.first == "(" {
+                                args = try CallArgsParser().parse(&callProbe)
+                                genericProbe = callProbe
+                            }
+                            input = genericProbe
+                            expr = .qualifiedVariant(typeName: name, typeArgs: typeArgs, variant: variant, args: args)
                             continue
                         }
                     }
@@ -1780,12 +1860,23 @@ struct AliasDeclarationParser: Parser {
         try Keyword("alias").parse(&input)
         try Spaces().parse(&input)
         let name = try Name(role: "alias name").parse(&input)
+        var aliasParams: [LilaTypeParam] = []
+        var gpProbe = input
+        try Spaces(includesLineBreaks: false).parse(&gpProbe)
+        if gpProbe.first == "<" {
+            aliasParams = try GenericParamListParser(allowComptime: true).parse(&gpProbe)
+            input = gpProbe
+        }
         try Spaces().parse(&input)
         guard input.first == "=" && !input.hasPrefix("==") else {
             throw LilaSyntaxError("expected '=' in alias declaration", at: input)
         }
         input = input.dropFirst()
         try Spaces().parse(&input)
+        if !aliasParams.isEmpty {
+            let target = try TypeAnnotation().parse(&input)
+            return .genericAliasDecl(name: name, typeParams: aliasParams, targetType: target)
+        }
         var typeProbe = input
         if input.first == "(" {
             let fnType = try TypeAnnotation().parse(&input)
@@ -1817,7 +1908,7 @@ struct TypespecDeclarationParser: Parser {
         var gpProbe = input
         try Spaces(includesLineBreaks: false).parse(&gpProbe)
         if gpProbe.first == "<" {
-            typeParams = try GenericParamListParser().parse(&gpProbe)
+            typeParams = try GenericParamListParser(allowComptime: false).parse(&gpProbe)
             input = gpProbe
         }
 
@@ -1888,7 +1979,7 @@ struct ExtendDeclarationParser: Parser {
 
         var typeParams: [LilaTypeParam] = []
         if input.first == "<" {
-            typeParams = try GenericParamListParser().parse(&input)
+            typeParams = try GenericParamListParser(allowComptime: false).parse(&input)
             try Spaces().parse(&input)
         }
 
@@ -2043,6 +2134,241 @@ struct ExtendDeclarationParser: Parser {
     }
 }
 
+/// `[sealed] union Name [<T, ...>] [implements ...] = [|] Variant1(...) | Variant2`
+struct UnionDeclarationParser: Parser {
+    var isSealed = false
+
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("union").parse(&input)
+        try Spaces().parse(&input)
+        let name = try Name(role: "union name").parse(&input)
+
+        var typeParams: [LilaTypeParam] = []
+        var gpProbe = input
+        try Spaces(includesLineBreaks: false).parse(&gpProbe)
+        if gpProbe.first == "<" {
+            typeParams = try GenericParamListParser().parse(&gpProbe)
+            input = gpProbe
+        }
+
+        var conformances: [LilaTypespecRef] = []
+        var confProbe = input
+        try Spaces(includesLineBreaks: false).parse(&confProbe)
+        if (try? Keyword("implements").parse(&confProbe)) != nil {
+            conformances = try ConformanceListParser().parse(&input)
+        }
+
+        try Spaces().parse(&input)
+        guard input.first == "=" && !input.hasPrefix("==") else {
+            throw LilaSyntaxError("expected '=' in union declaration", at: input)
+        }
+        input = input.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.hasPrefix("||") {
+            throw LilaSyntaxError("use '|' for union variants, not '||'", at: input)
+        }
+        if input.first == "|" {
+            input = input.dropFirst()
+            try Spaces(includesLineBreaks: true).parse(&input)
+        }
+
+        var variants: [LilaUnionVariant] = []
+        var seenVariants = Set<String>()
+        while true {
+            let variantPos = input
+            let variantName = try Name(role: "variant name").parse(&input)
+            guard !seenVariants.contains(variantName) else {
+                throw LilaSyntaxError("duplicate variant '\(variantName)' in union '\(name)'", at: variantPos)
+            }
+            seenVariants.insert(variantName)
+
+            var fields: [LilaStructField] = []
+            var parenProbe = input
+            try Spaces(includesLineBreaks: false).parse(&parenProbe)
+            if parenProbe.first == "(" {
+                input = parenProbe
+                fields = try parseVariantFields(&input)
+            }
+            variants.append(LilaUnionVariant(name: variantName, fields: fields))
+
+            var barProbe = input
+            try Spaces(includesLineBreaks: true).parse(&barProbe)
+            if barProbe.hasPrefix("||") {
+                throw LilaSyntaxError("use '|' to separate union variants, not '||'", at: barProbe)
+            }
+            if barProbe.first == "|" {
+                barProbe = barProbe.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&barProbe)
+                input = barProbe
+                continue
+            }
+            break
+        }
+
+        return .unionDecl(
+            name: name,
+            isSealed: isSealed,
+            typeParams: typeParams,
+            conformances: conformances,
+            variants: variants
+        )
+    }
+
+    private func parseVariantFields(_ input: inout Substring) throws -> [LilaStructField] {
+        try Symbol("(").parse(&input)
+        try Spaces(includesLineBreaks: true).parse(&input)
+        var fields: [LilaStructField] = []
+        var seenFields = Set<String>()
+        if input.first != ")" {
+            while true {
+                try Spaces(includesLineBreaks: true).parse(&input)
+                let fieldPos = input
+                let fieldName = try Name(role: "field name").parse(&input)
+                guard !seenFields.contains(fieldName) else {
+                    throw LilaSyntaxError("duplicate field name '\(fieldName)'", at: fieldPos)
+                }
+                seenFields.insert(fieldName)
+                try Spaces(includesLineBreaks: true).parse(&input)
+                try Symbol(":").parse(&input)
+                try Spaces(includesLineBreaks: true).parse(&input)
+                let fieldType = try TypeAnnotation().parse(&input)
+                fields.append(LilaStructField(name: fieldName, type: fieldType))
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == "," {
+                    input = input.dropFirst()
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    if input.first == ")" {
+                        input = input.dropFirst()
+                        break
+                    }
+                } else if input.first == ")" {
+                    input = input.dropFirst()
+                    break
+                } else {
+                    throw LilaSyntaxError("expected ',' or ')' in variant field list", at: input)
+                }
+            }
+        } else {
+            input = input.dropFirst()
+        }
+        return fields
+    }
+}
+
+/// Parses a match arm pattern: `_`, `Name`, `Variant(p1, p2)`, or `Union.Variant(p1, p2)`.
+struct PatternParser: Parser {
+    var multiline = false
+
+    func parse(_ input: inout Substring) throws -> LilaPattern {
+        try Spaces(includesLineBreaks: multiline).parse(&input)
+        guard let first = input.first, LilaLexicon.isIdentifierStart(first) else {
+            throw LilaSyntaxError("expected pattern", at: input)
+        }
+        var wordProbe = input
+        let rawWord = try Word().parse(&wordProbe)
+        if rawWord == "_" {
+            input = wordProbe
+            return .wildcard
+        }
+
+        let name = try Name(role: "pattern").parse(&input)
+        var probe = input
+        try Spaces(includesLineBreaks: false).parse(&probe)
+
+        if probe.first == "." && !probe.hasPrefix("..") {
+            probe = probe.dropFirst()
+            try Spaces(includesLineBreaks: false).parse(&probe)
+            let variantName = try Name(role: "variant name").parse(&probe)
+            var parenProbe = probe
+            try Spaces(includesLineBreaks: false).parse(&parenProbe)
+            var subpatterns: [LilaPattern] = []
+            if parenProbe.first == "(" {
+                subpatterns = try parseSubpatterns(&parenProbe)
+                probe = parenProbe
+            }
+            input = probe
+            return .variant(typeName: name, name: variantName, subpatterns: subpatterns)
+        } else if probe.first == "(" {
+            let subpatterns = try parseSubpatterns(&probe)
+            input = probe
+            return .variant(typeName: nil, name: name, subpatterns: subpatterns)
+        }
+
+        return .identifier(name)
+    }
+
+    private func parseSubpatterns(_ input: inout Substring) throws -> [LilaPattern] {
+        try Symbol("(").parse(&input)
+        try Spaces(includesLineBreaks: true).parse(&input)
+        var subs: [LilaPattern] = []
+        if input.first == ")" {
+            input = input.dropFirst()
+            return subs
+        }
+        while true {
+            subs.append(try PatternParser(multiline: true).parse(&input))
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == "," {
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == ")" {
+                    input = input.dropFirst()
+                    break
+                }
+            } else if input.first == ")" {
+                input = input.dropFirst()
+                break
+            } else {
+                throw LilaSyntaxError("expected ',' or ')' in pattern", at: input)
+            }
+        }
+        return subs
+    }
+}
+
+/// `match expr { Pattern => { ... } ... }`
+struct MatchStatementParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("match").parse(&input)
+        let subject = try ExpressionParser().parse(&input)
+        try BlockOpen().parse(&input)
+
+        var arms: [LilaMatchArm] = []
+        _ = try StatementSeparators().parse(&input)
+        while !isAtBlockClose(input) {
+            let pattern = try PatternParser(multiline: false).parse(&input)
+            try Spaces().parse(&input)
+            try Symbol("=>").parse(&input)
+            let body = try BlockParser().parse(&input)
+            arms.append(LilaMatchArm(pattern: pattern, body: body))
+
+            let separators = try StatementSeparators().parse(&input)
+            var commaProbe = input
+            try Spaces(includesLineBreaks: false).parse(&commaProbe)
+            var consumedComma = false
+            if commaProbe.first == "," {
+                input = commaProbe.dropFirst()
+                _ = try StatementSeparators().parse(&input)
+                consumedComma = true
+            }
+            if isAtBlockClose(input) { break }
+            guard separators > 0 || consumedComma else {
+                throw LilaSyntaxError("expected newline, ';', or ',' between match arms", at: input)
+            }
+        }
+
+        try BlockClose().parse(&input)
+        return .matchStmt(subject: subject, arms: arms)
+    }
+
+    private func isAtBlockClose(_ input: Substring) -> Bool {
+        var probe = input
+        return (try? BlockClose().parse(&probe)) != nil
+    }
+}
+
 /// Statement dispatcher.
 struct StatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -2067,6 +2393,8 @@ struct StatementParser: Parser {
             case "func": return try FuncDeclarationParser().parse(&input)
             case "return": return try ReturnStatementParser().parse(&input)
             case "struct": return try StructDeclarationParser(isSealed: false).parse(&input)
+            case "union": return try UnionDeclarationParser(isSealed: false).parse(&input)
+            case "match": return try MatchStatementParser().parse(&input)
             case "object": return try ObjectDeclarationParser(isSealed: false).parse(&input)
             case "newtype": return try NewtypeDeclarationParser(isSealed: false).parse(&input)
             case "alias": return try AliasDeclarationParser().parse(&input)
@@ -2075,7 +2403,7 @@ struct StatementParser: Parser {
             case "sealed":
                 try Spaces().parse(&wordProbe)
                 guard let nextFirst = wordProbe.first, LilaLexicon.isIdentifierStart(nextFirst) else {
-                    throw LilaSyntaxError("'sealed' must precede 'typespec', 'object', 'struct', or 'newtype'", at: wordProbe)
+                    throw LilaSyntaxError("'sealed' must precede 'typespec', 'object', 'struct', 'union', or 'newtype'", at: wordProbe)
                 }
                 var nextProbe = wordProbe
                 let targetKw = try Word().parse(&nextProbe)
@@ -2089,11 +2417,14 @@ struct StatementParser: Parser {
                 case "struct":
                     input = wordProbe
                     return try StructDeclarationParser(isSealed: true).parse(&input)
+                case "union":
+                    input = wordProbe
+                    return try UnionDeclarationParser(isSealed: true).parse(&input)
                 case "newtype":
                     input = wordProbe
                     return try NewtypeDeclarationParser(isSealed: true).parse(&input)
                 default:
-                    throw LilaSyntaxError("'sealed' can only modify 'typespec', 'object', 'struct', or 'newtype'", at: wordProbe)
+                    throw LilaSyntaxError("'sealed' can only modify 'typespec', 'object', 'struct', 'union', or 'newtype'", at: wordProbe)
                 }
             case "print", "println": return try BuiltInCall().parse(&input)
             case "public", "private", "mutating":

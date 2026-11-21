@@ -48,6 +48,12 @@ extension LilaTypeChecker {
         case .custom(let name): return name
         case .generic(let name, let args):
             return "\(name)__mono<\(args.map(mangleType).joined(separator: ","))>"
+        case .constant(let value):
+            switch value {
+            case .int(let v): return String(v)
+            case .bool(let b): return b ? "true" : "false"
+            case .function(let name): return "fn:\(name)"
+            }
         case .associated(let base, let member):
             return "\(mangleType(base)).\(member)"
         case .function(let params, let returnType):
@@ -96,7 +102,7 @@ extension LilaTypeChecker {
             }
             return nil
         case .equal, .notEqual:
-            if type != .void && env.eraseToRuntimeType(type) != .void {
+            if type != .void && env.eraseToRuntimeType(type) != .void && !LilaTypeChecker.containsFunctionType(type, env: env) {
                 return ([type, type], .bool)
             }
             return nil
@@ -140,6 +146,7 @@ extension LilaTypeChecker {
         case .generic(let name, _): return name
         case .associated: return nil
         case .function: return nil
+        case .constant: return nil
         }
     }
 
@@ -358,6 +365,8 @@ extension LilaTypeChecker {
                 directConformances.append(contentsOf: st.conformances)
             } else if let obj = ctx.env.lookupObject(name) {
                 directConformances.append(contentsOf: obj.conformances)
+            } else if let u = ctx.env.lookupUnion(name) {
+                directConformances.append(contentsOf: u.conformances)
             }
         case .generic(let name, let args):
             if let st = ctx.env.lookupStruct(name) {
@@ -375,6 +384,15 @@ extension LilaTypeChecker {
                     subMap[tp.name] = args[i]
                 }
                 for conf in obj.conformances {
+                    let subArgs = conf.typeArgs.map { (try? substituteTypeRaw($0, map: subMap, selfType: type)) ?? $0 }
+                    directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
+                }
+            } else if let u = ctx.env.lookupUnion(name) {
+                var subMap: [String: LilaType] = [:]
+                for (i, tp) in u.typeParams.enumerated() where i < args.count {
+                    subMap[tp.name] = args[i]
+                }
+                for conf in u.conformances {
                     let subArgs = conf.typeArgs.map { (try? substituteTypeRaw($0, map: subMap, selfType: type)) ?? $0 }
                     directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
                 }
@@ -659,12 +677,13 @@ extension LilaTypeChecker {
     static func verifyAllConformances(
         newtypeNames: [String],
         structNames: [String],
+        unionNames: [String],
         objectNames: [String],
         newExtensions: [CheckedExtensionDef],
         scopeIdx: Int,
         ctx: inout CheckContext
     ) throws {
-        // 1. Validate & verify inline conformances on newtypes, structs, and objects.
+        // 1. Validate & verify inline conformances on newtypes, structs, unions, and objects.
         for ntName in newtypeNames {
             guard let nt = ctx.env.scopes[scopeIdx].newtypes[ntName] else { continue }
             try validateAndVerifyTypeConformances(
@@ -681,12 +700,28 @@ extension LilaTypeChecker {
                 ? .custom(stName)
                 : .generic(name: stName, args: st.typeParams.map { .custom($0.name) })
             var innerCtx = ctx
-            for tp in st.typeParams { innerCtx.activeTypeParams[tp.name] = tp.constraint }
+            for tp in st.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
             innerCtx.currentSelfType = targetType
             try validateAndVerifyTypeConformances(
                 type: targetType,
                 typeParams: st.typeParams,
                 conformances: st.conformances,
+                isExtension: false,
+                ctx: innerCtx
+            )
+        }
+        for uName in unionNames {
+            guard let u = ctx.env.scopes[scopeIdx].unions[uName] else { continue }
+            let targetType: LilaType = u.typeParams.isEmpty
+                ? .custom(uName)
+                : .generic(name: uName, args: u.typeParams.map { .custom($0.name) })
+            var innerCtx = ctx
+            for tp in u.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.currentSelfType = targetType
+            try validateAndVerifyTypeConformances(
+                type: targetType,
+                typeParams: u.typeParams,
+                conformances: u.conformances,
                 isExtension: false,
                 ctx: innerCtx
             )
@@ -697,7 +732,7 @@ extension LilaTypeChecker {
                 ? .custom(objName)
                 : .generic(name: objName, args: obj.typeParams.map { .custom($0.name) })
             var innerCtx = ctx
-            for tp in obj.typeParams { innerCtx.activeTypeParams[tp.name] = tp.constraint }
+            for tp in obj.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
             innerCtx.currentSelfType = targetType
             innerCtx.currentAssociatedTypes = obj.associatedTypes
             try validateAndVerifyTypeConformances(
@@ -712,7 +747,7 @@ extension LilaTypeChecker {
         // 2. Validate & verify new `extend` declarations.
         for ext in newExtensions {
             var innerCtx = ctx
-            for tp in ext.typeParams { innerCtx.activeTypeParams[tp.name] = tp.constraint }
+            for tp in ext.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
             innerCtx.currentSelfType = ext.targetType
             innerCtx.currentAssociatedTypes = ext.associatedTypes
             try validateAndVerifyTypeConformances(
@@ -728,6 +763,7 @@ extension LilaTypeChecker {
         try checkDuplicateAndOverlappingConformances(
             newtypeNames: newtypeNames,
             structNames: structNames,
+            unionNames: unionNames,
             objectNames: objectNames,
             newExtensions: newExtensions,
             scopeIdx: scopeIdx,
@@ -837,6 +873,7 @@ extension LilaTypeChecker {
         for ref in conformances {
             guard let specDef = ctx.env.lookupTypespec(ref.name) else {
                 if ctx.env.lookupStruct(ref.name) != nil ||
+                   ctx.env.lookupUnion(ref.name) != nil ||
                    ctx.env.lookupObject(ref.name) != nil ||
                    ctx.env.lookupNewtype(ref.name) != nil ||
                    LilaType.builtInTypeNames.contains(ref.name) {
@@ -1357,6 +1394,7 @@ extension LilaTypeChecker {
     private static func checkDuplicateAndOverlappingConformances(
         newtypeNames: [String],
         structNames: [String],
+        unionNames: [String],
         objectNames: [String],
         newExtensions: [CheckedExtensionDef],
         scopeIdx: Int,
@@ -1379,6 +1417,14 @@ extension LilaTypeChecker {
                     ConformanceRecord(typeParams: st.typeParams, targetType: target, conformances: st.conformances, isExtension: false)
                 )
             }
+            for (name, u) in scope.unions where !u.conformances.isEmpty {
+                let target: LilaType = u.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: u.typeParams.map { .custom($0.name) })
+                recordsByBase[name, default: []].append(
+                    ConformanceRecord(typeParams: u.typeParams, targetType: target, conformances: u.conformances, isExtension: false)
+                )
+            }
             for (name, obj) in scope.objects where !obj.conformances.isEmpty {
                 let target: LilaType = obj.typeParams.isEmpty
                     ? .custom(name)
@@ -1399,6 +1445,7 @@ extension LilaTypeChecker {
         var touchedBases = Set<String>()
         for n in newtypeNames where !(ctx.env.scopes[scopeIdx].newtypes[n]?.conformances.isEmpty ?? true) { touchedBases.insert(n) }
         for s in structNames where !(ctx.env.scopes[scopeIdx].structs[s]?.conformances.isEmpty ?? true) { touchedBases.insert(s) }
+        for u in unionNames where !(ctx.env.scopes[scopeIdx].unions[u]?.conformances.isEmpty ?? true) { touchedBases.insert(u) }
         for o in objectNames where !(ctx.env.scopes[scopeIdx].objects[o]?.conformances.isEmpty ?? true) { touchedBases.insert(o) }
         for ext in newExtensions {
             if let base = baseTypeName(of: ext.targetType) {
@@ -1822,6 +1869,16 @@ extension LilaTypeChecker {
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
             return .funcDecl(name: name, typeParams: typeParams, params: subParams, returnType: subRet, body: subBody)
 
+        case .matchStmt(let subject, let arms):
+            let subSubject = try substituteExpr(subject, map: map, selfType: selfType, ctx: ctx)
+            let subArms = try arms.map { arm in
+                LilaMatchArm(
+                    pattern: arm.pattern,
+                    body: try arm.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+                )
+            }
+            return .matchStmt(subject: subSubject, arms: subArms)
+
         case .expr(let expr):
             return .expr(try substituteExpr(expr, map: map, selfType: selfType, ctx: ctx))
 
@@ -1839,7 +1896,13 @@ extension LilaTypeChecker {
         switch expr {
         case .intLiteral, .floatLiteral, .int16, .int32, .int64,
              .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .variable, .selfRef:
+             .string, .boolean, .selfRef:
+            return expr
+
+        case .variable(let name):
+            if case .constant(let c)? = map[name] {
+                return comptimeValueExpr(c, declared: map["#type:" + name])
+            }
             return expr
 
         case .functionRef:
@@ -1873,6 +1936,9 @@ extension LilaTypeChecker {
             let subArgs = try args.map {
                 LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
+            if case .constant(.function(let fname))? = map[name] {
+                return .callValue(callee: .functionRef(fname), args: subArgs)
+            }
             return .call(name: name, args: subArgs)
 
         case .genericCall(let name, let typeArgs, let args):
@@ -1897,6 +1963,37 @@ extension LilaTypeChecker {
                 method: method,
                 args: subArgs
             )
+
+        case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
+            let subTypeArgs = try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
+            let subArgs = try args.map { arr in
+                try arr.map {
+                    LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                }
+            }
+            return .qualifiedVariant(typeName: typeName, typeArgs: subTypeArgs, variant: variant, args: subArgs)
+
+        case .constructUnion(let typeName, let variant, let args):
+            let subArgs = try args.map {
+                LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+            }
+            return .constructUnion(typeName: typeName, variant: variant, args: subArgs)
+        }
+    }
+
+    /// Expression that stands for a substituted compile-time parameter inside a monomorphized body.
+    static func comptimeValueExpr(_ value: LilaConstValue, declared: LilaType?) -> LilaExpr {
+        switch value {
+        case .bool(let b):
+            return .boolean(b)
+        case .function(let name):
+            return .functionRef(name)
+        case .int(let v):
+            let literal: LilaExpr = v < 0
+                ? .unary(op: .negate, expr: .intLiteral(String(v.magnitude)))
+                : .intLiteral(String(v))
+            let typeName = (declared ?? .int64).descriptionName
+            return .call(name: typeName, args: [LilaCallArg(expr: literal)])
         }
     }
 }

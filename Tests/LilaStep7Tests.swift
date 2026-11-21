@@ -1,0 +1,592 @@
+import XCTest
+@testable import LilaCompiler
+
+final class LilaStep7Tests: XCTestCase {
+    private func run(_ source: String) throws -> String {
+        try LilaInterpreter.runAndCaptureOutput(source: source)
+    }
+
+    private func assertCompileError(
+        _ source: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        check: ((LilaCompileError) -> Void)? = nil
+    ) {
+        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+            guard let compileError = error as? LilaCompileError else {
+                XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
+                return
+            }
+            check?(compileError)
+        }
+    }
+
+    // MARK: - 1. Basic Union Declarations & Construction
+
+    func testBasicUnionWithoutAndWithAssociatedValues() throws {
+        let source = """
+        union ParseError =
+            | UnexpectedToken(token: String, line: Int32)
+            | EmptyInput
+            | OutOfBounds
+
+        func describe(err: ParseError) {
+            match err {
+                UnexpectedToken(token, line) => {
+                    println(token)
+                    println(line)
+                }
+                EmptyInput => {
+                    println("Empty input")
+                }
+                OutOfBounds => {
+                    println("Out of bounds")
+                }
+            }
+        }
+
+        func main() {
+            let e1 := UnexpectedToken(";", 12)
+            let e2 := UnexpectedToken(line: 7, token: "}")
+            let e3 := EmptyInput
+            let e4 := ParseError.OutOfBounds
+            describe(e1)
+            describe(e2)
+            describe(e3)
+            describe(e4)
+            println(e1 == UnexpectedToken(";", 12))
+            println(e1 != e2)
+            println(e3)
+            println(e2)
+        }
+        """
+        let expected = """
+        ;
+        12
+        }
+        7
+        Empty input
+        Out of bounds
+        true
+        true
+        EmptyInput
+        UnexpectedToken(token: }, line: 7)
+
+        """
+        XCTAssertEqual(try run(source), expected)
+    }
+
+    func testSingleLineUnionSyntax() throws {
+        let source = """
+        union Switch = Off | On(level: Int32)
+
+        func main() {
+            let s1 := Off
+            let s2 := On(5)
+            match s1 {
+                Off => { println("off") }
+                On(lvl) => { println(lvl) }
+            }
+            match s2 {
+                Switch.Off => { println("off") }
+                Switch.On(lvl) => { println(lvl) }
+            }
+        }
+        """
+        XCTAssertEqual(try run(source), "off\n5\n")
+    }
+
+    // MARK: - 2. Generic Unions & Inference
+
+    func testGenericUnionAndQualification() throws {
+        let source = """
+        union Result<T, E> =
+            | Ok(value: T)
+            | Err(error: E)
+
+        alias IntResult = Result<Int, String>
+
+        func showResult(r: Result<Int, String>) {
+            match r {
+                Ok(value) => { println(value) }
+                Err(error) => { println(error) }
+            }
+        }
+
+        func main() {
+            let r1: Result<Int, String> := Ok(42)
+            let r2: Result<Int, String> := Err("Something went wrong")
+            let r3 := Result<Int, String>.Ok(99)
+            let r4: Result<Int, String> := Result.Err("qualified")
+            let r5 := IntResult.Ok(7)
+            let r6 := IntResult.Err("alias")
+            showResult(r1)
+            showResult(r2)
+            showResult(r3)
+            showResult(r4)
+            showResult(r5)
+            showResult(r6)
+            println(r1 == Result<Int, String>.Ok(42))
+            println(r1 == Err("no"))
+        }
+        """
+        let expected = """
+        42
+        Something went wrong
+        99
+        qualified
+        7
+        alias
+        true
+        false
+
+        """
+        XCTAssertEqual(try run(source), expected)
+    }
+
+    func testGenericUnionUnconstrainedTypeParamError() {
+        assertCompileError("""
+        union Result<T, E> =
+            | Ok(value: T)
+            | Err(error: E)
+
+        func main() {
+            let r := Ok(42)
+        }
+        """) { err in
+            XCTAssertEqual(err, .cannotInferTypeArgument(param: "E", target: "Result"))
+        }
+    }
+
+    func testAmbiguousVariantAndDisambiguation() throws {
+        assertCompileError("""
+        union A = | Empty | Val(x: Int)
+        union B = | Empty | Other(s: String)
+
+        func main() {
+            let x := Empty
+        }
+        """) { err in
+            XCTAssertEqual(err, .ambiguousVariant(variant: "Empty", unions: ["A", "B"]))
+        }
+
+        let disambiguated = """
+        union A = | Empty | Val(x: Int)
+        union B = | Empty | Other(s: String)
+
+        func main() {
+            let a: A := Empty
+            let b := B.Empty
+            match a {
+                Empty => { println("a empty") }
+                Val(x) => { println(x) }
+            }
+            match b {
+                B.Empty => { println("b empty") }
+                B.Other(s) => { println(s) }
+            }
+        }
+        """
+        XCTAssertEqual(try run(disambiguated), "a empty\nb empty\n")
+    }
+
+    // MARK: - 3. Recursive Unions
+
+    func testNonGenericRecursiveUnion() throws {
+        let source = """
+        union Expr =
+            | Num(value: Int)
+            | Neg(inner: Expr)
+            | Add(lhs: Expr, rhs: Expr)
+
+        func eval(e: Expr) -> Int {
+            match e {
+                Num(v) => { return v }
+                Neg(inner) => { return -eval(inner) }
+                Add(l, r) => { return eval(l) + eval(r) }
+            }
+        }
+
+        func main() {
+            let expr := Add(Num(10), Neg(Num(3)))
+            println(eval(expr))
+        }
+        """
+        XCTAssertEqual(try run(source), "7\n")
+    }
+
+    func testGenericRecursiveUnion() throws {
+        let source = """
+        union List<T> =
+            | Empty
+            | Node(value: T, next: List<T>)
+
+        func sumList(xs: List<Int>) -> Int {
+            match xs {
+                Empty => { return 0 }
+                Node(head, tail) => { return head + sumList(tail) }
+            }
+        }
+
+        func length<T>(xs: List<T>) -> Int {
+            match xs {
+                Empty => { return 0 }
+                Node(_, tail) => { return 1 + length(tail) }
+            }
+        }
+
+        func main() {
+            let xs := Node(10, Node(20, Node(12, Empty)))
+            let ys: List<Int32> := Node(1, Node(2, List<Int32>.Empty))
+            println(sumList(xs))
+            println(length(xs))
+            println(length(ys))
+            println(ys == Node(Int32(1), Node(Int32(2), Empty)))
+        }
+        """
+        XCTAssertEqual(try run(source), "42\n3\n2\ntrue\n")
+    }
+
+    // MARK: - 4. Pattern Matching, Scoping, Wildcards & Nested Patterns
+
+    func testWildcardAndNestedPatterns() throws {
+        let source = """
+        union Result<T, E> =
+            | Ok(value: T)
+            | Err(error: E)
+
+        union Option<T> =
+            | None
+            | Some(value: T)
+
+        union List<T> =
+            | Empty
+            | Node(value: T, next: List<T>)
+
+        func main() {
+            let a := Some(Result<Int, String>.Ok(42))
+            let b: Option<Result<Int, String>> := Some(Err("boom"))
+            let c: Option<Result<Int, String>> := None
+            match a {
+                None => { println("none") }
+                Some(Ok(v)) => { println(v) }
+                Some(Err(_)) => { println("err") }
+            }
+            match b {
+                Some(Ok(_)) => { println("ok") }
+                _ => { println("fallback") }
+            }
+            match c {
+                None => { println("none") }
+                _ => { println("some") }
+            }
+
+            let list := Node(1, Node(2, Empty))
+            match list {
+                Node(x, Node(y, Empty)) => {
+                    println(x + y)
+                }
+                _ => {
+                    println(0)
+                }
+            }
+        }
+        """
+        XCTAssertEqual(try run(source), "42\nfallback\nnone\n3\n")
+    }
+
+    func testMatchBranchScopeAndControlFlow() throws {
+        let source = """
+        union Step = | Skip | Add(n: Int) | Stop
+
+        func main() {
+            var total := 0
+            for i in 1..5 {
+                var s := Skip
+                if i == 2 { s := Add(10) }
+                if i == 3 { s := Add(20) }
+                if i == 4 { s := Stop }
+                match s {
+                    Skip => { continue }
+                    Add(n) => { total := total + n }
+                    Stop => { break }
+                }
+            }
+            println(total)
+        }
+        """
+        XCTAssertEqual(try run(source), "30\n")
+
+        // Bound variable is not visible outside arm
+        assertCompileError("""
+        union Opt = | None | Some(v: Int)
+        func main() {
+            let x := Some(5)
+            match x {
+                None => {}
+                Some(v) => { println(v) }
+            }
+            println(v)
+        }
+        """) { err in
+            XCTAssertEqual(err, .undefinedVariable("v"))
+        }
+
+        // Bound variable is immutable
+        assertCompileError("""
+        union Opt = | None | Some(v: Int)
+        func main() {
+            let x := Some(5)
+            match x {
+                None => {}
+                Some(v) => { v := 10 }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .cannotAssignToImmutableVariable("v"))
+        }
+    }
+
+    // MARK: - 5. Exhaustiveness & Unreachability Checking
+
+    func testNonExhaustiveMatchDiagnostics() {
+        assertCompileError("""
+        union Result<T, E> =
+            | Ok(value: T)
+            | Err(error: E)
+
+        func main() {
+            let r: Result<Int, String> := Ok(1)
+            match r {
+                Ok(value) => { println(value) }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .nonExhaustiveMatch(union: "Result<Int64, String>", missing: ["Err"]))
+        }
+
+        assertCompileError("""
+        union Result<T, E> = | Ok(v: T) | Err(e: E)
+        union Option<T> = | None | Some(v: T)
+
+        func main() {
+            let x: Option<Result<Int, String>> := None
+            match x {
+                None => { println("none") }
+                Some(Ok(v)) => { println(v) }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .nonExhaustiveMatch(union: "Option<Result<Int64, String>>", missing: ["Some(Err)"]))
+        }
+    }
+
+    func testUnreachableAndDuplicateArms() {
+        // After wildcard
+        assertCompileError("""
+        union Result<T, E> = | Ok(value: T) | Err(error: E)
+        func main() {
+            let r: Result<Int, String> := Ok(1)
+            match r {
+                _ => { println("first") }
+                Ok(value) => { println(value) }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .unreachableMatchArm(pattern: "Ok(value)"))
+        }
+
+        // Duplicate variant
+        assertCompileError("""
+        union Result<T, E> = | Ok(value: T) | Err(error: E)
+        func main() {
+            let r: Result<Int, String> := Ok(1)
+            match r {
+                Ok(a) => { println(a) }
+                Ok(b) => { println(b) }
+                Err(e) => { println(e) }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .unreachableMatchArm(pattern: "Ok(b)"))
+        }
+
+        // Nested subsumption
+        assertCompileError("""
+        union Result<T, E> = | Ok(v: T) | Err(e: E)
+        union Option<T> = | None | Some(v: T)
+
+        func main() {
+            let x: Option<Result<Int, String>> := None
+            match x {
+                Some(_) => { println("some") }
+                Some(Ok(v)) => { println(v) }
+                None => { println("none") }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .unreachableMatchArm(pattern: "Some(Ok(v))"))
+        }
+    }
+
+    // MARK: - 6. Type Checking Errors, Sealed, Typespecs, REPL
+
+    func testMatchTypeAndPatternErrors() {
+        // Non-union match target
+        assertCompileError("""
+        func main() {
+            let x := 42
+            match x {
+                _ => { println("ok") }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .invalidMatchTarget("Int64"))
+        }
+
+        // Invalid variant in pattern
+        assertCompileError("""
+        union Color = | Red | Blue
+        func main() {
+            let c := Red
+            match c {
+                Red => {}
+                Green => {}
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .invalidMatchVariant(union: "Color", variant: "Green"))
+        }
+
+        // Wrong number of fields in pattern
+        assertCompileError("""
+        union Pair = | Two(a: Int, b: Int)
+        func main() {
+            let p := Two(1, 2)
+            match p {
+                Two(a) => { println(a) }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .matchVariantArityMismatch(variant: "Two", expected: 2, actual: 1))
+        }
+
+        // Duplicate binding name in same pattern
+        assertCompileError("""
+        union Pair = | Two(a: Int, b: Int)
+        func main() {
+            let p := Two(1, 2)
+            match p {
+                Two(x, x) => { println(x) }
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .duplicateVariable("x"))
+        }
+
+        // Wrong argument count or unknown/missing field label in construction
+        assertCompileError("""
+        union Boxed = | Item(x: Int, y: String)
+        func main() {
+            let b := Item(1)
+        }
+        """) { err in
+            XCTAssertEqual(err, .argumentCountMismatch(expected: 2, actual: 1))
+        }
+
+        assertCompileError("""
+        union Boxed = | Item(x: Int, y: String)
+        func main() {
+            let b := Item(x: 1, z: "hi")
+        }
+        """) { err in
+            XCTAssertEqual(err, .unknownVariantField(union: "Boxed", variant: "Item", field: "z"))
+        }
+
+        assertCompileError("""
+        union Boxed = | Item(x: Int, y: String)
+        func main() {
+            let b := Item(x: 1)
+        }
+        """) { err in
+            XCTAssertEqual(err, .missingVariantField(union: "Boxed", variant: "Item", field: "y"))
+        }
+
+        // Top-level match disallowed
+        assertCompileError("""
+        union Flag = | A | B
+        match A {
+            A => {}
+            B => {}
+        }
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .invalidTopLevelStatement("match"))
+        }
+
+        // `pub` keyword is not part of LILA syntax
+        XCTAssertThrowsError(try run("pub union Err = | E\nfunc main() {}")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+    }
+
+    func testSealedUnionImplementsAndExtend() throws {
+        let valid = """
+        typespec Marker
+        typespec Describable = object {
+            func describe() -> String
+        }
+
+        union Status implements Marker =
+            | Active
+            | Paused(reason: String)
+
+        extend Status implements Describable {
+            public func describe() -> String {
+                match self {
+                    Active => { return "active" }
+                    Paused(r) => { return "paused: " ++ r }
+                }
+            }
+        }
+
+        func printDesc<T: Describable & Marker>(x: T) {
+            println(x.describe())
+        }
+
+        func main() {
+            let s1 := Active
+            let s2 := Paused("lunch")
+            printDesc(s1)
+            printDesc(s2)
+        }
+        """
+        XCTAssertEqual(try run(valid), "active\npaused: lunch\n")
+
+        assertCompileError("""
+        typespec Marker
+        sealed union Locked = | One | Two
+        extend Locked implements Marker {}
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .cannotExtendSealedType(type: "Locked"))
+        }
+    }
+
+    func testInteractiveREPLWithUnions() throws {
+        let env = LilaEnvironment()
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "union Opt<T> = | None | Some(val: T)",
+            environment: env
+        )
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "let x := Some(123)",
+            environment: env
+        )
+        let res = try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "match x { None => { println(0) }\n Some(v) => { println(v) } }",
+            environment: env
+        )
+        XCTAssertEqual(res.output, "123\n")
+    }
+}

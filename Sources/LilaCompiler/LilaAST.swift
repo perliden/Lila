@@ -24,6 +24,17 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case associated(base: LilaType, member: String)
     /// First-class function type: `(P1, P2) -> R`. Parameter names are not part of the type.
     case function(params: [LilaType], returnType: LilaType)
+    /// Compile-time (non-type) generic argument, e.g. the `16` in `Array<Int, 16>`
+    /// or the `ascending` in `sort<Int, ascending>`. Participates in type identity.
+    case constant(LilaConstValue)
+}
+
+/// A compile-time value usable as a non-type generic argument.
+public enum LilaConstValue: Equatable, Hashable, Sendable {
+    case int(Int64)
+    case bool(Bool)
+    /// A named, non-generic function, identified by its canonical name.
+    case function(String)
 }
 
 extension LilaType {
@@ -82,6 +93,12 @@ extension LilaType {
             return "\(base.descriptionName).\(member)"
         case .function(let params, let returnType):
             return "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
+        case .constant(let value):
+            switch value {
+            case .int(let v): return String(v)
+            case .bool(let b): return b ? "true" : "false"
+            case .function(let name): return name
+            }
         }
     }
 
@@ -274,6 +291,33 @@ public struct LilaStructField: Equatable, Sendable {
     }
 }
 
+public struct LilaUnionVariant: Equatable, Sendable {
+    public let name: String
+    public let fields: [LilaStructField]
+
+    public init(name: String, fields: [LilaStructField] = []) {
+        self.name = name
+        self.fields = fields
+    }
+}
+
+public indirect enum LilaPattern: Equatable, Sendable {
+    case wildcard
+    case identifier(String)
+    case binding(String)
+    case variant(typeName: String?, name: String, subpatterns: [LilaPattern])
+}
+
+public struct LilaMatchArm: Equatable, Sendable {
+    public let pattern: LilaPattern
+    public let body: [LilaStmt]
+
+    public init(pattern: LilaPattern, body: [LilaStmt]) {
+        self.pattern = pattern
+        self.body = body
+    }
+}
+
 public enum LilaVisibility: Equatable, Sendable {
     case `public`
     case `private`
@@ -381,13 +425,44 @@ public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
     }
 }
 
+/// Category of a generic parameter. Kept as an enum so further categories can be added later.
+public enum LilaGenericParamKind: Equatable, Hashable, Sendable {
+    /// An ordinary type parameter (`T`, `T: Number`).
+    case type
+    /// A compile-time value parameter with its declared type (`comptime capacity: Int`).
+    case comptimeValue(LilaType)
+    /// A compile-time function parameter with its declared function type
+    /// (`comptime compare: (T, T) -> Bool`).
+    case comptimeFunction(LilaType)
+}
+
 public struct LilaTypeParam: Equatable, Hashable, Sendable {
     public let name: String
     public let constraint: LilaTypespecExpr?
+    public let kind: LilaGenericParamKind
 
-    public init(name: String, constraint: LilaTypespecExpr? = nil) {
+    public init(name: String, constraint: LilaTypespecExpr? = nil, kind: LilaGenericParamKind = .type) {
         self.name = name
         self.constraint = constraint
+        self.kind = kind
+    }
+
+    /// Creates a compile-time parameter, classifying it as a function or value parameter by its type.
+    public static func comptime(name: String, type: LilaType) -> LilaTypeParam {
+        if case .function = type {
+            return LilaTypeParam(name: name, kind: .comptimeFunction(type))
+        }
+        return LilaTypeParam(name: name, kind: .comptimeValue(type))
+    }
+
+    public var isComptime: Bool { kind != .type }
+
+    /// Declared type of a compile-time parameter (`nil` for type parameters).
+    public var comptimeType: LilaType? {
+        switch kind {
+        case .type: return nil
+        case .comptimeValue(let t), .comptimeFunction(let t): return t
+        }
     }
 }
 
@@ -449,6 +524,10 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case callValue(callee: LilaExpr, args: [LilaCallArg])
     /// Lowered reference to a named function by canonical name (produced by the type checker).
     case functionRef(String)
+    /// Explicitly qualified generic union variant syntax, e.g. `Result<Int, String>.Ok(42)` or `List<Int>.Empty`.
+    case qualifiedVariant(typeName: String, typeArgs: [LilaType], variant: String, args: [LilaCallArg]?)
+    /// Lowered union value construction (produced by the type checker).
+    case constructUnion(typeName: String, variant: String, args: [LilaCallArg])
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
@@ -477,6 +556,14 @@ public indirect enum LilaStmt: Equatable, Sendable {
         conformances: [LilaTypespecRef],
         fields: [LilaStructField]
     )
+    case unionDecl(
+        name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        variants: [LilaUnionVariant]
+    )
+    case matchStmt(subject: LilaExpr, arms: [LilaMatchArm])
     case objectDecl(
         name: String,
         isSealed: Bool,
@@ -496,6 +583,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case aliasDecl(name: String, target: String)
     case aliasTypeDecl(name: String, targetType: LilaType)
+    /// `alias PairOf<T> = Pair<T, T>` — an alias with type and/or compile-time parameters.
+    case genericAliasDecl(name: String, typeParams: [LilaTypeParam], targetType: LilaType)
     case typespecDecl(
         name: String,
         isSealed: Bool,
@@ -555,5 +644,12 @@ extension LilaStmt {
         underlyingType: LilaType
     ) -> LilaStmt {
         .newtypeDecl(name: name, isSealed: false, underlyingType: underlyingType, conformances: [])
+    }
+
+    public static func unionDecl(
+        name: String,
+        variants: [LilaUnionVariant]
+    ) -> LilaStmt {
+        .unionDecl(name: name, isSealed: false, typeParams: [], conformances: [], variants: variants)
     }
 }

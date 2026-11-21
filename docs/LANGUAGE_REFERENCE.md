@@ -1,6 +1,6 @@
 # LILA Language Reference
 
-This document describes the exact grammar, type system, typespecs, generics, operators, statements, program structure, and runtime semantics implemented in the **LILA** compiler and interpreter.
+This document describes the syntax, type system, typespecs, generics, operators, statements, program structure, and runtime semantics implemented in the **LILA** compiler and interpreter.
 
 ---
 
@@ -8,24 +8,25 @@ This document describes the exact grammar, type system, typespecs, generics, ope
 
 ### Program Structure
 A LILA program consists of top-level declarations:
-- **Variable Declarations**: Global constants (`let`) and global variables (`var`), with optional explicit type annotations.
+- **Variable Declarations**: Global constants (`let`) and global variables (`var`), with optional explicit type annotations and initializer expressions.
 - **Newtype Declarations**: Distinct nominal wrapper types (`newtype`) backed by existing types, with optional `sealed` and `implements` clauses.
-- **Alias Declarations**: Compile-time type aliases (including instantiated generic types) and function aliases (`alias`).
+- **Alias Declarations**: Compile-time type aliases (including instantiated or parameterized generic types), typespec aliases, and function aliases (`alias`).
 - **Typespec Declarations**: Compile-time capability, category, and behavioral specifications (`typespec` / `sealed typespec`).
 - **Struct Declarations**: Lightweight value record types (`struct` / `sealed struct`) with public fields, optional generic parameters, and optional `implements` clauses.
+- **Union Declarations**: Tagged algebraic sum types (`union` / `sealed union`) with variants, associated fields, optional generic parameters, automatic recursive indirection, and optional `implements` clauses.
 - **Object Declarations**: Encapsulated value types (`object` / `sealed object`) with visibility modifiers, fields, constructors, methods, operators, associated type bindings, optional generic parameters, and optional `implements` clauses.
 - **External Conformance Extensions**: Retroactive conformance declarations (`extend`) adding typespec conformance, methods, operators, and associated types to existing or generic types.
 - **Function Declarations**: User-defined subroutines (`func`), including generic functions and the required entry point `main()`.
 
 > [!IMPORTANT]
-> **No Top-Level Executable Statements**:
-> Executable statements (such as `if`, `while`, `for`, assignments, function/method calls, and expressions) are **not permitted** at the top level of a file. All executable code must reside inside functions, object methods/initializers/operators, or `extend` methods/operators. Placing an executable statement at the top level raises a compile-time error.
+> **Top-Level Declarations vs. Executable Statements**:
+> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) are permitted at the top level. Standalone executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, `print`/`println`, and bare expression statements) are **not permitted** at the top level of a file. All executable code must reside inside functions, object methods/initializers/operators, `extend` methods/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
 
 > [!NOTE]
 > **Compile-Time Checking vs. Runtime Execution**:
-> Before running a program, LILA performs a static type-checking, typespec verification, generic monomorphization, and lowering pass (`LilaTypeChecker`) that validates types, resolves `alias` and `newtype` declarations, verifies typespec conformances and generic constraints, checks literal ranges, and rejects mixed-type arithmetic, visibility violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `extend` blocks, and unspecialized generic templates are completely erased or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic overflow, numeric conversion overflow, division by zero, and dynamic `init` field checks are enforced at runtime.
+> Before running a program, LILA performs a compile-time type-checking, typespec verification, generic monomorphization, and lowering pass that validates types, resolves `alias` and `newtype` declarations, verifies typespec conformances, generic constraints, and `match` exhaustiveness/reachability, checks literal ranges, and rejects mixed-type arithmetic, visibility violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `extend` blocks, and unspecialized generic templates are completely erased or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `func init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
 
-### Entry Point (`func main`)
+### Entry Point (`func main`) & Runtime Errors
 Execution of a LILA program begins with the `main` function:
 ```lila
 func main() {
@@ -36,26 +37,31 @@ func main() {
 - **Parameters & Generics**: `main` must not be generic and takes no parameters (`func main()`).
 - **Return Type & Exit Codes**:
   - `main` may omit the return type or return `Void`: the program exits with code `0`.
-  - `main` may return `Int32` or `Int` (`Int64`): the returned value becomes the process exit code (an `Int64` value outside `Int32` range produces a runtime conversion overflow error).
+  - `main` may return `Int32` or `Int` (`Int64`): the returned value becomes the process exit code (an `Int64` value outside `Int32` range produces a runtime conversion overflow error). Note that POSIX operating systems and shells observe process exit statuses modulo 256 (`0..255`).
     ```lila
     func main() -> Int {
         println("Exiting with status 0")
         return 0
     }
     ```
-- **Missing Entry Point**: If a file does not define `func main()` (directly or via a function alias), compilation halts with a `missing entry point 'main'` error.
-- **Global Initialization**: Global `let` and `var` bindings are initialized in declaration order before `main()` is invoked. They are accessible throughout `main()`, functions, object methods, and `extend` blocks.
+- **Missing Entry Point**: If a file does not define `func main()` (directly or via a function alias), compilation halts with a missing entry point error.
+- **Forward References & Global Initialization**:
+  - Type declarations (`struct`, `union`, `object`, `newtype`), `typespec`s, `alias`es, and `func` declarations within a scope may be referenced before their textual declaration order (including from global initializers).
+  - Global `let` and `var` bindings are checked and initialized in declaration order before `main()` is invoked. A global initializer may read earlier globals, but cannot reference globals declared later in the file.
+  - Global bindings are accessible throughout `main()`, functions, object methods, and `extend` blocks. If a global initializer triggers a runtime error, execution halts immediately before `main()` runs.
+- **Error Reporting**: Parse errors, compile-time errors, and runtime errors print a descriptive diagnostic message to `stderr` and terminate standalone program execution with exit code `1`.
 
 ### Interactive Mode (REPL)
-In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`. Type definitions, `typespec`, `extend`, `newtype`, `alias`, generic functions, and variables persist across lines in the REPL session.
+In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`. Non-`Void` top-level expressions print their result automatically. Type definitions, `typespec`, `extend`, `newtype`, `alias`, generic functions, and variables persist across lines in the REPL session; attempting to redeclare an already defined name in the same session raises a compile-time duplicate declaration error.
 
 ---
 
 ## 2. Types & Literals
 
-LILA provides platform-independent fixed-width numeric types, strings, booleans, `Void`, user-defined `struct` and `object` types, generic type instantiations, associated type projections, nominal `newtype`s, and compile-time `alias`es. All numeric types have fixed widths regardless of whether the host or target is 32-bit or 64-bit; there are no platform-dependent native-sized numeric types.
+LILA provides platform-independent fixed-width numeric types, strings, booleans, `Void`, user-defined `struct`, `union`, and `object` types, first-class function types, generic type instantiations, associated type projections, nominal `newtype`s, and compile-time `alias`es. All numeric types have fixed widths regardless of whether the host or target is 32-bit or 64-bit; there are no platform-dependent native-sized numeric types.
 
 ### Integer Types
+8-bit integer types (`Int8`, `UInt8`) are not included in the current language version.
 
 #### Signed Integers
 | Type | Width | Minimum | Maximum |
@@ -88,11 +94,16 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 |---|---|---|
 | `String` | UTF-8 double-quoted string | `"Hello, world!\n"` |
 | `Bool` | Boolean truth value | `true`, `false` |
-| `Void` | Unit / no return value | *Return type for side-effecting functions and methods* |
-| `Self` | Current conforming/enclosing type | *Valid inside `typespec`, `object`, `struct`, and `extend`* |
-| `<Identifier>` | User-defined `struct`, `object`, `newtype`, `alias`, or type parameter | `Point(x: 10, y: 20)`, `CustomerID(42)` |
-| `Name<T1, T2>` | Instantiated generic `object` or `struct` | `Box<Int32>`, `Pair<Int, String>` |
+| `Void` | Unit / no return value | *Valid only as a function/method return type* |
+| `Self` | Current conforming/enclosing type | *Valid inside `typespec`, `object`, `union` variant fields, `extend`, and `implements`* |
+| `(P1, P2) -> R` | First-class function type (right-associative) | `(Int, Int) -> Int`, `() -> (Int) -> Void` |
+| `<Identifier>` | User-defined `struct`, `union`, `object`, `newtype`, `alias`, or type parameter | `Point(x: 10, y: 20)`, `CustomerID(42)` |
+| `Name<T1, T2>` | Instantiated generic `object`, `struct`, `union`, or parameterized `alias` | `Box<Int32>`, `Result<Int, String>` |
 | `T.Assoc` | Associated type projection | `C.Element`, `Self.Element` |
+
+> [!NOTE]
+> **`Void` Restrictions**:
+> `Void` is valid only as a function or method return type (including in function types such as `(Int) -> Void`). It cannot be used as the type of a variable, parameter, `struct`/`object`/`union` field, `newtype` underlying type, associated type binding, `extend` target, or generic type argument.
 
 > [!NOTE]
 > **Typespecs Are Constraints, Not Value Types**:
@@ -101,14 +112,17 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 ### Literals
 - **Integer Literals**:
   - Default to `Int` (`Int64`) when no integer type context is provided (`let a := 100` has type `Int64`).
-  - Adopt the declared integer type directly when assigned to a binding, parameter, struct/object field, or operand with an explicit integer type (`let b: Int32 := 200`, `let c: UInt16 := 500`).
+  - Adopt the declared integer type directly when assigned to a binding, parameter, field, or operand with an explicit integer type (`let b: Int32 := 200`, `let c: UInt16 := 500`), or when used in a generic context constrained by an integer typespec (`T: Integer`, `T: SignedInt`, `T: UnsignedInt`).
+  - Integer literals do **not** implicitly convert to floating-point types (`let f: Float := 1` is a compile-time error; write `1.0` or `Float(1)`).
   - The compiler verifies at compile time that the literal fits within the destination integer type's range (e.g., `let v: UInt16 := 70000` or `let u: UInt16 := -1` fails to compile).
   - Minimum signed integer literals (`-32768` for `Int16`, `-2147483648` for `Int32`, `-9223372036854775808` for `Int64`) are valid directly as literals.
   - Type suffixes such as `100u32` or `100u64` are not supported and produce a parse error.
 - **Floating-Point Literals**:
   - Written with a decimal point and fractional digits (with optional scientific exponent `[eE][+-]?[0-9]+`, e.g., `3.14`, `-0.5`, `1.0e20`).
   - Default to `Float` (`Float64`) when no `Float32` context is provided (`let pi := 3.141592653589793` has type `Float64`).
-  - Adopt `Float32` when assigned in a `Float32` context (`let smallPi: Float32 := 3.14159`) or constructed explicitly with `Float32(3.14159)`.
+  - Adopt `Float32` when assigned in a `Float32` context (`let smallPi: Float32 := 3.14159`) or constructed explicitly with `Float32(3.14159)`, and adopt a generic type parameter constrained by `FloatingPoint`.
+- **Generic Literal & Negation Note**:
+  - Inside a generic body constrained only by `T: Number`, integer and float literals default to concrete `Int64` and `Float64` (because `Number` includes both integer and floating-point types), and unary `-` on a value of type `T: Number` is rejected because `Number` includes unsigned integer types. Constrain by `SignedInt` or `FloatingPoint` when generic negation is required.
 - **String Literals**: Enclosed in double quotes (`"..."`). Supported escape sequences: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Raw unescaped line breaks and unrecognized escape codes cause parse errors.
 - **Boolean Literals**: Keywords `true` and `false`.
 
@@ -129,8 +143,11 @@ let d: Float64 := Float64(c)
 let e: Float := Float(b)
 ```
 
-- **Conversion Overflow**: Explicit conversions from integer-to-integer or float-to-integer (and finite `Float64`-to-`Float32` exceeding `Float32` finite bounds) produce a runtime `conversionOverflow` error if the value lies outside the destination type's representable range. Float-to-integer conversions truncate toward zero before range checking.
-- **Floating-Point Precision**: Converting `Float64` to `Float32` uses IEEE 754 binary32 round-to-nearest, ties-to-even rounding when the value is within `Float32` range.
+- **Conversion Overflow**:
+  - Integer-to-integer and float-to-integer conversions produce a runtime conversion overflow error if the value lies outside the destination type's representable range.
+  - Float-to-integer conversions truncate toward zero before range checking; converting `NaN` or infinity (`+inf`, `-inf`) to any integer type produces a runtime conversion overflow error.
+  - Converting a finite `Float64` outside `Float32`'s finite range produces a runtime conversion overflow error; non-finite `Float64` values (`NaN`, `+inf`, `-inf`) convert to the corresponding non-finite `Float32` values.
+- **Floating-Point Precision**: Converting `Float64` to `Float32` uses IEEE 754 binary32 round-to-nearest, ties-to-even rounding when the value is within `Float32` finite range.
 
 ### Mixed-Type Arithmetic
 Arithmetic and relative comparisons between different numeric types produce a **compile-time error**. One operand must be explicitly converted first:
@@ -146,10 +163,11 @@ let x: Float := 2.5
 let sum := Float(n) + x        // Valid: Float (Float64)
 ```
 
-### Checked Integer Arithmetic & Division
-- **Checked Integer Overflow**: All integer arithmetic (`+`, `-`, `*`, `/`, and unary `-` on signed integers) is always checked in every build configuration. Overflow or unsigned underflow produces a runtime `integerOverflow` error; silent wrapping is not permitted.
-- **Division by Zero**: Dividing by zero produces a runtime `divisionByZero` error for both integer types and floating-point types (`Float32` and `Float64`).
+### Checked Integer Arithmetic, IEEE 754 Floats & Division
+- **Checked Integer Overflow**: All integer arithmetic (`+`, `-`, `*`, `/`, and unary `-` on signed integers) is always checked in every build configuration. Overflow or unsigned underflow produces a runtime integer overflow error; silent wrapping is not permitted.
 - **Integer Division Truncation**: Integer division truncates toward zero (e.g., `7 / 2 == 3`, `-7 / 2 == -3`).
+- **Floating-Point Arithmetic (IEEE 754)**: Floating-point `+`, `-`, `*`, and unary `-` on `Float32` and `Float64` are not overflow-checked and follow IEEE 754 semantics: overflow produces positive or negative infinity (`inf` / `-inf`), and invalid operations such as subtracting infinities produce `nan`.
+- **Division by Zero (Intentional Language Rule)**: Unlike standard IEEE 754 floating-point division, dividing by zero (`0`, `0.0`, or `-0.0`) produces a runtime division-by-zero error for **both** integer types and floating-point types (`Float32` and `Float64`).
 
 ---
 
@@ -159,25 +177,45 @@ Operators are evaluated according to the following precedence levels (highest to
 
 | Level | Operators | Associativity | Description | Type Rules |
 |---|---|---|---|---|
-| **1. Primary & Postfix** | `(expr)`, literals, variables, `self`, `f(...)`, `f<T>(...)`, `T(...)`, `p.x`, `p.m(...)` | Left | Grouping, atomic values, calls, generic calls, conversions, member access, method calls | - |
+| **1. Primary & Postfix** | `(expr)`, literals, variables, `self`, `f(...)`, `f<T>(...)`, `T(...)`, `p.x`, `p.m(...)`, `expr(...)` | **Left** (postfix chaining) | Grouping, atomic values, calls, generic calls, conversions, member access, method calls | - |
 | **2. Unary** | `-`, `!` | **Right** | Arithmetic negation and logical NOT | `-SignedInt -> SignedInt`<br>`-Float -> Float`<br>`!Bool -> Bool`<br>Or custom `operator -(v: Self)` / `operator !(v: Self)` |
 | **3. Multiplicative** | `*`, `/` | **Left** | Multiplication and division | `N * N -> N`, `N / N -> N` (same numeric type `N`)<br>Or custom `operator *` / `operator /` |
 | **4. Additive & Concat** | `+`, `-`, `++` | **Left** | Arithmetic add/subtract and string concatenation | `N + N -> N`, `N - N -> N`<br>`String ++ String -> String`<br>Or custom `operator +` / `-` / `++` |
-| **5. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool` (non-Void)<br>`N [<, <=, >, >=] N -> Bool` (same numeric type `N`)<br>Or custom `operator ==` / `!=` / `<` / `<=` / `>` / `>=` |
+| **5. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool` (supported non-`Void` types; excludes function types and un-overridden composites containing function types)<br>`N [<, <=, >, >=] N -> Bool` (same numeric type `N`)<br>Or custom `operator ==` / `!=` / `<` / `<=` / `>` / `>=` (any non-`Void` return type) |
 | **6. Logical AND** | `&&` | **Left** | Short-circuiting logical conjunction | `Bool && Bool -> Bool` |
 | **7. Logical OR** | `\|\|` | **Left** | Short-circuiting logical disjunction | `Bool \|\| Bool -> Bool` |
+
+### Built-In Equality Summary
+| Type | Built-In `==` / `!=` Behavior |
+|---|---|
+| Numeric types (`Int*`, `UInt*`, `Float*`) | Value equality (standard IEEE 754 comparisons for floats) |
+| `Bool` | Value equality |
+| `String` | UTF-8 content equality |
+| `struct` | Structural field-by-field equality (unless overridden via `extend`; compile error if any field contains a function type) |
+| `object` | Structural field-by-field equality (unless overridden via `operator ==`/`!=`; compile error if any field contains a function type without custom override) |
+| `union` | Structural equality by variant and field values (unless overridden via `extend`; compile error if any variant field contains a function type) |
+| `newtype` | Equality of underlying value (unless overridden via `extend`; compile error if underlying type contains a function type) |
+| Function types (`(P) -> R`) | Not supported (compile-time error) |
 
 > [!NOTE]
 > **Short-Circuit Evaluation**:
 > - `&&` evaluates its left operand first; if `false`, the right operand is not evaluated.
 > - `||` evaluates its left operand first; if `true`, the right operand is not evaluated.
 >
-> **Unary Minus & Literals**:
-> - `-` immediately followed by digits parses as a negative literal (allowing minimum signed literals like `-32768`, `-2147483648`, and `-9223372036854775808`).
-> - `-` applied to signed integer variables/subexpressions checks for overflow at runtime (e.g., negating `Int64.min` throws `integerOverflow`). Unary `-` on unsigned integer types is a compile-time error.
+> **Unary Minus & Negative Literals**:
+> - In prefix / expression-start position (such as `-42`, `f(-5)`, or `1 + -2`), `-` immediately followed by digits parses as a negative literal (allowing minimum signed literals like `-32768`, `-2147483648`, and `-9223372036854775808`).
+> - After an expression (such as `x-1` or `5-3`), `-` always parses as binary subtraction.
+> - Unary `-` applied to signed integer variables or subexpressions checks for overflow at runtime (e.g., negating `-9223372036854775808` throws a runtime integer overflow error). Unary `-` on unsigned integer types is a compile-time error.
 >
-> **Non-associative Comparisons**:
+> **Non-associative & Custom Comparisons**:
 > - Chaining comparisons such as `a < b < c` is rejected at parse time. Use logical operators instead: `(a < b) && (b < c)`.
+> - Custom comparison operators may return any non-`Void` type (not strictly `Bool`). Overriding `operator ==` does not automatically generate `operator !=`; define both if both are needed.
+>
+> **Disambiguating `<` vs. Generic Arguments**:
+> - After an identifier in expression position, `<...>` parses as a generic argument list when followed by `(...)` (e.g., `f<Int32>(x)`) or `.Variant` (e.g., `Result<Int, String>.Ok(1)`) and the bracketed tokens form valid type or compile-time arguments; otherwise `<` parses as the less-than operator (`a < b`).
+>
+> **Range Separator (`..`)**:
+> - `..` is not a general expression operator; it appears only as the closed-range separator in `for var in start..end { ... }` statements, where `start` and `end` are full expressions (for example, `0..n - 1` parses as `0..(n - 1)`).
 
 ---
 
@@ -208,31 +246,41 @@ count := count + 1
 Reassigning to a `let` binding or assigning a value of mismatched type produces a compile-time error.
 
 ### Newtype Declarations (`newtype`)
-A `newtype` introduces a distinct nominal type backed by an existing type (primitive, `struct`, `object`, generic instantiation, or another `newtype`), optionally marked `sealed` and optionally declaring typespec conformance (`implements`):
+A `newtype` introduces a distinct nominal type backed by an existing concrete/instantiated type (primitive, `struct`, `union`, `object`, generic instantiation, or another `newtype`), optionally marked `sealed` and optionally declaring typespec conformance (`implements`):
 
 ```lila
+typespec TemperatureUnit
+
 newtype CustomerID = Int
 newtype OrderID = Int
 newtype SpecialCustomerID = CustomerID
-sealed newtype Celsius = Float implements Printable
+sealed newtype Celsius = Float implements TemperatureUnit
 ```
 
 - **Nominal Identity**: `CustomerID`, `OrderID`, and `Int` are three distinct, incompatible types at compile time.
 - **Explicit Bidirectional Conversions**:
   - Wrap an underlying value: `let id: CustomerID := CustomerID(42)`
   - Unwrap to the underlying type: `let raw: Int := Int(id)`
-  - Nested newtypes convert directly in both directions with intermediate or original underlying types (`SpecialCustomerID(42)`, `CustomerID(specialId)`, `Int(specialId)`).
-- **No Automatic Forwarding**: Newtypes do not inherit operators (`+`, `-`, `<`), struct fields, object methods, or typespec conformances from their underlying type; unwrap explicitly or use `extend` / `implements` on the newtype (`==` and `!=` remain available between two values of the same newtype).
+  - Unwrapping and converting to a *different* numeric type are separate steps (`Int32(Int(id))`, not `Int32(id)`).
+  - Nested newtypes convert directly in both directions with intermediate or original underlying types:
+    ```lila
+    let special := SpecialCustomerID(42)
+    let baseId := CustomerID(special)
+    let rawInt := Int(special)
+    ```
+- **No Automatic Forwarding**: Newtypes do not inherit operators (`+`, `-`, `<`), struct fields, object methods, or typespec conformances from their underlying type; unwrap explicitly or use `extend` / `implements` on the newtype (`==` and `!=` remain available between two values of the same newtype unless its underlying type contains a function type).
+- **Conformance on `sealed newtype`**: Because a `newtype` declaration has no body and a `sealed newtype` prohibits `extend`, a `sealed newtype` can only conform to marker typespecs or behavioral typespecs whose requirements are satisfied solely by built-in `==`/`!=`.
 - **Cycle Detection**: Circular or recursive newtype definitions (such as `newtype A = B; newtype B = A`) fail at compile time.
 - **Representation**: Newtypes are resolved and erased during type checking, adding no runtime wrappers or overhead.
 
 ### Alias Declarations (`alias`)
-The `alias` keyword introduces a compile-time alternative name for an existing type (including generic instantiations), typespec, or function:
+The `alias` keyword introduces a compile-time alternative name for an existing type (including instantiated or parameterized generic types and function types), typespec, or function:
 
 ```lila
 alias CustomerID = Int
 alias Text = String
 alias IntBox = Box<Int>
+alias PairOf<T> = Pair<T, T>
 
 func calculateSomething(value: Int) -> Int {
     return value * 2
@@ -241,10 +289,11 @@ func calculateSomething(value: Int) -> Int {
 alias calculate = calculateSomething
 ```
 
-- **Type Aliases**: Completely interchangeable with the aliased type (no new identity, no conversion required). Multiple aliases may refer to the same underlying type, including built-ins, `struct`s, `object`s, instantiated generics, `newtype`s, and other type aliases.
+- **Type Aliases**: Completely interchangeable with the aliased type (no new identity, no conversion required). Multiple aliases may refer to the same underlying type, including built-ins, `struct`s, `union`s, `object`s, instantiated generics, function types, `newtype`s, and other type aliases.
+- **Parameterized Type Aliases**: `alias Name<T, ...> = TargetType` defines a compile-time parameterized alias supporting type parameters and compile-time parameters.
 - **Typespec Aliases**: Refer to an existing typespec and may be used in constraints and `implements` clauses.
 - **Function Aliases**: Refer directly to the target function with identical parameters, return type, and behavior without introducing wrapper calls.
-- **Scope & Validation**: Aliases follow lexical scoping rules. Unresolved targets, circular alias definitions, built-in type/typespec redefinitions, and attempts to alias variables or constants are rejected at compile time.
+- **Scope & Validation**: Aliases may appear at top level or inside block scopes and follow lexical scoping rules. Unresolved targets, circular alias definitions, built-in type/typespec redefinitions, and attempts to alias variables or constants are rejected at compile time.
 
 | Feature | `alias` | `newtype` |
 |---|---|---|
@@ -252,7 +301,7 @@ alias calculate = calculateSomething
 | Compatible with underlying type | Yes | No |
 | Requires explicit conversions | No | Yes |
 | Runtime overhead | None | None (erased at compile time) |
-| Supported targets | Types, typespecs, and functions | Concrete / instantiated types |
+| Supported targets | Types, parameterized types, typespecs, and functions | Concrete / instantiated types |
 
 ### Struct Declarations & Instantiation
 Structs define lightweight composite value types with always-public mutable fields and no methods. Structs may optionally be marked `sealed`, declare generic parameters, and declare `implements` conformances:
@@ -271,15 +320,17 @@ sealed struct Pair<A, B> {
 ```
 
 - **Instantiation**:
-  Constructed using the struct name as a constructor call, with labeled arguments or positional arguments matching field order:
+  Constructed using the struct name as a constructor call, with either **all-labeled** arguments (in any order) or **all-positional** arguments (matching field declaration order); mixing labeled and positional arguments is an error:
   ```lila
   let p1: Point := Point(x: 10, y: 20)
   let p2 := Point(10, 20)
   let pair := Pair<Int32, String>(1, "one")
   let inferredPair := Pair(1, "one")
   ```
-- **Member Access & Mutation**:
-  Access fields via dot syntax (`p1.x`). If the variable was declared with `var`, individual fields can be mutated (`origin.x := 100`).
+- **Member Access, Mutability & Equality**:
+  - Access fields via dot syntax (`p1.x`).
+  - Structs follow value semantics: a `let` binding makes the entire struct and all of its fields immutable (`let p := Point(10, 20); p.x := 30` is a compile-time error). Individual fields can only be mutated on a `var` binding (`var p := Point(10, 20); p.x := 30`).
+  - Structs support built-in structural equality (`==`, `!=`) unless overridden via `extend` (or if any field contains a function type).
 
 ### Objects, Methods, Associated Types & Operators (`object`)
 Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional `sealed`, generic parameters, and `implements` conformances:
@@ -309,11 +360,11 @@ object Person {
   - `func init` defaults to **`public`** when visibility is omitted.
   - Privacy is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code, `extend` blocks, and other object types cannot.
 - **Fields (`let` / `var`)**:
-  - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`).
+  - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`). Default field initializers cannot reference `self` or other fields of the object.
 - **Constructors (`func init` vs. Automatic Constructor)**:
-  - Explicit initializers must be written `[public | private] func init(...) { ... }` (cannot be marked `mutating` and cannot specify a `-> ReturnType`).
-  - Default field initializers are evaluated before the `init` body. Inside `init`, both `var` and `let` fields may be assigned via `self.field := expr` (a `let` field can be assigned at most once during `init`). Every field must be initialized by the end of `init`.
-  - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts labeled arguments (overriding defaults) or positional arguments (with trailing defaulted fields optional).
+  - An object may declare at most one explicit initializer (`[public | private] func init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
+  - Default field initializers are evaluated before the `init` body. Inside `init`, both `var` and `let` fields may be assigned via `self.field := expr` (a `let` field can be assigned at most once during `init`), and `self.method(...)` may be called once any fields it accesses are initialized (`self.init(...)` is not supported). Every field must be initialized before `init` returns; these definite-initialization checks are currently enforced at runtime.
+  - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. Note that the auto-generated constructor exposes all declared fields, including `private` fields; declare an explicit `func init` when `private` fields should not be caller-supplied.
 - **`self` & Methods**:
   - All member methods inside `object` require `func`.
   - Inside methods and `init`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
@@ -324,7 +375,7 @@ object Person {
   - Overloadable unary operators: `-`, `!` (require 1 parameter of type `Self`, non-`Void` return type).
   - Operators cannot be marked `mutating`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`).
 - **Mutating Methods & Value Semantics**:
-  - Objects currently use **value semantics**: assignment and parameter passing copy the value, and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`).
+  - Objects use **value semantics**: assignment and parameter passing copy the value, and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
   - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating func` on `p` is allowed.
   - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating func`. Calling a `mutating func` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time.
 
@@ -341,12 +392,17 @@ func greet(name: String) {
 }
 ```
 
+- **No Overloading**: Functions cannot be overloaded; function names must be unique within their scope.
+- **Parameters (Mutable Local Value Copies)**:
+  - Function, method, operator, and `init` arguments are **passed by value into local mutable parameter bindings**: reassigning a parameter or mutating fields of a `struct`/`object` parameter updates only the local copy inside the function and never affects the caller's argument.
+  - Parameters belong to the function body's scope: declaring a local variable with the same name directly in the function body raises a compile-time duplicate declaration error, while inner blocks (`if`, `while`, `for`, `match`) may shadow parameters.
 - **Return Type**:
   - Specified with `-> ReturnType`.
   - Omitted for void procedures (defaults to `Void`).
 - **Return Statement**:
   - `return expr` returns a value matching the declared return type.
   - Bare `return` exits a void function early.
+  - Reaching the end of a non-`Void` function (or method/operator) without executing a `return` raises a runtime error (there is currently no compile-time definite-return analysis).
 - **Recursion**: Functions (including generic functions) can call themselves recursively and resolve through lexical scoping.
 
 ### Loops & Loop Control
@@ -368,11 +424,11 @@ for i in 1..5 {
     println(i)
 }
 ```
-Range bounds must share the same integer type (defaulting to `Int` / `Int64` when untyped literals are used). If `start > end`, the loop executes 0 times. The loop variable is an immutable local binding scoped to each iteration.
+Range bounds `start` and `end` are evaluated once before iteration begins and must share the same integer type (defaulting to `Int` / `Int64` when untyped literals are used). If `start > end`, the loop executes 0 times. When the loop counter reaches `end` (including type maximums such as `2147483647..2147483647` for `Int32`), the loop terminates immediately without performing an overflowing increment. The loop variable is an immutable local binding scoped to each iteration.
 
 #### Loop Control (`break` and `continue`)
-- `break`: Immediately terminates the innermost loop.
-- `continue`: Skips to the next iteration of the innermost loop.
+- `break`: Immediately terminates the innermost enclosing loop (`while` or `for`), including when executed inside an `if` or `match` arm.
+- `continue`: Skips to the next iteration of the innermost enclosing loop, including when executed inside an `if` or `match` arm.
 
 ```lila
 for i in 1..10 {
@@ -396,12 +452,19 @@ if count > 0 {
 ```
 
 - Condition must evaluate to a `Bool`.
-- **Same-line `else` rule**: `else` must appear on the same line as the closing `}` of the `if` block (`} else {`).
+- **Same-line `else` rule**: `else` must appear on the same line as the closing `}` of the `if` block (`} else {`), because statements are newline-terminated and a newline after `}` closes the `if` statement.
 - **No `else if`**: Use nested blocks inside `else { if ... }`.
 
 ### Built-in Functions
 - `print(expr)`: Evaluates `expr` and writes its string representation without a trailing newline.
 - `println(expr)`: Evaluates `expr` and writes its string representation followed by a newline `\n`.
+
+**Printable Types & Formats**:
+- Integers, `Float32`/`Float64`, `Bool` (`true`/`false`), and `String` (raw characters) format directly.
+- `newtype` values print using their underlying representation.
+- `struct` and `object` values print as `TypeName(fieldA: valA, fieldB: valB)` with fields sorted alphabetically by field name.
+- `union` values print as `VariantName` (for zero-field variants) or `VariantName(field1: val1, ...)` with fields in declaration order.
+- `Void` and function values cannot be passed to `print` or `println` (compile-time error).
 
 ---
 
@@ -442,8 +505,13 @@ Built-in numeric typespecs cannot be redefined or manually implemented by user t
 
 ### Hierarchical Composition (`&`, `|`) & Transitive Conformance
 Typespecs compose using intersection (`&`, higher precedence), union (`|`, lower precedence), and parentheses `( ... )`:
-- **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { func clear() }`.
-- **Union (`A | B`)**: A type belongs to either `A` or `B`. Union typespecs cannot be implemented directly via `implements`; types implement one of the constituent typespecs.
+- **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { func clear() }`. Generic parameters can combine constraints directly:
+  ```lila
+  func process<T: Container & Comparable>(value: T) -> Int {
+      return value.count()
+  }
+  ```
+- **Union Typespecs (`A | B`)**: A type satisfies either `A` or `B`. Union typespecs cannot be implemented directly via `implements`; types implement one of the constituent typespecs. *(Note: union typespecs `A | B` are compile-time constraint compositions, distinct from algebraic `union` value types in Section 8.)*
 - **Transitive Conformance**: If `Sequence = Container & Iterable`, any type implementing `Sequence` automatically satisfies `Container` and `Iterable` without re-declaring them. Similarly, `SignedInt` implies `Integer`, which implies `Number`.
 
 ### Semantic / Marker Typespecs
@@ -460,15 +528,15 @@ Marker typespecs are nominal: two distinct marker typespecs are never equivalent
 Types declare conformance explicitly via `implements`:
 
 ```lila
-object Array<T> implements Container<T> {
+object Array<T> implements Container {
     ...
 }
 ```
 
-Structural similarity alone never establishes conformance to a behavioral or marker typespec. Omitting `implements` prevents a type from satisfying the corresponding generic constraint even if all methods match structurally.
+Structural similarity alone never establishes conformance to a behavioral or marker typespec. Omitting `implements` prevents a type from satisfying the corresponding generic constraint even if all methods or built-in operators match structurally.
 
 ### External Conformance (`extend`)
-Existing types—including built-in types, `struct`s, `object`s, `newtype`s, and generic types—can gain additional typespec conformances via `extend`:
+Existing types—including built-in types, `struct`s, `union`s, `object`s, `newtype`s, and generic types—can gain additional typespec conformances via `extend`:
 
 ```lila
 extend UInt32 implements Comparable {
@@ -479,7 +547,11 @@ extend UInt32 implements Comparable {
     }
 }
 
-extend<T: Comparable> Box<T> implements Comparable {
+object CompareBox<T> {
+    public let value: T
+}
+
+extend<T: Comparable> CompareBox<T> implements Comparable {
     public func compare(other: Self) -> Int32 {
         return self.value.compare(other.value)
     }
@@ -488,13 +560,14 @@ extend<T: Comparable> Box<T> implements Comparable {
 
 - Members declared in `extend` default to `public` and cannot be `private`, `mutating`, `init`, or stored fields (`let`/`var`).
 - Extension methods on `object` types do not have access to the object's `private` fields or `private` methods.
-- Built-in operators on built-in types (e.g., `+` on `Int32`) cannot be redefined in `extend`.
+- Built-in operators on built-in types (e.g., `+` on `Int32`) cannot be redefined in `extend`. However, built-in types still require an explicit `extend` declaration (such as `extend Int32 implements Addable {}`) to conform to a user-defined typespec; once declared, built-in operators automatically satisfy matching `operator` requirements.
 - **Uniqueness & Conflict Rules**:
-  - A type can conform to a given typespec only once (duplicate conformances—including transitive duplicates such as implementing both `Sequence` and `Container`, or `extend Int` alongside `extend Int64`—are compile-time errors).
-  - Overlapping generic/conditional conformances to the same typespec on the same base type constructor (e.g., `extend<T: Integer> Box<T> implements S` together with `extend<T: Number> Box<T> implements S`) are rejected at compile time. Provably disjoint concrete specializations (e.g., `extend Box<Int32> implements S` and `extend Box<String> implements S`) are permitted.
+  - A type can conform to a given typespec only once: duplicate conformances—including transitive duplicates where one typespec equals or implies the other (such as implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`), or extending both `Int` and `Int64`—are compile-time errors. Implementing two independent typespecs that both refine a common ancestor (diamond refinement, e.g., `A = Base & X` and `B = Base & Y`) is permitted.
+  - Overlapping generic/conditional conformances to the same typespec on the same base type constructor (e.g., `extend<T: Integer> CompareBox<T> implements S` together with `extend<T: Number> CompareBox<T> implements S`) are rejected at compile time. Provably disjoint concrete specializations (e.g., `extend CompareBox<Int32> implements S` and `extend CompareBox<String> implements S`) are permitted.
+  - Declaring a method, operator, or associated type in `extend` whose name or signature conflicts with a member already declared on the target type (including fields on `struct` or `object` types) or with another overlapping extension produces a compile-time conflict error.
 
 ### Sealed Types & Sealed Typespecs (`sealed`)
-- **Sealed Types (`sealed object`, `sealed struct`, `sealed newtype`)**: May declare their own inline `implements` clauses, but prohibit any external `extend` declarations.
+- **Sealed Types (`sealed object`, `sealed struct`, `sealed union`, `sealed newtype`)**: All `sealed` type declarations share the same rule: they may declare their own inline `implements` clauses, but prohibit any external `extend` declarations. Because `struct`, `union`, and `newtype` declarations cannot declare methods inline, a `sealed struct`, `sealed union`, or `sealed newtype` can only satisfy marker typespecs, public field requirements (`struct`), or operator requirements fulfilled by built-in `==`/`!=`.
 - **Sealed Typespecs (`sealed typespec`)**: Restrict which types may implement them. Use `for TypeA, TypeB` to specify an explicit allow-list of base type names (including built-in types or generic type base names):
   ```lila
   sealed typespec KernelHandle for DeviceHandle, PipeHandle = object {
@@ -504,19 +577,19 @@ extend<T: Comparable> Box<T> implements Comparable {
   A `sealed typespec` without `for` allows no external implementations.
 
 ### Generics & Type Inference
-Functions, `object`s, `struct`s, `typespec`s, and `extend` declarations can declare generic type parameters `<T, U: Constraint>`:
+Functions, `object`s, `struct`s, `union`s, `typespec`s, parameterized `alias`es, and `extend` declarations can declare generic parameters `<T, U: Constraint>`:
 
 ```lila
 func calculate<T: Number>(a: T, b: T) -> T {
     return a + b
 }
 
-typespec Container<T> = object {
+typespec IndexedContainer<T> = object {
     func get(index: Int) -> T
 }
 ```
 
-- **Explicit & Inferred Type Arguments**: Type arguments can be passed explicitly (`calculate<Int32>(a, b)`, `Box<Int32>(42)`) or inferred from argument types, expected return/assignment types (`let b: Box<Int32> := Box(42)`), and constrained type parameters (`<E, C: Container<E>>`).
+- **Explicit & Inferred Type Arguments**: Type arguments can be passed explicitly (`calculate<Int32>(a, b)`, `CompareBox<Int32>(42)`) or inferred from argument types, expected return/assignment types (`let b: CompareBox<Int32> := CompareBox(42)`), and constrained type parameters (`<E, C: IndexedContainer<E>>`).
 - **Parametric Body Checking & Monomorphization**: Generic bodies are statically checked at declaration time against their parameter constraints, and specialized at compile time into concrete monomorphized code with zero runtime overhead.
 
 ### Associated Types
@@ -542,11 +615,94 @@ typespec Addable = object {
 }
 ```
 
-Both built-in types (via built-in operator support) and user-defined `object`s/`extend`s (via `operator` declarations) can satisfy operator requirements.
+Both built-in types (via explicit `extend` conformance with built-in operator support) and user-defined `object`s/`extend`s (via `operator` declarations) can satisfy operator requirements.
 
 ---
 
-## 7. Comments, Whitespace & Scoping
+## 7. First-Class Functions
+
+Named functions are first-class values. A function type is written `(P1, P2) -> R` (`() -> Int`, `(Int) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`).
+
+```lila
+alias IntOperation = (Int, Int) -> Int
+
+func add(a: Int, b: Int) -> Int { return a + b }
+func apply(op: IntOperation, a: Int, b: Int) -> Int { return op(a, b) }
+func getOperation() -> IntOperation { return add }
+
+struct Holder<T> {
+    value: T
+}
+
+func main() {
+    var op: IntOperation := add      // no call, no allocation
+    println(op(1, 2))
+    println(apply(add, 3, 4))
+    println(getOperation()(5, 6))    // calling a function-valued expression
+
+    let h := Holder<(Int, Int) -> Int>(value: add)
+    println(h.value(7, 8))
+}
+```
+
+- **Representation & Lifetime**: References to named non-generic functions act as lightweight function-pointer values with value/copy semantics and no heap allocation; copying or passing a function value simply copies the function reference. Function values can be stored in globals, local variables, `struct`/`object`/`union` fields (`obj.callback(x)`), and generic type arguments (`Holder<(Int) -> Int>`), and returned freely from functions.
+- **Type Checking & Calls**: Signatures must match exactly, otherwise a compile-time type error is reported. Calls through function values take positional arguments only (no labels).
+- **Not Supported**: Anonymous functions/lambdas, closures capturing mutable/local environment state, equality (`==`, `!=`) on function types or un-overridden composites containing function fields, printing function values (`print`/`println`), and passing uninstantiated generic functions as values.
+
+---
+
+## 8. Union Types & Pattern Matching
+
+Tagged unions declare explicit variants with zero, one, or multiple named associated fields, optional `sealed` and `implements` modifiers, and optional generic parameters:
+
+```lila
+union ParseError =
+    | UnexpectedToken(token: String, line: Int32)
+    | EmptyInput
+    | OutOfBounds
+
+union Result<T, E> =
+    | Ok(value: T)
+    | Err(error: E)
+
+union List<T> =
+    | Empty
+    | Node(value: T, next: List<T>)
+```
+
+- **Construction**: Variants can be constructed unqualified (`Ok(42)`, `EmptyInput`, `UnexpectedToken(line: 12, token: ";")`) when unambiguous or guided by expected type, or qualified (`Result.Ok(42)`, `Result<Int, String>.Ok(42)`, `List<Int>.Empty`). Variant constructors accept all-labeled arguments (in any order) or all-positional arguments (in field declaration order).
+- **Recursive & Mutually Recursive Unions**: Self-referential and mutually recursive unions (including generic unions and recursion passing through `struct`/`object` fields) are supported directly without manual `Box` or `indirect` wrappers; recursive indirection is managed automatically while preserving value semantics.
+- **Pattern Matching (`match`)**:
+  Statement-only branching over union values supporting variant patterns (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), field wildcards (`_`), and a catch-all wildcard arm (`_ => { ... }`):
+  ```lila
+  func describeResult(res: Result<List<Int>, ParseError>) {
+      match res {
+          Ok(Empty) => {
+              println("empty list")
+          }
+          Ok(Node(head, _)) => {
+              println(head)
+          }
+          Result.Err(UnexpectedToken(tok, _)) => {
+              println("bad token: " ++ tok)
+          }
+          _ => {
+              println("other error")
+          }
+      }
+  }
+  ```
+  - Subpatterns bind variant fields **positionally** in declaration order; individual fields can be ignored with `_`.
+  - Bound variables are **immutable** (`let`) and scoped to their matching branch.
+  - Each variable name can be bound **at most once** within the same pattern arm (reusing a binding name in the same arm is a compile-time error).
+  - Wildcard `_` at the top level of an arm matches all remaining uncovered variants; nested `_` matches any value for that field.
+  - `break` and `continue` inside a `match` arm target the innermost enclosing loop (`while` or `for`).
+- **Exhaustiveness & Reachability**: The compiler rejects non-exhaustive matches (reporting missing variants) and unreachable/duplicate branches at compile time.
+- **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), `implements`, and `extend` (unless `sealed`).
+
+---
+
+## 9. Comments, Whitespace & Scoping
 
 ### Comments
 - **Line Comments**: Start with `//` and continue to the end of the line or end of file:
@@ -562,20 +718,27 @@ Both built-in types (via built-in operator support) and user-defined `object`s/`
   let y: Int32 := 20
   ```
 
-### Statement Terminators
+### Statement Terminators & Multiline Expressions
 - Newlines (`\n`, `\r\n`) and semicolons (`;`) serve as statement terminators.
-- Inside parentheses `( ... )` and generic angle-bracket lists `< ... >`, newlines are ignored, allowing multi-line parameter, type-argument, and argument lists.
+- Inside parentheses `( ... )` and generic angle-bracket lists `< ... >` (as well as after `|` or `&` in typespec expressions), newlines are ignored, allowing multi-line parameter, type-argument, and argument lists.
+- Outside parentheses and angle-bracket lists, newlines terminate the statement; to split a binary expression across multiple lines, wrap it in parentheses:
+  ```lila
+  let total := (
+      firstValue +
+      secondValue
+  )
+  ```
 - The final statement before a closing `}` or at the end of a file does not require a terminator.
 
 ### Lexical Scoping
-- Blocks (`{ ... }`), loops, and function/method bodies introduce a new nested scope.
+- Blocks (`{ ... }`), loops, `match` arms, and function/method bodies introduce a new nested scope.
 - Inner scopes can **shadow** variables from outer scopes.
 - Declaring two variables or parameters with the same name in the same scope raises a compile-time duplicate declaration error.
-- Variables declared in inner blocks are deallocated upon block exit.
+- Variables declared in inner blocks go out of scope upon block exit; their bindings end and their values are no longer accessible.
 
 ---
 
-## 8. Complete Code Examples
+## 10. Complete Code Examples
 
 ### Example 1: Fixed-Width Numerics, Newtypes, and Aliases
 ```lila
@@ -688,7 +851,7 @@ object Vec2 implements Addable {
     }
 }
 
-object Box<T: Number> implements ValueContainer {
+object ValueBox<T: Number> implements ValueContainer {
     type Element = T
     public let val: T
     public func first() -> T { return self.val }
@@ -724,42 +887,19 @@ func main() {
     let bigger: UInt32 := maxVal(UInt32(10), UInt32(25))
     println(bigger) // Prints 25
 
-    let box := Box<Int32>(val: 77)
+    let box := ValueBox<Int32>(val: 77)
     println(extract(box)) // Prints 77
 }
 ```
 
 ---
 
-## 9. What is NOT Yet Implemented
+## 11. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
 1. **Arrays & Collections**: No list/tuple/map literals or array indexing (`arr[i]`).
-2. **References & Reference Semantics**: Objects and structs currently operate with value/copy semantics.
+2. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics.
 3. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 4. **Multi-File Modules & Imports**: Programs are compiled from single source units without module import declarations.
 5. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-
-## First-Class Functions (Basic Features Step 6)
-
-Named functions are values. A function type is written `(P1, P2) -> R` (`() -> Int`, `(Int) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`).
-
-```lila
-alias IntOperation = (Int, Int) -> Int
-
-func add(a: Int, b: Int) -> Int { return a + b }
-func apply(op: IntOperation, a: Int, b: Int) -> Int { return op(a, b) }
-func getOperation() -> IntOperation { return add }
-
-func main() {
-    var op: IntOperation := add      // no call, no allocation
-    println(op(1, 2))
-    println(apply(add, 3, 4))
-    println(getOperation()(5, 6))    // calling a function-valued expression
-}
-```
-
-- Function values can be stored in variables, struct/object fields (`obj.callback(x)`), and generic type arguments (`Box<(Int) -> Int>`).
-- Signatures must match exactly, otherwise a compile-time type error is reported.
-- Calls through function values take positional arguments only (no labels).
-- Not supported: anonymous functions, closures, function equality, printing function values, and generic functions as values.
+6. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return / `init` definite-initialization analysis.
