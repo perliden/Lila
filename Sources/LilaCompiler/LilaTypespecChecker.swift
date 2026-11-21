@@ -50,6 +50,8 @@ extension LilaTypeChecker {
             return "\(name)__mono<\(args.map(mangleType).joined(separator: ","))>"
         case .associated(let base, let member):
             return "\(mangleType(base)).\(member)"
+        case .function(let params, let returnType):
+            return "Fn<(\(params.map(mangleType).joined(separator: ","))),\(mangleType(returnType))>"
         }
     }
 
@@ -113,6 +115,8 @@ extension LilaTypeChecker {
             return args.allSatisfy { isConcreteType($0, ctx: ctx) }
         case .associated(let base, _):
             return isConcreteType(base, ctx: ctx)
+        case .function(let params, let returnType):
+            return params.allSatisfy { isConcreteType($0, ctx: ctx) } && isConcreteType(returnType, ctx: ctx)
         default:
             return true
         }
@@ -135,6 +139,7 @@ extension LilaTypeChecker {
         case .custom(let name): return name
         case .generic(let name, _): return name
         case .associated: return nil
+        case .function: return nil
         }
     }
 
@@ -1613,6 +1618,17 @@ extension LilaTypeChecker {
             }
             return true
 
+        case .function(let pParams, let pRet):
+            guard case .function(let cParams, let cRet) = concrete, pParams.count == cParams.count else {
+                return false
+            }
+            for (pArg, cArg) in zip(pParams, cParams) {
+                if !unifyType(pattern: pArg, concrete: cArg, typeParamNames: typeParamNames, bindings: &bindings) {
+                    return false
+                }
+            }
+            return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
+
         default:
             return pattern == concrete
         }
@@ -1635,6 +1651,11 @@ extension LilaTypeChecker {
         case .associated(let base, let member):
             let subBase = try substituteTypeRaw(base, map: map, selfType: selfType)
             return .associated(base: subBase, member: member)
+        case .function(let params, let returnType):
+            return .function(
+                params: try params.map { try substituteTypeRaw($0, map: map, selfType: selfType) },
+                returnType: try substituteTypeRaw(returnType, map: map, selfType: selfType)
+            )
         default:
             return type
         }
@@ -1820,6 +1841,17 @@ extension LilaTypeChecker {
              .uint16, .uint32, .uint64, .float32, .float64,
              .string, .boolean, .variable, .selfRef:
             return expr
+
+        case .functionRef:
+            return expr
+
+        case .callValue(let callee, let args):
+            return .callValue(
+                callee: try substituteExpr(callee, map: map, selfType: selfType, ctx: ctx),
+                args: try args.map {
+                    LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                }
+            )
 
         case .numericConvert(let target, let inner):
             return .numericConvert(

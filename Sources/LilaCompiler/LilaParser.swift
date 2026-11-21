@@ -387,6 +387,9 @@ struct TypeArgListParser: Parser {
 /// Parses concrete, generic, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
     func parse(_ input: inout Substring) throws -> LilaType {
+        if input.first == "(" {
+            return try parseFunctionType(&input)
+        }
         let basePos = input
         let baseName = try Name(role: "type name").parse(&input)
         var current = LilaType(name: baseName)
@@ -416,6 +419,41 @@ struct TypeAnnotation: Parser {
         }
 
         return current
+    }
+}
+
+extension TypeAnnotation {
+    /// `(T1, T2) -> R` — right-associative, so `() -> () -> Int` is a function returning a function.
+    func parseFunctionType(_ input: inout Substring) throws -> LilaType {
+        let start = input
+        input = input.dropFirst()
+        var params: [LilaType] = []
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.first == ")" {
+            input = input.dropFirst()
+        } else {
+            while true {
+                try Spaces(includesLineBreaks: true).parse(&input)
+                params.append(try TypeAnnotation().parse(&input))
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == "," {
+                    input = input.dropFirst()
+                } else if input.first == ")" {
+                    input = input.dropFirst()
+                    break
+                } else {
+                    throw LilaSyntaxError("expected ',' or ')' in function type", at: input)
+                }
+            }
+        }
+        try Spaces(includesLineBreaks: false).parse(&input)
+        guard input.hasPrefix("->") else {
+            throw LilaSyntaxError("expected '->' in function type", at: start)
+        }
+        input = input.dropFirst(2)
+        try Spaces(includesLineBreaks: false).parse(&input)
+        let returnType = try TypeAnnotation().parse(&input)
+        return .function(params: params, returnType: returnType)
     }
 }
 
@@ -1012,6 +1050,21 @@ struct PostfixParser: Parser {
                     input = lookahead
                     let args = try CallArgsParser().parse(&input)
                     expr = .methodCall(target: target, method: member, args: args)
+                    continue
+                } else if case .call = expr {
+                    input = lookahead
+                    let args = try CallArgsParser().parse(&input)
+                    expr = .callValue(callee: expr, args: args)
+                    continue
+                } else if case .callValue = expr {
+                    input = lookahead
+                    let args = try CallArgsParser().parse(&input)
+                    expr = .callValue(callee: expr, args: args)
+                    continue
+                } else if case .methodCall = expr {
+                    input = lookahead
+                    let args = try CallArgsParser().parse(&input)
+                    expr = .callValue(callee: expr, args: args)
                     continue
                 }
                 break
@@ -1734,6 +1787,10 @@ struct AliasDeclarationParser: Parser {
         input = input.dropFirst()
         try Spaces().parse(&input)
         var typeProbe = input
+        if input.first == "(" {
+            let fnType = try TypeAnnotation().parse(&input)
+            return .aliasTypeDecl(name: name, targetType: fnType)
+        }
         let target = try Name(role: "alias target").parse(&input)
         var afterTarget = input
         try Spaces(includesLineBreaks: false).parse(&afterTarget)

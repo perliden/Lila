@@ -22,6 +22,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [LilaType])
     case associated(base: LilaType, member: String)
+    /// First-class function type: `(P1, P2) -> R`. Parameter names are not part of the type.
+    case function(params: [LilaType], returnType: LilaType)
 }
 
 extension LilaType {
@@ -78,6 +80,8 @@ extension LilaType {
             return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
+        case .function(let params, let returnType):
+            return "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
         }
     }
 
@@ -441,6 +445,10 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case genericCall(name: String, typeArgs: [LilaType], args: [LilaCallArg])
     case memberAccess(target: LilaExpr, member: String)
     case methodCall(target: LilaExpr, method: String, args: [LilaCallArg])
+    /// Call of a function-valued expression, e.g. `getOperation()(1, 2)` or `handler.callback(1)`.
+    case callValue(callee: LilaExpr, args: [LilaCallArg])
+    /// Lowered reference to a named function by canonical name (produced by the type checker).
+    case functionRef(String)
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {

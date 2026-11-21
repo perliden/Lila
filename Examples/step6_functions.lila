@@ -1,0 +1,38 @@
+// Example demonstrating first-class functions in LILA (basic features step 6):
+// - Function types: (Int, Int) -> Int
+// - Named functions as values, passed, returned and stored
+// - Function type aliases
+// No anonymous functions or closures: only named functions are values.
+
+alias IntOperation = (Int, Int) -> Int
+
+struct Command {
+    name: String,
+    run: IntOperation
+}
+
+func add(a: Int, b: Int) -> Int { return a + b }
+func multiply(x: Int, y: Int) -> Int { return x * y }
+
+func apply(operation: IntOperation, a: Int, b: Int) -> Int {
+    return operation(a, b)
+}
+
+func getOperation() -> IntOperation {
+    return multiply
+}
+
+func main() -> Int {
+    var operation: IntOperation := add
+    println(operation(10, 20))
+
+    operation := getOperation()
+    println(operation(3, 4))
+
+    println(apply(add, 5, 10))
+    println(getOperation()(6, 7))
+
+    let cmd := Command(name: "mul", run: multiply)
+    println(cmd.run(8, 9))
+    return 0
+}

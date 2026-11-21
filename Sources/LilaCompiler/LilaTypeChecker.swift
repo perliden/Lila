@@ -604,6 +604,11 @@ public struct LilaTypeEnv: Equatable, Sendable {
             throw LilaCompileError.undefinedType(name)
         case .associated(let base, let member):
             return .associated(base: try resolveType(base, activeTypeParams: activeTypeParams), member: member)
+        case .function(let params, let returnType):
+            return .function(
+                params: try params.map { try resolveType($0, activeTypeParams: activeTypeParams) },
+                returnType: try resolveType(returnType, activeTypeParams: activeTypeParams)
+            )
         }
     }
 
@@ -991,6 +996,14 @@ public enum LilaTypeChecker {
                     allowSelf: allowSelf
                 )
                 return .associated(base: resolvedBase, member: member)
+
+            case .function(let params, let returnType):
+                return .function(
+                    params: try params.map {
+                        try resolveTypeInRaw($0, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: allowSelf)
+                    },
+                    returnType: try resolveTypeInRaw(returnType, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: allowSelf)
+                )
             }
         }
 
@@ -2866,10 +2879,36 @@ public enum LilaTypeChecker {
             return (.boolean(b), .bool)
 
         case .variable(let name):
-            guard let binding = ctx.env.lookupVariable(name) else {
-                throw LilaCompileError.undefinedVariable(name)
+            if let binding = ctx.env.lookupVariable(name) {
+                return (.variable(name), binding.type)
             }
-            return (.variable(name), binding.type)
+            // A bare named function used as a value (no special syntax required).
+            if let fn = ctx.env.lookupFunctionOrAlias(name) {
+                guard fn.typeParams.isEmpty else {
+                    throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(name)'")
+                }
+                let fnType = LilaType.function(params: fn.params.map(\.type), returnType: fn.returnType)
+                return (.functionRef(fn.canonicalName), fnType)
+            }
+            throw LilaCompileError.undefinedVariable(name)
+
+        case .functionRef(let canonical):
+            guard let fn = ctx.env.instantiatedFunctions[canonical] ?? ctx.env.lookupFunctionOrAlias(canonical) else {
+                throw LilaCompileError.undefinedFunction(canonical)
+            }
+            return (expr, .function(params: fn.params.map(\.type), returnType: fn.returnType))
+
+        case .callValue(let calleeExpr, let args):
+            let (loweredCallee, calleeType) = try checkExpr(calleeExpr, expectedType: nil, ctx: &ctx)
+            guard case .function(let paramTypes, let returnType) = calleeType else {
+                throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
+            }
+            if let label = args.first(where: { $0.label != nil })?.label {
+                throw LilaCompileError.typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: label)
+            }
+            let params = paramTypes.enumerated().map { LilaParam(name: "_\($0.offset)", type: $0.element) }
+            let loweredArgs = try checkCallArguments(args, params: params, ctx: &ctx)
+            return (.callValue(callee: loweredCallee, args: loweredArgs), returnType)
 
         case .selfRef:
             guard let selfType = ctx.currentSelfType, ctx.selfMode != nil else {
@@ -2952,6 +2991,9 @@ public enum LilaTypeChecker {
                 }
                 guard lType != .void && ctx.env.eraseToRuntimeType(lType) != .void else {
                     throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
+                }
+                if case .function = lType {
+                    throw LilaCompileError.typeMismatch(expected: "comparable value (function equality is not supported)", actual: lType.descriptionName)
                 }
                 guard lType == rType else {
                     throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
@@ -3042,6 +3084,15 @@ public enum LilaTypeChecker {
                 }
                 let loweredArgs = try checkCallArguments(args, params: method.params, ctx: &ctx, stripMismatchedLabels: false)
                 return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType)
+            }
+
+            // 2b. Field holding a function value: `obj.callback(args)`
+            if let fieldType = try functionFieldType(of: targetType, member: methodName, ctx: &ctx), case .function = fieldType {
+                return try checkExpr(
+                    .callValue(callee: .memberAccess(target: targetExpr, member: methodName), args: args),
+                    expectedType: expectedType,
+                    ctx: &ctx
+                )
             }
 
             // 3. Extension method on any type (primitive, newtype, struct, object)
@@ -3653,6 +3704,24 @@ public enum LilaTypeChecker {
         }
     }
 
+    /// Returns the declared type of a visible struct/object field, if any.
+    private static func functionFieldType(of type: LilaType, member: String, ctx: inout CheckContext) throws -> LilaType? {
+        if isAbstractType(type, ctx: ctx) {
+            return capabilities(for: type, ctx: ctx).fields[member]?.type
+        }
+        if let structDef = try lookupCheckedStruct(for: type, ctx: &ctx) {
+            return structDef.fields.first(where: { $0.name == member })?.type
+        }
+        if let objDef = try lookupCheckedObject(for: type, ctx: &ctx),
+           let field = objDef.fields.first(where: { $0.name == member }) {
+            if field.visibility == .private && ctx.currentObjectType != objDef.name {
+                throw LilaCompileError.inaccessibleMember(type: type.descriptionName, member: member)
+            }
+            return field.type
+        }
+        return nil
+    }
+
     private static func lookupCheckedStruct(for type: LilaType, ctx: inout CheckContext) throws -> CheckedStructDef? {
         switch type {
         case .custom(let name):
@@ -3792,6 +3861,14 @@ public enum LilaTypeChecker {
             throw LilaCompileError.undefinedFunction(name)
         }
 
+        // Calling a variable (or parameter) holding a function value.
+        if let binding = ctx.env.lookupVariable(name), case .function = binding.type {
+            if let typeArgs = explicitTypeArgs {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: typeArgs.count)
+            }
+            return try checkExpr(.callValue(callee: .variable(name), args: args), expectedType: expectedType, ctx: &ctx)
+        }
+
         if LilaType.builtInTypeNames.contains(name) {
             if let typeArgs = explicitTypeArgs {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: typeArgs.count)
@@ -3872,6 +3949,9 @@ public enum LilaTypeChecker {
             let (loweredArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
             guard argType != .void && ctx.env.eraseToRuntimeType(argType) != .void else {
                 throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
+            }
+            if case .function = argType {
+                throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
             }
             return (.call(name: name, args: [LilaCallArg(label: nil, expr: loweredArg)]), .void)
         }

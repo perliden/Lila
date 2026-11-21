@@ -739,3 +739,27 @@ The following features remain outside the current language version:
 3. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 4. **Multi-File Modules & Imports**: Programs are compiled from single source units without module import declarations.
 5. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
+
+## First-Class Functions (Basic Features Step 6)
+
+Named functions are values. A function type is written `(P1, P2) -> R` (`() -> Int`, `(Int) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`).
+
+```lila
+alias IntOperation = (Int, Int) -> Int
+
+func add(a: Int, b: Int) -> Int { return a + b }
+func apply(op: IntOperation, a: Int, b: Int) -> Int { return op(a, b) }
+func getOperation() -> IntOperation { return add }
+
+func main() {
+    var op: IntOperation := add      // no call, no allocation
+    println(op(1, 2))
+    println(apply(add, 3, 4))
+    println(getOperation()(5, 6))    // calling a function-valued expression
+}
+```
+
+- Function values can be stored in variables, struct/object fields (`obj.callback(x)`), and generic type arguments (`Box<(Int) -> Int>`).
+- Signatures must match exactly, otherwise a compile-time type error is reported.
+- Calls through function values take positional arguments only (no labels).
+- Not supported: anonymous functions, closures, function equality, printing function values, and generic functions as values.

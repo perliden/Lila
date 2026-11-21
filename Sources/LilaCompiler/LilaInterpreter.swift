@@ -22,6 +22,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case void
     case structInstance(type: String, fields: [String: LilaValue])
     case objectInstance(type: String, fields: [String: LilaValue])
+    /// A reference to a named function. No allocation: it shares the declared function.
+    case function(LilaFunction)
 
     public var description: String {
         switch self {
@@ -43,6 +45,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             let sortedFields = fields.sorted(by: { $0.key < $1.key })
             let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
             return "\(type)(\(fieldStrs.joined(separator: ", ")))"
+        case .function(let fn):
+            return "<function \(fn.name.split(separator: "#").first.map(String.init) ?? fn.name)>"
         }
     }
 
@@ -60,6 +64,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .boolean: return "Bool"
         case .void: return "Void"
         case .structInstance(let type, _), .objectInstance(let type, _): return type
+        case .function(let fn): return fn.functionType.descriptionName
         }
     }
 
@@ -77,6 +82,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .boolean: return .bool
         case .void: return .void
         case .structInstance(let type, _), .objectInstance(let type, _): return .custom(type)
+        case .function(let fn): return fn.functionType
         }
     }
 }
@@ -201,6 +207,8 @@ extension LilaType {
         case (.custom(let expectedName), .structInstance(let actualName, _)),
              (.custom(let expectedName), .objectInstance(let actualName, _)):
             return expectedName == actualName
+        case (.function, .function(let fn)):
+            return self == fn.functionType
         default: return false
         }
     }
@@ -294,6 +302,15 @@ public final class LilaFunction: @unchecked Sendable {
         self.body = body
         self.closureEnv = closureEnv
     }
+
+    public var functionType: LilaType {
+        .function(params: params.map(\.type), returnType: returnType)
+    }
+}
+
+extension LilaFunction: Equatable {
+    /// Function equality is not a language feature; this is identity, used only for value plumbing.
+    public static func == (lhs: LilaFunction, rhs: LilaFunction) -> Bool { lhs === rhs }
 }
 
 /// Lexical scope environment chain.
@@ -625,12 +642,7 @@ public final class LilaInterpreter: Sendable {
 
             // 3. Check if name is a user-defined function
             if let fn = env.lookupFunction(name: name) {
-                let evaluatedArgs = try evaluateCallArguments(args, params: fn.params, callerEnv: env)
-                let callEnv = LilaEnvironment(parent: fn.closureEnv)
-                for (i, param) in fn.params.enumerated() {
-                    try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: true)
-                }
-                return try executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
+                return try invokeFunction(fn, args: args, callerEnv: env)
             }
 
             // 4. Built-in print/println
@@ -651,6 +663,19 @@ public final class LilaInterpreter: Sendable {
 
         case .genericCall(let name, _, _):
             throw LilaRuntimeError.undefinedFunction(name)
+
+        case .functionRef(let name):
+            guard let fn = env.lookupFunction(name: name) else {
+                throw LilaRuntimeError.undefinedFunction(name)
+            }
+            return .function(fn)
+
+        case .callValue(let calleeExpr, let args):
+            let calleeVal = try evaluate(expr: calleeExpr, in: env)
+            guard case .function(let fn) = calleeVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "function", actual: calleeVal.typeName)
+            }
+            return try invokeFunction(fn, args: args, callerEnv: env)
 
         case .memberAccess(let targetExpr, let member):
             let targetVal = try evaluate(expr: targetExpr, in: env)
@@ -715,6 +740,15 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.typeMismatch(expected: "object", actual: targetVal.typeName)
             }
         }
+    }
+
+    private func invokeFunction(_ fn: LilaFunction, args: [LilaCallArg], callerEnv env: LilaEnvironment) throws -> LilaValue {
+        let evaluatedArgs = try evaluateCallArguments(args, params: fn.params, callerEnv: env)
+        let callEnv = LilaEnvironment(parent: fn.closureEnv)
+        for (i, param) in fn.params.enumerated() {
+            try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: true)
+        }
+        return try executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
     }
 
     private func evaluateCallArguments(
