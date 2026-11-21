@@ -6,7 +6,7 @@
 // newlines, semicolons or any other surface syntax. A block is simply `[LilaStmt]`,
 // so the block syntax can change from `{ ... }` to indentation without touching the AST.
 
-public enum LilaType: Equatable, Hashable, Sendable {
+public indirect enum LilaType: Equatable, Hashable, Sendable {
     case int16
     case int32
     case int64
@@ -18,7 +18,10 @@ public enum LilaType: Equatable, Hashable, Sendable {
     case string
     case bool
     case void
+    case selfType
     case custom(String)
+    case generic(name: String, args: [LilaType])
+    case associated(base: LilaType, member: String)
 }
 
 extension LilaType {
@@ -27,7 +30,12 @@ extension LilaType {
         "Int", "Int16", "Int32", "Int64",
         "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
-        "String", "Bool", "Void",
+        "String", "Bool", "Void", "Self",
+    ]
+
+    /// Built-in sealed numeric typespec names that cannot be redefined or manually implemented.
+    public static let builtInTypespecNames: Set<String> = [
+        "SignedInt", "UnsignedInt", "Integer", "FloatingPoint", "Number",
     ]
 
     /// Maps a type name as written in source to its AST representation.
@@ -45,6 +53,7 @@ extension LilaType {
         case "String": self = .string
         case "Bool": self = .bool
         case "Void": self = .void
+        case "Self": self = .selfType
         default: self = .custom(name)
         }
     }
@@ -63,7 +72,12 @@ extension LilaType {
         case .string: return "String"
         case .bool: return "Bool"
         case .void: return "Void"
+        case .selfType: return "Self"
         case .custom(let name): return name
+        case .generic(let name, let args):
+            return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
+        case .associated(let base, let member):
+            return "\(base.descriptionName).\(member)"
         }
     }
 
@@ -136,6 +150,96 @@ public enum LilaBinaryOp: Equatable, Sendable {
     }
 }
 
+public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
+    case add = "+"
+    case subtract = "-"
+    case multiply = "*"
+    case divide = "/"
+    case concat = "++"
+    case equal = "=="
+    case notEqual = "!="
+    case lessThan = "<"
+    case lessThanOrEqual = "<="
+    case greaterThan = ">"
+    case greaterThanOrEqual = ">="
+    case not = "!"
+
+    public var allowsUnary: Bool {
+        self == .subtract || self == .not
+    }
+
+    public var allowsBinary: Bool {
+        self != .not
+    }
+
+    public var mangledName: String {
+        switch self {
+        case .add: return "add"
+        case .subtract: return "sub"
+        case .multiply: return "mul"
+        case .divide: return "div"
+        case .concat: return "concat"
+        case .equal: return "eq"
+        case .notEqual: return "neq"
+        case .lessThan: return "lt"
+        case .lessThanOrEqual: return "lte"
+        case .greaterThan: return "gt"
+        case .greaterThanOrEqual: return "gte"
+        case .not: return "not"
+        }
+    }
+
+    public var binaryOp: LilaBinaryOp? {
+        switch self {
+        case .add: return .add
+        case .subtract: return .subtract
+        case .multiply: return .multiply
+        case .divide: return .divide
+        case .concat: return .concat
+        case .equal: return .equal
+        case .notEqual: return .notEqual
+        case .lessThan: return .lessThan
+        case .lessThanOrEqual: return .lessThanOrEqual
+        case .greaterThan: return .greaterThan
+        case .greaterThanOrEqual: return .greaterThanOrEqual
+        case .not: return nil
+        }
+    }
+
+    public var unaryOp: LilaUnaryOp? {
+        switch self {
+        case .subtract: return .negate
+        case .not: return .not
+        default: return nil
+        }
+    }
+
+    public init(binaryOp: LilaBinaryOp) {
+        switch binaryOp {
+        case .add: self = .add
+        case .subtract: self = .subtract
+        case .multiply: self = .multiply
+        case .divide: self = .divide
+        case .concat: self = .concat
+        case .equal: self = .equal
+        case .notEqual: self = .notEqual
+        case .lessThan: self = .lessThan
+        case .lessThanOrEqual: self = .lessThanOrEqual
+        case .greaterThan: self = .greaterThan
+        case .greaterThanOrEqual: self = .greaterThanOrEqual
+        case .logicalAnd, .logicalOr:
+            fatalError("logical operators cannot be overloaded as typespec operators")
+        }
+    }
+
+    public init(unaryOp: LilaUnaryOp) {
+        switch unaryOp {
+        case .negate: self = .subtract
+        case .not: self = .not
+        }
+    }
+}
+
 public struct LilaCallArg: Equatable, Sendable {
     public let label: String?
     public let expr: LilaExpr
@@ -146,7 +250,7 @@ public struct LilaCallArg: Equatable, Sendable {
     }
 }
 
-public struct LilaParam: Equatable, Sendable {
+public struct LilaParam: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
 
@@ -230,6 +334,91 @@ public struct LilaObjectMethod: Equatable, Sendable {
     }
 }
 
+public struct LilaTypespecRef: Equatable, Hashable, Sendable {
+    public let name: String
+    public let typeArgs: [LilaType]
+
+    public init(name: String, typeArgs: [LilaType] = []) {
+        self.name = name
+        self.typeArgs = typeArgs
+    }
+
+    public var descriptionName: String {
+        if typeArgs.isEmpty { return name }
+        return "\(name)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+    }
+}
+
+public enum LilaTypespecMember: Equatable, Hashable, Sendable {
+    case method(isMutating: Bool, name: String, params: [LilaParam], returnType: LilaType)
+    case field(isMutable: Bool, name: String, type: LilaType)
+    case operatorReq(op: LilaOperatorSymbol, params: [LilaParam], returnType: LilaType)
+    case associatedType(name: String, constraint: LilaTypespecExpr?)
+}
+
+public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
+    case named(name: String, typeArgs: [LilaType])
+    case behavioral(members: [LilaTypespecMember])
+    case intersection(LilaTypespecExpr, LilaTypespecExpr)
+    case union(LilaTypespecExpr, LilaTypespecExpr)
+
+    public var descriptionName: String {
+        switch self {
+        case .named(let name, let typeArgs):
+            if typeArgs.isEmpty { return name }
+            return "\(name)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+        case .behavioral:
+            return "object { ... }"
+        case .intersection(let lhs, let rhs):
+            return "\(lhs.descriptionName) & \(rhs.descriptionName)"
+        case .union(let lhs, let rhs):
+            return "\(lhs.descriptionName) | \(rhs.descriptionName)"
+        }
+    }
+}
+
+public struct LilaTypeParam: Equatable, Hashable, Sendable {
+    public let name: String
+    public let constraint: LilaTypespecExpr?
+
+    public init(name: String, constraint: LilaTypespecExpr? = nil) {
+        self.name = name
+        self.constraint = constraint
+    }
+}
+
+public struct LilaAssociatedTypeBinding: Equatable, Hashable, Sendable {
+    public let name: String
+    public let type: LilaType
+
+    public init(name: String, type: LilaType) {
+        self.name = name
+        self.type = type
+    }
+}
+
+public struct LilaOperatorDecl: Equatable, Sendable {
+    public let visibility: LilaVisibility
+    public let op: LilaOperatorSymbol
+    public let params: [LilaParam]
+    public let returnType: LilaType
+    public let body: [LilaStmt]
+
+    public init(
+        visibility: LilaVisibility = .private,
+        op: LilaOperatorSymbol,
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    ) {
+        self.visibility = visibility
+        self.op = op
+        self.params = params
+        self.returnType = returnType
+        self.body = body
+    }
+}
+
 public indirect enum LilaExpr: Equatable, Sendable {
     case intLiteral(String)
     case floatLiteral(String)
@@ -249,6 +438,7 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case unary(op: LilaUnaryOp, expr: LilaExpr)
     case binary(op: LilaBinaryOp, lhs: LilaExpr, rhs: LilaExpr)
     case call(name: String, args: [LilaCallArg])
+    case genericCall(name: String, typeArgs: [LilaType], args: [LilaCallArg])
     case memberAccess(target: LilaExpr, member: String)
     case methodCall(target: LilaExpr, method: String, args: [LilaCallArg])
 }
@@ -264,11 +454,98 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case forLoop(varName: String, start: LilaExpr, end: LilaExpr, body: [LilaStmt])
     case breakStmt
     case continueStmt
-    case funcDecl(name: String, params: [LilaParam], returnType: LilaType, body: [LilaStmt])
+    case funcDecl(
+        name: String,
+        typeParams: [LilaTypeParam],
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    )
     case returnStmt(LilaExpr?)
-    case structDecl(name: String, fields: [LilaStructField])
-    case objectDecl(name: String, fields: [LilaObjectField], initializer: LilaObjectInit?, methods: [LilaObjectMethod])
-    case newtypeDecl(name: String, underlyingType: LilaType)
+    case structDecl(
+        name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        fields: [LilaStructField]
+    )
+    case objectDecl(
+        name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    )
+    case newtypeDecl(
+        name: String,
+        isSealed: Bool,
+        underlyingType: LilaType,
+        conformances: [LilaTypespecRef]
+    )
     case aliasDecl(name: String, target: String)
+    case aliasTypeDecl(name: String, targetType: LilaType)
+    case typespecDecl(
+        name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        permittedTypes: [String]?,
+        body: LilaTypespecExpr?
+    )
+    case extendDecl(
+        typeParams: [LilaTypeParam],
+        targetType: LilaType,
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    )
     case expr(LilaExpr)
+}
+
+extension LilaStmt {
+    public static func funcDecl(
+        name: String,
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    ) -> LilaStmt {
+        .funcDecl(name: name, typeParams: [], params: params, returnType: returnType, body: body)
+    }
+
+    public static func structDecl(
+        name: String,
+        fields: [LilaStructField]
+    ) -> LilaStmt {
+        .structDecl(name: name, isSealed: false, typeParams: [], conformances: [], fields: fields)
+    }
+
+    public static func objectDecl(
+        name: String,
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        methods: [LilaObjectMethod]
+    ) -> LilaStmt {
+        .objectDecl(
+            name: name,
+            isSealed: false,
+            typeParams: [],
+            conformances: [],
+            associatedTypes: [],
+            fields: fields,
+            initializer: initializer,
+            methods: methods,
+            operators: []
+        )
+    }
+
+    public static func newtypeDecl(
+        name: String,
+        underlyingType: LilaType
+    ) -> LilaStmt {
+        .newtypeDecl(name: name, isSealed: false, underlyingType: underlyingType, conformances: [])
+    }
 }

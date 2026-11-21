@@ -649,6 +649,9 @@ public final class LilaInterpreter: Sendable {
 
             throw LilaRuntimeError.undefinedFunction(name)
 
+        case .genericCall(let name, _, _):
+            throw LilaRuntimeError.undefinedFunction(name)
+
         case .memberAccess(let targetExpr, let member):
             let targetVal = try evaluate(expr: targetExpr, in: env)
             switch targetVal {
@@ -985,7 +988,7 @@ public final class LilaInterpreter: Sendable {
         case .continueStmt:
             throw LilaControlFlow.continueSignal
 
-        case .funcDecl(let name, let params, let returnType, let body):
+        case .funcDecl(let name, _, let params, let returnType, let body):
             let fn = LilaFunction(name: name, params: params, returnType: returnType, body: body, closureEnv: env)
             env.defineFunction(fn)
 
@@ -998,11 +1001,11 @@ public final class LilaInterpreter: Sendable {
             }
             throw LilaControlFlow.returnSignal(val)
 
-        case .structDecl(let name, let fields):
+        case .structDecl(let name, _, _, _, let fields):
             let def = LilaStructDef(name: name, fields: fields)
             env.defineStruct(def)
 
-        case .objectDecl(let name, let fields, let initializer, let methods):
+        case .objectDecl(let name, _, _, _, _, let fields, let initializer, let methods, _):
             let def = LilaObjectDef(
                 name: name,
                 fields: fields,
@@ -1012,7 +1015,7 @@ public final class LilaInterpreter: Sendable {
             )
             env.defineObject(def)
 
-        case .newtypeDecl, .aliasDecl:
+        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .typespecDecl, .extendDecl:
             break
 
         case .expr(let expr):

@@ -15,7 +15,7 @@
 //   * Every parser skips its OWN leading inline whitespace (spaces/tabs/comments) and never
 //     trailing whitespace, so parsers compose without hidden state.
 //   * Newlines are never skipped implicitly. They are statement terminators, except inside
-//     parentheses, where expression parsers are created with `multiline: true`.
+//     parentheses and generic parameter/argument lists, where `multiline: true` is used.
 
 import Parsing
 
@@ -66,7 +66,7 @@ enum LilaLexicon {
         "let", "var", "if", "else", "print", "println", "true", "false",
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "mutating", "self", "init",
-        "newtype", "alias",
+        "newtype", "alias", "typespec", "implements", "extend", "sealed", "operator",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -161,7 +161,7 @@ enum LilaOperators {
 // MARK: - Whitespace, comments and statement separators
 
 /// Skips spaces, tabs, and comments. With `includesLineBreaks` it also skips newlines
-/// (used inside parentheses, where newlines are not significant).
+/// (used inside parentheses and generic lists, where newlines are not significant).
 struct Spaces: Parser {
     var includesLineBreaks = false
 
@@ -352,9 +352,100 @@ struct Name: Parser {
     }
 }
 
+/// `<Type1, Type2, ...>` non-empty generic type argument list.
+struct TypeArgListParser: Parser {
+    func parse(_ input: inout Substring) throws -> [LilaType] {
+        try Spaces(includesLineBreaks: false).parse(&input)
+        try Symbol("<").parse(&input)
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.first == ">" {
+            throw LilaSyntaxError("generic type argument list cannot be empty", at: input)
+        }
+        var args: [LilaType] = []
+        while true {
+            try Spaces(includesLineBreaks: true).parse(&input)
+            let arg = try TypeAnnotation().parse(&input)
+            args.append(arg)
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == "," {
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == ">" {
+                    throw LilaSyntaxError("unexpected trailing ',' in type argument list", at: input)
+                }
+            } else if input.first == ">" {
+                input = input.dropFirst()
+                break
+            } else {
+                throw LilaSyntaxError("expected ',' or '>' in type argument list", at: input)
+            }
+        }
+        return args
+    }
+}
+
+/// Parses concrete, generic, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
-    var body: some Parser<Substring, LilaType> {
-        Name(role: "type name").map { LilaType(name: $0) }
+    func parse(_ input: inout Substring) throws -> LilaType {
+        let basePos = input
+        let baseName = try Name(role: "type name").parse(&input)
+        var current = LilaType(name: baseName)
+
+        var probe = input
+        try Spaces(includesLineBreaks: false).parse(&probe)
+        if probe.first == "<" {
+            if baseName == "Self" {
+                throw LilaSyntaxError("'Self' cannot take generic type arguments", at: basePos)
+            }
+            let args = try TypeArgListParser().parse(&probe)
+            input = probe
+            current = .generic(name: baseName, args: args)
+        }
+
+        while true {
+            var dotProbe = input
+            try Spaces(includesLineBreaks: false).parse(&dotProbe)
+            guard dotProbe.first == "." && !dotProbe.hasPrefix("..") else {
+                break
+            }
+            dotProbe = dotProbe.dropFirst()
+            try Spaces(includesLineBreaks: false).parse(&dotProbe)
+            let member = try Name(role: "associated type name").parse(&dotProbe)
+            input = dotProbe
+            current = .associated(base: current, member: member)
+        }
+
+        return current
+    }
+}
+
+/// Parses an operator token used in `operator <op>(...)` declarations.
+struct OperatorSymbolParser: Parser {
+    private static let symbols: [LilaOperatorSymbol] = [
+        .concat,
+        .equal,
+        .notEqual,
+        .lessThanOrEqual,
+        .greaterThanOrEqual,
+        .add,
+        .subtract,
+        .multiply,
+        .divide,
+        .lessThan,
+        .greaterThan,
+        .not,
+    ]
+
+    func parse(_ input: inout Substring) throws -> LilaOperatorSymbol {
+        try Spaces().parse(&input)
+        for sym in Self.symbols where input.hasPrefix(sym.rawValue) {
+            input = input.dropFirst(sym.rawValue.count)
+            return sym
+        }
+        throw LilaSyntaxError(
+            "expected operator symbol ('+', '-', '*', '/', '++', '==', '!=', '<', '<=', '>', '>=', '!')",
+            at: input
+        )
     }
 }
 
@@ -451,6 +542,357 @@ struct StringLiteral: Parser {
             }
         }
         throw LilaSyntaxError("unterminated string literal", at: input)
+    }
+}
+
+// MARK: - Typespecs & Generics Parsers
+
+/// `Name [<TypeArgs>]`
+struct TypespecRefParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaTypespecRef {
+        try Spaces().parse(&input)
+        let name = try Name(role: "typespec name").parse(&input)
+        var typeArgs: [LilaType] = []
+        var probe = input
+        try Spaces(includesLineBreaks: false).parse(&probe)
+        if probe.first == "<" {
+            typeArgs = try TypeArgListParser().parse(&probe)
+            input = probe
+        }
+        return LilaTypespecRef(name: name, typeArgs: typeArgs)
+    }
+}
+
+/// `implements Spec1, Spec2<T>`
+struct ConformanceListParser: Parser {
+    func parse(_ input: inout Substring) throws -> [LilaTypespecRef] {
+        try Spaces().parse(&input)
+        try Keyword("implements").parse(&input)
+        var refs: [LilaTypespecRef] = []
+        while true {
+            try Spaces().parse(&input)
+            let ref = try TypespecRefParser().parse(&input)
+            refs.append(ref)
+            var commaProbe = input
+            try Spaces(includesLineBreaks: false).parse(&commaProbe)
+            if commaProbe.first == "," {
+                commaProbe = commaProbe.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&commaProbe)
+                input = commaProbe
+            } else {
+                break
+            }
+        }
+        return refs
+    }
+}
+
+/// `<T, U: Number, V: Container<T> & Iterable>`
+struct GenericParamListParser: Parser {
+    func parse(_ input: inout Substring) throws -> [LilaTypeParam] {
+        try Spaces(includesLineBreaks: false).parse(&input)
+        try Symbol("<").parse(&input)
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.first == ">" {
+            throw LilaSyntaxError("generic parameter list cannot be empty", at: input)
+        }
+        var params: [LilaTypeParam] = []
+        var seen = Set<String>()
+        while true {
+            try Spaces(includesLineBreaks: true).parse(&input)
+            let pos = input
+            let name = try Name(role: "type parameter name").parse(&input)
+            guard !seen.contains(name) else {
+                throw LilaSyntaxError("duplicate type parameter '\(name)'", at: pos)
+            }
+            seen.insert(name)
+
+            try Spaces(includesLineBreaks: true).parse(&input)
+            var constraint: LilaTypespecExpr? = nil
+            if input.first == ":" {
+                if input.hasPrefix(":=") {
+                    throw LilaSyntaxError("expected ':' constraint, not ':='", at: input)
+                }
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                constraint = try TypespecExprParser(multiline: true).parse(&input)
+                try Spaces(includesLineBreaks: true).parse(&input)
+            }
+
+            params.append(LilaTypeParam(name: name, constraint: constraint))
+
+            if input.first == "," {
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == ">" {
+                    throw LilaSyntaxError("unexpected trailing ',' in generic parameter list", at: input)
+                }
+            } else if input.first == ">" {
+                input = input.dropFirst()
+                break
+            } else {
+                throw LilaSyntaxError("expected ',' or '>' in generic parameter list", at: input)
+            }
+        }
+        return params
+    }
+}
+
+/// Parses `object { ... }` behavioral typespec body requirements.
+struct TypespecBodyParser: Parser {
+    private struct OperatorKey: Hashable {
+        let op: LilaOperatorSymbol
+        let arity: Int
+    }
+
+    func parse(_ input: inout Substring) throws -> [LilaTypespecMember] {
+        try Spaces().parse(&input)
+        try Keyword("object").parse(&input)
+        try BlockOpen().parse(&input)
+
+        var members: [LilaTypespecMember] = []
+        var seenNames = Set<String>()
+        var seenOperators = Set<OperatorKey>()
+
+        _ = try StatementSeparators().parse(&input)
+        while !isAtBlockClose(input) {
+            try Spaces().parse(&input)
+
+            var visProbe = input
+            if let first = visProbe.first, LilaLexicon.isIdentifierStart(first),
+               let firstWord = try? Word().parse(&visProbe),
+               firstWord == "public" || firstWord == "private" {
+                if firstWord == "private" {
+                    throw LilaSyntaxError("typespec requirements cannot be marked 'private'", at: input)
+                }
+                input = visProbe
+                try Spaces().parse(&input)
+            }
+
+            guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
+                throw LilaSyntaxError(
+                    "expected typespec requirement ('type', 'let', 'var', 'func', 'mutating func', or 'operator')",
+                    at: input
+                )
+            }
+            var kwProbe = input
+            let kw = try Word().parse(&kwProbe)
+
+            switch kw {
+            case "type":
+                input = kwProbe
+                try Spaces().parse(&input)
+                let pos = input
+                let assocName = try Name(role: "associated type name").parse(&input)
+                guard !seenNames.contains(assocName) else {
+                    throw LilaSyntaxError("duplicate requirement '\(assocName)' in typespec", at: pos)
+                }
+                seenNames.insert(assocName)
+
+                var constraint: LilaTypespecExpr? = nil
+                var colonProbe = input
+                try Spaces(includesLineBreaks: false).parse(&colonProbe)
+                if colonProbe.first == ":" && !colonProbe.hasPrefix(":=") {
+                    colonProbe = colonProbe.dropFirst()
+                    try Spaces(includesLineBreaks: false).parse(&colonProbe)
+                    constraint = try TypespecExprParser(multiline: false).parse(&colonProbe)
+                    input = colonProbe
+                }
+                members.append(.associatedType(name: assocName, constraint: constraint))
+
+            case "let", "var":
+                let isMutable = (kw == "var")
+                input = kwProbe
+                try Spaces().parse(&input)
+                let pos = input
+                let fieldName = try Name(role: "field name").parse(&input)
+                guard !seenNames.contains(fieldName) else {
+                    throw LilaSyntaxError("duplicate requirement '\(fieldName)' in typespec", at: pos)
+                }
+                seenNames.insert(fieldName)
+                try Spaces().parse(&input)
+                try Symbol(":").parse(&input)
+                try Spaces().parse(&input)
+                let fieldType = try TypeAnnotation().parse(&input)
+
+                var defaultProbe = input
+                try Spaces(includesLineBreaks: false).parse(&defaultProbe)
+                if defaultProbe.hasPrefix(":=") {
+                    throw LilaSyntaxError("typespec field requirement cannot have a default value", at: defaultProbe)
+                }
+                members.append(.field(isMutable: isMutable, name: fieldName, type: fieldType))
+
+            case "mutating", "func":
+                var isMutating = false
+                if kw == "mutating" {
+                    isMutating = true
+                    input = kwProbe
+                    try Spaces().parse(&input)
+                    var opProbe = input
+                    if (try? Word().parse(&opProbe)) == "operator" {
+                        throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
+                    }
+                    try Keyword("func").parse(&input)
+                } else {
+                    input = kwProbe
+                }
+                try Spaces().parse(&input)
+                let pos = input
+                var initProbe = input
+                if (try? Word().parse(&initProbe)) == "init" {
+                    throw LilaSyntaxError("'init' cannot be declared in a typespec", at: pos)
+                }
+                let methodName = try Name(role: "method name").parse(&input)
+                guard !seenNames.contains(methodName) else {
+                    throw LilaSyntaxError("duplicate requirement '\(methodName)' in typespec", at: pos)
+                }
+                seenNames.insert(methodName)
+                let params = try ParamListParser().parse(&input)
+                var retProbe = input
+                try Spaces(includesLineBreaks: false).parse(&retProbe)
+                var returnType = LilaType.void
+                if retProbe.hasPrefix("->") {
+                    retProbe = retProbe.dropFirst(2)
+                    try Spaces(includesLineBreaks: false).parse(&retProbe)
+                    returnType = try TypeAnnotation().parse(&retProbe)
+                    input = retProbe
+                }
+                var bodyProbe = input
+                try Spaces(includesLineBreaks: false).parse(&bodyProbe)
+                if bodyProbe.first == LilaLexicon.blockOpen {
+                    throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
+                }
+                members.append(.method(isMutating: isMutating, name: methodName, params: params, returnType: returnType))
+
+            case "operator":
+                input = kwProbe
+                let opPos = input
+                let op = try OperatorSymbolParser().parse(&input)
+                let params = try ParamListParser().parse(&input)
+                try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
+                let key = OperatorKey(op: op, arity: params.count)
+                guard !seenOperators.contains(key) else {
+                    throw LilaSyntaxError("duplicate operator requirement '\(op.rawValue)' in typespec", at: opPos)
+                }
+                seenOperators.insert(key)
+
+                try Spaces(includesLineBreaks: false).parse(&input)
+                guard input.hasPrefix("->") else {
+                    throw LilaSyntaxError("expected '->' and return type in operator requirement", at: input)
+                }
+                input = input.dropFirst(2)
+                try Spaces(includesLineBreaks: false).parse(&input)
+                let returnType = try TypeAnnotation().parse(&input)
+
+                var bodyProbe = input
+                try Spaces(includesLineBreaks: false).parse(&bodyProbe)
+                if bodyProbe.first == LilaLexicon.blockOpen {
+                    throw LilaSyntaxError("typespec operator requirement cannot have a body", at: bodyProbe)
+                }
+                members.append(.operatorReq(op: op, params: params, returnType: returnType))
+
+            default:
+                throw LilaSyntaxError(
+                    "expected typespec requirement ('type', 'let', 'var', 'func', 'mutating func', or 'operator'), found '\(kw)'",
+                    at: input
+                )
+            }
+
+            let separators = try StatementSeparators().parse(&input)
+            if isAtBlockClose(input) { break }
+            guard separators > 0 else {
+                throw LilaSyntaxError("expected end of typespec requirement (newline or ';')", at: input)
+            }
+        }
+
+        try BlockClose().parse(&input)
+        return members
+    }
+
+    private func isAtBlockClose(_ input: Substring) -> Bool {
+        var probe = input
+        return (try? BlockClose().parse(&probe)) != nil
+    }
+}
+
+private func validateOperatorSignature(op: LilaOperatorSymbol, paramCount: Int, at pos: Substring) throws {
+    switch paramCount {
+    case 1:
+        guard op.allowsUnary else {
+            throw LilaSyntaxError("operator '\(op.rawValue)' cannot be declared as unary (expected 2 parameters)", at: pos)
+        }
+    case 2:
+        guard op.allowsBinary else {
+            throw LilaSyntaxError("operator '\(op.rawValue)' cannot be declared as binary (expected 1 parameter)", at: pos)
+        }
+    default:
+        throw LilaSyntaxError("operator '\(op.rawValue)' must take 1 (unary) or 2 (binary) parameters", at: pos)
+    }
+}
+
+/// Parses typespec expressions: union (`|`) < intersection (`&`) < primary (`(...)`, `object { ... }`, `Name [<...>]`).
+struct TypespecExprParser: Parser {
+    var multiline = false
+
+    func parse(_ input: inout Substring) throws -> LilaTypespecExpr {
+        try parseUnion(&input)
+    }
+
+    private func parseUnion(_ input: inout Substring) throws -> LilaTypespecExpr {
+        var lhs = try parseIntersection(&input)
+        while true {
+            var probe = input
+            try Spaces(includesLineBreaks: multiline).parse(&probe)
+            if probe.hasPrefix("||") {
+                throw LilaSyntaxError("use '|' for typespec union, not '||'", at: probe)
+            }
+            guard probe.first == "|" else {
+                return lhs
+            }
+            probe = probe.dropFirst()
+            try Spaces(includesLineBreaks: true).parse(&probe)
+            let rhs = try parseIntersection(&probe)
+            input = probe
+            lhs = .union(lhs, rhs)
+        }
+    }
+
+    private func parseIntersection(_ input: inout Substring) throws -> LilaTypespecExpr {
+        var lhs = try parsePrimary(&input)
+        while true {
+            var probe = input
+            try Spaces(includesLineBreaks: multiline).parse(&probe)
+            if probe.hasPrefix("&&") {
+                throw LilaSyntaxError("use '&' for typespec intersection, not '&&'", at: probe)
+            }
+            guard probe.first == "&" else {
+                return lhs
+            }
+            probe = probe.dropFirst()
+            try Spaces(includesLineBreaks: true).parse(&probe)
+            let rhs = try parsePrimary(&probe)
+            input = probe
+            lhs = .intersection(lhs, rhs)
+        }
+    }
+
+    private func parsePrimary(_ input: inout Substring) throws -> LilaTypespecExpr {
+        try Spaces(includesLineBreaks: multiline).parse(&input)
+        if input.first == "(" {
+            input = input.dropFirst()
+            let inner = try TypespecExprParser(multiline: true).parse(&input)
+            try Spaces(includesLineBreaks: true).parse(&input)
+            try Symbol(")").parse(&input)
+            return inner
+        }
+        var wordProbe = input
+        if let first = wordProbe.first, LilaLexicon.isIdentifierStart(first),
+           let word = try? Word().parse(&wordProbe), word == "object" {
+            let members = try TypespecBodyParser().parse(&input)
+            return .behavioral(members: members)
+        }
+        let ref = try TypespecRefParser().parse(&input)
+        return .named(name: ref.name, typeArgs: ref.typeArgs)
     }
 }
 
@@ -551,7 +993,7 @@ struct CallArgsParser: Parser {
     }
 }
 
-/// Postfix operators: member access `.field` and function/constructor calls `(...)`.
+/// Postfix operators: member access `.field`, generic calls `<T>(...)`, and calls `(...)`.
 struct PostfixParser: Parser {
     var multiline = false
 
@@ -571,6 +1013,20 @@ struct PostfixParser: Parser {
                     let args = try CallArgsParser().parse(&input)
                     expr = .methodCall(target: target, method: member, args: args)
                     continue
+                }
+                break
+            } else if lookahead.first == "<" && !lookahead.hasPrefix("<=") {
+                if case .variable(let name) = expr {
+                    var genericProbe = lookahead
+                    if let typeArgs = try? TypeArgListParser().parse(&genericProbe) {
+                        try? Spaces(includesLineBreaks: false).parse(&genericProbe)
+                        if genericProbe.first == "(" {
+                            input = genericProbe
+                            let args = try CallArgsParser().parse(&input)
+                            expr = .genericCall(name: name, typeArgs: typeArgs, args: args)
+                            continue
+                        }
+                    }
                 }
                 break
             } else if lookahead.first == "." && !lookahead.hasPrefix("..") {
@@ -843,7 +1299,7 @@ struct ContinueStatementParser: Parser {
     }
 }
 
-/// `(p1: T1, p2: T2)` parameter list shared by free functions, methods, and `init`.
+/// `(p1: T1, p2: T2)` parameter list shared by free functions, methods, operators, and `init`.
 struct ParamListParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaParam] {
         try Spaces(includesLineBreaks: true).parse(&input)
@@ -886,13 +1342,20 @@ struct ParamListParser: Parser {
     }
 }
 
-/// `func name(p1: T1, p2: T2) [-> TR] block`
+/// `func name [<T, ...>] (p1: T1, p2: T2) [-> TR] block`
 struct FuncDeclarationParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("func").parse(&input)
         try Spaces().parse(&input)
         let name = try Name(role: "function name").parse(&input)
+        var typeParams: [LilaTypeParam] = []
+        var gpProbe = input
+        try Spaces(includesLineBreaks: false).parse(&gpProbe)
+        if gpProbe.first == "<" {
+            typeParams = try GenericParamListParser().parse(&gpProbe)
+            input = gpProbe
+        }
         let params = try ParamListParser().parse(&input)
         try Spaces().parse(&input)
         var returnType = LilaType.void
@@ -902,7 +1365,7 @@ struct FuncDeclarationParser: Parser {
             returnType = try TypeAnnotation().parse(&input)
         }
         let body = try BlockParser().parse(&input)
-        return .funcDecl(name: name, params: params, returnType: returnType, body: body)
+        return .funcDecl(name: name, typeParams: typeParams, params: params, returnType: returnType, body: body)
     }
 }
 
@@ -922,14 +1385,31 @@ struct ReturnStatementParser: Parser {
     }
 }
 
-/// `struct Name { field1: Type1, field2: Type2 }`
-/// Fields can be comma-separated, newline-separated, semicolon-separated, or mixed.
+/// `[sealed] struct Name [<T, ...>] [implements ...] { field1: Type1, field2: Type2 }`
 struct StructDeclarationParser: Parser {
+    var isSealed = false
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("struct").parse(&input)
         try Spaces().parse(&input)
         let name = try Name(role: "struct name").parse(&input)
+
+        var typeParams: [LilaTypeParam] = []
+        var gpProbe = input
+        try Spaces(includesLineBreaks: false).parse(&gpProbe)
+        if gpProbe.first == "<" {
+            typeParams = try GenericParamListParser().parse(&gpProbe)
+            input = gpProbe
+        }
+
+        var conformances: [LilaTypespecRef] = []
+        var confProbe = input
+        try Spaces(includesLineBreaks: false).parse(&confProbe)
+        if (try? Keyword("implements").parse(&confProbe)) != nil {
+            conformances = try ConformanceListParser().parse(&input)
+        }
+
         try Spaces().parse(&input)
         try BlockOpen().parse(&input)
         var fields: [LilaStructField] = []
@@ -966,26 +1446,50 @@ struct StructDeclarationParser: Parser {
             let fType = try TypeAnnotation().parse(&input)
             fields.append(LilaStructField(name: fName, type: fType))
         }
-        return .structDecl(name: name, fields: fields)
+        return .structDecl(name: name, isSealed: isSealed, typeParams: typeParams, conformances: conformances, fields: fields)
     }
 }
 
-/// `object Name { members }`
-/// Members may be fields (`[public|private] (let|var) name: Type [:= expr]`),
-/// an explicit initializer (`[public|private] func init(...) { ... }`), or
-/// methods (`[public|private] [mutating] func name(...) [-> Type] { ... }`).
+/// `[sealed] object Name [<T, ...>] [implements ...] { members }`
 struct ObjectDeclarationParser: Parser {
+    var isSealed = false
+
+    private struct OperatorKey: Hashable {
+        let op: LilaOperatorSymbol
+        let arity: Int
+    }
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("object").parse(&input)
         try Spaces().parse(&input)
         let name = try Name(role: "object name").parse(&input)
+
+        var typeParams: [LilaTypeParam] = []
+        var gpProbe = input
+        try Spaces(includesLineBreaks: false).parse(&gpProbe)
+        if gpProbe.first == "<" {
+            typeParams = try GenericParamListParser().parse(&gpProbe)
+            input = gpProbe
+        }
+
+        var conformances: [LilaTypespecRef] = []
+        var confProbe = input
+        try Spaces(includesLineBreaks: false).parse(&confProbe)
+        if (try? Keyword("implements").parse(&confProbe)) != nil {
+            conformances = try ConformanceListParser().parse(&input)
+        }
+
         try BlockOpen().parse(&input)
 
+        var associatedTypes: [LilaAssociatedTypeBinding] = []
         var fields: [LilaObjectField] = []
         var initializer: LilaObjectInit? = nil
         var methods: [LilaObjectMethod] = []
+        var operators: [LilaOperatorDecl] = []
         var seenMembers = Set<String>()
+        var seenAssocTypes = Set<String>()
+        var seenOperators = Set<OperatorKey>()
 
         _ = try StatementSeparators().parse(&input)
         while !isAtBlockClose(input) {
@@ -1002,12 +1506,36 @@ struct ObjectDeclarationParser: Parser {
             }
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
-                throw LilaSyntaxError("expected member declaration ('let', 'var', 'func', or 'mutating func')", at: input)
+                throw LilaSyntaxError(
+                    "expected member declaration ('let', 'var', 'func', 'mutating func', 'operator', or 'type')",
+                    at: input
+                )
             }
             var kwProbe = input
             let kw = try Word().parse(&kwProbe)
 
             switch kw {
+            case "type":
+                if explicitVisibility != nil {
+                    throw LilaSyntaxError("visibility modifier cannot be used on associated type binding", at: input)
+                }
+                input = kwProbe
+                try Spaces().parse(&input)
+                let assocPos = input
+                let assocName = try Name(role: "associated type name").parse(&input)
+                guard !seenAssocTypes.contains(assocName) else {
+                    throw LilaSyntaxError("duplicate associated type '\(assocName)' in object '\(name)'", at: assocPos)
+                }
+                seenAssocTypes.insert(assocName)
+                try Spaces().parse(&input)
+                guard input.first == "=" && !input.hasPrefix("==") else {
+                    throw LilaSyntaxError("expected '=' in associated type binding", at: input)
+                }
+                input = input.dropFirst()
+                try Spaces().parse(&input)
+                let boundType = try TypeAnnotation().parse(&input)
+                associatedTypes.append(LilaAssociatedTypeBinding(name: assocName, type: boundType))
+
             case "let", "var":
                 let isMutable = (kw == "var")
                 input = kwProbe
@@ -1046,6 +1574,10 @@ struct ObjectDeclarationParser: Parser {
                     isMutating = true
                     input = kwProbe
                     try Spaces().parse(&input)
+                    var opProbe = input
+                    if (try? Word().parse(&opProbe)) == "operator" {
+                        throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
+                    }
                     try Keyword("func").parse(&input)
                 } else {
                     input = kwProbe
@@ -1098,9 +1630,37 @@ struct ObjectDeclarationParser: Parser {
                     ))
                 }
 
+            case "operator":
+                input = kwProbe
+                let opPos = input
+                let op = try OperatorSymbolParser().parse(&input)
+                let params = try ParamListParser().parse(&input)
+                try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
+                let key = OperatorKey(op: op, arity: params.count)
+                guard !seenOperators.contains(key) else {
+                    throw LilaSyntaxError("duplicate operator '\(op.rawValue)' in object '\(name)'", at: opPos)
+                }
+                seenOperators.insert(key)
+
+                try Spaces().parse(&input)
+                guard input.hasPrefix("->") else {
+                    throw LilaSyntaxError("expected '->' and return type in operator declaration", at: input)
+                }
+                input = input.dropFirst(2)
+                try Spaces().parse(&input)
+                let returnType = try TypeAnnotation().parse(&input)
+                let body = try BlockParser().parse(&input)
+                operators.append(LilaOperatorDecl(
+                    visibility: explicitVisibility ?? .private,
+                    op: op,
+                    params: params,
+                    returnType: returnType,
+                    body: body
+                ))
+
             default:
                 throw LilaSyntaxError(
-                    "expected member declaration ('let', 'var', 'func', or 'mutating func'), found '\(kw)'",
+                    "expected member declaration ('let', 'var', 'func', 'mutating func', 'operator', or 'type'), found '\(kw)'",
                     at: input
                 )
             }
@@ -1113,7 +1673,17 @@ struct ObjectDeclarationParser: Parser {
         }
 
         try BlockClose().parse(&input)
-        return .objectDecl(name: name, fields: fields, initializer: initializer, methods: methods)
+        return .objectDecl(
+            name: name,
+            isSealed: isSealed,
+            typeParams: typeParams,
+            conformances: conformances,
+            associatedTypes: associatedTypes,
+            fields: fields,
+            initializer: initializer,
+            methods: methods,
+            operators: operators
+        )
     }
 
     private func isAtBlockClose(_ input: Substring) -> Bool {
@@ -1122,8 +1692,10 @@ struct ObjectDeclarationParser: Parser {
     }
 }
 
-/// `newtype NewTypeName = ExistingType`
+/// `[sealed] newtype NewTypeName = ExistingType [implements ...]`
 struct NewtypeDeclarationParser: Parser {
+    var isSealed = false
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("newtype").parse(&input)
@@ -1136,11 +1708,19 @@ struct NewtypeDeclarationParser: Parser {
         input = input.dropFirst()
         try Spaces().parse(&input)
         let underlying = try TypeAnnotation().parse(&input)
-        return .newtypeDecl(name: name, underlyingType: underlying)
+
+        var conformances: [LilaTypespecRef] = []
+        var confProbe = input
+        try Spaces(includesLineBreaks: false).parse(&confProbe)
+        if (try? Keyword("implements").parse(&confProbe)) != nil {
+            conformances = try ConformanceListParser().parse(&input)
+        }
+
+        return .newtypeDecl(name: name, isSealed: isSealed, underlyingType: underlying, conformances: conformances)
     }
 }
 
-/// `alias AliasName = ExistingName`
+/// `alias AliasName = ExistingName | GenericType<...>`
 struct AliasDeclarationParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -1153,8 +1733,256 @@ struct AliasDeclarationParser: Parser {
         }
         input = input.dropFirst()
         try Spaces().parse(&input)
+        var typeProbe = input
         let target = try Name(role: "alias target").parse(&input)
+        var afterTarget = input
+        try Spaces(includesLineBreaks: false).parse(&afterTarget)
+        if afterTarget.first == "<" || (afterTarget.first == "." && !afterTarget.hasPrefix("..")) {
+            let fullType = try TypeAnnotation().parse(&typeProbe)
+            input = typeProbe
+            return .aliasTypeDecl(name: name, targetType: fullType)
+        }
         return .aliasDecl(name: name, target: target)
+    }
+}
+
+/// `[sealed] typespec Name [<T, ...>] [for TypeA, TypeB] [= TypespecExpr]`
+struct TypespecDeclarationParser: Parser {
+    var isSealed = false
+
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("typespec").parse(&input)
+        try Spaces().parse(&input)
+        let name = try Name(role: "typespec name").parse(&input)
+
+        var typeParams: [LilaTypeParam] = []
+        var gpProbe = input
+        try Spaces(includesLineBreaks: false).parse(&gpProbe)
+        if gpProbe.first == "<" {
+            typeParams = try GenericParamListParser().parse(&gpProbe)
+            input = gpProbe
+        }
+
+        var permittedTypes: [String]? = nil
+        var forProbe = input
+        try Spaces(includesLineBreaks: false).parse(&forProbe)
+        if (try? Keyword("for").parse(&forProbe)) != nil {
+            guard isSealed else {
+                throw LilaSyntaxError("'for' permitted-type list can only be used on a 'sealed typespec'", at: forProbe)
+            }
+            var allowed: [String] = []
+            var seen = Set<String>()
+            while true {
+                try Spaces(includesLineBreaks: false).parse(&forProbe)
+                let pos = forProbe
+                let tName = try Name(role: "permitted type name").parse(&forProbe)
+                if seen.contains(tName) {
+                    throw LilaSyntaxError("duplicate type '\(tName)' in 'for' list", at: pos)
+                }
+                seen.insert(tName)
+                allowed.append(tName)
+
+                var commaProbe = forProbe
+                try Spaces(includesLineBreaks: false).parse(&commaProbe)
+                if commaProbe.first == "," {
+                    commaProbe = commaProbe.dropFirst()
+                    try Spaces(includesLineBreaks: true).parse(&commaProbe)
+                    forProbe = commaProbe
+                } else {
+                    break
+                }
+            }
+            input = forProbe
+            permittedTypes = allowed
+        }
+
+        var eqProbe = input
+        try Spaces(includesLineBreaks: false).parse(&eqProbe)
+        var body: LilaTypespecExpr? = nil
+        if eqProbe.first == "=" && !eqProbe.hasPrefix("==") {
+            eqProbe = eqProbe.dropFirst()
+            try Spaces(includesLineBreaks: true).parse(&eqProbe)
+            body = try TypespecExprParser(multiline: false).parse(&eqProbe)
+            input = eqProbe
+        }
+
+        return .typespecDecl(
+            name: name,
+            isSealed: isSealed,
+            typeParams: typeParams,
+            permittedTypes: permittedTypes,
+            body: body
+        )
+    }
+}
+
+/// `extend [<T, ...>] TargetType implements Spec1, Spec2 [{ members }]`
+struct ExtendDeclarationParser: Parser {
+    private struct OperatorKey: Hashable {
+        let op: LilaOperatorSymbol
+        let arity: Int
+    }
+
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("extend").parse(&input)
+        try Spaces().parse(&input)
+
+        var typeParams: [LilaTypeParam] = []
+        if input.first == "<" {
+            typeParams = try GenericParamListParser().parse(&input)
+            try Spaces().parse(&input)
+        }
+
+        let targetType = try TypeAnnotation().parse(&input)
+        let conformances = try ConformanceListParser().parse(&input)
+
+        var associatedTypes: [LilaAssociatedTypeBinding] = []
+        var methods: [LilaObjectMethod] = []
+        var operators: [LilaOperatorDecl] = []
+        var seenAssocTypes = Set<String>()
+        var seenMethods = Set<String>()
+        var seenOperators = Set<OperatorKey>()
+
+        var bodyProbe = input
+        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
+        if bodyProbe.first == LilaLexicon.blockOpen {
+            try BlockOpen().parse(&bodyProbe)
+            input = bodyProbe
+
+            _ = try StatementSeparators().parse(&input)
+            while !isAtBlockClose(input) {
+                try Spaces().parse(&input)
+
+                var visProbe = input
+                if let first = visProbe.first, LilaLexicon.isIdentifierStart(first),
+                   let firstWord = try? Word().parse(&visProbe),
+                   firstWord == "public" || firstWord == "private" {
+                    if firstWord == "private" {
+                        throw LilaSyntaxError("members declared in 'extend' cannot be 'private'", at: input)
+                    }
+                    input = visProbe
+                    try Spaces().parse(&input)
+                }
+
+                guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
+                    throw LilaSyntaxError("expected 'type', 'func', or 'operator' in 'extend' block", at: input)
+                }
+                var kwProbe = input
+                let kw = try Word().parse(&kwProbe)
+
+                switch kw {
+                case "type":
+                    input = kwProbe
+                    try Spaces().parse(&input)
+                    let pos = input
+                    let assocName = try Name(role: "associated type name").parse(&input)
+                    guard !seenAssocTypes.contains(assocName) else {
+                        throw LilaSyntaxError("duplicate associated type '\(assocName)' in 'extend'", at: pos)
+                    }
+                    seenAssocTypes.insert(assocName)
+                    try Spaces().parse(&input)
+                    guard input.first == "=" && !input.hasPrefix("==") else {
+                        throw LilaSyntaxError("expected '=' in associated type binding", at: input)
+                    }
+                    input = input.dropFirst()
+                    try Spaces().parse(&input)
+                    let boundType = try TypeAnnotation().parse(&input)
+                    associatedTypes.append(LilaAssociatedTypeBinding(name: assocName, type: boundType))
+
+                case "mutating":
+                    throw LilaSyntaxError("'mutating' methods are not supported in 'extend'", at: input)
+
+                case "let", "var":
+                    throw LilaSyntaxError("stored fields cannot be added in 'extend'", at: input)
+
+                case "func":
+                    input = kwProbe
+                    try Spaces().parse(&input)
+                    let pos = input
+                    var initProbe = input
+                    if (try? Word().parse(&initProbe)) == "init" {
+                        throw LilaSyntaxError("'init' cannot be declared in 'extend'", at: pos)
+                    }
+                    let methodName = try Name(role: "method name").parse(&input)
+                    guard !seenMethods.contains(methodName) else {
+                        throw LilaSyntaxError("duplicate method '\(methodName)' in 'extend'", at: pos)
+                    }
+                    seenMethods.insert(methodName)
+                    let params = try ParamListParser().parse(&input)
+                    try Spaces().parse(&input)
+                    var returnType = LilaType.void
+                    if input.hasPrefix("->") {
+                        input = input.dropFirst(2)
+                        try Spaces().parse(&input)
+                        returnType = try TypeAnnotation().parse(&input)
+                    }
+                    let body = try BlockParser().parse(&input)
+                    methods.append(LilaObjectMethod(
+                        visibility: .public,
+                        isMutating: false,
+                        name: methodName,
+                        params: params,
+                        returnType: returnType,
+                        body: body
+                    ))
+
+                case "operator":
+                    input = kwProbe
+                    let opPos = input
+                    let op = try OperatorSymbolParser().parse(&input)
+                    let params = try ParamListParser().parse(&input)
+                    try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
+                    let key = OperatorKey(op: op, arity: params.count)
+                    guard !seenOperators.contains(key) else {
+                        throw LilaSyntaxError("duplicate operator '\(op.rawValue)' in 'extend'", at: opPos)
+                    }
+                    seenOperators.insert(key)
+
+                    try Spaces().parse(&input)
+                    guard input.hasPrefix("->") else {
+                        throw LilaSyntaxError("expected '->' and return type in operator declaration", at: input)
+                    }
+                    input = input.dropFirst(2)
+                    try Spaces().parse(&input)
+                    let returnType = try TypeAnnotation().parse(&input)
+                    let body = try BlockParser().parse(&input)
+                    operators.append(LilaOperatorDecl(
+                        visibility: .public,
+                        op: op,
+                        params: params,
+                        returnType: returnType,
+                        body: body
+                    ))
+
+                default:
+                    throw LilaSyntaxError("expected 'type', 'func', or 'operator' in 'extend' block, found '\(kw)'", at: input)
+                }
+
+                let separators = try StatementSeparators().parse(&input)
+                if isAtBlockClose(input) { break }
+                guard separators > 0 else {
+                    throw LilaSyntaxError("expected end of 'extend' member (newline or ';')", at: input)
+                }
+            }
+
+            try BlockClose().parse(&input)
+        }
+
+        return .extendDecl(
+            typeParams: typeParams,
+            targetType: targetType,
+            conformances: conformances,
+            associatedTypes: associatedTypes,
+            methods: methods,
+            operators: operators
+        )
+    }
+
+    private func isAtBlockClose(_ input: Substring) -> Bool {
+        var probe = input
+        return (try? BlockClose().parse(&probe)) != nil
     }
 }
 
@@ -1181,13 +2009,42 @@ struct StatementParser: Parser {
             case "continue": return try ContinueStatementParser().parse(&input)
             case "func": return try FuncDeclarationParser().parse(&input)
             case "return": return try ReturnStatementParser().parse(&input)
-            case "struct": return try StructDeclarationParser().parse(&input)
-            case "object": return try ObjectDeclarationParser().parse(&input)
-            case "newtype": return try NewtypeDeclarationParser().parse(&input)
+            case "struct": return try StructDeclarationParser(isSealed: false).parse(&input)
+            case "object": return try ObjectDeclarationParser(isSealed: false).parse(&input)
+            case "newtype": return try NewtypeDeclarationParser(isSealed: false).parse(&input)
             case "alias": return try AliasDeclarationParser().parse(&input)
+            case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)
+            case "extend": return try ExtendDeclarationParser().parse(&input)
+            case "sealed":
+                try Spaces().parse(&wordProbe)
+                guard let nextFirst = wordProbe.first, LilaLexicon.isIdentifierStart(nextFirst) else {
+                    throw LilaSyntaxError("'sealed' must precede 'typespec', 'object', 'struct', or 'newtype'", at: wordProbe)
+                }
+                var nextProbe = wordProbe
+                let targetKw = try Word().parse(&nextProbe)
+                switch targetKw {
+                case "typespec":
+                    input = wordProbe
+                    return try TypespecDeclarationParser(isSealed: true).parse(&input)
+                case "object":
+                    input = wordProbe
+                    return try ObjectDeclarationParser(isSealed: true).parse(&input)
+                case "struct":
+                    input = wordProbe
+                    return try StructDeclarationParser(isSealed: true).parse(&input)
+                case "newtype":
+                    input = wordProbe
+                    return try NewtypeDeclarationParser(isSealed: true).parse(&input)
+                default:
+                    throw LilaSyntaxError("'sealed' can only modify 'typespec', 'object', 'struct', or 'newtype'", at: wordProbe)
+                }
             case "print", "println": return try BuiltInCall().parse(&input)
             case "public", "private", "mutating":
                 throw LilaSyntaxError("'\(word)' can only be used inside an 'object' declaration", at: probe)
+            case "implements":
+                throw LilaSyntaxError("'implements' can only be used in type or 'extend' declarations", at: probe)
+            case "operator":
+                throw LilaSyntaxError("'operator' can only be used inside 'typespec', 'object', or 'extend'", at: probe)
             case "else":
                 throw LilaSyntaxError(
                     "'else' must follow the closing '\(LilaLexicon.blockClose)' of an 'if' block on the same line",

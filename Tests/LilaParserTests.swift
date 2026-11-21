@@ -769,6 +769,154 @@ final class LilaParserTests: XCTestCase {
         ])
     }
 
+    // MARK: Step 5 - Typespecs, Generics, Extend & Operators
+
+    func testTypespecDeclarationsParsing() throws {
+        let source = """
+        typespec ThreadSafe
+        typespec Container<T> = object {
+            type Element: Number
+            public let size: Int
+            func get(index: Int) -> T
+            mutating func set(index: Int, value: T)
+            operator +(a: Self, b: Self) -> Self
+        }
+        typespec Combo = A | B & C
+        sealed typespec Official for Alpha, Beta = object {
+            func id() -> Int
+        }
+        """
+        XCTAssertEqual(try parseLila(source: source), [
+            .typespecDecl(name: "ThreadSafe", isSealed: false, typeParams: [], permittedTypes: nil, body: nil),
+            .typespecDecl(
+                name: "Container",
+                isSealed: false,
+                typeParams: [LilaTypeParam(name: "T", constraint: nil)],
+                permittedTypes: nil,
+                body: .behavioral(members: [
+                    .associatedType(name: "Element", constraint: .named(name: "Number", typeArgs: [])),
+                    .field(isMutable: false, name: "size", type: .int64),
+                    .method(isMutating: false, name: "get", params: [LilaParam(name: "index", type: .int64)], returnType: .custom("T")),
+                    .method(isMutating: true, name: "set", params: [
+                        LilaParam(name: "index", type: .int64),
+                        LilaParam(name: "value", type: .custom("T")),
+                    ], returnType: .void),
+                    .operatorReq(op: .add, params: [
+                        LilaParam(name: "a", type: .selfType),
+                        LilaParam(name: "b", type: .selfType),
+                    ], returnType: .selfType),
+                ])
+            ),
+            .typespecDecl(
+                name: "Combo",
+                isSealed: false,
+                typeParams: [],
+                permittedTypes: nil,
+                body: .union(
+                    .named(name: "A", typeArgs: []),
+                    .intersection(.named(name: "B", typeArgs: []), .named(name: "C", typeArgs: []))
+                )
+            ),
+            .typespecDecl(
+                name: "Official",
+                isSealed: true,
+                typeParams: [],
+                permittedTypes: ["Alpha", "Beta"],
+                body: .behavioral(members: [
+                    .method(isMutating: false, name: "id", params: [], returnType: .int64),
+                ])
+            ),
+        ])
+    }
+
+    func testGenericDeclsExtendAndNestedTypesParsing() throws {
+        let source = """
+        sealed struct Pair<A, B: Printable> implements Equatable {
+            first: A
+            second: B
+        }
+        object Box<T: Number> implements Container<T> {
+            type Element = T
+            public let item: T
+            public operator +(a: Self, b: Self) -> Self {
+                return Box(item: a.item + b.item)
+            }
+        }
+        sealed newtype UserId = Int implements Comparable
+        alias IntPair = Pair<Int, String>
+        extend<T: Comparable> Box<T> implements Comparable {
+            public func compare(other: Self) -> Int32 {
+                return 0
+            }
+        }
+        func id<T: Number & Comparable>(x: Box<Pair<T, String>>, y: T.Element) -> T {
+            let b := id<Int32>(x, 1)
+            let ok := a < b && c > d
+            let type: Int := 42
+            return y
+        }
+        """
+        let parsed = try parseLila(source: source)
+        XCTAssertEqual(parsed.count, 6)
+        if case .structDecl(let name, let isSealed, let tp, let conf, _) = parsed[0] {
+            XCTAssertEqual(name, "Pair")
+            XCTAssertTrue(isSealed)
+            XCTAssertEqual(tp.count, 2)
+            XCTAssertEqual(conf, [LilaTypespecRef(name: "Equatable")])
+        } else {
+            XCTFail("expected structDecl")
+        }
+        if case .aliasTypeDecl(let name, let targetType) = parsed[3] {
+            XCTAssertEqual(name, "IntPair")
+            XCTAssertEqual(targetType, .generic(name: "Pair", args: [.int64, .string]))
+        } else {
+            XCTFail("expected aliasTypeDecl")
+        }
+        if case .funcDecl(let name, let tp, let params, _, let body) = parsed[5] {
+            XCTAssertEqual(name, "id")
+            XCTAssertEqual(tp.count, 1)
+            XCTAssertEqual(params[0].type, .generic(name: "Box", args: [.generic(name: "Pair", args: [.custom("T"), .string])]))
+            XCTAssertEqual(params[1].type, .associated(base: .custom("T"), member: "Element"))
+            XCTAssertEqual(body[0], .letDecl(name: "b", type: nil, value: .genericCall(
+                name: "id",
+                typeArgs: [.int32],
+                args: [LilaCallArg(expr: .variable("x")), LilaCallArg(expr: .intLiteral("1"))]
+            )))
+        } else {
+            XCTFail("expected funcDecl")
+        }
+    }
+
+    func testStep5SyntaxErrors() {
+        let invalidSources = [
+            "typespec Bad = A || B",
+            "typespec Bad = A && B",
+            "typespec Bad = object { private func f() }",
+            "typespec Bad = object { func f() {} }",
+            "typespec Bad = object { operator +(a: Self, b: Self) -> Self {} }",
+            "typespec Bad = object { var x: Int := 1 }",
+            "typespec Bad = object { func init() }",
+            "typespec Bad for Foo = object {}",
+            "sealed func foo() {}",
+            "func foo<>() {}",
+            "let x: Box<> := 1",
+            "extend Int implements Foo { private func bar() {} }",
+            "extend Int implements Foo { mutating func bar() {} }",
+            "extend Int implements Foo { var x: Int := 1 }",
+            "extend Int implements Foo { func init() {} }",
+            "object X { mutating operator +(a: Self, b: Self) -> Self { return a } }",
+            "object X { operator +(a: Self) -> Self { return a } }",
+            "object X { operator +(a: Self, b: Self) { } }",
+            "implements Foo",
+            "operator +(a: Int, b: Int) -> Int { return a }",
+        ]
+        for bad in invalidSources {
+            XCTAssertThrowsError(try parseLila(source: bad), "Expected parse error for: \(bad)") { err in
+                XCTAssertTrue(err is LilaParseError)
+            }
+        }
+    }
+
     // MARK: Diagnostics
 
     func testErrorsCarryLineAndColumn() {
