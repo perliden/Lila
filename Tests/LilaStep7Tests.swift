@@ -589,4 +589,136 @@ final class LilaStep7Tests: XCTestCase {
         )
         XCTAssertEqual(res.output, "123\n")
     }
+
+    func testMutuallyRecursiveAndStructWrappedUnionsAndPatternQualifierErrors() throws {
+        let mutual = """
+        union Even =
+            | Zero
+            | Succ(prev: Odd)
+
+        union Odd =
+            | Pred(prev: Even)
+
+        struct Step { next: Chain }
+        union Chain =
+            | Done
+            | More(step: Step)
+
+        func countEven(e: Even) -> Int {
+            match e {
+                Zero => { return 0 }
+                Succ(Pred(inner)) => { return 2 + countEven(inner) }
+            }
+        }
+
+        func countChain(c: Chain) -> Int {
+            match c {
+                Done => { return 0 }
+                More(s) => { return 1 + countChain(s.next) }
+            }
+        }
+
+        func main() {
+            let e := Succ(Pred(Succ(Pred(Zero))))
+            println(countEven(e))
+            let ch := More(Step(next: More(Step(next: Done))))
+            println(countChain(ch))
+        }
+        """
+        XCTAssertEqual(try run(mutual), "4\n2\n")
+
+        assertCompileError("""
+        struct Point { x: Int }
+        union Flag = | A | B
+        func main() {
+            let f := A
+            match f {
+                Point.A => {}
+                B => {}
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .typeMismatch(expected: "Flag", actual: "Point"))
+        }
+    }
+
+    func testRecursiveNonUnionValueTypesRejectedAndNestedVariantNameArityError() throws {
+        // Direct struct cycle
+        assertCompileError("""
+        struct Loop { next: Loop }
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .recursiveValueType("Loop"))
+        }
+
+        // Direct object cycle via Self
+        assertCompileError("""
+        object SelfNode { public let next: Self }
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .recursiveValueType("SelfNode"))
+        }
+
+        // Mutual struct <-> object cycle
+        assertCompileError("""
+        struct A { b: B }
+        object B { public let a: A }
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .recursiveValueType("A"))
+        }
+
+        // Cycle through newtype and generic wrapper struct
+        assertCompileError("""
+        struct Holder<T> { val: T }
+        struct Bad { h: Holder<Bad> }
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .recursiveValueType("Bad"))
+        }
+        assertCompileError("""
+        struct Box<T> { val: T }
+        struct Inf<T> { next: Inf<Box<T>> }
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .recursiveValueType("Inf"))
+        }
+        assertCompileError("""
+        struct S { w: Wrap }
+        newtype Wrap = S
+        func main() {}
+        """) { err in
+            XCTAssertEqual(err, .recursiveValueType("S"))
+        }
+
+        // Finite generic nesting and function-broken cycles remain valid
+        let validSource = """
+        struct Box<T> { val: T }
+        struct Ok { nested: Box<Box<Int>> }
+        struct Handler { cb: (Handler) -> Void }
+        func noop(h: Handler) {}
+        func main() {
+            let ok := Ok(nested: Box(val: Box(val: 42)))
+            let h := Handler(cb: noop)
+            h.cb(h)
+            println(ok.nested.val.val)
+        }
+        """
+        XCTAssertEqual(try run(validSource), "42\n")
+
+        // Nested bare identifier matching a field-bearing variant of the expected union reports arity mismatch
+        assertCompileError("""
+        union List = | Empty | Node(head: Int, tail: List)
+        union Opt = | None | Some(list: List)
+        func main() {
+            let x := Some(Empty)
+            match x {
+                Some(Node) => {}
+                _ => {}
+            }
+        }
+        """) { err in
+            XCTAssertEqual(err, .matchVariantArityMismatch(variant: "Node", expected: 2, actual: 0))
+        }
+    }
 }

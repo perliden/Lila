@@ -930,4 +930,121 @@ final class LilaParserTests: XCTestCase {
             XCTFail("unexpected error type: \(error)")
         }
     }
+
+    // MARK: Audit & Cleanup Parser Coverage
+
+    func testAuditParserFixesAndCoverage() throws {
+        // 1. Parameterized alias constraints are rejected
+        XCTAssertThrowsError(try parseLila(source: "alias Bad<T: Number> = Box<T>")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+
+        // 2. Chained call on a generic function call (`getOp<Int>()(1, 2)`)
+        let chained = try parseLila(source: "let r := getOp<Int>()(1, 2)")
+        XCTAssertEqual(chained, [
+            .letDecl(
+                name: "r",
+                type: nil,
+                value: .callValue(
+                    callee: .genericCall(name: "getOp", typeArgs: [.int64], args: []),
+                    args: [LilaCallArg(expr: .intLiteral("1")), LilaCallArg(expr: .intLiteral("2"))]
+                )
+            ),
+        ])
+
+        // 3. CRLF after `comptime` and valid comptime generic params
+        let crlfComptime = try parseLila(source: "func f<T, comptime\r\nN: Int, comptime cmp: (T, T) -> Bool>() {}")
+        if case .funcDecl(_, let tp, _, _, _) = crlfComptime.first {
+            XCTAssertEqual(tp, [
+                LilaTypeParam(name: "T"),
+                .comptime(name: "N", type: .int64),
+                .comptime(name: "cmp", type: .function(params: [.custom("T"), .custom("T")], returnType: .bool)),
+            ])
+        } else {
+            XCTFail("expected funcDecl")
+        }
+
+        // 4. Struct field separator enforcement
+        XCTAssertThrowsError(try parseLila(source: "struct S { x: Int32 y: Int32 }"))
+        XCTAssertThrowsError(try parseLila(source: "struct S { , x: Int32 }"))
+        XCTAssertThrowsError(try parseLila(source: "struct S { x: Int32,, y: Int32 }"))
+        XCTAssertEqual(
+            try parseLila(source: "struct S { x: Int32, y: Int32, }"),
+            [.structDecl(name: "S", fields: [
+                LilaStructField(name: "x", type: .int32),
+                LilaStructField(name: "y", type: .int32),
+            ])]
+        )
+
+        // 5. Reserved keywords rejected as call argument labels
+        XCTAssertThrowsError(try parseLila(source: "let x := foo(if: 1)"))
+
+        // 6. `public type` rejected in `extend`
+        XCTAssertThrowsError(try parseLila(source: "extend Int implements Spec { public type Elem = Int }"))
+
+        // 7. `\r` and `\0` string escapes
+        XCTAssertEqual(
+            try parseLila(source: "let s := \"a\\rb\\0c\""),
+            [.letDecl(name: "s", type: nil, value: .string("a\rb\0c"))]
+        )
+
+        // 8. Union, qualified generic variant, match with comma/newline arms, and function types
+        let step6And7 = """
+        alias PairFn = (Int, (String) -> Bool) -> Void
+        union Opt<T> = | None | Some(val: T)
+        let v := Opt<Int>.Some(42)
+        match v {
+            Opt.Some(x) => { println(x) },
+            _ => { println(0) }
+        }
+        """
+        let parsed = try parseLila(source: step6And7)
+        XCTAssertEqual(parsed.count, 4)
+        XCTAssertEqual(parsed[0], .aliasTypeDecl(
+            name: "PairFn",
+            targetType: .function(
+                params: [.int64, .function(params: [.string], returnType: .bool)],
+                returnType: .void
+            )
+        ))
+        XCTAssertEqual(parsed[2], .letDecl(
+            name: "v",
+            type: nil,
+            value: .qualifiedVariant(typeName: "Opt", typeArgs: [.int64], variant: "Some", args: [LilaCallArg(expr: .intLiteral("42"))])
+        ))
+    }
+
+    func testNegativeLiteralPostfixPrecedenceAndMultilineBlockCommentTerminators() throws {
+        // Negative numeric literals bind tighter than postfix calls, while unary `-` on expressions does not.
+        XCTAssertEqual(
+            try parseLila(source: "let a := -5.abs()\nlet b := -x.abs()"),
+            [
+                .letDecl(
+                    name: "a",
+                    type: nil,
+                    value: .methodCall(target: .intLiteral("-5"), method: "abs", args: [])
+                ),
+                .letDecl(
+                    name: "b",
+                    type: nil,
+                    value: .unary(
+                        op: .negate,
+                        expr: .methodCall(target: .variable("x"), method: "abs", args: [])
+                    )
+                ),
+            ]
+        )
+
+        // Multi-line block comments terminate statements consistently with newlines.
+        XCTAssertEqual(
+            try parseLila(source: "let a := 1 /* line 1\nline 2 */ let b := 2"),
+            [
+                .letDecl(name: "a", type: nil, value: .intLiteral("1")),
+                .letDecl(name: "b", type: nil, value: .intLiteral("2")),
+            ]
+        )
+        XCTAssertThrowsError(try parseLila(source: "if true {} /* multi\nline */ else {}")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+    }
 }

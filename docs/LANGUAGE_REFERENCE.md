@@ -145,7 +145,7 @@ let e: Float := Float(b)
 
 - **Conversion Overflow**:
   - Integer-to-integer and float-to-integer conversions produce a runtime conversion overflow error if the value lies outside the destination type's representable range.
-  - Float-to-integer conversions truncate toward zero before range checking; converting `NaN` or infinity (`+inf`, `-inf`) to any integer type produces a runtime conversion overflow error.
+  - Float-to-integer conversions truncate toward zero before range checking, except that negative floating-point values (`< 0.0`, such as `-0.5`) produce a runtime conversion overflow error when converting to unsigned integer types; converting `NaN` or infinity (`+inf`, `-inf`) to any integer type also produces a runtime conversion overflow error.
   - Converting a finite `Float64` outside `Float32`'s finite range produces a runtime conversion overflow error; non-finite `Float64` values (`NaN`, `+inf`, `-inf`) convert to the corresponding non-finite `Float32` values.
 - **Floating-Point Precision**: Converting `Float64` to `Float32` uses IEEE 754 binary32 round-to-nearest, ties-to-even rounding when the value is within `Float32` finite range.
 
@@ -204,6 +204,7 @@ Operators are evaluated according to the following precedence levels (highest to
 >
 > **Unary Minus & Negative Literals**:
 > - In prefix / expression-start position (such as `-42`, `f(-5)`, or `1 + -2`), `-` immediately followed by digits parses as a negative literal (allowing minimum signed literals like `-32768`, `-2147483648`, and `-9223372036854775808`).
+> - Because `-` immediately followed by digits parses as a negative literal primary, postfix operators bind directly to it (`-5.abs()` parses as `(-5).abs()`), whereas unary `-` on non-literal expressions has lower precedence than postfix operators (`-x.abs()` parses as `-(x.abs())`).
 > - After an expression (such as `x-1` or `5-3`), `-` always parses as binary subtraction.
 > - Unary `-` applied to signed integer variables or subexpressions checks for overflow at runtime (e.g., negating `-9223372036854775808` throws a runtime integer overflow error). Unary `-` on unsigned integer types is a compile-time error.
 >
@@ -234,6 +235,7 @@ let isReady := true                    // Inferred Bool
 
 - **`let`**: Immutable binding. Attempting to reassign raises a compile-time error.
 - **`var`**: Mutable variable binding.
+- **Built-in Names**: Variable names cannot shadow built-in type or typespec names (such as `Int`, `String`, or `Number`).
 
 ### Variable Reassignment
 Mutable variables declared with `var` can be reassigned with `:=`:
@@ -290,7 +292,7 @@ alias calculate = calculateSomething
 ```
 
 - **Type Aliases**: Completely interchangeable with the aliased type (no new identity, no conversion required). Multiple aliases may refer to the same underlying type, including built-ins, `struct`s, `union`s, `object`s, instantiated generics, function types, `newtype`s, and other type aliases.
-- **Parameterized Type Aliases**: `alias Name<T, ...> = TargetType` defines a compile-time parameterized alias supporting type parameters and compile-time parameters.
+- **Parameterized Type Aliases**: `alias Name<T, ...> = TargetType` defines a compile-time parameterized alias supporting type parameters and compile-time parameters (alias type parameters cannot carry typespec constraints; constrain the aliased target type instead).
 - **Typespec Aliases**: Refer to an existing typespec and may be used in constraints and `implements` clauses.
 - **Function Aliases**: Refer directly to the target function with identical parameters, return type, and behavior without introducing wrapper calls.
 - **Scope & Validation**: Aliases may appear at top level or inside block scopes and follow lexical scoping rules. Unresolved targets, circular alias definitions, built-in type/typespec redefinitions, and attempts to alias variables or constants are rejected at compile time.
@@ -331,6 +333,7 @@ sealed struct Pair<A, B> {
   - Access fields via dot syntax (`p1.x`).
   - Structs follow value semantics: a `let` binding makes the entire struct and all of its fields immutable (`let p := Point(10, 20); p.x := 30` is a compile-time error). Individual fields can only be mutated on a `var` binding (`var p := Point(10, 20); p.x := 30`).
   - Structs support built-in structural equality (`==`, `!=`) unless overridden via `extend` (or if any field contains a function type).
+  - Directly or mutually recursive structs (without an intervening `union` or function type introducing indirection) are rejected at compile time.
 
 ### Objects, Methods, Associated Types & Operators (`object`)
 Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional `sealed`, generic parameters, and `implements` conformances:
@@ -361,9 +364,10 @@ object Person {
   - Privacy is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code, `extend` blocks, and other object types cannot.
 - **Fields (`let` / `var`)**:
   - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`). Default field initializers cannot reference `self` or other fields of the object.
+  - Directly or mutually recursive objects (without an intervening `union` or function type introducing indirection) are rejected at compile time.
 - **Constructors (`func init` vs. Automatic Constructor)**:
   - An object may declare at most one explicit initializer (`[public | private] func init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
-  - Default field initializers are evaluated before the `init` body. Inside `init`, both `var` and `let` fields may be assigned via `self.field := expr` (a `let` field can be assigned at most once during `init`), and `self.method(...)` may be called once any fields it accesses are initialized (`self.init(...)` is not supported). Every field must be initialized before `init` returns; these definite-initialization checks are currently enforced at runtime.
+  - Default field initializers are evaluated before the `init` body. Inside `init`, both `var` and `let` fields may be assigned via `self.field := expr` (a `let` field—including one with a default initializer—can be assigned at most once during `init`), and `self.method(...)` may be called once any fields it accesses are initialized (`self.init(...)` is not supported). Every field must be initialized before `init` returns; these definite-initialization checks are currently enforced at runtime.
   - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. Note that the auto-generated constructor exposes all declared fields, including `private` fields; declare an explicit `func init` when `private` fields should not be caller-supplied.
 - **`self` & Methods**:
   - All member methods inside `object` require `func`.
@@ -560,7 +564,7 @@ extend<T: Comparable> CompareBox<T> implements Comparable {
 
 - Members declared in `extend` default to `public` and cannot be `private`, `mutating`, `init`, or stored fields (`let`/`var`).
 - Extension methods on `object` types do not have access to the object's `private` fields or `private` methods.
-- Built-in operators on built-in types (e.g., `+` on `Int32`) cannot be redefined in `extend`. However, built-in types still require an explicit `extend` declaration (such as `extend Int32 implements Addable {}`) to conform to a user-defined typespec; once declared, built-in operators automatically satisfy matching `operator` requirements.
+- Built-in operators on built-in types (e.g., `+` on `Int32`) cannot be redefined in `extend`. However, built-in types still require an explicit `extend` declaration (such as `extend Int32 implements Addable` or `extend Int32 implements Addable {}`; the `{ ... }` body is optional when empty) to conform to a user-defined typespec; once declared, built-in operators automatically satisfy matching `operator` requirements.
 - **Uniqueness & Conflict Rules**:
   - A type can conform to a given typespec only once: duplicate conformances—including transitive duplicates where one typespec equals or implies the other (such as implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`), or extending both `Int` and `Int64`—are compile-time errors. Implementing two independent typespecs that both refine a common ancestor (diamond refinement, e.g., `A = Base & X` and `B = Base & Y`) is permitted.
   - Overlapping generic/conditional conformances to the same typespec on the same base type constructor (e.g., `extend<T: Integer> CompareBox<T> implements S` together with `extend<T: Number> CompareBox<T> implements S`) are rejected at compile time. Provably disjoint concrete specializations (e.g., `extend CompareBox<Int32> implements S` and `extend CompareBox<String> implements S`) are permitted.
@@ -591,6 +595,7 @@ typespec IndexedContainer<T> = object {
 
 - **Explicit & Inferred Type Arguments**: Type arguments can be passed explicitly (`calculate<Int32>(a, b)`, `CompareBox<Int32>(42)`) or inferred from argument types, expected return/assignment types (`let b: CompareBox<Int32> := CompareBox(42)`), and constrained type parameters (`<E, C: IndexedContainer<E>>`).
 - **Parametric Body Checking & Monomorphization**: Generic bodies are statically checked at declaration time against their parameter constraints, and specialized at compile time into concrete monomorphized code with zero runtime overhead.
+- **Compile-Time Generic Parameters (`comptime`)**: Generic parameter lists may include compile-time constants (`comptime N: Int`, `Bool`, or fixed-width integers) and compile-time non-generic function parameters (`comptime cmp: (T, T) -> Bool`). Compile-time parameters cannot be inferred from value arguments and must be supplied explicitly when instantiating.
 
 ### Associated Types
 Behavioral typespecs can declare associated types (`type Name` or `type Name: Constraint`) that conforming types bind via `type Name = ConcreteType`:
@@ -673,7 +678,7 @@ union List<T> =
 - **Construction**: Variants can be constructed unqualified (`Ok(42)`, `EmptyInput`, `UnexpectedToken(line: 12, token: ";")`) when unambiguous or guided by expected type, or qualified (`Result.Ok(42)`, `Result<Int, String>.Ok(42)`, `List<Int>.Empty`). Variant constructors accept all-labeled arguments (in any order) or all-positional arguments (in field declaration order).
 - **Recursive & Mutually Recursive Unions**: Self-referential and mutually recursive unions (including generic unions and recursion passing through `struct`/`object` fields) are supported directly without manual `Box` or `indirect` wrappers; recursive indirection is managed automatically while preserving value semantics.
 - **Pattern Matching (`match`)**:
-  Statement-only branching over union values supporting variant patterns (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), field wildcards (`_`), and a catch-all wildcard arm (`_ => { ... }`):
+  Statement-only branching over union values (with arms separated by newlines, `;`, or `,`) supporting variant patterns (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), field wildcards (`_`), and a catch-all wildcard arm (`_ => { ... }`):
   ```lila
   func describeResult(res: Result<List<Int>, ParseError>) {
       match res {
@@ -693,6 +698,7 @@ union List<T> =
   }
   ```
   - Subpatterns bind variant fields **positionally** in declaration order; individual fields can be ignored with `_`.
+  - In nested patterns, an identifier matching a variant name of the expected union is treated as a variant pattern (so omitting `(...)` on a variant that carries fields produces an arity mismatch error rather than binding a variable).
   - Bound variables are **immutable** (`let`) and scoped to their matching branch.
   - Each variable name can be bound **at most once** within the same pattern arm (reusing a binding name in the same arm is a compile-time error).
   - Wildcard `_` at the top level of an arm matches all remaining uncovered variants; nested `_` matches any value for that field.
@@ -719,7 +725,7 @@ union List<T> =
   ```
 
 ### Statement Terminators & Multiline Expressions
-- Newlines (`\n`, `\r\n`) and semicolons (`;`) serve as statement terminators.
+- Newlines (`\n`, `\r\n`), semicolons (`;`), and block comments containing a newline (`/* ... */`) serve as statement terminators.
 - Inside parentheses `( ... )` and generic angle-bracket lists `< ... >` (as well as after `|` or `&` in typespec expressions), newlines are ignored, allowing multi-line parameter, type-argument, and argument lists.
 - Outside parentheses and angle-bracket lists, newlines terminate the statement; to split a binary expression across multiple lines, wrap it in parentheses:
   ```lila

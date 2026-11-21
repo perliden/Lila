@@ -49,6 +49,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case mutatingInNonMutatingMethod(member: String)
     case cannotMutateTemporary(method: String)
     case voidVariable(String)
+    case recursiveValueType(String)
 
     // Step 5: Typespecs & Generics
     case cannotRedefineBuiltInTypespec(String)
@@ -161,6 +162,8 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: cannot call mutating method '\(method)' on a temporary value"
         case .voidVariable(let name):
             return "compile error: variable '\(name)' cannot have type 'Void'"
+        case .recursiveValueType(let name):
+            return "compile error: recursive value type '\(name)' has infinite size (use a union to introduce indirection)"
         case .cannotRedefineBuiltInTypespec(let name):
             return "compile error: cannot redefine built-in typespec '\(name)'"
         case .circularTypespec(let name):
@@ -192,7 +195,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
         case .cannotInferTypeArgument(let param, let target):
             return "compile error: cannot infer type argument for parameter '\(param)' of '\(target)'"
         case .selfTypeOutsideTypeContext:
-            return "compile error: 'Self' can only be used inside a typespec, object, struct, or extend declaration"
+            return "compile error: 'Self' can only be used inside a typespec, object, union, extend, or implements declaration"
         case .undefinedAssociatedType(let type, let member):
             return "compile error: type '\(type)' has no associated type '\(member)'"
         case .cannotRedefineBuiltInOperator(let type, let op):
@@ -459,8 +462,15 @@ public struct LilaTypeScope: Equatable, Sendable {
     public var typespecAliases: [String: String] = [:]
     public var genericAliases: [String: CheckedGenericAlias] = [:]
     public var extensions: [CheckedExtensionDef] = []
+    public var extensionsByBase: [String: [CheckedExtensionDef]] = [:]
 
     public init() {}
+
+    mutating func addExtension(_ ext: CheckedExtensionDef) {
+        extensions.append(ext)
+        let baseKey = LilaTypeChecker.baseTypeName(of: ext.targetType) ?? ""
+        extensionsByBase[baseKey, default: []].append(ext)
+    }
 
     func hasDeclarationNamed(_ name: String) -> Bool {
         functions[name] != nil ||
@@ -576,6 +586,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         for scope in scopes.reversed() {
             if let fn = scope.functions[name] { return fn }
             if let alias = scope.functionAliases[name] { return alias }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return nil
     }
@@ -664,13 +675,14 @@ public struct LilaTypeEnv: Equatable, Sendable {
             }
             map[tp.name] = args[i]
         }
-        return try LilaTypeChecker.substituteTypeRaw(alias.target, map: map, selfType: nil)
+        return LilaTypeChecker.substituteTypeRaw(alias.target, map: map, selfType: nil)
     }
 
     func lookupStruct(_ name: String) -> CheckedStructDef? {
         if let mono = instantiatedStructs[name] { return mono }
         for scope in scopes.reversed() {
             if let s = scope.structs[name] { return s }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return nil
     }
@@ -679,6 +691,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         if let mono = instantiatedUnions[name] { return mono }
         for scope in scopes.reversed() {
             if let u = scope.unions[name] { return u }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return nil
     }
@@ -711,6 +724,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         if let mono = instantiatedObjects[name] { return mono }
         for scope in scopes.reversed() {
             if let o = scope.objects[name] { return o }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return nil
     }
@@ -718,6 +732,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     func lookupNewtype(_ name: String) -> CheckedNewtypeDef? {
         for scope in scopes.reversed() {
             if let n = scope.newtypes[name] { return n }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return nil
     }
@@ -725,6 +740,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     func lookupTypeAlias(_ name: String) -> LilaType? {
         for scope in scopes.reversed() {
             if let t = scope.typeAliases[name] { return t }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return nil
     }
@@ -735,6 +751,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 return lookupTypespec(resolvedName)
             }
             if let ts = scope.typespecs[name] { return ts }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         return Self.builtInTypespecs[name]
     }
@@ -747,6 +764,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             if scope.typespecs[name] != nil {
                 return name
             }
+            if scope.hasDeclarationNamed(name) { return nil }
         }
         if Self.builtInTypespecs[name] != nil {
             return name
@@ -756,6 +774,16 @@ public struct LilaTypeEnv: Equatable, Sendable {
 
     func allExtensions() -> [CheckedExtensionDef] {
         scopes.flatMap(\.extensions)
+    }
+
+    func extensions(forBase baseName: String) -> [CheckedExtensionDef] {
+        var result: [CheckedExtensionDef] = []
+        for scope in scopes {
+            if let list = scope.extensionsByBase[baseName] {
+                result.append(contentsOf: list)
+            }
+        }
+        return result
     }
 
     func hasFunctionInAnyOuterScope(_ name: String) -> Bool {
@@ -789,7 +817,25 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 if scope.typespecs[name] != nil || scope.typespecAliases[name] != nil {
                     throw LilaCompileError.typespecUsedAsConcreteType(name)
                 }
-                if scope.newtypes[name] != nil || scope.structs[name] != nil || scope.objects[name] != nil || scope.unions[name] != nil {
+                if scope.newtypes[name] != nil {
+                    return .custom(name)
+                }
+                if let st = scope.structs[name] {
+                    if !st.typeParams.isEmpty {
+                        throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: st.typeParams.count, actual: 0)
+                    }
+                    return .custom(name)
+                }
+                if let obj = scope.objects[name] {
+                    if !obj.typeParams.isEmpty {
+                        throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: obj.typeParams.count, actual: 0)
+                    }
+                    return .custom(name)
+                }
+                if let u = scope.unions[name] {
+                    if !u.typeParams.isEmpty {
+                        throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: u.typeParams.count, actual: 0)
+                    }
                     return .custom(name)
                 }
                 if scope.functions[name] != nil || scope.functionAliases[name] != nil || scope.variables[name] != nil {
@@ -814,6 +860,9 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 }
                 if scope.typeAliases[name] != nil || scope.newtypes[name] != nil {
                     throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: args.count)
+                }
+                if scope.hasDeclarationNamed(name) {
+                    throw LilaCompileError.undefinedType(name)
                 }
             }
             if Self.builtInTypespecs[name] != nil {
@@ -957,8 +1006,32 @@ public enum LilaTypeChecker {
         func hasLocalDeclaration(_ name: String) -> Bool {
             typespecs[name] != nil || structs[name] != nil || unions[name] != nil || objects[name] != nil ||
             funcs[name] != nil || newtypes[name] != nil || aliases[name] != nil ||
-            aliasTypes[name] != nil || varNames.contains(name)
+            aliasTypes[name] != nil || genericAliases[name] != nil || varNames.contains(name)
         }
+    }
+
+    final class CapabilitiesCache: @unchecked Sendable {
+        struct Key: Hashable {
+            let type: LilaType
+            let bound: LilaTypespecExpr?
+        }
+
+        private var entries: [Key: TypeCapabilities] = [:]
+
+        func get(_ key: Key) -> TypeCapabilities? { entries[key] }
+        func set(_ value: TypeCapabilities, for key: Key) { entries[key] = value }
+        func clear() { entries.removeAll(keepingCapacity: true) }
+    }
+
+    struct SavedContextState {
+        let currentReturnType: LilaType?
+        let currentObjectType: String?
+        let currentSelfType: LilaType?
+        let selfMode: LilaSelfMode?
+        let loopDepth: Int
+        let activeTypeParams: [String: LilaTypespecExpr?]
+        let currentAssociatedTypes: [String: LilaType]
+        let isInExternalExtension: Bool
     }
 
     struct CheckContext {
@@ -977,6 +1050,37 @@ public enum LilaTypeChecker {
         /// later in the same pass) postpone instantiation instead of failing.
         var deferFunctionConstants: Bool = false
         var didDeferInstantiation: Bool = false
+        var capabilitiesCache = CapabilitiesCache()
+
+        func saveState() -> SavedContextState {
+            SavedContextState(
+                currentReturnType: currentReturnType,
+                currentObjectType: currentObjectType,
+                currentSelfType: currentSelfType,
+                selfMode: selfMode,
+                loopDepth: loopDepth,
+                activeTypeParams: activeTypeParams,
+                currentAssociatedTypes: currentAssociatedTypes,
+                isInExternalExtension: isInExternalExtension
+            )
+        }
+
+        mutating func restoreState(_ state: SavedContextState) {
+            currentReturnType = state.currentReturnType
+            currentObjectType = state.currentObjectType
+            currentSelfType = state.currentSelfType
+            selfMode = state.selfMode
+            loopDepth = state.loopDepth
+            activeTypeParams = state.activeTypeParams
+            currentAssociatedTypes = state.currentAssociatedTypes
+            isInExternalExtension = state.isInExternalExtension
+        }
+
+        mutating func withSavedState<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
+            let saved = saveState()
+            defer { restoreState(saved) }
+            return try body(&self)
+        }
     }
 
     private struct LValueInfo {
@@ -1183,7 +1287,8 @@ public enum LilaTypeChecker {
             _ type: LilaType,
             typeParamNames: Set<String> = [],
             assocNames: Set<String> = [],
-            allowSelf: Bool = false
+            allowSelf: Bool = false,
+            allowUnappliedGeneric: Bool = false
         ) throws -> LilaType {
             switch type {
             case .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .string, .bool, .void:
@@ -1208,7 +1313,7 @@ public enum LilaTypeChecker {
                 if let hit = visiting.first(where: { $0.name == targetName }), hit.kind == .typespec {
                     throw LilaCompileError.typespecUsedAsConcreteType(targetName)
                 }
-                let sym = try resolveSymbolName(targetName, originatingAlias: nil)
+                let sym = try resolveSymbolName(targetName, originatingAlias: nil, allowUnappliedGeneric: allowUnappliedGeneric)
                 switch sym {
                 case .type(let t):
                     return t
@@ -1234,7 +1339,7 @@ public enum LilaTypeChecker {
                 if let hit = visiting.first(where: { $0.name == baseName }), hit.kind == .typespec {
                     throw LilaCompileError.typespecUsedAsConcreteType(baseName)
                 }
-                let sym = try resolveSymbolName(baseName, originatingAlias: nil)
+                let sym = try resolveSymbolName(baseName, originatingAlias: nil, allowUnappliedGeneric: true)
                 switch sym {
                 case .type(.custom(let resolvedBase)):
                     if raw.structs[resolvedBase] == nil && raw.objects[resolvedBase] == nil && raw.unions[resolvedBase] == nil &&
@@ -1356,15 +1461,26 @@ public enum LilaTypeChecker {
                     if case .associatedType(let name, _) = member { return name }
                     return nil
                 })
+                var seenAssoc = Set<String>()
+                var seenMembers = Set<String>()
+                var seenOperators = Set<OperatorKey>()
                 let resolvedMembers: [LilaTypespecMember] = try members.map { member in
                     switch member {
                     case .associatedType(let name, let constraint):
+                        if seenAssoc.contains(name) {
+                            throw LilaCompileError.duplicateMember(type: "typespec", member: name)
+                        }
+                        seenAssoc.insert(name)
                         let resC = try constraint.map {
                             try resolveTypespecExprInRaw($0, typeParamNames: typeParamNames, allowBehavioral: false)
                         }
                         return .associatedType(name: name, constraint: resC)
 
                     case .field(let isMutable, let name, let type):
+                        if seenMembers.contains(name) {
+                            throw LilaCompileError.duplicateMember(type: "typespec", member: name)
+                        }
+                        seenMembers.insert(name)
                         let resType = try resolveTypeInRaw(type, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: true)
                         if resType == .void {
                             throw LilaCompileError.voidVariable(name)
@@ -1372,6 +1488,10 @@ public enum LilaTypeChecker {
                         return .field(isMutable: isMutable, name: name, type: resType)
 
                     case .method(let isMutating, let name, let params, let ret):
+                        if seenMembers.contains(name) {
+                            throw LilaCompileError.duplicateMember(type: "typespec", member: name)
+                        }
+                        seenMembers.insert(name)
                         var seenP = Set<String>()
                         let resParams = try params.map { p in
                             if seenP.contains(p.name) {
@@ -1388,6 +1508,11 @@ public enum LilaTypeChecker {
                         return .method(isMutating: isMutating, name: name, params: resParams, returnType: resRet)
 
                     case .operatorReq(let op, let params, let ret):
+                        let opKey = OperatorKey(op: op, arity: params.count)
+                        if seenOperators.contains(opKey) {
+                            throw LilaCompileError.duplicateMember(type: "typespec", member: "operator \(op.rawValue)")
+                        }
+                        seenOperators.insert(opKey)
                         var seenP = Set<String>()
                         let resParams = try params.map { p in
                             if seenP.contains(p.name) {
@@ -1461,7 +1586,11 @@ public enum LilaTypeChecker {
             }
         }
 
-        func resolveSymbolName(_ name: String, originatingAlias: String?) throws -> ResolvedScopeSymbol {
+        func resolveSymbolName(
+            _ name: String,
+            originatingAlias: String?,
+            allowUnappliedGeneric: Bool = false
+        ) throws -> ResolvedScopeSymbol {
             if let hit = visiting.first(where: { $0.name == name }) {
                 switch hit.kind {
                 case .newtype:
@@ -1525,6 +1654,9 @@ public enum LilaTypeChecker {
                 } else {
                     baseRuntime = resolvedUnderlying
                 }
+                if resolvedUnderlying == .void || baseRuntime == .void {
+                    throw LilaCompileError.voidVariable(name)
+                }
                 resolvedNewtypes[name] = CheckedNewtypeDef(
                     name: name,
                     isSealed: rawNt.isSealed,
@@ -1549,7 +1681,7 @@ public enum LilaTypeChecker {
                 if let permitted = rawSpec.permittedTypes {
                     var set = Set<String>()
                     for pName in permitted {
-                        let resolvedPerm = try resolveTypeInRaw(LilaType(name: pName))
+                        let resolvedPerm = try resolveTypeInRaw(LilaType(name: pName), allowUnappliedGeneric: true)
                         if let base = baseTypeName(of: resolvedPerm) {
                             set.insert(base)
                         } else {
@@ -1573,7 +1705,22 @@ public enum LilaTypeChecker {
                 return .typespec(name)
             }
 
-            if raw.structs[name] != nil || raw.objects[name] != nil || raw.unions[name] != nil {
+            if let st = raw.structs[name] {
+                if !allowUnappliedGeneric && !st.typeParams.isEmpty {
+                    throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: st.typeParams.count, actual: 0)
+                }
+                return .type(.custom(name))
+            }
+            if let obj = raw.objects[name] {
+                if !allowUnappliedGeneric && !obj.typeParams.isEmpty {
+                    throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: obj.typeParams.count, actual: 0)
+                }
+                return .type(.custom(name))
+            }
+            if let u = raw.unions[name] {
+                if !allowUnappliedGeneric && !u.typeParams.isEmpty {
+                    throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: u.typeParams.count, actual: 0)
+                }
                 return .type(.custom(name))
             }
 
@@ -1590,6 +1737,20 @@ public enum LilaTypeChecker {
                     )
                 }
                 throw LilaCompileError.undefinedType(name)
+            }
+
+            if ctx.activeTypeParams.keys.contains(name) {
+                if comptimeParamType(name, ctx: ctx) != nil {
+                    if let aliasName = originatingAlias {
+                        throw LilaCompileError.invalidAliasTarget(
+                            alias: aliasName,
+                            target: name,
+                            reason: "variables and constants cannot be aliased"
+                        )
+                    }
+                    throw LilaCompileError.undefinedType(name)
+                }
+                return .type(.custom(name))
             }
 
             for scope in ctx.env.scopes.reversed() {
@@ -1615,7 +1776,25 @@ public enum LilaTypeChecker {
                 if scope.typespecs[name] != nil {
                     return .typespec(name)
                 }
-                if scope.newtypes[name] != nil || scope.structs[name] != nil || scope.objects[name] != nil || scope.unions[name] != nil {
+                if scope.newtypes[name] != nil {
+                    return .type(.custom(name))
+                }
+                if let st = scope.structs[name] {
+                    if !allowUnappliedGeneric && !st.typeParams.isEmpty {
+                        throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: st.typeParams.count, actual: 0)
+                    }
+                    return .type(.custom(name))
+                }
+                if let obj = scope.objects[name] {
+                    if !allowUnappliedGeneric && !obj.typeParams.isEmpty {
+                        throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: obj.typeParams.count, actual: 0)
+                    }
+                    return .type(.custom(name))
+                }
+                if let u = scope.unions[name] {
+                    if !allowUnappliedGeneric && !u.typeParams.isEmpty {
+                        throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: u.typeParams.count, actual: 0)
+                    }
                     return .type(.custom(name))
                 }
                 if let fn = scope.functions[name] {
@@ -1657,6 +1836,7 @@ public enum LilaTypeChecker {
         }
 
         // Commit resolved typespecs, newtypes, and aliases into current scope before Pass 3.
+        var introducedLocalTypespec = !resolvedTypespecs.isEmpty
         for (name, tsDef) in resolvedTypespecs {
             ctx.env.scopes[scopeIdx].typespecs[name] = tsDef
         }
@@ -1667,6 +1847,12 @@ public enum LilaTypeChecker {
             ctx.env.scopes[scopeIdx].genericAliases[name] = gaDef
         }
         let savedDeferFunctionConstants = ctx.deferFunctionConstants
+        defer {
+            ctx.deferFunctionConstants = savedDeferFunctionConstants
+            if !isTopLevelProgram && !isInteractiveRoot && introducedLocalTypespec {
+                ctx.capabilitiesCache.clear()
+            }
+        }
         ctx.deferFunctionConstants = true
         ctx.didDeferInstantiation = false
         var pendingLocalFunctionAliases: [(aliasName: String, targetName: String)] = []
@@ -1677,11 +1863,15 @@ public enum LilaTypeChecker {
                 ctx.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
             case .typespec(let resolvedSpec):
                 ctx.env.scopes[scopeIdx].typespecAliases[aliasName] = resolvedSpec
+                introducedLocalTypespec = true
             case .localRawFunction(let targetName):
                 pendingLocalFunctionAliases.append((aliasName, targetName))
             case .existingFunction(let sig):
                 ctx.env.scopes[scopeIdx].functionAliases[aliasName] = sig
             }
+        }
+        if introducedLocalTypespec {
+            ctx.capabilitiesCache.clear()
         }
         for (aliasName, resolvedType) in resolvedAliasTypes {
             ctx.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
@@ -1715,29 +1905,30 @@ public enum LilaTypeChecker {
         for structName in raw.structOrder {
             let rawStruct = raw.structs[structName]!
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawStruct.typeParams)
-            let savedActive = ctx.activeTypeParams
-            for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
-            let selfType: LilaType = resolvedTypeParams.isEmpty
-                ? .custom(structName)
-                : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
-            let savedSelfType = ctx.currentSelfType
-            ctx.currentSelfType = selfType
+            let (resolvedFields, resolvedConformances) = try {
+                let savedState = ctx.saveState()
+                defer { ctx.restoreState(savedState) }
+                for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                let selfType: LilaType = resolvedTypeParams.isEmpty
+                    ? .custom(structName)
+                    : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
+                ctx.currentSelfType = selfType
 
-            var seenFields = Set<String>()
-            let resolvedFields = try rawStruct.fields.map { field in
-                if seenFields.contains(field.name) {
-                    throw LilaCompileError.duplicateMember(type: structName, member: field.name)
+                var seenFields = Set<String>()
+                let fields = try rawStruct.fields.map { field in
+                    if seenFields.contains(field.name) {
+                        throw LilaCompileError.duplicateMember(type: structName, member: field.name)
+                    }
+                    seenFields.insert(field.name)
+                    let t = try resolveTypeWithActiveContext(field.type, allowSelf: false)
+                    if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
+                        throw LilaCompileError.voidVariable(field.name)
+                    }
+                    return LilaStructField(name: field.name, type: t)
                 }
-                seenFields.insert(field.name)
-                let t = try resolveTypeWithActiveContext(field.type, allowSelf: false)
-                if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
-                    throw LilaCompileError.voidVariable(field.name)
-                }
-                return LilaStructField(name: field.name, type: t)
-            }
-            let resolvedConformances = try resolveConformancesInRaw(rawStruct.conformances, allowSelf: true)
-            ctx.activeTypeParams = savedActive
-            ctx.currentSelfType = savedSelfType
+                let conformances = try resolveConformancesInRaw(rawStruct.conformances, allowSelf: true)
+                return (fields, conformances)
+            }()
 
             ctx.env.scopes[scopeIdx].structs[structName] = CheckedStructDef(
                 name: structName,
@@ -1753,42 +1944,43 @@ public enum LilaTypeChecker {
         for unionName in raw.unionOrder {
             let rawUnion = raw.unions[unionName]!
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawUnion.typeParams)
-            let savedActive = ctx.activeTypeParams
-            for tp in resolvedTypeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
-            let selfType: LilaType = resolvedTypeParams.isEmpty
-                ? .custom(unionName)
-                : .generic(name: unionName, args: resolvedTypeParams.map { .custom($0.name) })
-            let savedSelfType = ctx.currentSelfType
-            ctx.currentSelfType = selfType
+            let (resolvedVariants, resolvedConformances) = try {
+                let savedState = ctx.saveState()
+                defer { ctx.restoreState(savedState) }
+                for tp in resolvedTypeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                let selfType: LilaType = resolvedTypeParams.isEmpty
+                    ? .custom(unionName)
+                    : .generic(name: unionName, args: resolvedTypeParams.map { .custom($0.name) })
+                ctx.currentSelfType = selfType
 
-            var seenVariants = Set<String>()
-            let resolvedVariants = try rawUnion.variants.map { variant in
-                if seenVariants.contains(variant.name) {
-                    throw LilaCompileError.duplicateVariant(union: unionName, variant: variant.name)
-                }
-                seenVariants.insert(variant.name)
-                var seenFields = Set<String>()
-                let resolvedFields = try variant.fields.map { field in
-                    if seenFields.contains(field.name) {
-                        throw LilaCompileError.duplicateMember(type: "\(unionName).\(variant.name)", member: field.name)
+                var seenVariants = Set<String>()
+                let variants = try rawUnion.variants.map { variant in
+                    if seenVariants.contains(variant.name) {
+                        throw LilaCompileError.duplicateVariant(union: unionName, variant: variant.name)
                     }
-                    seenFields.insert(field.name)
-                    let t = try substituteType(
-                        try resolveTypeWithActiveContext(field.type, allowSelf: true),
-                        map: [:],
-                        selfType: selfType,
-                        ctx: ctx
-                    )
-                    if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
-                        throw LilaCompileError.voidVariable(field.name)
+                    seenVariants.insert(variant.name)
+                    var seenFields = Set<String>()
+                    let resolvedFields = try variant.fields.map { field in
+                        if seenFields.contains(field.name) {
+                            throw LilaCompileError.duplicateMember(type: "\(unionName).\(variant.name)", member: field.name)
+                        }
+                        seenFields.insert(field.name)
+                        let t = try substituteType(
+                            try resolveTypeWithActiveContext(field.type, allowSelf: true),
+                            map: [:],
+                            selfType: selfType,
+                            ctx: ctx
+                        )
+                        if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
+                            throw LilaCompileError.voidVariable(field.name)
+                        }
+                        return LilaStructField(name: field.name, type: t)
                     }
-                    return LilaStructField(name: field.name, type: t)
+                    return LilaUnionVariant(name: variant.name, fields: resolvedFields)
                 }
-                return LilaUnionVariant(name: variant.name, fields: resolvedFields)
-            }
-            let resolvedConformances = try resolveConformancesInRaw(rawUnion.conformances, allowSelf: true)
-            ctx.activeTypeParams = savedActive
-            ctx.currentSelfType = savedSelfType
+                let conformances = try resolveConformancesInRaw(rawUnion.conformances, allowSelf: true)
+                return (variants, conformances)
+            }()
 
             ctx.env.scopes[scopeIdx].unions[unionName] = CheckedUnionDef(
                 name: unionName,
@@ -1804,9 +1996,8 @@ public enum LilaTypeChecker {
         for objectName in raw.objectOrder {
             let rawObj = raw.objects[objectName]!
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawObj.typeParams)
-            let savedActive = ctx.activeTypeParams
-            let savedSelfType = ctx.currentSelfType
-            let savedAssoc = ctx.currentAssociatedTypes
+            let savedState = ctx.saveState()
+            defer { ctx.restoreState(savedState) }
             for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
             let selfType: LilaType = resolvedTypeParams.isEmpty
                 ? .custom(objectName)
@@ -1972,9 +2163,6 @@ public enum LilaTypeChecker {
             }
 
             let resolvedConformances = try resolveConformancesInRaw(rawObj.conformances, allowSelf: true)
-            ctx.activeTypeParams = savedActive
-            ctx.currentSelfType = savedSelfType
-            ctx.currentAssociatedTypes = savedAssoc
 
             ctx.env.scopes[scopeIdx].objects[objectName] = CheckedObjectDef(
                 name: objectName,
@@ -1992,13 +2180,111 @@ public enum LilaTypeChecker {
             )
         }
 
+        // Pass 3.2b: Reject directly or mutually recursive non-union value types (structs/objects/newtypes).
+        var provenAcyclicValueTypes = Set<LilaType>()
+        func checkValueTypeAcyclic(
+            _ type: LilaType,
+            visiting: inout Set<LilaType>,
+            depth: Int,
+            rootName: String,
+            opaqueParams: Set<String>
+        ) throws {
+            let resolved: LilaType
+            if case .custom(let n) = type, !opaqueParams.contains(n), let nt = ctx.env.lookupNewtype(n) {
+                resolved = nt.baseRuntimeType
+            } else {
+                resolved = type
+            }
+            if opaqueParams.isEmpty && provenAcyclicValueTypes.contains(resolved) {
+                return
+            }
+            let typeName: String
+            let typeArgs: [LilaType]
+            switch resolved {
+            case .custom(let n):
+                if opaqueParams.contains(n) {
+                    return
+                }
+                typeName = n
+                typeArgs = []
+            case .generic(let n, let args):
+                typeName = n
+                typeArgs = args
+            default:
+                return
+            }
+            if ctx.env.lookupUnion(typeName) != nil {
+                return
+            }
+            let rawFieldTypes: [LilaType]
+            let typeParams: [LilaTypeParam]
+            if let st = ctx.env.lookupStruct(typeName) {
+                rawFieldTypes = st.fields.map(\.type)
+                typeParams = st.typeParams
+            } else if let obj = ctx.env.lookupObject(typeName) {
+                rawFieldTypes = obj.fields.map(\.type)
+                typeParams = obj.typeParams
+            } else {
+                return
+            }
+            if visiting.contains(resolved) || depth >= 64 {
+                throw LilaCompileError.recursiveValueType(depth >= 64 ? rootName : typeName)
+            }
+            visiting.insert(resolved)
+            defer { visiting.remove(resolved) }
+
+            let subMap: [String: LilaType]?
+            if !typeParams.isEmpty && typeArgs.count == typeParams.count {
+                var map: [String: LilaType] = [:]
+                for (tp, arg) in zip(typeParams, typeArgs) {
+                    map[tp.name] = arg
+                }
+                subMap = map
+            } else {
+                subMap = nil
+            }
+            for rawFieldType in rawFieldTypes {
+                let fieldType = subMap.map { substituteTypeRaw(rawFieldType, map: $0, selfType: resolved) } ?? rawFieldType
+                try checkValueTypeAcyclic(
+                    fieldType,
+                    visiting: &visiting,
+                    depth: depth + 1,
+                    rootName: rootName,
+                    opaqueParams: opaqueParams
+                )
+            }
+            if opaqueParams.isEmpty && visiting.count == 1 {
+                provenAcyclicValueTypes.insert(resolved)
+            }
+        }
+        for structName in raw.structOrder {
+            if let st = ctx.env.scopes[scopeIdx].structs[structName] {
+                let startType: LilaType = st.typeParams.isEmpty
+                    ? .custom(structName)
+                    : .generic(name: structName, args: st.typeParams.map { .custom($0.name) })
+                let opaque = Set(ctx.activeTypeParams.keys).union(st.typeParams.map(\.name))
+                var visiting = Set<LilaType>()
+                try checkValueTypeAcyclic(startType, visiting: &visiting, depth: 0, rootName: structName, opaqueParams: opaque)
+            }
+        }
+        for objectName in raw.objectOrder {
+            if let obj = ctx.env.scopes[scopeIdx].objects[objectName] {
+                let startType: LilaType = obj.typeParams.isEmpty
+                    ? .custom(objectName)
+                    : .generic(name: objectName, args: obj.typeParams.map { .custom($0.name) })
+                let opaque = Set(ctx.activeTypeParams.keys).union(obj.typeParams.map(\.name))
+                var visiting = Set<LilaType>()
+                try checkValueTypeAcyclic(startType, visiting: &visiting, depth: 0, rootName: objectName, opaqueParams: opaque)
+            }
+        }
+
         // Pass 3.3: Resolve newtype conformances.
         for ntName in raw.newtypeOrder {
             guard let nt = ctx.env.scopes[scopeIdx].newtypes[ntName] else { continue }
-            let savedSelf = ctx.currentSelfType
+            let savedState = ctx.saveState()
+            defer { ctx.restoreState(savedState) }
             ctx.currentSelfType = .custom(ntName)
             let resolvedConformances = try resolveConformancesInRaw(nt.conformances, allowSelf: true)
-            ctx.currentSelfType = savedSelf
             ctx.env.scopes[scopeIdx].newtypes[ntName] = CheckedNewtypeDef(
                 name: nt.name,
                 isSealed: nt.isSealed,
@@ -2012,17 +2298,26 @@ public enum LilaTypeChecker {
         var newExtensions: [CheckedExtensionDef] = []
         for rawExt in raw.extends {
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawExt.typeParams)
-            let savedActive = ctx.activeTypeParams
-            let savedSelfType = ctx.currentSelfType
-            let savedAssoc = ctx.currentAssociatedTypes
+            let savedState = ctx.saveState()
+            defer { ctx.restoreState(savedState) }
             for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
 
             let resolvedTarget = try resolveTypeWithActiveContext(rawExt.targetType, allowSelf: false)
-            if resolvedTarget == .void {
+            if resolvedTarget == .void || ctx.env.eraseToRuntimeType(resolvedTarget) == .void {
                 throw LilaCompileError.cannotExtendSealedType(type: "Void")
+            }
+            if case .function = resolvedTarget {
+                throw LilaCompileError.invalidOperatorDeclaration("cannot extend function type '\(resolvedTarget.descriptionName)'")
             }
             if case .custom(let tName) = resolvedTarget, ctx.activeTypeParams.keys.contains(tName) {
                 throw LilaCompileError.invalidOperatorDeclaration("cannot extend bare type parameter '\(tName)'")
+            }
+            let referencedInTarget = collectCustomTypeNames(in: resolvedTarget)
+            for tp in resolvedTypeParams where !referencedInTarget.contains(tp.name) {
+                throw LilaCompileError.cannotInferTypeArgument(
+                    param: tp.name,
+                    target: "extend \(resolvedTarget.descriptionName)"
+                )
             }
 
             // Sealed target type check
@@ -2184,9 +2479,6 @@ public enum LilaTypeChecker {
             }
 
             let resolvedConformances = try resolveConformancesInRaw(rawExt.conformances, allowSelf: true)
-            ctx.activeTypeParams = savedActive
-            ctx.currentSelfType = savedSelfType
-            ctx.currentAssociatedTypes = savedAssoc
 
             let extDef = CheckedExtensionDef(
                 id: ctx.env.freshExtensionID(),
@@ -2200,20 +2492,20 @@ public enum LilaTypeChecker {
                 rawOperators: resolvedOperators,
                 definingScopeDepth: scopeIdx
             )
-            ctx.env.scopes[scopeIdx].extensions.append(extDef)
+            ctx.env.scopes[scopeIdx].addExtension(extDef)
             newExtensions.append(extDef)
         }
 
         // Pass 3.5: Validate generic type applications across typespecs/aliases/newtypes/structs/objects/extensions,
         // and verify ALL typespec conformances.
         for (_, tsDef) in resolvedTypespecs {
+            let paramMap = Dictionary(uniqueKeysWithValues: tsDef.typeParams.map { ($0.name, $0.activeEntry) })
             for tp in tsDef.typeParams {
                 if let c = tp.constraint {
-                    try validateTypespecExprGenerics(c, activeTypeParams: [:], ctx: &ctx)
+                    try validateTypespecExprGenerics(c, activeTypeParams: paramMap, ctx: &ctx)
                 }
             }
             if let body = tsDef.body {
-                let paramMap = Dictionary(uniqueKeysWithValues: tsDef.typeParams.map { ($0.name, $0.constraint) })
                 try validateTypespecExprGenerics(body, activeTypeParams: paramMap, ctx: &ctx)
             }
         }
@@ -2222,10 +2514,10 @@ public enum LilaTypeChecker {
         }
         for gaName in raw.genericAliasOrder {
             if let ga = ctx.env.scopes[scopeIdx].genericAliases[gaName] {
-                let savedActive = ctx.activeTypeParams
-                for tp in ga.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
-                try ensureTypeReady(ga.target, ctx: &ctx)
-                ctx.activeTypeParams = savedActive
+                try ctx.withSavedState { ctx in
+                    for tp in ga.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                    try ensureTypeReady(ga.target, ctx: &ctx)
+                }
             }
         }
         for ntName in raw.newtypeOrder {
@@ -2235,60 +2527,60 @@ public enum LilaTypeChecker {
         }
         for structName in raw.structOrder {
             if let st = ctx.env.scopes[scopeIdx].structs[structName] {
-                let savedActive = ctx.activeTypeParams
-                for tp in st.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
-                for f in st.fields {
-                    try ensureTypeReady(f.type, ctx: &ctx)
+                try ctx.withSavedState { ctx in
+                    for tp in st.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                    for f in st.fields {
+                        try ensureTypeReady(f.type, ctx: &ctx)
+                    }
                 }
-                ctx.activeTypeParams = savedActive
             }
         }
         for unionName in raw.unionOrder {
             if let u = ctx.env.scopes[scopeIdx].unions[unionName] {
-                let savedActive = ctx.activeTypeParams
-                for tp in u.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
-                for v in u.variants {
-                    for f in v.fields {
-                        try ensureTypeReady(f.type, ctx: &ctx)
+                try ctx.withSavedState { ctx in
+                    for tp in u.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                    for v in u.variants {
+                        for f in v.fields {
+                            try ensureTypeReady(f.type, ctx: &ctx)
+                        }
                     }
                 }
-                ctx.activeTypeParams = savedActive
             }
         }
         for objectName in raw.objectOrder {
             if let obj = ctx.env.scopes[scopeIdx].objects[objectName] {
-                let savedActive = ctx.activeTypeParams
-                for tp in obj.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
-                for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
-                for f in obj.fields { try ensureTypeReady(f.type, ctx: &ctx) }
-                if let initDef = obj.initializer {
-                    for p in initDef.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                try ctx.withSavedState { ctx in
+                    for tp in obj.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                    for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
+                    for f in obj.fields { try ensureTypeReady(f.type, ctx: &ctx) }
+                    if let initDef = obj.initializer {
+                        for p in initDef.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                    }
+                    for m in obj.rawMethods {
+                        for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(m.returnType, ctx: &ctx)
+                    }
+                    for op in obj.rawOperators {
+                        for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(op.returnType, ctx: &ctx)
+                    }
                 }
-                for m in obj.rawMethods {
-                    for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                    try ensureTypeReady(m.returnType, ctx: &ctx)
-                }
-                for op in obj.rawOperators {
-                    for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                    try ensureTypeReady(op.returnType, ctx: &ctx)
-                }
-                ctx.activeTypeParams = savedActive
             }
         }
         for ext in newExtensions {
-            let savedActive = ctx.activeTypeParams
-            for tp in ext.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
-            try ensureTypeReady(ext.targetType, ctx: &ctx)
-            for (_, assocT) in ext.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
-            for m in ext.rawMethods {
-                for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                try ensureTypeReady(m.returnType, ctx: &ctx)
+            try ctx.withSavedState { ctx in
+                for tp in ext.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                try ensureTypeReady(ext.targetType, ctx: &ctx)
+                for (_, assocT) in ext.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
+                for m in ext.rawMethods {
+                    for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                    try ensureTypeReady(m.returnType, ctx: &ctx)
+                }
+                for op in ext.rawOperators {
+                    for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                    try ensureTypeReady(op.returnType, ctx: &ctx)
+                }
             }
-            for op in ext.rawOperators {
-                for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                try ensureTypeReady(op.returnType, ctx: &ctx)
-            }
-            ctx.activeTypeParams = savedActive
         }
 
         // Verify all declared conformances & uniqueness rules
@@ -2306,26 +2598,28 @@ public enum LilaTypeChecker {
         for funcName in raw.funcOrder {
             let rawFn = raw.funcs[funcName]!
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawFn.typeParams)
-            let savedActive = ctx.activeTypeParams
-            for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+            let (resolvedParams, resolvedRet) = try {
+                let savedState = ctx.saveState()
+                defer { ctx.restoreState(savedState) }
+                for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
 
-            var seenParams = Set(resolvedTypeParams.filter(\.isComptime).map(\.name))
-            let resolvedParams = try rawFn.params.map { param in
-                if seenParams.contains(param.name) {
-                    throw LilaCompileError.duplicateParameter(param.name)
+                var seenParams = Set(resolvedTypeParams.filter(\.isComptime).map(\.name))
+                let params = try rawFn.params.map { param in
+                    if seenParams.contains(param.name) {
+                        throw LilaCompileError.duplicateParameter(param.name)
+                    }
+                    seenParams.insert(param.name)
+                    let t = try resolveTypeWithActiveContext(param.type, allowSelf: false)
+                    if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
+                        throw LilaCompileError.voidVariable(param.name)
+                    }
+                    try ensureTypeReady(t, ctx: &ctx)
+                    return LilaParam(name: param.name, type: t)
                 }
-                seenParams.insert(param.name)
-                let t = try resolveTypeWithActiveContext(param.type, allowSelf: false)
-                if t == .void || ctx.env.eraseToRuntimeType(t) == .void {
-                    throw LilaCompileError.voidVariable(param.name)
-                }
-                try ensureTypeReady(t, ctx: &ctx)
-                return LilaParam(name: param.name, type: t)
-            }
-            let resolvedRet = try resolveTypeWithActiveContext(rawFn.returnType, allowSelf: false)
-            try ensureTypeReady(resolvedRet, ctx: &ctx)
-
-            ctx.activeTypeParams = savedActive
+                let ret = try resolveTypeWithActiveContext(rawFn.returnType, allowSelf: false)
+                try ensureTypeReady(ret, ctx: &ctx)
+                return (params, ret)
+            }()
 
             let canonicalName: String
             if ctx.env.currentDepth > 0 && ctx.env.hasFunctionInAnyOuterScope(funcName) {
@@ -2374,10 +2668,46 @@ public enum LilaTypeChecker {
             }
             for objectName in raw.objectOrder {
                 if let obj = ctx.env.scopes[scopeIdx].objects[objectName], obj.typeParams.isEmpty {
+                    for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for f in obj.fields { try ensureTypeReady(f.type, ctx: &ctx) }
+                    if let initDef = obj.initializer {
+                        for p in initDef.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                    }
                     for m in obj.rawMethods {
                         for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
                         try ensureTypeReady(m.returnType, ctx: &ctx)
+                    }
+                    for op in obj.rawOperators {
+                        for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(op.returnType, ctx: &ctx)
+                    }
+                }
+            }
+            for ntName in raw.newtypeOrder {
+                if let nt = ctx.env.scopes[scopeIdx].newtypes[ntName] {
+                    try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
+                }
+            }
+            for gaName in raw.genericAliasOrder {
+                if let ga = ctx.env.scopes[scopeIdx].genericAliases[gaName] {
+                    try ctx.withSavedState { ctx in
+                        for tp in ga.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                        try ensureTypeReady(ga.target, ctx: &ctx)
+                    }
+                }
+            }
+            for ext in newExtensions {
+                try ctx.withSavedState { ctx in
+                    for tp in ext.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                    try ensureTypeReady(ext.targetType, ctx: &ctx)
+                    for (_, assocT) in ext.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
+                    for m in ext.rawMethods {
+                        for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(m.returnType, ctx: &ctx)
+                    }
+                    for op in ext.rawOperators {
+                        for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
             }
@@ -2459,35 +2789,31 @@ public enum LilaTypeChecker {
                         actual: args.count
                     )
                 }
-                var savedActive = ctx.activeTypeParams
-                for (k, v) in activeTypeParams { savedActive[k] = v }
-                let oldActive = ctx.activeTypeParams
-                ctx.activeTypeParams = savedActive
-                for arg in args { try ensureTypeReady(arg, ctx: &ctx) }
-                ctx.activeTypeParams = oldActive
-            }
-        case .behavioral(let members):
-            var savedActive = ctx.activeTypeParams
-            for (k, v) in activeTypeParams { savedActive[k] = v }
-            let oldActive = ctx.activeTypeParams
-            ctx.activeTypeParams = savedActive
-            for m in members {
-                switch m {
-                case .associatedType(_, let constraint):
-                    if let c = constraint {
-                        try validateTypespecExprGenerics(c, activeTypeParams: activeTypeParams, ctx: &ctx)
-                    }
-                case .field(_, _, let t):
-                    try ensureTypeReady(t, ctx: &ctx)
-                case .method(_, _, let params, let ret):
-                    for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
-                    try ensureTypeReady(ret, ctx: &ctx)
-                case .operatorReq(_, let params, let ret):
-                    for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
-                    try ensureTypeReady(ret, ctx: &ctx)
+                try ctx.withSavedState { ctx in
+                    for (k, v) in activeTypeParams { ctx.activeTypeParams[k] = v }
+                    for arg in args { try ensureTypeReady(arg, ctx: &ctx) }
                 }
             }
-            ctx.activeTypeParams = oldActive
+        case .behavioral(let members):
+            try ctx.withSavedState { ctx in
+                for (k, v) in activeTypeParams { ctx.activeTypeParams[k] = v }
+                for m in members {
+                    switch m {
+                    case .associatedType(_, let constraint):
+                        if let c = constraint {
+                            try validateTypespecExprGenerics(c, activeTypeParams: activeTypeParams, ctx: &ctx)
+                        }
+                    case .field(_, _, let t):
+                        try ensureTypeReady(t, ctx: &ctx)
+                    case .method(_, _, let params, let ret):
+                        for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(ret, ctx: &ctx)
+                    case .operatorReq(_, let params, let ret):
+                        for p in params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(ret, ctx: &ctx)
+                    }
+                }
+            }
         case .intersection(let l, let r), .union(let l, let r):
             try validateTypespecExprGenerics(l, activeTypeParams: activeTypeParams, ctx: &ctx)
             try validateTypespecExprGenerics(r, activeTypeParams: activeTypeParams, ctx: &ctx)
@@ -2573,7 +2899,7 @@ public enum LilaTypeChecker {
             guard argType != .void && ctx.env.eraseToRuntimeType(argType) != .void else {
                 throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
             }
-            if case .function = argType {
+            if case .function = ctx.env.eraseToRuntimeType(argType) {
                 throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
             }
             return .builtInCall(name: name, arg: loweredArg)
@@ -2658,18 +2984,7 @@ public enum LilaTypeChecker {
             guard let sig = ctx.env.scopes[scopeIdx].functions[name] else {
                 throw LilaCompileError.undefinedFunction(name)
             }
-            let savedRet = ctx.currentReturnType
-            let savedObj = ctx.currentObjectType
-            let savedSelfType = ctx.currentSelfType
-            let savedSelf = ctx.selfMode
-            let savedLoop = ctx.loopDepth
-            let savedActive = ctx.activeTypeParams
-            let savedAssoc = ctx.currentAssociatedTypes
-            let savedExt = ctx.isInExternalExtension
-
-            if !sig.typeParams.isEmpty {
-                // Abstract check generic function body at declaration time.
-                for tp in sig.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+            return try ctx.withSavedState { ctx in
                 ctx.currentReturnType = sig.returnType
                 ctx.currentObjectType = nil
                 ctx.currentSelfType = nil
@@ -2677,53 +2992,32 @@ public enum LilaTypeChecker {
                 ctx.loopDepth = 0
                 ctx.currentAssociatedTypes = [:]
                 ctx.isInExternalExtension = false
+
+                if !sig.typeParams.isEmpty {
+                    // Abstract check generic function body at declaration time.
+                    for tp in sig.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let bodyScopeIdx = ctx.env.scopes.count - 1
+                    bindComptimeParams(sig.typeParams, scopeIdx: bodyScopeIdx, ctx: &ctx)
+                    for param in sig.params {
+                        ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    _ = try checkStatementList(body, ctx: &ctx)
+                    return nil
+                }
+
                 ctx.env.pushScope()
+                defer { ctx.env.popScope() }
                 let bodyScopeIdx = ctx.env.scopes.count - 1
-                bindComptimeParams(sig.typeParams, scopeIdx: bodyScopeIdx, ctx: &ctx)
                 for param in sig.params {
                     ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
                 }
-                _ = try checkStatementList(body, ctx: &ctx)
-                ctx.env.popScope()
-
-                ctx.currentReturnType = savedRet
-                ctx.currentObjectType = savedObj
-                ctx.currentSelfType = savedSelfType
-                ctx.selfMode = savedSelf
-                ctx.loopDepth = savedLoop
-                ctx.activeTypeParams = savedActive
-                ctx.currentAssociatedTypes = savedAssoc
-                ctx.isInExternalExtension = savedExt
-                return nil
+                let loweredBody = try checkStatementList(body, ctx: &ctx)
+                let erasedParams = sig.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
+                let erasedRet = ctx.env.eraseToRuntimeType(sig.returnType)
+                return .funcDecl(name: sig.canonicalName, typeParams: [], params: erasedParams, returnType: erasedRet, body: loweredBody)
             }
-
-            ctx.currentReturnType = sig.returnType
-            ctx.currentObjectType = nil
-            ctx.currentSelfType = nil
-            ctx.selfMode = nil
-            ctx.loopDepth = 0
-            ctx.currentAssociatedTypes = [:]
-            ctx.isInExternalExtension = false
-            ctx.env.pushScope()
-            let bodyScopeIdx = ctx.env.scopes.count - 1
-            for param in sig.params {
-                ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
-            }
-            let loweredBody = try checkStatementList(body, ctx: &ctx)
-            ctx.env.popScope()
-
-            ctx.currentReturnType = savedRet
-            ctx.currentObjectType = savedObj
-            ctx.currentSelfType = savedSelfType
-            ctx.selfMode = savedSelf
-            ctx.loopDepth = savedLoop
-            ctx.activeTypeParams = savedActive
-            ctx.currentAssociatedTypes = savedAssoc
-            ctx.isInExternalExtension = savedExt
-
-            let erasedParams = sig.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
-            let erasedRet = ctx.env.eraseToRuntimeType(sig.returnType)
-            return .funcDecl(name: sig.canonicalName, typeParams: [], params: erasedParams, returnType: erasedRet, body: loweredBody)
 
         case .structDecl(let name, _, _, _, _):
             let scopeIdx = ctx.env.scopes.count - 1
@@ -2760,143 +3054,127 @@ public enum LilaTypeChecker {
             guard let def = ctx.env.scopes[scopeIdx].objects[name] else {
                 throw LilaCompileError.undefinedType(name)
             }
-            let savedRet = ctx.currentReturnType
-            let savedObj = ctx.currentObjectType
-            let savedSelfType = ctx.currentSelfType
-            let savedSelf = ctx.selfMode
-            let savedLoop = ctx.loopDepth
-            let savedActive = ctx.activeTypeParams
-            let savedAssoc = ctx.currentAssociatedTypes
-            let savedExt = ctx.isInExternalExtension
+            return try ctx.withSavedState { ctx in
+                if !def.typeParams.isEmpty {
+                    for tp in def.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                }
+                let selfType: LilaType = def.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: def.typeParams.map { .custom($0.name) })
+                ctx.currentAssociatedTypes = def.associatedTypes
+                ctx.isInExternalExtension = false
 
-            if !def.typeParams.isEmpty {
-                for tp in def.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
-            }
-            let selfType: LilaType = def.typeParams.isEmpty
-                ? .custom(name)
-                : .generic(name: name, args: def.typeParams.map { .custom($0.name) })
-            ctx.currentAssociatedTypes = def.associatedTypes
-            ctx.isInExternalExtension = false
+                // Compile-time parameters are visible (as constants) throughout the abstract body check.
+                ctx.env.pushScope()
+                defer { ctx.env.popScope() }
+                bindComptimeParams(def.typeParams, scopeIdx: ctx.env.scopes.count - 1, ctx: &ctx)
 
-            // Compile-time parameters are visible (as constants) throughout the abstract body check.
-            ctx.env.pushScope()
-            bindComptimeParams(def.typeParams, scopeIdx: ctx.env.scopes.count - 1, ctx: &ctx)
-
-            var loweredFields: [LilaObjectField] = []
-            for field in def.fields {
-                var loweredDefault: LilaExpr? = nil
-                if let defaultExpr = field.defaultValue {
-                    ctx.currentObjectType = nil
-                    ctx.currentSelfType = nil
-                    ctx.selfMode = nil
-                    let (checkedDefault, defaultType) = try checkExpr(defaultExpr, expectedType: field.type, ctx: &ctx)
-                    guard defaultType == field.type else {
-                        throw LilaCompileError.typeMismatch(expected: field.type.descriptionName, actual: defaultType.descriptionName)
+                var loweredFields: [LilaObjectField] = []
+                for field in def.fields {
+                    var loweredDefault: LilaExpr? = nil
+                    if let defaultExpr = field.defaultValue {
+                        ctx.currentObjectType = nil
+                        ctx.currentSelfType = nil
+                        ctx.selfMode = nil
+                        let (checkedDefault, defaultType) = try checkExpr(defaultExpr, expectedType: field.type, ctx: &ctx)
+                        guard defaultType == field.type else {
+                            throw LilaCompileError.typeMismatch(expected: field.type.descriptionName, actual: defaultType.descriptionName)
+                        }
+                        loweredDefault = checkedDefault
                     }
-                    loweredDefault = checkedDefault
+                    loweredFields.append(LilaObjectField(
+                        visibility: field.visibility,
+                        isMutable: field.isMutable,
+                        name: field.name,
+                        type: ctx.env.eraseToRuntimeType(field.type),
+                        defaultValue: loweredDefault
+                    ))
                 }
-                loweredFields.append(LilaObjectField(
-                    visibility: field.visibility,
-                    isMutable: field.isMutable,
-                    name: field.name,
-                    type: ctx.env.eraseToRuntimeType(field.type),
-                    defaultValue: loweredDefault
-                ))
-            }
 
-            var loweredInit: LilaObjectInit? = nil
-            if let initDef = def.initializer {
-                ctx.currentReturnType = .void
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = .initializing
-                ctx.loopDepth = 0
-                ctx.env.pushScope()
-                let initScopeIdx = ctx.env.scopes.count - 1
-                for param in initDef.params {
-                    ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                var loweredInit: LilaObjectInit? = nil
+                if let initDef = def.initializer {
+                    ctx.currentReturnType = .void
+                    ctx.currentObjectType = name
+                    ctx.currentSelfType = selfType
+                    ctx.selfMode = .initializing
+                    ctx.loopDepth = 0
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let initScopeIdx = ctx.env.scopes.count - 1
+                    for param in initDef.params {
+                        ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    let loweredInitBody = try checkStatementList(initDef.body, ctx: &ctx)
+                    let erasedInitParams = initDef.params.map {
+                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
+                    }
+                    loweredInit = LilaObjectInit(visibility: initDef.visibility, params: erasedInitParams, body: loweredInitBody)
                 }
-                let loweredInitBody = try checkStatementList(initDef.body, ctx: &ctx)
-                ctx.env.popScope()
-                let erasedInitParams = initDef.params.map {
-                    LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
-                }
-                loweredInit = LilaObjectInit(visibility: initDef.visibility, params: erasedInitParams, body: loweredInitBody)
-            }
 
-            var loweredMethods: [LilaObjectMethod] = []
-            for rawMethod in originalMethods {
-                guard let methodDef = def.methods[rawMethod.name] else { continue }
-                ctx.currentReturnType = methodDef.returnType
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = methodDef.isMutating ? .mutating : .readOnly
-                ctx.loopDepth = 0
-                ctx.env.pushScope()
-                let mScopeIdx = ctx.env.scopes.count - 1
-                for param in methodDef.params {
-                    ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                var loweredMethods: [LilaObjectMethod] = []
+                for rawMethod in originalMethods {
+                    guard let methodDef = def.methods[rawMethod.name] else { continue }
+                    ctx.currentReturnType = methodDef.returnType
+                    ctx.currentObjectType = name
+                    ctx.currentSelfType = selfType
+                    ctx.selfMode = methodDef.isMutating ? .mutating : .readOnly
+                    ctx.loopDepth = 0
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let mScopeIdx = ctx.env.scopes.count - 1
+                    for param in methodDef.params {
+                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    let loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
+                    let erasedParams = methodDef.params.map {
+                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
+                    }
+                    loweredMethods.append(LilaObjectMethod(
+                        visibility: methodDef.visibility,
+                        isMutating: methodDef.isMutating,
+                        name: methodDef.name,
+                        params: erasedParams,
+                        returnType: ctx.env.eraseToRuntimeType(methodDef.returnType),
+                        body: loweredBody
+                    ))
                 }
-                let loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
-                ctx.env.popScope()
-                let erasedParams = methodDef.params.map {
-                    LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
-                }
-                loweredMethods.append(LilaObjectMethod(
-                    visibility: methodDef.visibility,
-                    isMutating: methodDef.isMutating,
-                    name: methodDef.name,
-                    params: erasedParams,
-                    returnType: ctx.env.eraseToRuntimeType(methodDef.returnType),
-                    body: loweredBody
-                ))
-            }
 
-            var loweredOpMethods: [LilaObjectMethod] = []
-            for rawOp in originalOperators {
-                let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
-                guard let opDef = def.operators[key] else { continue }
-                ctx.currentReturnType = opDef.returnType
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = nil
-                ctx.loopDepth = 0
-                ctx.env.pushScope()
-                let oScopeIdx = ctx.env.scopes.count - 1
-                for param in opDef.params {
-                    ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                var loweredOpMethods: [LilaObjectMethod] = []
+                for rawOp in originalOperators {
+                    let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
+                    guard let opDef = def.operators[key] else { continue }
+                    ctx.currentReturnType = opDef.returnType
+                    ctx.currentObjectType = name
+                    ctx.currentSelfType = selfType
+                    ctx.selfMode = nil
+                    ctx.loopDepth = 0
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let oScopeIdx = ctx.env.scopes.count - 1
+                    for param in opDef.params {
+                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    let loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
+                    if def.typeParams.isEmpty {
+                        loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.env, checkedBody: loweredBody))
+                    }
                 }
-                let loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
-                ctx.env.popScope()
-                if def.typeParams.isEmpty {
-                    loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.env, checkedBody: loweredBody))
+
+                if !def.typeParams.isEmpty {
+                    return nil
                 }
+                return .objectDecl(
+                    name: name,
+                    isSealed: false,
+                    typeParams: [],
+                    conformances: [],
+                    associatedTypes: [],
+                    fields: loweredFields,
+                    initializer: loweredInit,
+                    methods: loweredMethods + loweredOpMethods,
+                    operators: []
+                )
             }
-
-            ctx.env.popScope()
-            ctx.currentReturnType = savedRet
-            ctx.currentObjectType = savedObj
-            ctx.currentSelfType = savedSelfType
-            ctx.selfMode = savedSelf
-            ctx.loopDepth = savedLoop
-            ctx.activeTypeParams = savedActive
-            ctx.currentAssociatedTypes = savedAssoc
-            ctx.isInExternalExtension = savedExt
-
-            if !def.typeParams.isEmpty {
-                return nil
-            }
-            return .objectDecl(
-                name: name,
-                isSealed: false,
-                typeParams: [],
-                conformances: [],
-                associatedTypes: [],
-                fields: loweredFields,
-                initializer: loweredInit,
-                methods: loweredMethods + loweredOpMethods,
-                operators: []
-            )
 
         case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .extendDecl:
             return nil
@@ -2957,96 +3235,80 @@ public enum LilaTypeChecker {
     }
 
     private static func checkAndLowerExtension(_ ext: CheckedExtensionDef, ctx: inout CheckContext) throws {
-        let savedRet = ctx.currentReturnType
-        let savedObj = ctx.currentObjectType
-        let savedSelfType = ctx.currentSelfType
-        let savedSelf = ctx.selfMode
-        let savedLoop = ctx.loopDepth
-        let savedActive = ctx.activeTypeParams
-        let savedAssoc = ctx.currentAssociatedTypes
-        let savedExt = ctx.isInExternalExtension
+        try ctx.withSavedState { ctx in
+            for tp in ext.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+            ctx.currentObjectType = nil
+            ctx.currentSelfType = ext.targetType
+            ctx.currentAssociatedTypes = ext.associatedTypes
+            ctx.isInExternalExtension = true
+            ctx.loopDepth = 0
 
-        for tp in ext.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
-        ctx.currentObjectType = nil
-        ctx.currentSelfType = ext.targetType
-        ctx.currentAssociatedTypes = ext.associatedTypes
-        ctx.isInExternalExtension = true
-        ctx.loopDepth = 0
+            for methodDef in ext.rawMethods {
+                ctx.currentReturnType = methodDef.returnType
+                ctx.selfMode = .readOnly
+                ctx.env.pushScope()
+                defer { ctx.env.popScope() }
+                let mScopeIdx = ctx.env.scopes.count - 1
+                for param in methodDef.params {
+                    ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                }
+                let loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
 
-        for methodDef in ext.rawMethods {
-            ctx.currentReturnType = methodDef.returnType
-            ctx.selfMode = .readOnly
-            ctx.env.pushScope()
-            let mScopeIdx = ctx.env.scopes.count - 1
-            for param in methodDef.params {
-                ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
-            }
-            let loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
-            ctx.env.popScope()
-
-            if ext.typeParams.isEmpty {
-                let fnName = extMethodFuncName(target: ext.targetType, method: methodDef.name)
-                if !ctx.env.instantiatedExtMethods.contains(fnName) {
-                    ctx.env.instantiatedExtMethods.insert(fnName)
-                    let erasedTarget = ctx.env.eraseToRuntimeType(ext.targetType)
-                    let erasedParams = methodDef.params.map {
-                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
-                    }
-                    let erasedRet = ctx.env.eraseToRuntimeType(methodDef.returnType)
-                    let rewrittenBody = replaceSelfRef(in: loweredBody, withVar: "$__self")
-                    ctx.emittedMonoDeclsByDepth[ext.definingScopeDepth, default: []].append(
-                        .funcDecl(
-                            name: fnName,
-                            typeParams: [],
-                            params: [LilaParam(name: "$__self", type: erasedTarget)] + erasedParams,
-                            returnType: erasedRet,
-                            body: rewrittenBody
+                if ext.typeParams.isEmpty {
+                    let fnName = extMethodFuncName(target: ext.targetType, method: methodDef.name)
+                    if !ctx.env.instantiatedExtMethods.contains(fnName) {
+                        ctx.env.instantiatedExtMethods.insert(fnName)
+                        let erasedTarget = ctx.env.eraseToRuntimeType(ext.targetType)
+                        let erasedParams = methodDef.params.map {
+                            LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
+                        }
+                        let erasedRet = ctx.env.eraseToRuntimeType(methodDef.returnType)
+                        let rewrittenBody = replaceSelfRef(in: loweredBody, withVar: "$__self")
+                        ctx.emittedMonoDeclsByDepth[ext.definingScopeDepth, default: []].append(
+                            .funcDecl(
+                                name: fnName,
+                                typeParams: [],
+                                params: [LilaParam(name: "$__self", type: erasedTarget)] + erasedParams,
+                                returnType: erasedRet,
+                                body: rewrittenBody
+                            )
                         )
-                    )
+                    }
+                }
+            }
+
+            for opDef in ext.rawOperators {
+                ctx.currentReturnType = opDef.returnType
+                ctx.selfMode = nil
+                ctx.env.pushScope()
+                defer { ctx.env.popScope() }
+                let oScopeIdx = ctx.env.scopes.count - 1
+                for param in opDef.params {
+                    ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                }
+                let loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
+
+                if ext.typeParams.isEmpty {
+                    let fnName = extOperatorFuncName(target: ext.targetType, op: opDef.op, arity: opDef.params.count)
+                    if !ctx.env.instantiatedExtOperators.contains(fnName) {
+                        ctx.env.instantiatedExtOperators.insert(fnName)
+                        let erasedParams = opDef.params.map {
+                            LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
+                        }
+                        let erasedRet = ctx.env.eraseToRuntimeType(opDef.returnType)
+                        ctx.emittedMonoDeclsByDepth[ext.definingScopeDepth, default: []].append(
+                            .funcDecl(
+                                name: fnName,
+                                typeParams: [],
+                                params: erasedParams,
+                                returnType: erasedRet,
+                                body: loweredBody
+                            )
+                        )
+                    }
                 }
             }
         }
-
-        for opDef in ext.rawOperators {
-            ctx.currentReturnType = opDef.returnType
-            ctx.selfMode = nil
-            ctx.env.pushScope()
-            let oScopeIdx = ctx.env.scopes.count - 1
-            for param in opDef.params {
-                ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
-            }
-            let loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
-            ctx.env.popScope()
-
-            if ext.typeParams.isEmpty {
-                let fnName = extOperatorFuncName(target: ext.targetType, op: opDef.op, arity: opDef.params.count)
-                if !ctx.env.instantiatedExtOperators.contains(fnName) {
-                    ctx.env.instantiatedExtOperators.insert(fnName)
-                    let erasedParams = opDef.params.map {
-                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
-                    }
-                    let erasedRet = ctx.env.eraseToRuntimeType(opDef.returnType)
-                    ctx.emittedMonoDeclsByDepth[ext.definingScopeDepth, default: []].append(
-                        .funcDecl(
-                            name: fnName,
-                            typeParams: [],
-                            params: erasedParams,
-                            returnType: erasedRet,
-                            body: loweredBody
-                        )
-                    )
-                }
-            }
-        }
-
-        ctx.currentReturnType = savedRet
-        ctx.currentObjectType = savedObj
-        ctx.currentSelfType = savedSelfType
-        ctx.selfMode = savedSelf
-        ctx.loopDepth = savedLoop
-        ctx.activeTypeParams = savedActive
-        ctx.currentAssociatedTypes = savedAssoc
-        ctx.isInExternalExtension = savedExt
     }
 
     private static func checkVarBinding(
@@ -3057,12 +3319,19 @@ public enum LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaStmt {
         let scopeIdx = ctx.env.scopes.count - 1
+        if LilaType.builtInTypeNames.contains(name) {
+            throw LilaCompileError.cannotRedefineBuiltInType(name)
+        }
+        if LilaType.builtInTypespecNames.contains(name) {
+            throw LilaCompileError.cannotRedefineBuiltInTypespec(name)
+        }
         if ctx.env.scopes[scopeIdx].variables[name] != nil {
             throw LilaCompileError.duplicateVariable(name)
         }
         let resolvedAnnotation: LilaType? = try rawType.map { rawT in
             let r = try ctx.env.resolveType(rawT, activeTypeParams: ctx.activeTypeParams)
-            let assocResolved = try resolveAssociatedType(r, ctx: ctx)
+            let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
+            let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
             return try substituteType(assocResolved, map: [:], selfType: ctx.currentSelfType, ctx: ctx)
         }
         if let t = resolvedAnnotation {
@@ -3594,7 +3863,7 @@ public enum LilaTypeChecker {
                 guard let candidateMethods = caps.methods[methodName], !candidateMethods.isEmpty else {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
                 }
-                let method = candidateMethods[0]
+                let method = candidateMethods.first(where: { !$0.isMutating }) ?? candidateMethods[0]
                 if method.isMutating {
                     _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
                 }
@@ -3650,7 +3919,8 @@ public enum LilaTypeChecker {
         case .qualifiedVariant(let typeName, let rawTypeArgs, let variantName, let rawArgs):
             let resolvedTypeArgs = try rawTypeArgs.map {
                 let r = try ctx.env.resolveGenericArg($0, activeTypeParams: ctx.activeTypeParams)
-                return try resolveAssociatedType(r, ctx: ctx)
+                let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
+                return try resolveAssociatedType(selfResolved, ctx: ctx)
             }
             let unionDef: CheckedUnionDef
             let finalTypeArgs: [LilaType]
@@ -3808,7 +4078,8 @@ public enum LilaTypeChecker {
         methodName: String,
         ctx: CheckContext
     ) -> (CheckedExtensionDef, [String: LilaType])? {
-        for ext in ctx.env.allExtensions() {
+        let candidates = baseTypeName(of: targetType).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+        for ext in candidates {
             if ext.methods[methodName] != nil,
                let bindings = matchExtension(ext, targetType: targetType, ctx: ctx) {
                 return (ext, bindings)
@@ -3822,7 +4093,8 @@ public enum LilaTypeChecker {
         key: OperatorKey,
         ctx: CheckContext
     ) -> (CheckedExtensionDef, [String: LilaType])? {
-        for ext in ctx.env.allExtensions() {
+        let candidates = baseTypeName(of: targetType).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+        for ext in candidates {
             if ext.operators[key] != nil,
                let bindings = matchExtension(ext, targetType: targetType, ctx: ctx) {
                 return (ext, bindings)
@@ -3850,48 +4122,33 @@ public enum LilaTypeChecker {
         let depth = min(ext.definingScopeDepth, ctx.env.scopes.count - 1)
         let savedScopes = Array(ctx.env.scopes.dropFirst(depth + 1))
         ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
+        defer { ctx.env.scopes.append(contentsOf: savedScopes) }
 
-        let savedRet = ctx.currentReturnType
-        let savedObj = ctx.currentObjectType
-        let savedSelfType = ctx.currentSelfType
-        let savedSelf = ctx.selfMode
-        let savedLoop = ctx.loopDepth
-        let savedActive = ctx.activeTypeParams
-        let savedAssoc = ctx.currentAssociatedTypes
-        let savedExt = ctx.isInExternalExtension
+        let (subParams, subRet, loweredBody) = try ctx.withSavedState { ctx -> ([LilaParam], LilaType, [LilaStmt]) in
+            ctx.activeTypeParams = [:]
+            ctx.currentObjectType = nil
+            ctx.currentSelfType = targetType
+            ctx.currentAssociatedTypes = allAssociatedTypes(for: targetType, ctx: ctx)
+            ctx.isInExternalExtension = true
+            ctx.selfMode = .readOnly
+            ctx.loopDepth = 0
 
-        ctx.activeTypeParams = [:]
-        ctx.currentObjectType = nil
-        ctx.currentSelfType = targetType
-        ctx.currentAssociatedTypes = allAssociatedTypes(for: targetType, ctx: ctx)
-        ctx.isInExternalExtension = true
-        ctx.selfMode = .readOnly
-        ctx.loopDepth = 0
+            let params = try method.params.map {
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: targetType, ctx: ctx))
+            }
+            let ret = try substituteType(method.returnType, map: bindings, selfType: targetType, ctx: ctx)
+            ctx.currentReturnType = ret
 
-        let subParams = try method.params.map {
-            LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: targetType, ctx: ctx))
+            let subBody = try method.body.map { try substituteStmt($0, map: bindings, selfType: targetType, ctx: ctx) }
+            ctx.env.pushScope()
+            defer { ctx.env.popScope() }
+            let mScopeIdx = ctx.env.scopes.count - 1
+            for p in params {
+                ctx.env.scopes[mScopeIdx].variables[p.name] = CheckedVarBinding(type: p.type, isMutable: true)
+            }
+            let body = try checkStatementList(subBody, ctx: &ctx)
+            return (params, ret, body)
         }
-        let subRet = try substituteType(method.returnType, map: bindings, selfType: targetType, ctx: ctx)
-        ctx.currentReturnType = subRet
-
-        let subBody = try method.body.map { try substituteStmt($0, map: bindings, selfType: targetType, ctx: ctx) }
-        ctx.env.pushScope()
-        let mScopeIdx = ctx.env.scopes.count - 1
-        for p in subParams {
-            ctx.env.scopes[mScopeIdx].variables[p.name] = CheckedVarBinding(type: p.type, isMutable: true)
-        }
-        let loweredBody = try checkStatementList(subBody, ctx: &ctx)
-        ctx.env.popScope()
-
-        ctx.env.scopes.append(contentsOf: savedScopes)
-        ctx.currentReturnType = savedRet
-        ctx.currentObjectType = savedObj
-        ctx.currentSelfType = savedSelfType
-        ctx.selfMode = savedSelf
-        ctx.loopDepth = savedLoop
-        ctx.activeTypeParams = savedActive
-        ctx.currentAssociatedTypes = savedAssoc
-        ctx.isInExternalExtension = savedExt
 
         let erasedTarget = ctx.env.eraseToRuntimeType(targetType)
         let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
@@ -3926,48 +4183,33 @@ public enum LilaTypeChecker {
         let depth = min(ext.definingScopeDepth, ctx.env.scopes.count - 1)
         let savedScopes = Array(ctx.env.scopes.dropFirst(depth + 1))
         ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
+        defer { ctx.env.scopes.append(contentsOf: savedScopes) }
 
-        let savedRet = ctx.currentReturnType
-        let savedObj = ctx.currentObjectType
-        let savedSelfType = ctx.currentSelfType
-        let savedSelf = ctx.selfMode
-        let savedLoop = ctx.loopDepth
-        let savedActive = ctx.activeTypeParams
-        let savedAssoc = ctx.currentAssociatedTypes
-        let savedExt = ctx.isInExternalExtension
+        let (subParams, subRet, loweredBody) = try ctx.withSavedState { ctx -> ([LilaParam], LilaType, [LilaStmt]) in
+            ctx.activeTypeParams = [:]
+            ctx.currentObjectType = nil
+            ctx.currentSelfType = targetType
+            ctx.currentAssociatedTypes = allAssociatedTypes(for: targetType, ctx: ctx)
+            ctx.isInExternalExtension = true
+            ctx.selfMode = nil
+            ctx.loopDepth = 0
 
-        ctx.activeTypeParams = [:]
-        ctx.currentObjectType = nil
-        ctx.currentSelfType = targetType
-        ctx.currentAssociatedTypes = allAssociatedTypes(for: targetType, ctx: ctx)
-        ctx.isInExternalExtension = true
-        ctx.selfMode = nil
-        ctx.loopDepth = 0
+            let params = try opDecl.params.map {
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: targetType, ctx: ctx))
+            }
+            let ret = try substituteType(opDecl.returnType, map: bindings, selfType: targetType, ctx: ctx)
+            ctx.currentReturnType = ret
 
-        let subParams = try opDecl.params.map {
-            LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: targetType, ctx: ctx))
+            let subBody = try opDecl.body.map { try substituteStmt($0, map: bindings, selfType: targetType, ctx: ctx) }
+            ctx.env.pushScope()
+            defer { ctx.env.popScope() }
+            let oScopeIdx = ctx.env.scopes.count - 1
+            for p in params {
+                ctx.env.scopes[oScopeIdx].variables[p.name] = CheckedVarBinding(type: p.type, isMutable: true)
+            }
+            let body = try checkStatementList(subBody, ctx: &ctx)
+            return (params, ret, body)
         }
-        let subRet = try substituteType(opDecl.returnType, map: bindings, selfType: targetType, ctx: ctx)
-        ctx.currentReturnType = subRet
-
-        let subBody = try opDecl.body.map { try substituteStmt($0, map: bindings, selfType: targetType, ctx: ctx) }
-        ctx.env.pushScope()
-        let oScopeIdx = ctx.env.scopes.count - 1
-        for p in subParams {
-            ctx.env.scopes[oScopeIdx].variables[p.name] = CheckedVarBinding(type: p.type, isMutable: true)
-        }
-        let loweredBody = try checkStatementList(subBody, ctx: &ctx)
-        ctx.env.popScope()
-
-        ctx.env.scopes.append(contentsOf: savedScopes)
-        ctx.currentReturnType = savedRet
-        ctx.currentObjectType = savedObj
-        ctx.currentSelfType = savedSelfType
-        ctx.selfMode = savedSelf
-        ctx.loopDepth = savedLoop
-        ctx.activeTypeParams = savedActive
-        ctx.currentAssociatedTypes = savedAssoc
-        ctx.isInExternalExtension = savedExt
 
         let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
         let erasedRet = ctx.env.eraseToRuntimeType(subRet)
@@ -3984,6 +4226,23 @@ public enum LilaTypeChecker {
     }
 
     static func ensureTypeReady(_ type: LilaType, ctx: inout CheckContext) throws {
+        switch type {
+        case .function(let params, let returnType):
+            for param in params {
+                try ensureTypeReady(param, ctx: &ctx)
+            }
+            if returnType != .void {
+                try ensureTypeReady(returnType, ctx: &ctx)
+            }
+            return
+        case .associated(let base, _):
+            try ensureTypeReady(base, ctx: &ctx)
+            return
+        case .generic:
+            break
+        default:
+            return
+        }
         guard case .generic(let baseName, let args) = type else {
             return
         }
@@ -4163,118 +4422,104 @@ public enum LilaTypeChecker {
             let depth = min(objDef.definingScopeDepth, ctx.env.scopes.count - 1)
             let savedScopes = Array(ctx.env.scopes.dropFirst(depth + 1))
             ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
+            defer { ctx.env.scopes.append(contentsOf: savedScopes) }
 
-            let savedRet = ctx.currentReturnType
-            let savedObj = ctx.currentObjectType
-            let savedSelfType = ctx.currentSelfType
-            let savedSelf = ctx.selfMode
-            let savedLoop = ctx.loopDepth
-            let savedActive = ctx.activeTypeParams
-            let savedAssoc = ctx.currentAssociatedTypes
-            let savedExt = ctx.isInExternalExtension
+            let (loweredFields, loweredInit, loweredMethods, loweredOpMethods) = try ctx.withSavedState {
+                ctx -> ([LilaObjectField], LilaObjectInit?, [LilaObjectMethod], [LilaObjectMethod]) in
+                ctx.activeTypeParams = [:]
+                ctx.currentAssociatedTypes = subAssoc
+                ctx.isInExternalExtension = false
 
-            ctx.activeTypeParams = [:]
-            ctx.currentAssociatedTypes = subAssoc
-            ctx.isInExternalExtension = false
-
-            var loweredFields: [LilaObjectField] = []
-            for field in subFields {
-                try ensureTypeReady(field.type, ctx: &ctx)
-                var loweredDefault: LilaExpr? = nil
-                if let defaultExpr = field.defaultValue {
-                    ctx.currentObjectType = nil
-                    ctx.currentSelfType = nil
-                    ctx.selfMode = nil
-                    let (checkedDefault, defaultType) = try checkExpr(defaultExpr, expectedType: field.type, ctx: &ctx)
-                    guard defaultType == field.type else {
-                        ctx.env.scopes.append(contentsOf: savedScopes)
-                        throw LilaCompileError.typeMismatch(expected: field.type.descriptionName, actual: defaultType.descriptionName)
+                var fieldsOut: [LilaObjectField] = []
+                for field in subFields {
+                    try ensureTypeReady(field.type, ctx: &ctx)
+                    var loweredDefault: LilaExpr? = nil
+                    if let defaultExpr = field.defaultValue {
+                        ctx.currentObjectType = nil
+                        ctx.currentSelfType = nil
+                        ctx.selfMode = nil
+                        let (checkedDefault, defaultType) = try checkExpr(defaultExpr, expectedType: field.type, ctx: &ctx)
+                        guard defaultType == field.type else {
+                            throw LilaCompileError.typeMismatch(expected: field.type.descriptionName, actual: defaultType.descriptionName)
+                        }
+                        loweredDefault = checkedDefault
                     }
-                    loweredDefault = checkedDefault
+                    fieldsOut.append(LilaObjectField(
+                        visibility: field.visibility,
+                        isMutable: field.isMutable,
+                        name: field.name,
+                        type: ctx.env.eraseToRuntimeType(field.type),
+                        defaultValue: loweredDefault
+                    ))
                 }
-                loweredFields.append(LilaObjectField(
-                    visibility: field.visibility,
-                    isMutable: field.isMutable,
-                    name: field.name,
-                    type: ctx.env.eraseToRuntimeType(field.type),
-                    defaultValue: loweredDefault
-                ))
-            }
 
-            var loweredInit: LilaObjectInit? = nil
-            if let initDef = subInit {
-                ctx.currentReturnType = .void
-                ctx.currentObjectType = mangled
-                ctx.currentSelfType = type
-                ctx.selfMode = .initializing
-                ctx.loopDepth = 0
-                ctx.env.pushScope()
-                let initScopeIdx = ctx.env.scopes.count - 1
-                for param in initDef.params {
-                    try ensureTypeReady(param.type, ctx: &ctx)
-                    ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                var initOut: LilaObjectInit? = nil
+                if let initDef = subInit {
+                    ctx.currentReturnType = .void
+                    ctx.currentObjectType = mangled
+                    ctx.currentSelfType = type
+                    ctx.selfMode = .initializing
+                    ctx.loopDepth = 0
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let initScopeIdx = ctx.env.scopes.count - 1
+                    for param in initDef.params {
+                        try ensureTypeReady(param.type, ctx: &ctx)
+                        ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    let loweredBody = try checkStatementList(initDef.body, ctx: &ctx)
+                    let erasedParams = initDef.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
+                    initOut = LilaObjectInit(visibility: initDef.visibility, params: erasedParams, body: loweredBody)
                 }
-                let loweredBody = try checkStatementList(initDef.body, ctx: &ctx)
-                ctx.env.popScope()
-                let erasedParams = initDef.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
-                loweredInit = LilaObjectInit(visibility: initDef.visibility, params: erasedParams, body: loweredBody)
-            }
 
-            var loweredMethods: [LilaObjectMethod] = []
-            for m in subMethodList {
-                ctx.currentReturnType = m.returnType
-                ctx.currentObjectType = mangled
-                ctx.currentSelfType = type
-                ctx.selfMode = m.isMutating ? .mutating : .readOnly
-                ctx.loopDepth = 0
-                ctx.env.pushScope()
-                let mScopeIdx = ctx.env.scopes.count - 1
-                for param in m.params {
-                    try ensureTypeReady(param.type, ctx: &ctx)
-                    ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                var methodsOut: [LilaObjectMethod] = []
+                for m in subMethodList {
+                    ctx.currentReturnType = m.returnType
+                    ctx.currentObjectType = mangled
+                    ctx.currentSelfType = type
+                    ctx.selfMode = m.isMutating ? .mutating : .readOnly
+                    ctx.loopDepth = 0
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let mScopeIdx = ctx.env.scopes.count - 1
+                    for param in m.params {
+                        try ensureTypeReady(param.type, ctx: &ctx)
+                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    try ensureTypeReady(m.returnType, ctx: &ctx)
+                    let loweredBody = try checkStatementList(m.body, ctx: &ctx)
+                    let erasedParams = m.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
+                    methodsOut.append(LilaObjectMethod(
+                        visibility: m.visibility,
+                        isMutating: m.isMutating,
+                        name: m.name,
+                        params: erasedParams,
+                        returnType: ctx.env.eraseToRuntimeType(m.returnType),
+                        body: loweredBody
+                    ))
                 }
-                try ensureTypeReady(m.returnType, ctx: &ctx)
-                let loweredBody = try checkStatementList(m.body, ctx: &ctx)
-                ctx.env.popScope()
-                let erasedParams = m.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
-                loweredMethods.append(LilaObjectMethod(
-                    visibility: m.visibility,
-                    isMutating: m.isMutating,
-                    name: m.name,
-                    params: erasedParams,
-                    returnType: ctx.env.eraseToRuntimeType(m.returnType),
-                    body: loweredBody
-                ))
-            }
 
-            var loweredOpMethods: [LilaObjectMethod] = []
-            for opDecl in subOperatorList {
-                ctx.currentReturnType = opDecl.returnType
-                ctx.currentObjectType = mangled
-                ctx.currentSelfType = type
-                ctx.selfMode = nil
-                ctx.loopDepth = 0
-                ctx.env.pushScope()
-                let oScopeIdx = ctx.env.scopes.count - 1
-                for param in opDecl.params {
-                    try ensureTypeReady(param.type, ctx: &ctx)
-                    ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                var opMethodsOut: [LilaObjectMethod] = []
+                for opDecl in subOperatorList {
+                    ctx.currentReturnType = opDecl.returnType
+                    ctx.currentObjectType = mangled
+                    ctx.currentSelfType = type
+                    ctx.selfMode = nil
+                    ctx.loopDepth = 0
+                    ctx.env.pushScope()
+                    defer { ctx.env.popScope() }
+                    let oScopeIdx = ctx.env.scopes.count - 1
+                    for param in opDecl.params {
+                        try ensureTypeReady(param.type, ctx: &ctx)
+                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    }
+                    try ensureTypeReady(opDecl.returnType, ctx: &ctx)
+                    let loweredBody = try checkStatementList(opDecl.body, ctx: &ctx)
+                    opMethodsOut.append(lowerObjectOperatorToMethod(opDecl, selfType: type, env: ctx.env, checkedBody: loweredBody))
                 }
-                try ensureTypeReady(opDecl.returnType, ctx: &ctx)
-                let loweredBody = try checkStatementList(opDecl.body, ctx: &ctx)
-                ctx.env.popScope()
-                loweredOpMethods.append(lowerObjectOperatorToMethod(opDecl, selfType: type, env: ctx.env, checkedBody: loweredBody))
-            }
 
-            ctx.env.scopes.append(contentsOf: savedScopes)
-            ctx.currentReturnType = savedRet
-            ctx.currentObjectType = savedObj
-            ctx.currentSelfType = savedSelfType
-            ctx.selfMode = savedSelf
-            ctx.loopDepth = savedLoop
-            ctx.activeTypeParams = savedActive
-            ctx.currentAssociatedTypes = savedAssoc
-            ctx.isInExternalExtension = savedExt
+                return (fieldsOut, initOut, methodsOut, opMethodsOut)
+            }
 
             ctx.emittedMonoDeclsByDepth[objDef.definingScopeDepth, default: []].append(
                 .objectDecl(
@@ -4316,7 +4561,7 @@ public enum LilaTypeChecker {
         }
         var map: [String: LilaType] = [:]
         for (i, tp) in typeParams.enumerated() {
-            if tp.kind == .type, args[i] == .void {
+            if tp.kind == .type, (args[i] == .void || ctx.env.eraseToRuntimeType(args[i]) == .void) {
                 throw LilaCompileError.typeMismatch(expected: "non-Void type", actual: "Void")
             }
             map[tp.name] = args[i]
@@ -4324,7 +4569,7 @@ public enum LilaTypeChecker {
         for (i, tp) in typeParams.enumerated() {
             try verifyGenericArg(tp, arg: args[i], map: map, ctx: ctx)
             if tp.kind == .type, let constraint = tp.constraint {
-                let subConstraint = try substituteTypespecExprRaw(constraint, map: map, selfType: selfType)
+                let subConstraint = substituteTypespecExprRaw(constraint, map: map, selfType: selfType)
                 if !typeSatisfies(args[i], subConstraint, ctx: ctx) {
                     throw LilaCompileError.constraintNotSatisfied(
                         type: args[i].descriptionName,
@@ -4396,7 +4641,7 @@ public enum LilaTypeChecker {
             }
 
         case .comptimeFunction(let declared):
-            let expected = try substituteTypeRaw(declared, map: map, selfType: nil)
+            let expected = substituteTypeRaw(declared, map: map, selfType: nil)
             let expectation = "a function of type \(expected.descriptionName)"
             switch arg {
             case .constant(.function(let fname)):
@@ -4642,7 +4887,8 @@ public enum LilaTypeChecker {
         if let rawTypeArgs = explicitTypeArgs {
             let resolvedTypeArgs = try rawTypeArgs.map {
                 let r = try ctx.env.resolveGenericArg($0, activeTypeParams: ctx.activeTypeParams)
-                return try resolveAssociatedType(r, ctx: ctx)
+                let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
+                return try resolveAssociatedType(selfResolved, ctx: ctx)
             }
             return try checkCallWithResolvedTypeArgs(
                 name: name,
@@ -4781,7 +5027,7 @@ public enum LilaTypeChecker {
             guard argType != .void && ctx.env.eraseToRuntimeType(argType) != .void else {
                 throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
             }
-            if case .function = argType {
+            if case .function = ctx.env.eraseToRuntimeType(argType) {
                 throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
             }
             return (.call(name: name, args: [LilaCallArg(label: nil, expr: loweredArg)]), .void)
@@ -4892,46 +5138,30 @@ public enum LilaTypeChecker {
             let depth = min(sig.definingScopeDepth, ctx.env.scopes.count - 1)
             let savedScopes = Array(ctx.env.scopes.dropFirst(depth + 1))
             ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
+            defer { ctx.env.scopes.append(contentsOf: savedScopes) }
 
-            let savedRet = ctx.currentReturnType
-            let savedObj = ctx.currentObjectType
-            let savedSelfType = ctx.currentSelfType
-            let savedSelf = ctx.selfMode
-            let savedLoop = ctx.loopDepth
-            let savedActive = ctx.activeTypeParams
-            let savedAssoc = ctx.currentAssociatedTypes
-            let savedExt = ctx.isInExternalExtension
+            let loweredBody = try ctx.withSavedState { ctx -> [LilaStmt] in
+                ctx.activeTypeParams = [:]
+                ctx.currentReturnType = subRet
+                ctx.currentObjectType = nil
+                ctx.currentSelfType = nil
+                ctx.selfMode = nil
+                ctx.loopDepth = 0
+                ctx.currentAssociatedTypes = [:]
+                ctx.isInExternalExtension = false
 
-            ctx.activeTypeParams = [:]
-            ctx.currentReturnType = subRet
-            ctx.currentObjectType = nil
-            ctx.currentSelfType = nil
-            ctx.selfMode = nil
-            ctx.loopDepth = 0
-            ctx.currentAssociatedTypes = [:]
-            ctx.isInExternalExtension = false
+                let rawBody = sig.rawBody ?? []
+                let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
+                let subBody = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
 
-            let rawBody = sig.rawBody ?? []
-            let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
-            let subBody = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
-
-            ctx.env.pushScope()
-            let bodyScopeIdx = ctx.env.scopes.count - 1
-            for param in subParams {
-                ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                ctx.env.pushScope()
+                defer { ctx.env.popScope() }
+                let bodyScopeIdx = ctx.env.scopes.count - 1
+                for param in subParams {
+                    ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                }
+                return try checkStatementList(subBody, ctx: &ctx)
             }
-            let loweredBody = try checkStatementList(subBody, ctx: &ctx)
-            ctx.env.popScope()
-
-            ctx.env.scopes.append(contentsOf: savedScopes)
-            ctx.currentReturnType = savedRet
-            ctx.currentObjectType = savedObj
-            ctx.currentSelfType = savedSelfType
-            ctx.selfMode = savedSelf
-            ctx.loopDepth = savedLoop
-            ctx.activeTypeParams = savedActive
-            ctx.currentAssociatedTypes = savedAssoc
-            ctx.isInExternalExtension = savedExt
 
             let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
             let erasedRet = ctx.env.eraseToRuntimeType(subRet)
@@ -5218,7 +5448,7 @@ public enum LilaTypeChecker {
         var deferredIndices: [Int] = []
         for i in 0..<argExprs.count where i < paramTypes.count {
             if !isUntypedNumericExpr(argExprs[i]) {
-                let subPat = (try? substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)) ?? paramTypes[i]
+                let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
                 let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
                 do {
                     let (checkedExpr, actualType) = try checkExpr(argExprs[i], expectedType: hint, ctx: &ctx)
@@ -5232,7 +5462,7 @@ public enum LilaTypeChecker {
 
         // Phase C: Untyped numeric literal arguments
         for i in 0..<argExprs.count where i < paramTypes.count && preChecked[i] == nil && isUntypedNumericExpr(argExprs[i]) {
-            let subPat = (try? substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)) ?? paramTypes[i]
+            let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
             let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (subPat.isNumeric || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
             let (checkedExpr, actualType) = try checkExpr(argExprs[i], expectedType: hint, ctx: &ctx)
             preChecked[i] = (checkedExpr, actualType)
@@ -5244,7 +5474,7 @@ public enum LilaTypeChecker {
             var remaining: [Int] = []
             var progressed = false
             for i in deferredIndices {
-                let subPat = (try? substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)) ?? paramTypes[i]
+                let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
                 let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
                 do {
                     let (checkedExpr, actualType) = try checkExpr(argExprs[i], expectedType: hint, ctx: &ctx)
@@ -5257,7 +5487,7 @@ public enum LilaTypeChecker {
             }
             if !progressed {
                 let firstIdx = remaining[0]
-                let subPat = (try? substituteTypeRaw(paramTypes[firstIdx], map: bindings, selfType: nil)) ?? paramTypes[firstIdx]
+                let subPat = substituteTypeRaw(paramTypes[firstIdx], map: bindings, selfType: nil)
                 let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
                 _ = try checkExpr(argExprs[firstIdx], expectedType: hint, ctx: &ctx)
                 break
@@ -5951,7 +6181,11 @@ public enum LilaTypeChecker {
             }
             throw LilaCompileError.typeMismatch(expected: expectedType.descriptionName, actual: qualifier)
         }
-        if ctx.env.lookupUnion(qualifier) != nil {
+        if ctx.env.lookupUnion(qualifier) != nil ||
+           ctx.env.lookupStruct(qualifier) != nil ||
+           ctx.env.lookupObject(qualifier) != nil ||
+           ctx.env.lookupNewtype(qualifier) != nil ||
+           LilaType.builtInTypeNames.contains(qualifier) {
             throw LilaCompileError.typeMismatch(expected: expectedType.descriptionName, actual: qualifier)
         }
         throw LilaCompileError.undefinedType(qualifier)
@@ -5996,8 +6230,14 @@ public enum LilaTypeChecker {
                 return (.variant(typeName: info.runtimeName, name: name, subpatterns: []), [])
             } else {
                 if let info = try lookupCheckedUnionInfo(for: expectedType, ctx: &ctx),
-                   let variant = info.def.variants.first(where: { $0.name == name }),
-                   variant.fields.isEmpty {
+                   let variant = info.def.variants.first(where: { $0.name == name }) {
+                    guard variant.fields.isEmpty else {
+                        throw LilaCompileError.matchVariantArityMismatch(
+                            variant: name,
+                            expected: variant.fields.count,
+                            actual: 0
+                        )
+                    }
                     return (.variant(typeName: info.runtimeName, name: name, subpatterns: []), [])
                 }
                 if seenBindings.contains(name) {
@@ -6205,14 +6445,14 @@ public enum LilaTypeChecker {
             if let st = env.lookupStruct(name) {
                 let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                 return st.fields.contains { field in
-                    let subType = (try? substituteTypeRaw(field.type, map: subMap, selfType: type)) ?? field.type
+                    let subType = substituteTypeRaw(field.type, map: subMap, selfType: type)
                     return containsFunctionType(subType, env: env, visited: &visited)
                 }
             }
             if let obj = env.lookupObject(name) {
                 let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                 return obj.fields.contains { field in
-                    let subType = (try? substituteTypeRaw(field.type, map: subMap, selfType: type)) ?? field.type
+                    let subType = substituteTypeRaw(field.type, map: subMap, selfType: type)
                     return containsFunctionType(subType, env: env, visited: &visited)
                 }
             }
@@ -6220,7 +6460,7 @@ public enum LilaTypeChecker {
                 let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                 return u.variants.contains { variant in
                     variant.fields.contains { field in
-                        let subType = (try? substituteTypeRaw(field.type, map: subMap, selfType: type)) ?? field.type
+                        let subType = substituteTypeRaw(field.type, map: subMap, selfType: type)
                         return containsFunctionType(subType, env: env, visited: &visited)
                     }
                 }
@@ -6228,6 +6468,48 @@ public enum LilaTypeChecker {
             return false
         default:
             return false
+        }
+    }
+
+    private static func containsSelfType(_ type: LilaType) -> Bool {
+        switch type {
+        case .selfType:
+            return true
+        case .generic(_, let args):
+            return args.contains(where: containsSelfType)
+        case .associated(let base, _):
+            return containsSelfType(base)
+        case .function(let params, let returnType):
+            return params.contains(where: containsSelfType) || containsSelfType(returnType)
+        default:
+            return false
+        }
+    }
+
+    private static func resolveSelfTypeIfValid(_ type: LilaType, ctx: CheckContext) throws -> LilaType {
+        guard containsSelfType(type) else { return type }
+        guard let selfType = ctx.currentSelfType else {
+            throw LilaCompileError.selfTypeOutsideTypeContext
+        }
+        return substituteTypeRaw(type, map: [:], selfType: selfType)
+    }
+
+    private static func collectCustomTypeNames(in type: LilaType) -> Set<String> {
+        switch type {
+        case .custom(let name):
+            return [name]
+        case .generic(let name, let args):
+            var names: Set<String> = [name]
+            for arg in args { names.formUnion(collectCustomTypeNames(in: arg)) }
+            return names
+        case .associated(let base, _):
+            return collectCustomTypeNames(in: base)
+        case .function(let params, let ret):
+            var names = collectCustomTypeNames(in: ret)
+            for p in params { names.formUnion(collectCustomTypeNames(in: p)) }
+            return names
+        default:
+            return []
         }
     }
 

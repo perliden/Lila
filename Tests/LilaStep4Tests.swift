@@ -990,4 +990,68 @@ final class LilaStep4Tests: XCTestCase {
             XCTAssertEqual(error as? LilaCompileError, .duplicateParameter("a"))
         }
     }
+
+    // MARK: - Audit: REPL Runtime Rollback, Aliases & Void/Negation Checks
+
+    func testREPLRuntimeErrorRollbackAndParameterizedAliases() throws {
+        let env = LilaEnvironment()
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "var x: Int := 1", environment: env)
+
+        // Runtime error mid-line rolls back variable bindings and mutations
+        XCTAssertThrowsError(try LilaInterpreter.runInteractiveAndCaptureOutput(
+            source: "x := 2; let temp := 10; let crash := 1 / 0",
+            environment: env
+        )) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .divisionByZero)
+        }
+
+        let (xOut, xVal) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "x", environment: env)
+        XCTAssertEqual(xOut, "1\n")
+        XCTAssertEqual(xVal, .int64(1))
+
+        // `temp` from the failed line was rolled back in both runtime and type env
+        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "let temp := 99", environment: env)
+        let (tempOut, _) = try LilaInterpreter.runInteractiveAndCaptureOutput(source: "temp", environment: env)
+        XCTAssertEqual(tempOut, "99\n")
+
+        // Parameterized type alias and typespec alias
+        let aliasSource = """
+        typespec Whole = Integer
+        alias Num = Whole
+        struct Pair<A, B> { first: A, second: B }
+        alias SamePair<T> = Pair<T, T>
+
+        func sumSame<T: Num>(p: SamePair<T>) -> T {
+            return p.first + p.second
+        }
+
+        func main() {
+            let p := SamePair<Int32>(first: 10, second: 25)
+            println(sumSame(p))
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: aliasSource), "35\n")
+
+        // Unary `-` on `T: Number` is rejected (includes unsigned types)
+        let negNumber = """
+        func neg<T: Number>(x: T) -> T { return -x }
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: negNumber)) { err in
+            XCTAssertTrue(err is LilaCompileError)
+        }
+
+        // `Void` rejected in variables, parameters, struct fields, and generic arguments
+        let voidSources = [
+            "func main() { let x: Void := 1 }",
+            "func f(x: Void) {} ; func main() {}",
+            "struct Bad { x: Void } ; func main() {}",
+            "struct Box<T> { x: T } ; func main() { let b: Box<Void> := 1 }",
+        ]
+        for bad in voidSources {
+            XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: bad), "Expected error for: \(bad)") { err in
+                XCTAssertTrue(err is LilaCompileError)
+            }
+        }
+    }
 }

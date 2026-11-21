@@ -258,4 +258,19 @@ final class LilaStep6Tests: XCTestCase {
         func main() { println(make()(4)) }
         """), "12\n")
     }
+
+    func testNewtypeFunctionPrintingAndVoidNewtypeRejected() {
+        assertCompileError("""
+        func a() -> Int { return 1 }
+        newtype Thunk = () -> Int
+        func main() {
+            let t := Thunk(a)
+            println(t)
+        }
+        """)
+        assertCompileError("""
+        newtype Nothing = Void
+        func main() {}
+        """)
+    }
 }

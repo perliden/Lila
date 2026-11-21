@@ -778,4 +778,237 @@ final class LilaStep5Tests: XCTestCase {
         XCTAssertEqual(out, "i32\n")
         XCTAssertEqual(val, .string("i32"))
     }
+
+    // MARK: - 9. Audit Fixes & Edge Cases
+
+    func testAuditFixesBareGenericsSelfCapabilitiesAndSealedSpecs() throws {
+        // 1. Bare unparameterized generics rejected (while `sealed typespec ... for Base` still works)
+        let bareGeneric = """
+        struct Box<T> { val: T }
+        func take(b: Box) {}
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: bareGeneric)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .genericArgumentCountMismatch(name: "Box", expected: 1, actual: 0))
+        }
+
+        let sealedForGenericBase = """
+        sealed typespec Allowed for Box = object { func ok() -> Bool }
+        object Box<T> implements Allowed {
+            public let val: T
+            public func ok() -> Bool { return true }
+        }
+        func main() { println(Box<Int>(val: 1).ok()) }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: sealedForGenericBase), "true\n")
+
+        // 2. Associated types inside `.function` types (conformance & generic monomorphization)
+        let assocInFunctionType = """
+        typespec Container = object {
+            type Element
+            func forEach(f: (Element) -> Void)
+        }
+        object Pair<T> implements Container {
+            type Element = T
+            public let a: T
+            public let b: T
+            public func forEach(f: (T) -> Void) {
+                f(self.a)
+                f(self.b)
+            }
+        }
+        func applyFirst<C: Container>(c: C, f: (C.Element) -> Void) {
+            c.forEach(f)
+        }
+        func show(n: Int32) { println(n) }
+        func main() {
+            applyFirst(Pair<Int32>(a: 3, b: 4), show)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: assocInFunctionType), "3\n4\n")
+
+        // 3. `ensureTypeReady` validates generics nested inside function types
+        let invalidNestedInFn = """
+        object NumBox<T: Number> { public let v: T }
+        func take(f: (NumBox<String>) -> Void) {}
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: invalidNestedInFn)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .constraintNotSatisfied(type: "String", constraint: "Number", param: "T"))
+        }
+
+        // 4. `Self` rejected outside type context and substituted inside `Box<Self>`
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: "func main() { let x: Self := 1 }")) { err in
+            XCTAssertEqual(err as? LilaCompileError, .selfTypeOutsideTypeContext)
+        }
+
+        let selfInGenericCall = """
+        struct Wrapper<T> { inner: T }
+        object Node {
+            public let id: Int
+            public func wrapped() -> Wrapper<Self> {
+                return Wrapper<Self>(inner: self)
+            }
+        }
+        func main() {
+            let w := Node(id: 77).wrapped()
+            println(w.inner.id)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: selfInGenericCall), "77\n")
+
+        // 5. `A & B` intersection preserves mutable fields, associated constraints, and non-mutating overloads
+        let intersectionCaps = """
+        typespec HasXRead = object { let x: Int }
+        typespec HasXWrite = object { var x: Int }
+        typespec HasElem = object { type Element; func get() -> Element }
+        typespec NumElem = object { type Element: Number }
+        typespec PingMut = object { mutating func ping() -> Int }
+        typespec PingConst = object { func ping() -> Int }
+
+        object Item implements HasXRead, HasXWrite, HasElem, NumElem, PingMut, PingConst {
+            type Element = Int32
+            public var x: Int := 1
+            public func get() -> Int32 { return 5 }
+            public func ping() -> Int { return 9 }
+        }
+
+        func tweak<T: HasXRead & HasXWrite & HasElem & NumElem & PingMut & PingConst>(v: T) -> Int {
+            var local := v
+            local.x := 10
+            let n := local.get() + local.get()
+            println(n)
+            return v.ping() + local.x
+        }
+
+        func main() {
+            println(tweak(Item()))
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: intersectionCaps), "10\n19\n")
+
+        // 6. `sealed typespec` without `for` rejects purely compositional direct `implements`
+        let sealedNoFor = """
+        typespec A
+        typespec B
+        sealed typespec Combo = A & B
+        object Impl implements Combo {}
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: sealedNoFor)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .cannotImplementSealedTypespec(typespec: "Combo", type: "Impl"))
+        }
+
+        // 7. Duplicate member in behavioral typespec AST is rejected
+        let dupBehavioralAST: [LilaStmt] = [
+            .typespecDecl(
+                name: "DupSpec",
+                isSealed: false,
+                typeParams: [],
+                permittedTypes: nil,
+                body: .behavioral(members: [
+                    .method(isMutating: false, name: "f", params: [], returnType: .int64),
+                    .method(isMutating: false, name: "f", params: [], returnType: .int64),
+                ])
+            ),
+            .funcDecl(name: "main", params: [], returnType: .void, body: []),
+        ]
+        XCTAssertThrowsError(try LilaTypeChecker.checkProgram(dupBehavioralAST)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .duplicateMember(type: "typespec", member: "f"))
+        }
+
+        // 8. `sealed struct` rejects external `extend`
+        let extendSealedStruct = """
+        typespec Mark
+        sealed struct LockedStruct { v: Int }
+        extend LockedStruct implements Mark
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: extendSealedStruct)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .cannotExtendSealedType(type: "LockedStruct"))
+        }
+
+        // 9. `extend` on function type and unused `extend` type parameter are rejected
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+        typespec Mark
+        extend (Int) -> Int implements Mark
+        func main() {}
+        """)) { err in
+            XCTAssertTrue(err is LilaCompileError)
+        }
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+        typespec Mark
+        struct Box<T> { v: T }
+        extend<U> Box<Int> implements Mark
+        func main() {}
+        """)) { err in
+            XCTAssertTrue(err is LilaCompileError)
+        }
+    }
+
+    func testBuiltInShadowingRejectedInVariablesAndComptimeParamsExecute() throws {
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+        func main() {
+            let Int := 1
+        }
+        """)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInType("Int"))
+        }
+
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+        func main() {
+            var Number := 2
+        }
+        """)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInTypespec("Number"))
+        }
+
+        let comptimeSource = """
+        func doubleVal(x: Int) -> Int {
+            return x * 2
+        }
+
+        func addScaled<comptime Factor: Int, comptime transform: (Int) -> Int>(x: Int) -> Int {
+            return transform(x) + Factor
+        }
+
+        func main() {
+            println(addScaled<7, doubleVal>(5))
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: comptimeSource), "17\n")
+    }
+
+    func testLocalNominalDeclarationsInsideGenericFunctionsMonomorphize() throws {
+        let source = """
+        func summarizeLocal<T>(item: T, label: String) -> String {
+            alias ValueType = T
+            struct Box { val: ValueType }
+            union MaybeBox =
+                | Empty
+                | Present(box: Box)
+            object Formatter {
+                public let prefix: String
+                public func format(v: ValueType) -> String {
+                    let b := Box(val: v)
+                    let m := Present(b)
+                    match m {
+                        Empty => { return self.prefix ++ ": empty" }
+                        Present(inner) => { return self.prefix }
+                    }
+                    return self.prefix
+                }
+            }
+            let fmt := Formatter(prefix: label)
+            println(Box(val: item).val)
+            return fmt.format(item)
+        }
+
+        func main() {
+            println(summarizeLocal(42, "num"))
+            println(summarizeLocal("hi", "str"))
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "42\nnum\nhi\nstr\n")
+    }
 }

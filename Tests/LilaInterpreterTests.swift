@@ -1217,4 +1217,275 @@ final class LilaInterpreterTests: XCTestCase {
         XCTAssertEqual(out, "26\n")
         XCTAssertEqual(val, .int32(26))
     }
+
+    // MARK: - Audit: Float IEEE 754, Nested Mutation, Control Flow & Shadowing
+
+    func testNonFiniteFloatsAndConversions() throws {
+        let source = """
+        func main() {
+            let huge := 1.0e308
+            let infVal := huge * 10.0
+            let nanVal := infVal - infVal
+            println(infVal)
+            println(nanVal)
+            println(nanVal == nanVal)
+            println(nanVal != nanVal)
+            println(nanVal < 0.0)
+            let f32Inf := Float32(infVal)
+            println(f32Inf)
+        }
+        """
+        XCTAssertEqual(
+            try LilaInterpreter.runAndCaptureOutput(source: source),
+            "inf\nnan\nfalse\ntrue\nfalse\ninf\n"
+        )
+
+        let nanToInt = """
+        func main() {
+            let infVal := 1.0e308 * 10.0
+            let nanVal := infVal - infVal
+            let i := Int(nanVal)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: nanToInt)) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .conversionOverflow(from: "Float64", to: "Int64"))
+        }
+
+        let infToInt = """
+        func main() {
+            let infVal := 1.0e308 * 10.0
+            let i := Int32(infVal)
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: infToInt)) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .conversionOverflow(from: "Float64", to: "Int32"))
+        }
+    }
+
+    func testNestedSelfMutationInitMethodAndControlFlowEdgeCases() throws {
+        let nestedMutation = """
+        struct Inner { x: Int32 }
+        object Holder {
+            public var inner: Inner
+            public mutating func bump() {
+                self.inner.x := self.inner.x + 1
+            }
+        }
+        object Outer {
+            public var holder: Holder
+            public mutating func advance() {
+                self.holder.bump()
+                self.holder.inner.x := self.holder.inner.x + 10
+            }
+        }
+        func main() {
+            var o := Outer(holder: Holder(inner: Inner(x: 1)))
+            o.advance()
+            println(o.holder.inner.x)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: nestedMutation), "12\n")
+
+        let uninitMethodReadInInit = """
+        object Bad {
+            private let val: Int32
+            func init() {
+                let x := self.readVal()
+                self.val := x
+            }
+            func readVal() -> Int32 {
+                return self.val
+            }
+        }
+        func main() {
+            let b := Bad()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: uninitMethodReadInInit)) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .uninitializedField(type: "Bad", field: "val"))
+        }
+
+        let missingReturn = """
+        func f(flag: Bool) -> Int {
+            if flag {
+                return 1
+            }
+        }
+        func main() {
+            println(f(false))
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingReturn)) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .typeMismatch(expected: "Int64", actual: "Void"))
+        }
+
+        let globalInitFailure = """
+        func boom() -> Int {
+            println("before boom")
+            return 1 / 0
+        }
+        let g := boom()
+        func main() {
+            println("main reached")
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: globalInitFailure)) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .divisionByZero)
+        }
+
+        let whileMatchAndForBounds = """
+        union Step = | Skip | Stop | Value(n: Int)
+        func main() {
+            var i := 0
+            var acc := 0
+            while i < 5 {
+                i := i + 1
+                var s := Value(i)
+                if i == 2 { s := Skip }
+                if i == 4 { s := Stop }
+                match s {
+                    Skip => { continue }
+                    Stop => { break }
+                    Value(n) => { acc := acc + n }
+                }
+            }
+            println(acc)
+
+            var end := 3
+            var sum := 0
+            for k in 1..end {
+                end := 100
+                sum := sum + k
+            }
+            println(sum)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: whileMatchAndForBounds), "4\n6\n")
+
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: "func main() { continue }")) { err in
+            XCTAssertEqual(err as? LilaCompileError, .invalidControlFlow("continue outside of loop"))
+        }
+    }
+
+    func testCrossCategoryLexicalShadowing() throws {
+        let source = """
+        struct Foo { x: Int }
+        func main() {
+            func Foo(v: Int) -> Int {
+                return v * 10
+            }
+            println(Foo(4))
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "40\n")
+    }
+
+    func testMutatingMethodReevaluatesReceiverAfterArgsAndDefaultedLetOverride() throws {
+        // Receiver mutation occurring while evaluating call arguments must not be overwritten.
+        let receiverMutation = """
+        object Counter {
+            public var n: Int
+            public mutating func incAndReturn() -> Int {
+                self.n := self.n + 1
+                return self.n * 10
+            }
+            public mutating func add(delta: Int) {
+                self.n := self.n + delta
+            }
+        }
+        func main() {
+            var c := Counter(n: 0)
+            c.add(c.incAndReturn())
+            println(c.n)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: receiverMutation), "11\n")
+
+        // A defaulted `let` field may be overridden once in `func init`, but not twice.
+        let overrideOnce = """
+        object Config {
+            public let port: Int := 8080
+            func init(port: Int) {
+                self.port := port
+            }
+        }
+        func main() {
+            let c := Config(port: 9090)
+            println(c.port)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: overrideOnce), "9090\n")
+
+        let overrideTwice = """
+        object BadConfig {
+            public let port: Int := 8080
+            func init() {
+                self.port := 1000
+                self.port := 2000
+            }
+        }
+        func main() {
+            let c := BadConfig()
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: overrideTwice)) { err in
+            XCTAssertEqual(err as? LilaRuntimeError, .cannotAssignToImmutableField(type: "BadConfig", field: "port"))
+        }
+    }
+
+    func testLoopScopeReuseAndLocalClosureIsolationAndChainedMutatingPath() throws {
+        // Loop scope reuse resets local variables safely while isolating local declarations
+        let loops = """
+        func main() {
+            var total := 0
+            for i in 1..100 {
+                let doubled := i * 2
+                var acc := doubled
+                acc := acc + 1
+                total := total + acc
+            }
+            println(total)
+
+            func dummy() -> Int { return -1 }
+            var savedFn: () -> Int := dummy
+            var j := 0
+            var funcsSum := 0
+            while j < 4 {
+                let captured := j * 10 + 1
+                func getCaptured() -> Int {
+                    return captured
+                }
+                let f := getCaptured
+                if j == 0 {
+                    savedFn := f
+                }
+                funcsSum := funcsSum + f()
+                j := j + 1
+            }
+            println(funcsSum)
+            println(savedFn())
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: loops), "10200\n64\n1\n")
+
+        // Chained nested mutating method call on struct->object path updates through ResolvedMutableTarget
+        let chainedMutating = """
+        object Leaf {
+            public var count: Int
+            public mutating func addAndGet(n: Int) -> Int {
+                self.count := self.count + n
+                return self.count
+            }
+        }
+        struct Branch { leaf: Leaf }
+        struct Root { branch: Branch }
+        func main() {
+            var r := Root(branch: Branch(leaf: Leaf(count: 5)))
+            let res := r.branch.leaf.addAndGet(r.branch.leaf.addAndGet(3))
+            println(res)
+            println(r.branch.leaf.count)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: chainedMutating), "16\n16\n")
+    }
 }

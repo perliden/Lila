@@ -237,14 +237,10 @@ extension LilaTypeChecker {
             }
 
             if let def = env.lookupTypespec(haveName), let body = def.body {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in def.typeParams.enumerated() where i < haveArgs.count {
-                    subMap[tp.name] = haveArgs[i]
-                }
-                if let subBody = try? substituteTypespecExprRaw(body, map: subMap, selfType: nil) {
-                    if constraintImplies(subBody, need, env: env, visited: nextVisited) {
-                        return true
-                    }
+                let subMap = typeParamSubstitutionMap(def.typeParams, args: haveArgs)
+                let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: nil)
+                if constraintImplies(subBody, need, env: env, visited: nextVisited) {
+                    return true
                 }
             }
         }
@@ -258,14 +254,10 @@ extension LilaTypeChecker {
            isPurelyCompositional(body) {
             var nextVisited = visited
             nextVisited.insert("N:\(needName)")
-            var subMap: [String: LilaType] = [:]
-            for (i, tp) in def.typeParams.enumerated() where i < needArgs.count {
-                subMap[tp.name] = needArgs[i]
-            }
-            if let subBody = try? substituteTypespecExprRaw(body, map: subMap, selfType: nil) {
-                if constraintImplies(have, subBody, env: env, visited: nextVisited) {
-                    return true
-                }
+            let subMap = typeParamSubstitutionMap(def.typeParams, args: needArgs)
+            let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: nil)
+            if constraintImplies(have, subBody, env: env, visited: nextVisited) {
+                return true
             }
         }
 
@@ -316,13 +308,9 @@ extension LilaTypeChecker {
                 // when components are satisfied.
                 if let def = ctx.env.lookupTypespec(specName), let body = def.body,
                    def.isBuiltIn || (!def.isSealed && isPurelyCompositional(body)) {
-                    var subMap: [String: LilaType] = [:]
-                    for (i, tp) in def.typeParams.enumerated() where i < specArgs.count {
-                        subMap[tp.name] = specArgs[i]
-                    }
-                    if let subBody = try? substituteTypespecExprRaw(body, map: subMap, selfType: type) {
-                        return typeSatisfies(type, subBody, ctx: ctx)
-                    }
+                    let subMap = typeParamSubstitutionMap(def.typeParams, args: specArgs)
+                    let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: type)
+                    return typeSatisfies(type, subBody, ctx: ctx)
                 }
                 return false
             }
@@ -370,30 +358,21 @@ extension LilaTypeChecker {
             }
         case .generic(let name, let args):
             if let st = ctx.env.lookupStruct(name) {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in st.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
+                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
                 for conf in st.conformances {
-                    let subArgs = conf.typeArgs.map { (try? substituteTypeRaw($0, map: subMap, selfType: type)) ?? $0 }
+                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: subMap, selfType: type) }
                     directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
                 }
             } else if let obj = ctx.env.lookupObject(name) {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in obj.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 for conf in obj.conformances {
-                    let subArgs = conf.typeArgs.map { (try? substituteTypeRaw($0, map: subMap, selfType: type)) ?? $0 }
+                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: subMap, selfType: type) }
                     directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
                 }
             } else if let u = ctx.env.lookupUnion(name) {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in u.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 for conf in u.conformances {
-                    let subArgs = conf.typeArgs.map { (try? substituteTypeRaw($0, map: subMap, selfType: type)) ?? $0 }
+                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: subMap, selfType: type) }
                     directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
                 }
             }
@@ -402,10 +381,11 @@ extension LilaTypeChecker {
         }
 
         // Applicable `extend` declarations
-        for ext in ctx.env.allExtensions() {
+        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+        for ext in extCandidates {
             if let bindings = matchExtension(ext, targetType: type, ctx: ctx) {
                 for conf in ext.conformances {
-                    let subArgs = conf.typeArgs.map { (try? substituteTypeRaw($0, map: bindings, selfType: type)) ?? $0 }
+                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: bindings, selfType: type) }
                     directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
                 }
             }
@@ -423,13 +403,9 @@ extension LilaTypeChecker {
                     results.append(args)
                 }
                 if let def = ctx.env.lookupTypespec(name), let body = def.body {
-                    var subMap: [String: LilaType] = [:]
-                    for (i, tp) in def.typeParams.enumerated() where i < args.count {
-                        subMap[tp.name] = args[i]
-                    }
-                    if let subBody = try? substituteTypespecExprRaw(body, map: subMap, selfType: type) {
-                        collectFromExpr(subBody)
-                    }
+                    let subMap = typeParamSubstitutionMap(def.typeParams, args: args)
+                    let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: type)
+                    collectFromExpr(subBody)
                 }
             case .intersection(let l, let r):
                 collectFromExpr(l)
@@ -464,9 +440,7 @@ extension LilaTypeChecker {
         for tp in ext.typeParams {
             guard let bound = bindings[tp.name] else { return nil }
             if let constraint = tp.constraint {
-                guard let subConstraint = try? substituteTypespecExprRaw(constraint, map: bindings, selfType: targetType) else {
-                    return nil
-                }
+                let subConstraint = substituteTypespecExprRaw(constraint, map: bindings, selfType: targetType)
                 if !typeSatisfies(bound, subConstraint, ctx: ctx) {
                     return nil
                 }
@@ -477,16 +451,42 @@ extension LilaTypeChecker {
 
     // MARK: - Capability Extraction (for Generic Bodies)
 
-    static func capabilities(for type: LilaType, ctx: CheckContext) -> TypeCapabilities {
-        if case .custom(let name) = type, let paramBoundOpt = ctx.activeTypeParams[name] {
-            guard let bound = paramBoundOpt else { return TypeCapabilities() }
-            return capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+    private static func rootTypeParamName(of type: LilaType) -> String? {
+        switch type {
+        case .custom(let n): return n
+        case .associated(let base, _): return rootTypeParamName(of: base)
+        default: return nil
         }
-        if case .associated(let base, let member) = type {
-            let baseCaps = capabilities(for: base, ctx: ctx)
-            if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
-                return capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+    }
+
+    static func capabilities(for type: LilaType, ctx: CheckContext) -> TypeCapabilities {
+        if let rootName = rootTypeParamName(of: type),
+           ctx.activeTypeParams.keys.contains(rootName) {
+            let rootBound = ctx.activeTypeParams[rootName] ?? nil
+            let cacheKey = CapabilitiesCache.Key(type: type, bound: rootBound)
+            if let cached = ctx.capabilitiesCache.get(cacheKey) {
+                return cached
             }
+            let result: TypeCapabilities
+            switch type {
+            case .custom:
+                if let bound = rootBound {
+                    result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+                } else {
+                    result = TypeCapabilities()
+                }
+            case .associated(let base, let member):
+                let baseCaps = capabilities(for: base, ctx: ctx)
+                if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
+                    result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+                } else {
+                    result = TypeCapabilities()
+                }
+            default:
+                result = TypeCapabilities()
+            }
+            ctx.capabilitiesCache.set(result, for: cacheKey)
+            return result
         }
         return TypeCapabilities()
     }
@@ -515,11 +515,8 @@ extension LilaTypeChecker {
             }
             var nextVisited = visited
             nextVisited.insert(key)
-            var subMap: [String: LilaType] = [:]
-            for (i, tp) in def.typeParams.enumerated() where i < args.count {
-                subMap[tp.name] = args[i]
-            }
-            let subBody = (try? substituteTypespecExprRaw(body, map: subMap, selfType: selfType)) ?? body
+            let subMap = typeParamSubstitutionMap(def.typeParams, args: args)
+            let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: selfType)
             return capabilities(forConstraint: subBody, selfType: selfType, ctx: ctx, visited: nextVisited)
 
         case .behavioral(let members):
@@ -529,13 +526,13 @@ extension LilaTypeChecker {
                 case .associatedType(let name, let constraint):
                     caps.associatedTypes[name] = constraint
                 case .field(let isMutable, let name, let type):
-                    let subType = (try? substituteTypeRaw(type, map: [:], selfType: selfType)) ?? type
+                    let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
                     caps.fields[name] = (isMutable, subType)
                 case .method(let isMutating, let name, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: (try? substituteTypeRaw($0.type, map: [:], selfType: selfType)) ?? $0.type)
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType))
                     }
-                    let subRet = (try? substituteTypeRaw(ret, map: [:], selfType: selfType)) ?? ret
+                    let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                     let method = LilaObjectMethod(
                         visibility: .public,
                         isMutating: isMutating,
@@ -547,9 +544,9 @@ extension LilaTypeChecker {
                     caps.methods[name, default: []].append(method)
                 case .operatorReq(let op, let params, let ret):
                     let subParams = params.map {
-                        (try? substituteTypeRaw($0.type, map: [:], selfType: selfType)) ?? $0.type
+                        substituteTypeRaw($0.type, map: [:], selfType: selfType)
                     }
-                    let subRet = (try? substituteTypeRaw(ret, map: [:], selfType: selfType)) ?? ret
+                    let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                     let key = OperatorKey(op: op, arity: params.count)
                     caps.operators[key, default: []].append((subParams, subRet))
                 }
@@ -606,14 +603,31 @@ extension LilaTypeChecker {
         for (name, methods) in b.methods {
             res.methods[name, default: []].append(contentsOf: methods)
         }
-        for (name, field) in b.fields where res.fields[name] == nil {
-            res.fields[name] = field
+        for (name, field) in b.fields {
+            if let existing = res.fields[name] {
+                if existing.type == field.type {
+                    res.fields[name] = (existing.isMutable || field.isMutable, existing.type)
+                }
+            } else {
+                res.fields[name] = field
+            }
         }
         for (key, sigs) in b.operators {
             res.operators[key, default: []].append(contentsOf: sigs)
         }
-        for (name, constraint) in b.associatedTypes where res.associatedTypes[name] == nil {
-            res.associatedTypes[name] = constraint
+        for (name, constraint) in b.associatedTypes {
+            if let existingOpt = res.associatedTypes[name] {
+                switch (existingOpt, constraint) {
+                case (nil, let c?):
+                    res.associatedTypes[name] = c
+                case (let c1?, let c2?) where c1 != c2:
+                    res.associatedTypes[name] = .intersection(c1, c2)
+                default:
+                    break
+                }
+            } else {
+                res.associatedTypes[name] = constraint
+            }
         }
         return res
     }
@@ -778,11 +792,11 @@ extension LilaTypeChecker {
         newExtensions: [CheckedExtensionDef],
         ctx: CheckContext
     ) throws {
-        let allExts = ctx.env.allExtensions()
         for ext in newExtensions {
             let targetDesc = ext.targetType.descriptionName
             let specDesc = ext.conformances.first?.descriptionName ?? "extend"
-            if let base = baseTypeName(of: ext.targetType) {
+            let base = baseTypeName(of: ext.targetType)
+            if let base {
                 if let obj = ctx.env.lookupObject(base) {
                     for assocName in ext.associatedTypes.keys where obj.associatedTypes[assocName] != nil {
                         throw LilaCompileError.conflictingConformance(
@@ -824,7 +838,8 @@ extension LilaTypeChecker {
                 conformances: ext.conformances,
                 isExtension: true
             )
-            for other in allExts where other.id != ext.id {
+            let candidateExts = base.map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+            for other in candidateExts where other.id != ext.id {
                 let b1 = baseTypeName(of: ext.targetType)
                 let b2 = baseTypeName(of: other.targetType)
                 if b1 != b2 { continue }
@@ -891,7 +906,7 @@ extension LilaTypeChecker {
                     if !permitted.contains(baseName) {
                         throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
                     }
-                } else if specDef.body == nil || containsBehavioral(specDef.body!, env: ctx.env) {
+                } else {
                     throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
                 }
             }
@@ -909,17 +924,14 @@ extension LilaTypeChecker {
                     actual: ref.typeArgs.count
                 )
             }
-            var specMap: [String: LilaType] = [:]
-            for (i, tp) in specDef.typeParams.enumerated() {
-                specMap[tp.name] = ref.typeArgs[i]
-            }
+            let specMap = typeParamSubstitutionMap(specDef.typeParams, args: ref.typeArgs)
             for (i, tp) in specDef.typeParams.enumerated() {
                 let arg = ref.typeArgs[i]
-                if arg == .void {
+                if arg == .void || ctx.env.eraseToRuntimeType(arg) == .void {
                     throw LilaCompileError.typeMismatch(expected: "non-Void type", actual: "Void")
                 }
                 if let constraint = tp.constraint {
-                    let subConstraint = try substituteTypespecExprRaw(constraint, map: specMap, selfType: type)
+                    let subConstraint = substituteTypespecExprRaw(constraint, map: specMap, selfType: type)
                     if !typeSatisfies(arg, subConstraint, ctx: ctx) {
                         throw LilaCompileError.constraintNotSatisfied(
                             type: arg.descriptionName,
@@ -963,7 +975,7 @@ extension LilaTypeChecker {
         let assocMap = allAssociatedTypes(for: type, ctx: ctx)
 
         var reqs = FlattenedRequirements()
-        try flattenRequirements(
+        flattenRequirements(
             expr: body,
             map: specMap,
             selfType: type,
@@ -1136,9 +1148,9 @@ extension LilaTypeChecker {
         ctx: CheckContext,
         visited: Set<String>,
         into reqs: inout FlattenedRequirements
-    ) throws {
-        func resolveReqType(_ raw: LilaType) throws -> LilaType {
-            let sub = try substituteTypeRaw(raw, map: map, selfType: selfType)
+    ) {
+        func resolveReqType(_ raw: LilaType) -> LilaType {
+            let sub = substituteTypeRaw(raw, map: map, selfType: selfType)
             return resolveAssocWithMap(sub, selfType: selfType, assocMap: assocMap)
         }
 
@@ -1147,46 +1159,43 @@ extension LilaTypeChecker {
             for m in members {
                 switch m {
                 case .associatedType(let name, let constraint):
-                    let subConstraint = try constraint.map {
-                        try substituteTypespecExprRaw($0, map: map, selfType: selfType)
+                    let subConstraint = constraint.map {
+                        substituteTypespecExprRaw($0, map: map, selfType: selfType)
                     }
                     reqs.associatedTypes.append((name, subConstraint))
                 case .field(let isMutable, let name, let type):
-                    reqs.fields.append((isMutable, name, try resolveReqType(type)))
+                    reqs.fields.append((isMutable, name, resolveReqType(type)))
                 case .method(let isMutating, let name, let params, let ret):
-                    let resolvedParams = try params.map { LilaParam(name: $0.name, type: try resolveReqType($0.type)) }
-                    let resolvedRet = try resolveReqType(ret)
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type)) }
+                    let resolvedRet = resolveReqType(ret)
                     reqs.methods.append((isMutating, name, resolvedParams, resolvedRet))
                 case .operatorReq(let op, let params, let ret):
-                    let resolvedParams = try params.map { LilaParam(name: $0.name, type: try resolveReqType($0.type)) }
-                    let resolvedRet = try resolveReqType(ret)
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type)) }
+                    let resolvedRet = resolveReqType(ret)
                     reqs.operators.append((op, resolvedParams, resolvedRet))
                 }
             }
 
         case .intersection(let lhs, let rhs):
-            try flattenRequirements(expr: lhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
-            try flattenRequirements(expr: rhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
+            flattenRequirements(expr: lhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
+            flattenRequirements(expr: rhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
 
         case .union:
-            reqs.unions.append(try substituteTypespecExprRaw(expr, map: map, selfType: selfType))
+            reqs.unions.append(substituteTypespecExprRaw(expr, map: map, selfType: selfType))
 
         case .named(let name, let args):
             if visited.contains(name) { return }
-            let subArgs = try args.map { try resolveReqType($0) }
+            let subArgs = args.map { resolveReqType($0) }
             if let def = ctx.env.lookupTypespec(name) {
                 if def.isBuiltIn {
                     reqs.unions.append(.named(name: name, typeArgs: subArgs))
                     return
                 }
                 guard let subBody = def.body else { return }
-                var nextMap: [String: LilaType] = [:]
-                for (i, tp) in def.typeParams.enumerated() where i < subArgs.count {
-                    nextMap[tp.name] = subArgs[i]
-                }
+                let nextMap = typeParamSubstitutionMap(def.typeParams, args: subArgs)
                 var nextVisited = visited
                 nextVisited.insert(name)
-                try flattenRequirements(
+                flattenRequirements(
                     expr: subBody,
                     map: nextMap,
                     selfType: selfType,
@@ -1213,6 +1222,11 @@ extension LilaTypeChecker {
             return .associated(base: resolvedBase, member: member)
         case .generic(let name, let args):
             return .generic(name: name, args: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
+        case .function(let params, let returnType):
+            return .function(
+                params: params.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) },
+                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap)
+            )
         default:
             return type
         }
@@ -1227,21 +1241,19 @@ extension LilaTypeChecker {
             }
         case .generic(let name, let args):
             if let obj = ctx.env.lookupObject(name) {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in obj.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 for (k, v) in obj.associatedTypes {
-                    result[k] = (try? substituteTypeRaw(v, map: subMap, selfType: type)) ?? v
+                    result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
                 }
             }
         default:
             break
         }
-        for ext in ctx.env.allExtensions() {
+        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+        for ext in extCandidates {
             if let bindings = matchExtension(ext, targetType: type, ctx: ctx) {
                 for (k, v) in ext.associatedTypes {
-                    result[k] = (try? substituteTypeRaw(v, map: bindings, selfType: type)) ?? v
+                    result[k] = substituteTypeRaw(v, map: bindings, selfType: type)
                 }
             }
         }
@@ -1267,20 +1279,14 @@ extension LilaTypeChecker {
         case .generic(let typeName, let args):
             if let st = ctx.env.lookupStruct(typeName),
                let f = st.fields.first(where: { $0.name == name }) {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in st.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
-                let t = (try? substituteTypeRaw(f.type, map: subMap, selfType: type)) ?? f.type
+                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
+                let t = substituteTypeRaw(f.type, map: subMap, selfType: type)
                 return (.public, true, t)
             }
             if let obj = ctx.env.lookupObject(typeName),
                let f = obj.fields.first(where: { $0.name == name }) {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in obj.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
-                let t = (try? substituteTypeRaw(f.type, map: subMap, selfType: type)) ?? f.type
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                let t = substituteTypeRaw(f.type, map: subMap, selfType: type)
                 return (f.visibility, f.isMutable, t)
             }
             return nil
@@ -1301,14 +1307,11 @@ extension LilaTypeChecker {
             }
         case .generic(let typeName, let args):
             if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in obj.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: (try? substituteTypeRaw($0.type, map: subMap, selfType: type)) ?? $0.type)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type))
                 }
-                let subRet = (try? substituteTypeRaw(m.returnType, map: subMap, selfType: type)) ?? m.returnType
+                let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
                 return LilaObjectMethod(
                     visibility: m.visibility,
                     isMutating: m.isMutating,
@@ -1321,12 +1324,13 @@ extension LilaTypeChecker {
         default:
             break
         }
-        for ext in ctx.env.allExtensions() {
+        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+        for ext in extCandidates {
             if let bindings = matchExtension(ext, targetType: type, ctx: ctx), let m = ext.methods[name] {
                 let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: (try? substituteTypeRaw($0.type, map: bindings, selfType: type)) ?? $0.type)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: bindings, selfType: type))
                 }
-                let subRet = (try? substituteTypeRaw(m.returnType, map: bindings, selfType: type)) ?? m.returnType
+                let subRet = substituteTypeRaw(m.returnType, map: bindings, selfType: type)
                 return LilaObjectMethod(
                     visibility: m.visibility,
                     isMutating: m.isMutating,
@@ -1352,14 +1356,11 @@ extension LilaTypeChecker {
             }
         case .generic(let typeName, let args):
             if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
-                var subMap: [String: LilaType] = [:]
-                for (i, tp) in obj.typeParams.enumerated() where i < args.count {
-                    subMap[tp.name] = args[i]
-                }
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = opDecl.params.map {
-                    LilaParam(name: $0.name, type: (try? substituteTypeRaw($0.type, map: subMap, selfType: type)) ?? $0.type)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type))
                 }
-                let subRet = (try? substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)) ?? opDecl.returnType
+                let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
                 return LilaOperatorDecl(
                     visibility: opDecl.visibility,
                     op: opDecl.op,
@@ -1371,12 +1372,13 @@ extension LilaTypeChecker {
         default:
             break
         }
-        for ext in ctx.env.allExtensions() {
+        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
+        for ext in extCandidates {
             if let bindings = matchExtension(ext, targetType: type, ctx: ctx), let opDecl = ext.operators[key] {
                 let subParams = opDecl.params.map {
-                    LilaParam(name: $0.name, type: (try? substituteTypeRaw($0.type, map: bindings, selfType: type)) ?? $0.type)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: bindings, selfType: type))
                 }
-                let subRet = (try? substituteTypeRaw(opDecl.returnType, map: bindings, selfType: type)) ?? opDecl.returnType
+                let subRet = substituteTypeRaw(opDecl.returnType, map: bindings, selfType: type)
                 return LilaOperatorDecl(
                     visibility: opDecl.visibility,
                     op: opDecl.op,
@@ -1400,47 +1402,6 @@ extension LilaTypeChecker {
         scopeIdx: Int,
         ctx: CheckContext
     ) throws {
-        // Group all conformance records across scopes by base type name.
-        var recordsByBase: [String: [ConformanceRecord]] = [:]
-
-        for scope in ctx.env.scopes {
-            for (name, nt) in scope.newtypes where !nt.conformances.isEmpty {
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: [], targetType: .custom(name), conformances: nt.conformances, isExtension: false)
-                )
-            }
-            for (name, st) in scope.structs where !st.conformances.isEmpty {
-                let target: LilaType = st.typeParams.isEmpty
-                    ? .custom(name)
-                    : .generic(name: name, args: st.typeParams.map { .custom($0.name) })
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: st.typeParams, targetType: target, conformances: st.conformances, isExtension: false)
-                )
-            }
-            for (name, u) in scope.unions where !u.conformances.isEmpty {
-                let target: LilaType = u.typeParams.isEmpty
-                    ? .custom(name)
-                    : .generic(name: name, args: u.typeParams.map { .custom($0.name) })
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: u.typeParams, targetType: target, conformances: u.conformances, isExtension: false)
-                )
-            }
-            for (name, obj) in scope.objects where !obj.conformances.isEmpty {
-                let target: LilaType = obj.typeParams.isEmpty
-                    ? .custom(name)
-                    : .generic(name: name, args: obj.typeParams.map { .custom($0.name) })
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: obj.typeParams, targetType: target, conformances: obj.conformances, isExtension: false)
-                )
-            }
-            for ext in scope.extensions {
-                let base = baseTypeName(of: ext.targetType) ?? ext.targetType.descriptionName
-                recordsByBase[base, default: []].append(
-                    ConformanceRecord(typeParams: ext.typeParams, targetType: ext.targetType, conformances: ext.conformances, isExtension: true)
-                )
-            }
-        }
-
         // Only examine base types touched by declarations in the current batch.
         var touchedBases = Set<String>()
         for n in newtypeNames where !(ctx.env.scopes[scopeIdx].newtypes[n]?.conformances.isEmpty ?? true) { touchedBases.insert(n) }
@@ -1450,6 +1411,49 @@ extension LilaTypeChecker {
         for ext in newExtensions {
             if let base = baseTypeName(of: ext.targetType) {
                 touchedBases.insert(base)
+            }
+        }
+        if touchedBases.isEmpty { return }
+
+        // Group conformance records across scopes for touched base types only.
+        var recordsByBase: [String: [ConformanceRecord]] = [:]
+
+        for scope in ctx.env.scopes {
+            for (name, nt) in scope.newtypes where touchedBases.contains(name) && !nt.conformances.isEmpty {
+                recordsByBase[name, default: []].append(
+                    ConformanceRecord(typeParams: [], targetType: .custom(name), conformances: nt.conformances, isExtension: false)
+                )
+            }
+            for (name, st) in scope.structs where touchedBases.contains(name) && !st.conformances.isEmpty {
+                let target: LilaType = st.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: st.typeParams.map { .custom($0.name) })
+                recordsByBase[name, default: []].append(
+                    ConformanceRecord(typeParams: st.typeParams, targetType: target, conformances: st.conformances, isExtension: false)
+                )
+            }
+            for (name, u) in scope.unions where touchedBases.contains(name) && !u.conformances.isEmpty {
+                let target: LilaType = u.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: u.typeParams.map { .custom($0.name) })
+                recordsByBase[name, default: []].append(
+                    ConformanceRecord(typeParams: u.typeParams, targetType: target, conformances: u.conformances, isExtension: false)
+                )
+            }
+            for (name, obj) in scope.objects where touchedBases.contains(name) && !obj.conformances.isEmpty {
+                let target: LilaType = obj.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: obj.typeParams.map { .custom($0.name) })
+                recordsByBase[name, default: []].append(
+                    ConformanceRecord(typeParams: obj.typeParams, targetType: target, conformances: obj.conformances, isExtension: false)
+                )
+            }
+            for ext in scope.extensions {
+                let base = baseTypeName(of: ext.targetType) ?? ext.targetType.descriptionName
+                guard touchedBases.contains(base) else { continue }
+                recordsByBase[base, default: []].append(
+                    ConformanceRecord(typeParams: ext.typeParams, targetType: ext.targetType, conformances: ext.conformances, isExtension: true)
+                )
             }
         }
 
@@ -1531,17 +1535,17 @@ extension LilaTypeChecker {
         // Rename type parameters of r1 and r2 to disjoint fresh meta-names `$1_<name>` and `$2_<name>`
         let map1 = Dictionary(uniqueKeysWithValues: r1.typeParams.map { ($0.name, LilaType.custom("$1_\($0.name)")) })
         let map2 = Dictionary(uniqueKeysWithValues: r2.typeParams.map { ($0.name, LilaType.custom("$2_\($0.name)")) })
-        let t1 = (try? substituteTypeRaw(r1.targetType, map: map1, selfType: nil)) ?? r1.targetType
-        let t2 = (try? substituteTypeRaw(r2.targetType, map: map2, selfType: nil)) ?? r2.targetType
+        let t1 = substituteTypeRaw(r1.targetType, map: map1, selfType: nil)
+        let t2 = substituteTypeRaw(r2.targetType, map: map2, selfType: nil)
 
         var constraints1: [String: LilaTypespecExpr?] = [:]
         for tp in r1.typeParams {
-            let subC = tp.constraint.flatMap { try? substituteTypespecExprRaw($0, map: map1, selfType: nil) }
+            let subC = tp.constraint.map { substituteTypespecExprRaw($0, map: map1, selfType: nil) }
             constraints1["$1_\(tp.name)"] = subC
         }
         var constraints2: [String: LilaTypespecExpr?] = [:]
         for tp in r2.typeParams {
-            let subC = tp.constraint.flatMap { try? substituteTypespecExprRaw($0, map: map2, selfType: nil) }
+            let subC = tp.constraint.map { substituteTypespecExprRaw($0, map: map2, selfType: nil) }
             constraints2["$2_\(tp.name)"] = subC
         }
 
@@ -1578,6 +1582,8 @@ extension LilaTypeChecker {
         case .custom(let n): return metaVars.contains(n)
         case .generic(_, let args): return args.contains { containsMeta($0, metaVars: metaVars) }
         case .associated(let b, _): return containsMeta(b, metaVars: metaVars)
+        case .function(let params, let ret):
+            return params.contains { containsMeta($0, metaVars: metaVars) } || containsMeta(ret, metaVars: metaVars)
         default: return false
         }
     }
@@ -1624,6 +1630,15 @@ extension LilaTypeChecker {
                 }
             }
             return true
+        }
+        if case .function(let pa, let reta) = ra, case .function(let pb, let retb) = rb,
+           pa.count == pb.count {
+            for (x, y) in zip(pa, pb) {
+                if !unifyTwoPatterns(x, y, metaVars: metaVars, bindings: &bindings) {
+                    return false
+                }
+            }
+            return unifyTwoPatterns(reta, retb, metaVars: metaVars, bindings: &bindings)
         }
         return false
     }
@@ -1681,27 +1696,35 @@ extension LilaTypeChecker {
         }
     }
 
+    static func typeParamSubstitutionMap(_ params: [LilaTypeParam], args: [LilaType]) -> [String: LilaType] {
+        var map: [String: LilaType] = [:]
+        for (i, tp) in params.enumerated() where i < args.count {
+            map[tp.name] = args[i]
+        }
+        return map
+    }
+
     /// Substitutes type variables without resolving `.associated` against concrete objects (safe during early Pass 2/3).
     static func substituteTypeRaw(
         _ type: LilaType,
         map: [String: LilaType],
         selfType: LilaType?
-    ) throws -> LilaType {
+    ) -> LilaType {
         switch type {
         case .selfType:
             return selfType ?? .selfType
         case .custom(let name):
             return map[name] ?? .custom(name)
         case .generic(let name, let args):
-            let subArgs = try args.map { try substituteTypeRaw($0, map: map, selfType: selfType) }
+            let subArgs = args.map { substituteTypeRaw($0, map: map, selfType: selfType) }
             return .generic(name: name, args: subArgs)
         case .associated(let base, let member):
-            let subBase = try substituteTypeRaw(base, map: map, selfType: selfType)
+            let subBase = substituteTypeRaw(base, map: map, selfType: selfType)
             return .associated(base: subBase, member: member)
         case .function(let params, let returnType):
             return .function(
-                params: try params.map { try substituteTypeRaw($0, map: map, selfType: selfType) },
-                returnType: try substituteTypeRaw(returnType, map: map, selfType: selfType)
+                params: params.map { substituteTypeRaw($0, map: map, selfType: selfType) },
+                returnType: substituteTypeRaw(returnType, map: map, selfType: selfType)
             )
         default:
             return type
@@ -1712,43 +1735,43 @@ extension LilaTypeChecker {
         _ expr: LilaTypespecExpr,
         map: [String: LilaType],
         selfType: LilaType?
-    ) throws -> LilaTypespecExpr {
+    ) -> LilaTypespecExpr {
         switch expr {
         case .named(let name, let args):
-            let subArgs = try args.map { try substituteTypeRaw($0, map: map, selfType: selfType) }
+            let subArgs = args.map { substituteTypeRaw($0, map: map, selfType: selfType) }
             return .named(name: name, typeArgs: subArgs)
         case .behavioral(let members):
-            let subMembers: [LilaTypespecMember] = try members.map { m in
+            let subMembers: [LilaTypespecMember] = members.map { m in
                 switch m {
                 case .associatedType(let name, let constraint):
-                    let subC = try constraint.map { try substituteTypespecExprRaw($0, map: map, selfType: selfType) }
+                    let subC = constraint.map { substituteTypespecExprRaw($0, map: map, selfType: selfType) }
                     return .associatedType(name: name, constraint: subC)
                 case .field(let isMutable, let name, let type):
-                    return .field(isMutable: isMutable, name: name, type: try substituteTypeRaw(type, map: map, selfType: selfType))
+                    return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
                 case .method(let isMutating, let name, let params, let ret):
-                    let subParams = try params.map {
-                        LilaParam(name: $0.name, type: try substituteTypeRaw($0.type, map: map, selfType: selfType))
+                    let subParams = params.map {
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType))
                     }
-                    let subRet = try substituteTypeRaw(ret, map: map, selfType: selfType)
+                    let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .method(isMutating: isMutating, name: name, params: subParams, returnType: subRet)
                 case .operatorReq(let op, let params, let ret):
-                    let subParams = try params.map {
-                        LilaParam(name: $0.name, type: try substituteTypeRaw($0.type, map: map, selfType: selfType))
+                    let subParams = params.map {
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType))
                     }
-                    let subRet = try substituteTypeRaw(ret, map: map, selfType: selfType)
+                    let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .operatorReq(op: op, params: subParams, returnType: subRet)
                 }
             }
             return .behavioral(members: subMembers)
         case .intersection(let l, let r):
             return .intersection(
-                try substituteTypespecExprRaw(l, map: map, selfType: selfType),
-                try substituteTypespecExprRaw(r, map: map, selfType: selfType)
+                substituteTypespecExprRaw(l, map: map, selfType: selfType),
+                substituteTypespecExprRaw(r, map: map, selfType: selfType)
             )
         case .union(let l, let r):
             return .union(
-                try substituteTypespecExprRaw(l, map: map, selfType: selfType),
-                try substituteTypespecExprRaw(r, map: map, selfType: selfType)
+                substituteTypespecExprRaw(l, map: map, selfType: selfType),
+                substituteTypespecExprRaw(r, map: map, selfType: selfType)
             )
         }
     }
@@ -1787,6 +1810,12 @@ extension LilaTypeChecker {
             let resolvedArgs = try args.map { try resolveAssociatedType($0, ctx: ctx) }
             return .generic(name: name, args: resolvedArgs)
 
+        case .function(let params, let returnType):
+            return .function(
+                params: try params.map { try resolveAssociatedType($0, ctx: ctx) },
+                returnType: try resolveAssociatedType(returnType, ctx: ctx)
+            )
+
         default:
             return type
         }
@@ -1798,8 +1827,79 @@ extension LilaTypeChecker {
         selfType: LilaType?,
         ctx: CheckContext
     ) throws -> LilaType {
-        let raw = try substituteTypeRaw(type, map: map, selfType: selfType)
+        let raw = substituteTypeRaw(type, map: map, selfType: selfType)
         return try resolveAssociatedType(raw, ctx: ctx)
+    }
+
+    private static func substituteTypeParams(
+        _ typeParams: [LilaTypeParam],
+        map: [String: LilaType],
+        selfType: LilaType?,
+        ctx: CheckContext
+    ) throws -> (params: [LilaTypeParam], innerMap: [String: LilaType]) {
+        var innerMap = map
+        for tp in typeParams { innerMap.removeValue(forKey: tp.name) }
+        let subParams = try typeParams.map { tp -> LilaTypeParam in
+            switch tp.kind {
+            case .type:
+                let subConstraint = tp.constraint.map {
+                    substituteTypespecExprRaw($0, map: innerMap, selfType: selfType)
+                }
+                return LilaTypeParam(name: tp.name, constraint: subConstraint, kind: .type)
+            case .comptimeValue(let t):
+                return LilaTypeParam(
+                    name: tp.name,
+                    constraint: nil,
+                    kind: .comptimeValue(try substituteType(t, map: innerMap, selfType: selfType, ctx: ctx))
+                )
+            case .comptimeFunction(let t):
+                return LilaTypeParam(
+                    name: tp.name,
+                    constraint: nil,
+                    kind: .comptimeFunction(try substituteType(t, map: innerMap, selfType: selfType, ctx: ctx))
+                )
+            }
+        }
+        return (subParams, innerMap)
+    }
+
+    private static func substituteMethodsAndOperators(
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        map: [String: LilaType],
+        selfType: LilaType?,
+        ctx: CheckContext
+    ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
+        let subMethods = try methods.map { m in
+            let subParams = try m.params.map {
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx))
+            }
+            let subRet = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
+            let subBody = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            return LilaObjectMethod(
+                visibility: m.visibility,
+                isMutating: m.isMutating,
+                name: m.name,
+                params: subParams,
+                returnType: subRet,
+                body: subBody
+            )
+        }
+        let subOps = try operators.map { op in
+            let subParams = try op.params.map {
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx))
+            }
+            let subRet = try substituteType(op.returnType, map: map, selfType: selfType, ctx: ctx)
+            let subBody = try op.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            return LilaOperatorDecl(
+                visibility: op.visibility,
+                op: op.op,
+                params: subParams,
+                returnType: subRet,
+                body: subBody
+            )
+        }
+        return (subMethods, subOps)
     }
 
     static func substituteStmt(
@@ -1860,14 +1960,13 @@ extension LilaTypeChecker {
             return .returnStmt(try expr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
 
         case .funcDecl(let name, let typeParams, let params, let ret, let body):
-            var innerMap = map
-            for tp in typeParams { innerMap.removeValue(forKey: tp.name) }
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
                 LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx))
             }
             let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
-            return .funcDecl(name: name, typeParams: typeParams, params: subParams, returnType: subRet, body: subBody)
+            return .funcDecl(name: name, typeParams: subTypeParams, params: subParams, returnType: subRet, body: subBody)
 
         case .matchStmt(let subject, let arms):
             let subSubject = try substituteExpr(subject, map: map, selfType: selfType, ctx: ctx)
@@ -1879,11 +1978,148 @@ extension LilaTypeChecker {
             }
             return .matchStmt(subject: subSubject, arms: subArms)
 
+        case .structDecl(let name, let isSealed, let typeParams, let conformances, let fields):
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
+            let subConf = conformances.map {
+                LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
+            }
+            let subFields = try fields.map {
+                LilaStructField(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+            }
+            return .structDecl(
+                name: name,
+                isSealed: isSealed,
+                typeParams: subTypeParams,
+                conformances: subConf,
+                fields: subFields
+            )
+
+        case .unionDecl(let name, let isSealed, let typeParams, let conformances, let variants):
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
+            let subConf = conformances.map {
+                LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
+            }
+            let subVariants = try variants.map { v in
+                LilaUnionVariant(
+                    name: v.name,
+                    fields: try v.fields.map {
+                        LilaStructField(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+                    }
+                )
+            }
+            return .unionDecl(
+                name: name,
+                isSealed: isSealed,
+                typeParams: subTypeParams,
+                conformances: subConf,
+                variants: subVariants
+            )
+
+        case .objectDecl(let name, let isSealed, let typeParams, let conformances, let assocTypes, let fields, let initializer, let methods, let operators):
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
+            let subConf = conformances.map {
+                LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
+            }
+            let subAssoc = try assocTypes.map {
+                LilaAssociatedTypeBinding(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+            }
+            let subFields = try fields.map {
+                LilaObjectField(
+                    visibility: $0.visibility,
+                    isMutable: $0.isMutable,
+                    name: $0.name,
+                    type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx),
+                    defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: innerMap, selfType: nil, ctx: ctx) }
+                )
+            }
+            let subInit: LilaObjectInit? = try initializer.map { initDef in
+                let p = try initDef.params.map {
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+                }
+                let b = try initDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
+                return LilaObjectInit(visibility: initDef.visibility, params: p, body: b)
+            }
+            let (subMethods, subOps) = try substituteMethodsAndOperators(
+                methods: methods,
+                operators: operators,
+                map: innerMap,
+                selfType: nil,
+                ctx: ctx
+            )
+            return .objectDecl(
+                name: name,
+                isSealed: isSealed,
+                typeParams: subTypeParams,
+                conformances: subConf,
+                associatedTypes: subAssoc,
+                fields: subFields,
+                initializer: subInit,
+                methods: subMethods,
+                operators: subOps
+            )
+
+        case .newtypeDecl(let name, let isSealed, let underlyingType, let conformances):
+            let subUnderlying = try substituteType(underlyingType, map: map, selfType: nil, ctx: ctx)
+            let subConf = conformances.map {
+                LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: map, selfType: nil) })
+            }
+            return .newtypeDecl(name: name, isSealed: isSealed, underlyingType: subUnderlying, conformances: subConf)
+
+        case .aliasDecl(let name, let target):
+            if let sub = map[target] {
+                if case .constant(.function(let fname)) = sub {
+                    return .aliasDecl(name: name, target: fname)
+                }
+                return .aliasTypeDecl(name: name, targetType: sub)
+            }
+            return stmt
+
+        case .aliasTypeDecl(let name, let targetType):
+            return .aliasTypeDecl(name: name, targetType: try substituteType(targetType, map: map, selfType: selfType, ctx: ctx))
+
+        case .genericAliasDecl(let name, let typeParams, let targetType):
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
+            let subTarget = try substituteType(targetType, map: innerMap, selfType: nil, ctx: ctx)
+            return .genericAliasDecl(name: name, typeParams: subTypeParams, targetType: subTarget)
+
+        case .typespecDecl(let name, let isSealed, let typeParams, let permittedTypes, let body):
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
+            let subBody = body.map { substituteTypespecExprRaw($0, map: innerMap, selfType: nil) }
+            return .typespecDecl(
+                name: name,
+                isSealed: isSealed,
+                typeParams: subTypeParams,
+                permittedTypes: permittedTypes,
+                body: subBody
+            )
+
+        case .extendDecl(let typeParams, let targetType, let conformances, let assocTypes, let methods, let operators):
+            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
+            let subTarget = try substituteType(targetType, map: innerMap, selfType: nil, ctx: ctx)
+            let subConf = conformances.map {
+                LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
+            }
+            let subAssoc = try assocTypes.map {
+                LilaAssociatedTypeBinding(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+            }
+            let (subMethods, subOps) = try substituteMethodsAndOperators(
+                methods: methods,
+                operators: operators,
+                map: innerMap,
+                selfType: nil,
+                ctx: ctx
+            )
+            return .extendDecl(
+                typeParams: subTypeParams,
+                targetType: subTarget,
+                conformances: subConf,
+                associatedTypes: subAssoc,
+                methods: subMethods,
+                operators: subOps
+            )
+
         case .expr(let expr):
             return .expr(try substituteExpr(expr, map: map, selfType: selfType, ctx: ctx))
-
-        default:
-            return stmt
         }
     }
 
