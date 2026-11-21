@@ -90,25 +90,15 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
 
 /// Compile-time-only descriptor types returned by `reflect.*`.
 public enum LilaReflectType: Equatable, Hashable, Sendable {
-    case fieldList
     case fieldInfo
-    case variantList
     case variantInfo
-    case paramList
     case paramInfo
-    case annotationList
-    case effectList
 
     public var descriptionName: String {
         switch self {
-        case .fieldList: return "ReflectFieldList"
         case .fieldInfo: return "ReflectFieldInfo"
-        case .variantList: return "ReflectVariantList"
         case .variantInfo: return "ReflectVariantInfo"
-        case .paramList: return "ReflectParamList"
         case .paramInfo: return "ReflectParamInfo"
-        case .annotationList: return "ReflectAnnotationList"
-        case .effectList: return "ReflectEffectList"
         }
     }
 }
@@ -128,6 +118,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case selfType
     case custom(String)
     case generic(name: String, args: [LilaType])
+    case buffer(LilaType)
     case associated(base: LilaType, member: String)
     /// First-class function type: `(P1, P2) -> R` with declared effect permissions and purity.
     case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
@@ -203,6 +194,8 @@ extension LilaType {
         case .custom(let name): return name
         case .generic(let name, let args):
             return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
+        case .buffer(let elem):
+            return "__Buffer<\(elem.descriptionName)>"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
         case .function(let params, let returnType, let effects, let isPure):
@@ -652,6 +645,16 @@ public struct LilaOperatorDecl: Equatable, Sendable {
     }
 }
 
+public struct LilaFieldInit: Equatable, Sendable {
+    public let name: String
+    public let expr: LilaExpr
+
+    public init(name: String, expr: LilaExpr) {
+        self.name = name
+        self.expr = expr
+    }
+}
+
 public indirect enum LilaExpr: Equatable, Sendable {
     case intLiteral(String)
     case floatLiteral(String)
@@ -682,6 +685,16 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case qualifiedVariant(typeName: String, typeArgs: [LilaType], variant: String, args: [LilaCallArg]?)
     /// Lowered union value construction (produced by the type checker).
     case constructUnion(typeName: String, variant: String, args: [LilaCallArg])
+    /// Array literal `[e1, e2, ...]`.
+    case arrayLiteral([LilaExpr])
+    /// Subscript access `target[index]`.
+    case subscriptAccess(target: LilaExpr, index: LilaExpr)
+    /// Lowered runtime/compiler intrinsic call (e.g. `__bufAlloc`, `__bufGet`, `__bufSet`, `__bufClear`, `__trap`).
+    case intrinsicCall(name: String, typeArgs: [LilaType], args: [LilaExpr])
+    /// Lowered contiguous buffer literal (used for array literals and folded comptime collections).
+    case constructBuffer(elements: [LilaExpr], capacity: Int)
+    /// Lowered direct object construction bypassing `init` visibility (used for array literals and comptime folding).
+    case constructObjectDirect(typeName: String, fields: [LilaFieldInit])
     /// `comptime <expr>` — evaluated during compilation and replaced by a constant literal.
     case comptimeExpr(LilaExpr)
     /// `compileError(msg)` — aborts compilation with a user diagnostic message during comptime evaluation.
@@ -691,14 +704,17 @@ public indirect enum LilaExpr: Equatable, Sendable {
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
+    case importDecl(path: [String])
     case letDecl(name: String, type: LilaType?, value: LilaExpr)
     case varDecl(name: String, type: LilaType?, value: LilaExpr)
     case assignment(name: String, value: LilaExpr)
     case memberAssignment(target: LilaExpr, member: String, value: LilaExpr)
+    case subscriptAssignment(target: LilaExpr, index: LilaExpr, value: LilaExpr)
     case builtInCall(name: String, arg: LilaExpr)
     case ifElse(cond: LilaExpr, thenBranch: [LilaStmt], elseBranch: [LilaStmt]?)
     case whileLoop(cond: LilaExpr, body: [LilaStmt])
     case forLoop(varName: String, start: LilaExpr, end: LilaExpr, body: [LilaStmt])
+    case forEachLoop(varName: String, collection: LilaExpr, body: [LilaStmt])
     case breakStmt
     case continueStmt
     case funcDecl(

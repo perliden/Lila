@@ -23,8 +23,51 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case structInstance(type: String, fields: [String: LilaValue])
     case objectInstance(type: String, fields: [String: LilaValue])
     case unionInstance(type: String, variant: String, fieldNames: [String], fieldValues: [LilaValue])
+    case buffer(elements: [LilaValue?], capacity: Int)
     /// A reference to a named function. No allocation: it shares the declared function.
     case function(LilaFunction)
+
+    public static func == (lhs: LilaValue, rhs: LilaValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.int16(let a), .int16(let b)): return a == b
+        case (.int32(let a), .int32(let b)): return a == b
+        case (.int64(let a), .int64(let b)): return a == b
+        case (.uint16(let a), .uint16(let b)): return a == b
+        case (.uint32(let a), .uint32(let b)): return a == b
+        case (.uint64(let a), .uint64(let b)): return a == b
+        case (.float32(let a), .float32(let b)): return a == b
+        case (.float64(let a), .float64(let b)): return a == b
+        case (.string(let a), .string(let b)): return a == b
+        case (.boolean(let a), .boolean(let b)): return a == b
+        case (.void, .void): return true
+        case (.structInstance(let t1, let f1), .structInstance(let t2, let f2)):
+            return t1 == t2 && f1 == f2
+        case (.objectInstance(let t1, let f1), .objectInstance(let t2, let f2)):
+            guard t1 == t2 else { return false }
+            if t1.hasPrefix("Array__mono<"),
+               case .int64(let len1)? = f1["len"],
+               case .int64(let len2)? = f2["len"],
+               case .buffer(let e1, _)? = f1["storage"],
+               case .buffer(let e2, _)? = f2["storage"] {
+                guard len1 == len2, len1 >= 0 else { return false }
+                let count = Int(len1)
+                guard count <= e1.count && count <= e2.count else { return false }
+                for i in 0..<count {
+                    if e1[i] != e2[i] { return false }
+                }
+                return true
+            }
+            return f1 == f2
+        case (.unionInstance(let t1, let v1, let fn1, let fv1), .unionInstance(let t2, let v2, let fn2, let fv2)):
+            return t1 == t2 && v1 == v2 && fn1 == fn2 && fv1 == fv2
+        case (.buffer(let e1, let c1), .buffer(let e2, let c2)):
+            return c1 == c2 && e1 == e2
+        case (.function(let a), .function(let b)):
+            return a == b
+        default:
+            return false
+        }
+    }
 
     public var description: String {
         switch self {
@@ -42,7 +85,23 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return String(v)
         case .void:
             return ""
-        case .structInstance(let type, let fields), .objectInstance(let type, let fields):
+        case .structInstance(let type, let fields):
+            let sortedFields = fields.sorted(by: { $0.key < $1.key })
+            let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
+            return "\(type)(\(fieldStrs.joined(separator: ", ")))"
+        case .objectInstance(let type, let fields):
+            if type.hasPrefix("Array__mono<"),
+               case .int64(let len)? = fields["len"],
+               case .buffer(let elems, _)? = fields["storage"] {
+                let count = max(0, min(Int(len), elems.count))
+                let parts = (0..<count).map { elems[$0]?.description ?? "<uninit>" }
+                return "[\(parts.joined(separator: ", "))]"
+            }
+            if type.hasPrefix("FixedArray__mono<"),
+               case .buffer(let elems, _)? = fields["storage"] {
+                let parts = elems.map { $0?.description ?? "<uninit>" }
+                return "[\(parts.joined(separator: ", "))]"
+            }
             let sortedFields = fields.sorted(by: { $0.key < $1.key })
             let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
             return "\(type)(\(fieldStrs.joined(separator: ", ")))"
@@ -52,6 +111,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             }
             let fieldStrs = zip(fieldNames, fieldValues).map { "\($0): \($1.description)" }
             return "\(variant)(\(fieldStrs.joined(separator: ", ")))"
+        case .buffer(_, let capacity):
+            return "<buffer capacity=\(capacity)>"
         case .function(let fn):
             return "<function \(fn.name.split(separator: "#").first.map(String.init) ?? fn.name)>"
         }
@@ -71,6 +132,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .boolean: return "Bool"
         case .void: return "Void"
         case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return type
+        case .buffer: return "__Buffer"
         case .function(let fn): return fn.functionType.descriptionName
         }
     }
@@ -89,6 +151,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .boolean: return .bool
         case .void: return .void
         case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return .custom(type)
+        case .buffer: return .buffer(.void)
         case .function(let fn): return fn.functionType
         }
     }
@@ -124,6 +187,7 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
     case missingObjectField(objectName: String, fieldName: String)
     case unknownObjectField(objectName: String, fieldName: String)
     case duplicateArgumentLabel(type: String, label: String)
+    case trap(String)
 
     public var description: String {
         switch self {
@@ -181,6 +245,8 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
             return "runtime error: unknown field '\(fieldName)' for object '\(objectName)'"
         case .duplicateArgumentLabel(let type, let label):
             return "runtime error: duplicate argument label '\(label)' in constructor for '\(type)'"
+        case .trap(let msg):
+            return "runtime error: \(msg)"
         }
     }
 }
@@ -216,6 +282,8 @@ extension LilaType {
              (.custom(let expectedName), .objectInstance(let actualName, _)),
              (.custom(let expectedName), .unionInstance(let actualName, _, _, _)):
             return expectedName == actualName
+        case (.buffer, .buffer):
+            return true
         case (.function(let expParams, let expRet, let expEffects, let expPure), .function(let fn)):
             return expParams == fn.params.map(\.type)
                 && expRet == fn.returnType
@@ -893,8 +961,96 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.typeMismatch(expected: "object", actual: targetVal.typeName)
             }
 
-        case .comptimeExpr, .compileError, .reflectCall:
-            throw LilaRuntimeError.invalidControlFlow("unlowered comptime expression cannot be evaluated at runtime")
+        case .constructBuffer(let elemExprs, let capacity):
+            let evaluated = try elemExprs.map { Optional(try evaluate(expr: $0, in: env)) }
+            let finalCap = max(capacity, evaluated.count)
+            let padded = evaluated + Array(repeating: nil, count: finalCap - evaluated.count)
+            return .buffer(elements: padded, capacity: finalCap)
+
+        case .constructObjectDirect(let typeName, let fieldInits):
+            var dict: [String: LilaValue] = [:]
+            for f in fieldInits {
+                dict[f.name] = try evaluate(expr: f.expr, in: env)
+            }
+            return .objectInstance(type: typeName, fields: dict)
+
+        case .intrinsicCall(let name, _, let args):
+            return try evaluateIntrinsic(name: name, args: args, in: env)
+
+        case .arrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall:
+            throw LilaRuntimeError.invalidControlFlow("unlowered expression cannot be evaluated at runtime")
+        }
+    }
+
+    private func evaluateIntrinsic(name: String, args: [LilaExpr], in env: LilaEnvironment) throws -> LilaValue {
+        switch name {
+        case "__trap":
+            let msgVal = try evaluate(expr: args[0], in: env)
+            guard case .string(let msg) = msgVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "String", actual: msgVal.typeName)
+            }
+            throw LilaRuntimeError.trap(msg)
+
+        case "__bufAlloc":
+            let capVal = try evaluate(expr: args[0], in: env)
+            guard case .int64(let cap) = capVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: capVal.typeName)
+            }
+            guard cap >= 0 else {
+                throw LilaRuntimeError.trap("negative buffer capacity \(cap)")
+            }
+            return .buffer(elements: Array(repeating: nil, count: Int(cap)), capacity: Int(cap))
+
+        case "__bufGet":
+            let bufVal = try evaluate(expr: args[0], in: env)
+            let idxVal = try evaluate(expr: args[1], in: env)
+            guard case .buffer(let elems, _) = bufVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
+            }
+            guard case .int64(let idx) = idxVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: idxVal.typeName)
+            }
+            guard idx >= 0 && Int(idx) < elems.count else {
+                throw LilaRuntimeError.trap("buffer index \(idx) out of bounds")
+            }
+            guard let val = elems[Int(idx)] else {
+                throw LilaRuntimeError.trap("read of uninitialized buffer element at index \(idx)")
+            }
+            return val
+
+        case "__bufSet":
+            let bufVal = try evaluate(expr: args[0], in: env)
+            let idxVal = try evaluate(expr: args[1], in: env)
+            let newVal = try evaluate(expr: args[2], in: env)
+            guard case .buffer(var elems, let cap) = bufVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
+            }
+            guard case .int64(let idx) = idxVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: idxVal.typeName)
+            }
+            guard idx >= 0 && Int(idx) < elems.count else {
+                throw LilaRuntimeError.trap("buffer index \(idx) out of bounds")
+            }
+            elems[Int(idx)] = newVal
+            return .buffer(elements: elems, capacity: cap)
+
+        case "__bufClear":
+            let bufVal = try evaluate(expr: args[0], in: env)
+            let idxVal = try evaluate(expr: args[1], in: env)
+            guard case .buffer(var elems, let cap) = bufVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
+            }
+            guard case .int64(let idx) = idxVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: idxVal.typeName)
+            }
+            guard idx >= 0 && Int(idx) < elems.count else {
+                throw LilaRuntimeError.trap("buffer index \(idx) out of bounds")
+            }
+            elems[Int(idx)] = nil
+            return .buffer(elements: elems, capacity: cap)
+
+        default:
+            throw LilaRuntimeError.undefinedFunction(name)
         }
     }
 
@@ -1374,6 +1530,9 @@ public final class LilaInterpreter: Sendable {
 
         case .comptimeBlock:
             throw LilaRuntimeError.invalidTopLevelStatement("comptime")
+
+        case .importDecl, .subscriptAssignment, .forEachLoop:
+            throw LilaRuntimeError.invalidControlFlow("unlowered statement cannot be evaluated at runtime")
 
         case .expr(let expr):
             _ = try evaluate(expr: expr, in: env)

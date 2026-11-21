@@ -8,6 +8,7 @@ This document describes the syntax, type system, typespecs, generics, operators,
 
 ### Program Structure
 A LILA program consists of top-level declarations:
+- **Module Imports**: Standard-library import directives (`import Collections`, `import Collections.Array`).
 - **Variable Declarations**: Global constants (`let`) and global variables (`var`), with optional explicit type annotations and initializer expressions.
 - **Newtype Declarations**: Distinct nominal wrapper types (`newtype`) backed by existing types, with optional `sealed` and `implements` clauses.
 - **Alias Declarations**: Compile-time type aliases (including instantiated or parameterized generic types), typespec aliases, and function aliases (`alias`).
@@ -178,7 +179,7 @@ Operators are evaluated according to the following precedence levels (highest to
 
 | Level | Operators | Associativity | Description | Type Rules |
 |---|---|---|---|---|
-| **1. Primary & Postfix** | `(expr)`, literals, variables, `self`, `f(...)`, `f<T>(...)`, `T(...)`, `p.x`, `p.m(...)`, `expr(...)` | **Left** (postfix chaining) | Grouping, atomic values, calls, generic calls, conversions, member access, method calls | - |
+| **1. Primary & Postfix** | `(expr)`, literals, `[e1, e2]`, variables, `self`, `f(...)`, `f<T>(...)`, `T(...)`, `p.x`, `p.m(...)`, `a[i]`, `expr(...)` | **Left** (postfix chaining) | Grouping, atomic values, array literals, calls, generic calls, conversions, member access, method calls, subscripting | - |
 | **2. Unary** | `-`, `!` | **Right** | Arithmetic negation and logical NOT | `-SignedInt -> SignedInt`<br>`-Float -> Float`<br>`!Bool -> Bool`<br>Or custom `operator -(v: Self)` / `operator !(v: Self)` |
 | **3. Multiplicative** | `*`, `/` | **Left** | Multiplication and division | `N * N -> N`, `N / N -> N` (same numeric type `N`)<br>Or custom `operator *` / `operator /` |
 | **4. Additive & Concat** | `+`, `-`, `++` | **Left** | Arithmetic add/subtract and string concatenation | `N + N -> N`, `N - N -> N`<br>`String ++ String -> String`<br>Or custom `operator +` / `-` / `++` |
@@ -421,15 +422,21 @@ while count > 0 {
 }
 ```
 
-#### Range-based For Loops (Closed Range)
-Iterates over a closed integer range from `start` up to and including `end`:
+#### Range-based and Collection For Loops
+`for` supports both closed integer ranges (`start..end`) and collection iteration:
 
 ```lila
 for i in 1..5 {
     println(i)
 }
+
+for item in [10, 20, 30] {
+    println(item)
+}
 ```
-Range bounds `start` and `end` are evaluated once before iteration begins and must share the same integer type (defaulting to `Int` / `Int64` when untyped literals are used). If `start > end`, the loop executes 0 times. When the loop counter reaches `end` (including type maximums such as `2147483647..2147483647` for `Int32`), the loop terminates immediately without performing an overflowing increment. The loop variable is an immutable local binding scoped to each iteration.
+- **Closed Range (`start..end`)**: Range bounds `start` and `end` are evaluated once before iteration begins and must share the same integer type (defaulting to `Int` / `Int64` when untyped literals are used). If `start > end`, the loop executes 0 times. When the loop counter reaches `end` (including type maximums such as `2147483647..2147483647` for `Int32`), the loop terminates immediately without performing an overflowing increment.
+- **Collection Iteration (`for item in collection`)**: Iterates sequentially over elements of any collection providing `count() -> Int` and `get(Int) -> T` (such as `Array<T>` and `FixedArray<T, N>`).
+- In both forms, the loop variable is an immutable local binding scoped to each iteration.
 
 #### Loop Control (`break` and `continue`)
 - `break`: Immediately terminates the innermost enclosing loop (`while` or `for`), including when executed inside an `if` or `match` arm.
@@ -464,12 +471,54 @@ if count > 0 {
 - `print(expr)`: Evaluates `expr` and writes its string representation without a trailing newline.
 - `println(expr)`: Evaluates `expr` and writes its string representation followed by a newline `\n`.
 
-**Printable Types & Formats**:
+- **Printable Types & Formats**:
 - Integers, `Float32`/`Float64`, `Bool` (`true`/`false`), and `String` (raw characters) format directly.
 - `newtype` values print using their underlying representation.
+- `Array<T>` and `FixedArray<T, N>` print as `[elem0, elem1, ...]`.
 - `struct` and `object` values print as `TypeName(fieldA: valA, fieldB: valB)` with fields sorted alphabetically by field name.
 - `union` values print as `VariantName` (for zero-field variants) or `VariantName(field1: val1, ...)` with fields in declaration order.
 - `Void` and function values cannot be passed to `print` or `println` (compile-time error).
+
+---
+
+## 5.5 Standard Library, Imports & Collections
+
+LILA separates the **implicit prelude** (primitive types, `Void`, `print`, and `println`) from explicit **standard-library modules** in `LilaStandardLibrary/`.
+
+### Module Imports (`import`)
+Top-level `import` declarations load standard-library directories (`import Collections`) or individual module files (`import Collections.Array`, `import Collections.FixedArray`). Duplicate imports are deduplicated and cyclic imports are rejected at compile time.
+
+### `FixedArray<T, comptime N: Int>`
+Fixed-size, inline-compatible value-semantic array with a compile-time non-negative size `N`:
+```lila
+import Collections
+
+var fixed: FixedArray<Int, 4> := [10, 20, 30, 40]
+println(fixed.count())     // 4
+fixed[1] := 25             // Desugars to fixed.set(1, 25)
+println(fixed[1])          // 25
+```
+- **API**: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating func set(index: Int, value: T)`.
+- **Indexing & Iteration**: `a[i]` desugars to `a.get(i)`; `a[i] := v` requires a mutable l-value and desugars to `a.set(i, v)`.
+
+### `Array<T>`
+Dynamically sized, contiguous value-semantic array:
+```lila
+import Collections
+
+var numbers: Array<Int> := [10, 20, 30]
+numbers.add(40)
+numbers.remove(at: 1)
+println(numbers.count())    // 3
+println(numbers.capacity())
+for n in numbers {
+    println(n)
+}
+numbers.clear()
+```
+- **API**: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating func set(index: Int, value: T)`, `mutating func add(value: T)`, `mutating func remove(at: Int) -> T`, `mutating func clear()`.
+- **Literals & Inference**: Non-empty literals `[10, 20, 30]` infer `Array<T>`; empty `[]` requires an explicit `Array<T>` or `FixedArray<T, 0>` type context.
+- **Value Semantics & Equality**: Copying or passing an `Array<T>` or `FixedArray<T, N>` preserves value semantics (no implicit reference counting or copy-on-write). `==` and `!=` compare active elements logically when `T` supports equality. Both `Array<T>` and `FixedArray<T, N>` are supported in `comptime` code and can be returned from `comptime func`s.
 
 ---
 
@@ -785,13 +834,14 @@ Inside `comptime` contexts (and abstractly inside generic functions, where they 
 | `reflect.name(T)` | `String` canonical display name of type `T` |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, or `"primitive"`) |
 | `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
-| `reflect.fields(T)` | `ReflectFieldList` (`.count()`, `.get(i)` returning `ReflectFieldInfo`: `.name()`, `.typeName()`, `.isMutable()`, `.isPublic()`) |
-| `reflect.variants(T)` | `ReflectVariantList` (`.count()`, `.get(i)` returning `ReflectVariantInfo`: `.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`) |
-| `reflect.params(fn)` / `reflect.args(fn)` | `ReflectParamList` (`.count()`, `.get(i)` returning `ReflectParamInfo`: `.name()`, `.typeName()`) |
+| `reflect.fields(T)` | `Array<ReflectFieldInfo>` (each `ReflectFieldInfo`: `.name()`, `.typeName()`, `.isMutable()`, `.isPublic()`) |
+| `reflect.variants(T)` | `Array<ReflectVariantInfo>` (each `ReflectVariantInfo`: `.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`) |
+| `reflect.params(fn)` / `reflect.args(fn)` | `Array<ReflectParamInfo>` (each `ReflectParamInfo`: `.name()`, `.typeName()`) |
 | `reflect.returnType(fn)` | `String` return type name of `fn` |
-| `reflect.annotations(target)` | `ReflectAnnotationList` (`.count()`, `.get(i)`, `.contains(name)`) |
-| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(fn)` / `reflect.getObjSideEffects(T)` | `ReflectEffectList` (`.count()`, `.get(i)`, `.contains(name)` — hierarchy-aware, `.isEmpty()`) |
+| `reflect.annotations(target)` | `Array<String>` annotation names |
+| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(fn)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
+| `reflect.hasSideEffect(target, name)` | `Bool` (hierarchy-aware; `"IO"` satisfies `"IO.Console"`, etc.) |
 | `reflect.isPure(target)` | `Bool` |
 
 ```lila
@@ -1001,9 +1051,9 @@ func main() {
 ## 13. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
-1. **Arrays & Collections**: No list/tuple/map literals or array indexing (`arr[i]`).
+1. **Additional Standard Library Collections**: `Hashable`, `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
 2. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics.
 3. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
-4. **Multi-File Modules & Imports**: Programs are compiled from single source units without module import declarations.
+4. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
 5. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
 6. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return / `init` definite-initialization analysis.

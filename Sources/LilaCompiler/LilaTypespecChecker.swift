@@ -48,6 +48,8 @@ extension LilaTypeChecker {
         case .custom(let name): return name
         case .generic(let name, let args):
             return "\(name)__mono<\(args.map(mangleType).joined(separator: ","))>"
+        case .buffer(let elem):
+            return "__Buffer$\(mangleType(elem))"
         case .constant(let value):
             switch value {
             case .int(let v): return String(v)
@@ -130,6 +132,8 @@ extension LilaTypeChecker {
             return ctx.activeTypeParams[name] == nil
         case .generic(_, let args):
             return args.allSatisfy { isConcreteType($0, ctx: ctx) }
+        case .buffer(let elem):
+            return isConcreteType(elem, ctx: ctx)
         case .associated(let base, _):
             return isConcreteType(base, ctx: ctx)
         case .function(let params, let returnType, _, _):
@@ -155,6 +159,7 @@ extension LilaTypeChecker {
         case .selfType: return "Self"
         case .custom(let name): return name
         case .generic(let name, _): return name
+        case .buffer: return nil
         case .associated: return nil
         case .function: return nil
         case .constant: return nil
@@ -1290,6 +1295,8 @@ extension LilaTypeChecker {
             return .associated(base: resolvedBase, member: member)
         case .generic(let name, let args):
             return .generic(name: name, args: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
+        case .buffer(let elem):
+            return .buffer(resolveAssocWithMap(elem, selfType: selfType, assocMap: assocMap))
         case .function(let params, let returnType, let effects, let isPure):
             return .function(
                 params: params.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) },
@@ -1663,6 +1670,7 @@ extension LilaTypeChecker {
         switch type {
         case .custom(let n): return metaVars.contains(n)
         case .generic(_, let args): return args.contains { containsMeta($0, metaVars: metaVars) }
+        case .buffer(let elem): return containsMeta(elem, metaVars: metaVars)
         case .associated(let b, _): return containsMeta(b, metaVars: metaVars)
         case .function(let params, let ret, _, _):
             return params.contains { containsMeta($0, metaVars: metaVars) } || containsMeta(ret, metaVars: metaVars)
@@ -1712,6 +1720,9 @@ extension LilaTypeChecker {
                 }
             }
             return true
+        }
+        if case .buffer(let ea) = ra, case .buffer(let eb) = rb {
+            return unifyTwoPatterns(ea, eb, metaVars: metaVars, bindings: &bindings)
         }
         if case .function(let pa, let reta, let ea, let pureA) = ra,
            case .function(let pb, let retb, let eb, let pureB) = rb,
@@ -1763,6 +1774,10 @@ extension LilaTypeChecker {
             }
             return true
 
+        case .buffer(let pElem):
+            guard case .buffer(let cElem) = concrete else { return false }
+            return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
+
         case .function(let pParams, let pRet, let pEffects, let pPure):
             guard case .function(let cParams, let cRet, let cEffects, let cPure) = concrete,
                   pParams.count == cParams.count,
@@ -1804,6 +1819,8 @@ extension LilaTypeChecker {
         case .generic(let name, let args):
             let subArgs = args.map { substituteTypeRaw($0, map: map, selfType: selfType) }
             return .generic(name: name, args: subArgs)
+        case .buffer(let elem):
+            return .buffer(substituteTypeRaw(elem, map: map, selfType: selfType))
         case .associated(let base, let member):
             let subBase = substituteTypeRaw(base, map: map, selfType: selfType)
             return .associated(base: subBase, member: member)
@@ -1897,6 +1914,8 @@ extension LilaTypeChecker {
         case .generic(let name, let args):
             let resolvedArgs = try args.map { try resolveAssociatedType($0, ctx: ctx) }
             return .generic(name: name, args: resolvedArgs)
+        case .buffer(let elem):
+            return .buffer(try resolveAssociatedType(elem, ctx: ctx))
 
         case .function(let params, let returnType, let effects, let isPure):
             return .function(
@@ -2001,6 +2020,9 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> LilaStmt {
         switch stmt {
+        case .importDecl:
+            return stmt
+
         case .letDecl(let name, let type, let value):
             let subType = try type.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
             let subVal = try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
@@ -2018,6 +2040,13 @@ extension LilaTypeChecker {
             return .memberAssignment(
                 target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
                 member: member,
+                value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
+            )
+
+        case .subscriptAssignment(let target, let index, let value):
+            return .subscriptAssignment(
+                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
+                index: try substituteExpr(index, map: map, selfType: selfType, ctx: ctx),
                 value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
             )
 
@@ -2042,6 +2071,13 @@ extension LilaTypeChecker {
                 varName: varName,
                 start: try substituteExpr(start, map: map, selfType: selfType, ctx: ctx),
                 end: try substituteExpr(end, map: map, selfType: selfType, ctx: ctx),
+                body: try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            )
+
+        case .forEachLoop(let varName, let collection, let body):
+            return .forEachLoop(
+                varName: varName,
+                collection: try substituteExpr(collection, map: map, selfType: selfType, ctx: ctx),
                 body: try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             )
 
@@ -2318,6 +2354,34 @@ extension LilaTypeChecker {
                 LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
             return .constructUnion(typeName: typeName, variant: variant, args: subArgs)
+
+        case .arrayLiteral(let elems):
+            return .arrayLiteral(try elems.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
+
+        case .subscriptAccess(let target, let index):
+            return .subscriptAccess(
+                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
+                index: try substituteExpr(index, map: map, selfType: selfType, ctx: ctx)
+            )
+
+        case .intrinsicCall(let name, let typeArgs, let args):
+            return .intrinsicCall(
+                name: name,
+                typeArgs: try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) },
+                args: try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
+            )
+
+        case .constructBuffer(let elems, let capacity):
+            return .constructBuffer(
+                elements: try elems.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                capacity: capacity
+            )
+
+        case .constructObjectDirect(let typeName, let fields):
+            return .constructObjectDirect(
+                typeName: typeName,
+                fields: try fields.map { LilaFieldInit(name: $0.name, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx)) }
+            )
 
         case .comptimeExpr(let inner):
             return .comptimeExpr(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))

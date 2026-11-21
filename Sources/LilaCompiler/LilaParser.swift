@@ -67,7 +67,7 @@ enum LilaLexicon {
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "extend", "sealed", "operator", "comptime",
-        "union", "match", "compileError",
+        "union", "match", "compileError", "import",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -1367,6 +1367,34 @@ struct AtomicParser: Parser {
             try Symbol(")").parse(&input)
             return inner
         }
+        if first == "[" {
+            input = input.dropFirst()
+            try Spaces(includesLineBreaks: true).parse(&input)
+            var elements: [LilaExpr] = []
+            if input.first == "]" {
+                input = input.dropFirst()
+                return .arrayLiteral(elements)
+            }
+            while true {
+                let elem = try ExpressionParser(multiline: true).parse(&input)
+                elements.append(elem)
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == "," {
+                    input = input.dropFirst()
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    if input.first == "]" {
+                        input = input.dropFirst()
+                        break
+                    }
+                } else if input.first == "]" {
+                    input = input.dropFirst()
+                    break
+                } else {
+                    throw LilaSyntaxError("expected ',' or ']' in array literal", at: input)
+                }
+            }
+            return .arrayLiteral(elements)
+        }
         if first == "\"" {
             return .string(try StringLiteral().parse(&input))
         }
@@ -1532,7 +1560,7 @@ struct PostfixParser: Parser {
     private static let reflectTypeArgMethods: Set<String> = [
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
         "fields", "variants", "params", "args", "returnType",
-        "annotations", "sideEffects", "hasAnnotation", "isPure",
+        "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",
     ]
 
@@ -1598,7 +1626,7 @@ struct PostfixParser: Parser {
                     let args = try CallArgsParser().parse(&input)
                     expr = .methodCall(target: target, method: member, args: args)
                     continue
-                case .call, .callValue, .methodCall, .genericCall:
+                case .call, .callValue, .methodCall, .genericCall, .subscriptAccess:
                     input = lookahead
                     let args = try CallArgsParser().parse(&input)
                     expr = .callValue(callee: expr, args: args)
@@ -1606,6 +1634,14 @@ struct PostfixParser: Parser {
                 default:
                     break
                 }
+            } else if lookahead.first == "[" {
+                lookahead = lookahead.dropFirst()
+                let indexExpr = try ExpressionParser(multiline: true).parse(&lookahead)
+                try Spaces(includesLineBreaks: true).parse(&lookahead)
+                try Symbol("]").parse(&lookahead)
+                input = lookahead
+                expr = .subscriptAccess(target: expr, index: indexExpr)
+                continue
             } else if lookahead.first == "<" && !lookahead.hasPrefix("<=") {
                 if case .variable(let name) = expr, Self.looksLikePostfixGenericArgs(lookahead) {
                     var genericProbe = lookahead
@@ -1878,7 +1914,7 @@ struct WhileStatementParser: Parser {
     }
 }
 
-/// `for varName in start..end block`
+/// `for varName in start..end block` or `for varName in collection block`
 struct ForStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -1887,12 +1923,41 @@ struct ForStatementParser: Parser {
         let varName = try Name(role: "loop variable name").parse(&input)
         try Spaces().parse(&input)
         try Keyword("in").parse(&input)
-        let start = try ExpressionParser().parse(&input)
-        try Spaces().parse(&input)
-        try Symbol("..").parse(&input)
-        let end = try ExpressionParser().parse(&input)
+        let firstExpr = try ExpressionParser().parse(&input)
+        var probe = input
+        try Spaces().parse(&probe)
+        if probe.hasPrefix("..") {
+            input = probe.dropFirst(2)
+            let end = try ExpressionParser().parse(&input)
+            let body = try BlockParser().parse(&input)
+            return .forLoop(varName: varName, start: firstExpr, end: end, body: body)
+        }
         let body = try BlockParser().parse(&input)
-        return .forLoop(varName: varName, start: start, end: end, body: body)
+        return .forEachLoop(varName: varName, collection: firstExpr, body: body)
+    }
+}
+
+/// `import Module[.Submodule...]`
+struct ImportDeclarationParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("import").parse(&input)
+        try Spaces().parse(&input)
+        var segments: [String] = []
+        segments.append(try Name(role: "module name").parse(&input))
+        while true {
+            var probe = input
+            try Spaces(includesLineBreaks: false).parse(&probe)
+            if probe.first == "." && !probe.hasPrefix("..") {
+                probe = probe.dropFirst()
+                try Spaces(includesLineBreaks: false).parse(&probe)
+                segments.append(try Name(role: "submodule name").parse(&probe))
+                input = probe
+            } else {
+                break
+            }
+        }
+        return .importDecl(path: segments)
     }
 }
 
@@ -2856,6 +2921,7 @@ struct StatementParser: Parser {
             case "alias": return try AliasDeclarationParser().parse(&input)
             case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)
             case "extend": return try ExtendDeclarationParser().parse(&input)
+            case "import": return try ImportDeclarationParser().parse(&input)
             case "sealed":
                 try Spaces().parse(&wordProbe)
                 guard let nextFirst = wordProbe.first, LilaLexicon.isIdentifierStart(nextFirst) else {
@@ -2910,6 +2976,8 @@ struct StatementParser: Parser {
                 return .assignment(name: name, value: val)
             } else if case .memberAccess(let target, let member) = expr {
                 return .memberAssignment(target: target, member: member, value: val)
+            } else if case .subscriptAccess(let target, let index) = expr {
+                return .subscriptAssignment(target: target, index: index, value: val)
             } else if case .selfRef = expr {
                 throw LilaSyntaxError("cannot assign directly to 'self'", at: probe)
             } else {

@@ -279,11 +279,11 @@ final class LilaComptimeTests: XCTestCase {
             }
 
             let logAnns := reflect.annotations(writeLog)
-            if logAnns.count() != 1 || !logAnns.contains("sideEffects") {
+            if logAnns.count() != 1 || logAnns[0] != "sideEffects" {
                 compileError("writeLog annotations failed")
             }
             let logEff := reflect.sideEffects(writeLog)
-            if logEff.count() != 2 || !logEff.contains("IO.Console") || !logEff.contains("State") {
+            if logEff.count() != 2 || !reflect.hasSideEffect(writeLog, "IO.Console") || !reflect.hasSideEffect(writeLog, "State") {
                 compileError("writeLog effects failed")
             }
             if reflect.getFuncSideEffects(writeLog).count() != 2 {
@@ -291,7 +291,7 @@ final class LilaComptimeTests: XCTestCase {
             }
 
             let objEff := reflect.getObjSideEffects(Worker)
-            if !objEff.contains("IO") || !objEff.contains("IO.Console") {
+            if objEff.count() != 1 || objEff[0] != "IO" || !reflect.hasSideEffect(Worker, "IO") || !reflect.hasSideEffect(Worker, "IO.Console") {
                 compileError("getObjSideEffects hierarchy check failed")
             }
         }
