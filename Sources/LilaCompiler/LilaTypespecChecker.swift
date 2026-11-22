@@ -50,6 +50,19 @@ extension LilaTypeChecker {
             return "\(name)__mono<\(args.map(mangleType).joined(separator: ","))>"
         case .buffer(let elem):
             return "__Buffer$\(mangleType(elem))"
+        case .pointer(let kind, let pointee):
+            let kindTag: String
+            switch kind {
+            case .single(false): kindTag = "SinglePtr"
+            case .single(true): kindTag = "SingleMutPtr"
+            case .multiple(false): kindTag = "MultiplePtr"
+            case .multiple(true): kindTag = "MultipleMutPtr"
+            case .local(false, false): kindTag = "LocalPtr"
+            case .local(false, true): kindTag = "LocalMutPtr"
+            case .local(true, false): kindTag = "LocalMultiplePtr"
+            case .local(true, true): kindTag = "LocalMultipleMutPtr"
+            }
+            return "\(kindTag)<\(mangleType(pointee))>"
         case .constant(let value):
             switch value {
             case .int(let v): return String(v)
@@ -134,6 +147,8 @@ extension LilaTypeChecker {
             return args.allSatisfy { isConcreteType($0, ctx: ctx) }
         case .buffer(let elem):
             return isConcreteType(elem, ctx: ctx)
+        case .pointer(_, let pointee):
+            return isConcreteType(pointee, ctx: ctx)
         case .associated(let base, _):
             return isConcreteType(base, ctx: ctx)
         case .function(let params, let returnType, _, _):
@@ -164,6 +179,7 @@ extension LilaTypeChecker {
         case .function: return nil
         case .constant: return nil
         case .reflectDescriptor: return nil
+        case .pointer: return nil
         }
     }
 
@@ -1297,6 +1313,8 @@ extension LilaTypeChecker {
             return .generic(name: name, args: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
         case .buffer(let elem):
             return .buffer(resolveAssocWithMap(elem, selfType: selfType, assocMap: assocMap))
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, resolveAssocWithMap(pointee, selfType: selfType, assocMap: assocMap))
         case .function(let params, let returnType, let effects, let isPure):
             return .function(
                 params: params.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) },
@@ -1671,6 +1689,7 @@ extension LilaTypeChecker {
         case .custom(let n): return metaVars.contains(n)
         case .generic(_, let args): return args.contains { containsMeta($0, metaVars: metaVars) }
         case .buffer(let elem): return containsMeta(elem, metaVars: metaVars)
+        case .pointer(_, let pointee): return containsMeta(pointee, metaVars: metaVars)
         case .associated(let b, _): return containsMeta(b, metaVars: metaVars)
         case .function(let params, let ret, _, _):
             return params.contains { containsMeta($0, metaVars: metaVars) } || containsMeta(ret, metaVars: metaVars)
@@ -1723,6 +1742,9 @@ extension LilaTypeChecker {
         }
         if case .buffer(let ea) = ra, case .buffer(let eb) = rb {
             return unifyTwoPatterns(ea, eb, metaVars: metaVars, bindings: &bindings)
+        }
+        if case .pointer(let ka, let pa) = ra, case .pointer(let kb, let pb) = rb, ka == kb {
+            return unifyTwoPatterns(pa, pb, metaVars: metaVars, bindings: &bindings)
         }
         if case .function(let pa, let reta, let ea, let pureA) = ra,
            case .function(let pb, let retb, let eb, let pureB) = rb,
@@ -1778,6 +1800,10 @@ extension LilaTypeChecker {
             guard case .buffer(let cElem) = concrete else { return false }
             return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .pointer(let pKind, let pPointee):
+            guard case .pointer(let cKind, let cPointee) = concrete, pKind == cKind else { return false }
+            return unifyType(pattern: pPointee, concrete: cPointee, typeParamNames: typeParamNames, bindings: &bindings)
+
         case .function(let pParams, let pRet, let pEffects, let pPure):
             guard case .function(let cParams, let cRet, let cEffects, let cPure) = concrete,
                   pParams.count == cParams.count,
@@ -1821,6 +1847,8 @@ extension LilaTypeChecker {
             return .generic(name: name, args: subArgs)
         case .buffer(let elem):
             return .buffer(substituteTypeRaw(elem, map: map, selfType: selfType))
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, substituteTypeRaw(pointee, map: map, selfType: selfType))
         case .associated(let base, let member):
             let subBase = substituteTypeRaw(base, map: map, selfType: selfType)
             return .associated(base: subBase, member: member)
@@ -1916,6 +1944,8 @@ extension LilaTypeChecker {
             return .generic(name: name, args: resolvedArgs)
         case .buffer(let elem):
             return .buffer(try resolveAssociatedType(elem, ctx: ctx))
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, try resolveAssociatedType(pointee, ctx: ctx))
 
         case .function(let params, let returnType, let effects, let isPure):
             return .function(
@@ -2114,7 +2144,7 @@ extension LilaTypeChecker {
             }
             return .matchStmt(subject: subSubject, arms: subArms)
 
-        case .structDecl(let name, let isSealed, let typeParams, let conformances, let fields):
+        case .structDecl(let name, let isSealed, let typeParams, let conformances, let fields, let deinitBody):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2122,12 +2152,14 @@ extension LilaTypeChecker {
             let subFields = try fields.map {
                 LilaStructField(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
             }
+            let subDeinit = try deinitBody.map { try $0.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) } }
             return .structDecl(
                 name: name,
                 isSealed: isSealed,
                 typeParams: subTypeParams,
                 conformances: subConf,
-                fields: subFields
+                fields: subFields,
+                deinitBody: subDeinit
             )
 
         case .unionDecl(let name, let isSealed, let typeParams, let conformances, let variants):
@@ -2393,6 +2425,12 @@ extension LilaTypeChecker {
             let subTarget = try targetType.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
             let subArgs = try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
             return .reflectCall(method: method, targetType: subTarget, args: subArgs)
+
+        case .takes(let inner):
+            return .takes(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
+
+        case .allocPointer(let kind, let value):
+            return .allocPointer(kind: kind, value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
         }
     }
 

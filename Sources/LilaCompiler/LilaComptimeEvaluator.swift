@@ -329,7 +329,7 @@ enum LilaComptimeEvaluator {
     private static func indexDeclarations(in stmts: [LilaStmt], into state: EvaluatorState) {
         for stmt in stmts {
             switch stmt {
-            case .structDecl(let name, _, _, _, let fields):
+            case .structDecl(let name, _, _, _, let fields, _):
                 state.rootEnv.structs[name] = fields
             case .unionDecl(let name, _, _, _, let variants):
                 state.rootEnv.unions[name] = variants
@@ -567,7 +567,7 @@ enum LilaComptimeEvaluator {
         case .call(let name, let args):
             return .call(
                 name: name,
-                args: try args.map { LilaCallArg(label: $0.label, expr: try lowerExpr($0.expr, in: env, state: state)) }
+                args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr, in: env, state: state)) }
             )
 
         case .genericCall(let name, let ta, let args):
@@ -743,6 +743,9 @@ enum LilaComptimeEvaluator {
                 LilaCallArg(label: nil, expr: try runtimeValueToExpr(fVal, state: state))
             }
             return .constructUnion(typeName: typeName, variant: variant, args: args)
+
+        case .pointer:
+            throw LilaCompileError.comptimeUnsupportedOperation("pointer value cannot escape compile time")
         }
     }
 
@@ -882,7 +885,7 @@ enum LilaComptimeEvaluator {
             )
             return .next
 
-        case .structDecl(let name, _, _, _, let fields):
+        case .structDecl(let name, _, _, _, let fields, _):
             env.structs[name] = fields
             return .next
 
@@ -1221,6 +1224,9 @@ enum LilaComptimeEvaluator {
 
         case .genericCall(let name, _, _), .qualifiedVariant(let name, _, _, _):
             throw LilaCompileError.comptimeUnsupportedOperation("unspecialized generic '\(name)' cannot evaluate at compile time")
+
+        case .takes, .allocPointer:
+            throw LilaCompileError.comptimeUnsupportedOperation("pointers and 'takes' cannot be evaluated at compile time")
         }
     }
 

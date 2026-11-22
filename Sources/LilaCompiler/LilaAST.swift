@@ -103,6 +103,49 @@ public enum LilaReflectType: Equatable, Hashable, Sendable {
     }
 }
 
+/// Access multiplicity, mutability, and lifetime category of a LILA pointer type.
+public enum LilaPointerKind: Equatable, Hashable, Sendable {
+    case single(isMutable: Bool)
+    case multiple(isMutable: Bool)
+    case local(isMultiple: Bool, isMutable: Bool)
+
+    public var isLocal: Bool {
+        if case .local = self { return true }
+        return false
+    }
+
+    public var isPersistent: Bool { !isLocal }
+
+    public var isSingle: Bool {
+        switch self {
+        case .single: return true
+        case .local(let isMultiple, _): return !isMultiple
+        case .multiple: return false
+        }
+    }
+
+    public var isMultiple: Bool { !isSingle }
+
+    public var isMutable: Bool {
+        switch self {
+        case .single(let m), .multiple(let m), .local(_, let m): return m
+        }
+    }
+
+    public var modifierDescription: String {
+        switch self {
+        case .single(false): return "single ptr"
+        case .single(true): return "single mut ptr"
+        case .multiple(false): return "multiple ptr"
+        case .multiple(true): return "multiple mut ptr"
+        case .local(false, false): return "local ptr"
+        case .local(false, true): return "local mut ptr"
+        case .local(true, false): return "local multiple ptr"
+        case .local(true, true): return "local multiple mut ptr"
+        }
+    }
+}
+
 public indirect enum LilaType: Equatable, Hashable, Sendable {
     case int16
     case int32
@@ -119,6 +162,7 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case custom(String)
     case generic(name: String, args: [LilaType])
     case buffer(LilaType)
+    case pointer(LilaPointerKind, LilaType)
     case associated(base: LilaType, member: String)
     /// First-class function type: `(P1, P2) -> R` with declared effect permissions and purity.
     case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
@@ -196,6 +240,8 @@ extension LilaType {
             return "\(name)<\(args.map(\.descriptionName).joined(separator: ", "))>"
         case .buffer(let elem):
             return "__Buffer<\(elem.descriptionName)>"
+        case .pointer(let kind, let pointee):
+            return "\(kind.modifierDescription) \(pointee.descriptionName)"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
         case .function(let params, let returnType, let effects, let isPure):
@@ -246,6 +292,21 @@ extension LilaType {
 
     public var isNumeric: Bool {
         isInteger || isFloat
+    }
+
+    public var isPointer: Bool {
+        if case .pointer = self { return true }
+        return false
+    }
+
+    public var pointerKind: LilaPointerKind? {
+        if case .pointer(let kind, _) = self { return kind }
+        return nil
+    }
+
+    public var pointeeType: LilaType? {
+        if case .pointer(_, let pointee) = self { return pointee }
+        return nil
     }
 }
 
@@ -378,12 +439,21 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
     }
 }
 
+/// Explicit call-site access marker (`mut` or `takes`).
+public enum LilaArgMarker: Equatable, Hashable, Sendable {
+    case none
+    case mut
+    case takes
+}
+
 public struct LilaCallArg: Equatable, Sendable {
     public let label: String?
+    public let marker: LilaArgMarker
     public let expr: LilaExpr
 
-    public init(label: String? = nil, expr: LilaExpr) {
+    public init(label: String? = nil, marker: LilaArgMarker = .none, expr: LilaExpr) {
         self.label = label
+        self.marker = marker
         self.expr = expr
     }
 }
@@ -391,10 +461,12 @@ public struct LilaCallArg: Equatable, Sendable {
 public struct LilaParam: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
+    public let isTakes: Bool
 
-    public init(name: String, type: LilaType) {
+    public init(name: String, type: LilaType, isTakes: Bool = false) {
         self.name = name
         self.type = type
+        self.isTakes = isTakes
     }
 }
 
@@ -701,6 +773,10 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case compileError(LilaExpr)
     /// `reflect.<method>(arg0, ...)` — compile-time reflection query.
     case reflectCall(method: String, targetType: LilaType?, args: [LilaExpr])
+    /// Explicit ownership transfer prefix `takes expr` (outside calls, or lowered from `return singlePtr`).
+    case takes(LilaExpr)
+    /// Lowered heap allocation of a newly constructed value into a persistent pointer.
+    case allocPointer(kind: LilaPointerKind, value: LilaExpr)
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
@@ -732,7 +808,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
         isSealed: Bool,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
-        fields: [LilaStructField]
+        fields: [LilaStructField],
+        deinitBody: [LilaStmt]?
     )
     case unionDecl(
         name: String,
@@ -821,9 +898,10 @@ extension LilaStmt {
 
     public static func structDecl(
         name: String,
-        fields: [LilaStructField]
+        fields: [LilaStructField],
+        deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(name: name, isSealed: false, typeParams: [], conformances: [], fields: fields)
+        .structDecl(name: name, isSealed: false, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
     }
 
     public static func objectDecl(

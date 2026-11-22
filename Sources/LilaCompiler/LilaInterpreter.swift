@@ -7,6 +7,16 @@ import Foundation
 
 // MARK: - Runtime Values
 
+/// Heap-allocated mutable cell backing LILA pointer values (`single`, `multiple`, and `local`).
+public final class LilaHeapBox: @unchecked Sendable {
+    public var value: LilaValue
+    public var isCleanedUp: Bool = false
+
+    public init(_ value: LilaValue) {
+        self.value = value
+    }
+}
+
 /// Runtime value representation for LILA.
 public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case int16(Int16)
@@ -26,6 +36,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case buffer(elements: [LilaValue?], capacity: Int)
     /// A reference to a named function. No allocation: it shares the declared function.
     case function(LilaFunction)
+    /// Pointer to a boxed value on the heap (or temporary local wrapper).
+    case pointer(kind: LilaPointerKind, box: LilaHeapBox)
 
     public static func == (lhs: LilaValue, rhs: LilaValue) -> Bool {
         switch (lhs, rhs) {
@@ -64,6 +76,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return c1 == c2 && e1 == e2
         case (.function(let a), .function(let b)):
             return a == b
+        case (.pointer(let k1, let b1), .pointer(let k2, let b2)):
+            return k1 == k2 && b1 === b2
         default:
             return false
         }
@@ -115,6 +129,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return "<buffer capacity=\(capacity)>"
         case .function(let fn):
             return "<function \(fn.name.split(separator: "#").first.map(String.init) ?? fn.name)>"
+        case .pointer(_, let box):
+            return box.value.description
         }
     }
 
@@ -134,6 +150,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return type
         case .buffer: return "__Buffer"
         case .function(let fn): return fn.functionType.descriptionName
+        case .pointer(let kind, let box): return "\(kind.modifierDescription) \(box.value.typeName)"
         }
     }
 
@@ -153,6 +170,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return .custom(type)
         case .buffer: return .buffer(.void)
         case .function(let fn): return fn.functionType
+        case .pointer(let kind, let box): return .pointer(kind, box.value.lilaType)
         }
     }
 }
@@ -289,6 +307,11 @@ extension LilaType {
                 && expRet == fn.returnType
                 && fn.effects.isSubset(of: expEffects)
                 && (!expPure || fn.isPure)
+        case (.pointer(let expKind, let expPointee), .pointer(let actKind, let box)):
+            if expKind.isMutable && !actKind.isMutable {
+                return false
+            }
+            return expPointee.matches(value: box.value)
         default: return false
         }
     }
@@ -301,22 +324,26 @@ public struct LilaBinding: Equatable, Sendable {
     public var value: LilaValue
     public let type: LilaType
     public let isMutable: Bool
+    public var isMoved: Bool
 
-    public init(value: LilaValue, type: LilaType, isMutable: Bool) {
+    public init(value: LilaValue, type: LilaType, isMutable: Bool, isMoved: Bool = false) {
         self.value = value
         self.type = type
         self.isMutable = isMutable
+        self.isMoved = isMoved
     }
 }
 
 public struct LilaStructDef: Equatable, Sendable {
     public let name: String
     public let fields: [LilaStructField]
+    public let deinitBody: [LilaStmt]?
     let fieldsByName: [String: LilaStructField]
 
-    public init(name: String, fields: [LilaStructField]) {
+    public init(name: String, fields: [LilaStructField], deinitBody: [LilaStmt]? = nil) {
         self.name = name
         self.fields = fields
+        self.deinitBody = deinitBody
         self.fieldsByName = Dictionary(fields.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
     }
 }
@@ -424,6 +451,7 @@ extension LilaFunction: Equatable {
 /// Lexical scope environment chain.
 public final class LilaEnvironment: @unchecked Sendable {
     private var bindings: [String: LilaBinding] = [:]
+    private var declarationOrder: [String] = []
     private var functions: [String: LilaFunction] = [:]
     private var structs: [String: LilaStructDef] = [:]
     private var unions: [String: LilaUnionDef] = [:]
@@ -431,6 +459,25 @@ public final class LilaEnvironment: @unchecked Sendable {
     public let parent: LilaEnvironment?
     public let selfContext: LilaSelfContext?
     public lazy var typeEnv: LilaTypeEnv = LilaTypeEnv()
+    private var statementTempFrames: [[LilaValue]] = []
+
+    var rootEnv: LilaEnvironment {
+        parent?.rootEnv ?? self
+    }
+
+    func pushTempFrame() {
+        rootEnv.statementTempFrames.append([])
+    }
+
+    func popTempFrame() -> [LilaValue] {
+        rootEnv.statementTempFrames.popLast() ?? []
+    }
+
+    func recordTemporary(_ value: LilaValue) {
+        let root = rootEnv
+        guard !root.statementTempFrames.isEmpty else { return }
+        root.statementTempFrames[root.statementTempFrames.count - 1].append(value)
+    }
 
     enum CallableResolution {
         case structDef(LilaStructDef)
@@ -440,6 +487,7 @@ public final class LilaEnvironment: @unchecked Sendable {
 
     struct Snapshot {
         let bindings: [String: LilaBinding]
+        let declarationOrder: [String]
         let functions: [String: LilaFunction]
         let structs: [String: LilaStructDef]
         let unions: [String: LilaUnionDef]
@@ -449,6 +497,7 @@ public final class LilaEnvironment: @unchecked Sendable {
     func snapshot() -> Snapshot {
         Snapshot(
             bindings: bindings,
+            declarationOrder: declarationOrder,
             functions: functions,
             structs: structs,
             unions: unions,
@@ -458,6 +507,7 @@ public final class LilaEnvironment: @unchecked Sendable {
 
     func restore(_ snap: Snapshot) {
         bindings = snap.bindings
+        declarationOrder = snap.declarationOrder
         functions = snap.functions
         structs = snap.structs
         unions = snap.unions
@@ -486,6 +536,14 @@ public final class LilaEnvironment: @unchecked Sendable {
 
     func resetLocalScope() {
         bindings.removeAll(keepingCapacity: true)
+        declarationOrder.removeAll(keepingCapacity: true)
+    }
+
+    func orderedBindingsForCleanup() -> [(name: String, binding: LilaBinding)] {
+        declarationOrder.reversed().compactMap { name in
+            guard let binding = bindings[name] else { return nil }
+            return (name, binding)
+        }
     }
 
     func resolveVariableScope(name: String) -> LilaEnvironment? {
@@ -512,6 +570,7 @@ public final class LilaEnvironment: @unchecked Sendable {
             throw LilaRuntimeError.typeMismatch(expected: type.descriptionName, actual: value.typeName)
         }
         bindings[name] = LilaBinding(value: value, type: type, isMutable: isMutable)
+        declarationOrder.append(name)
     }
 
     /// Looks up a variable binding by name, traversing up the parent chain if necessary.
@@ -530,8 +589,23 @@ public final class LilaEnvironment: @unchecked Sendable {
         return binding.value
     }
 
-    /// Assigns a new value to an existing variable.
-    public func assign(name: String, value: LilaValue) throws {
+    /// Marks a variable moved via `takes` and returns its value.
+    func takeVariable(name: String) throws -> LilaValue {
+        guard let scope = resolveVariableScope(name: name),
+              var binding = scope.bindings[name] else {
+            throw LilaRuntimeError.undefinedVariable(name)
+        }
+        guard !binding.isMoved else {
+            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'takes'")
+        }
+        let val = binding.value
+        binding.isMoved = true
+        scope.bindings[name] = binding
+        return val
+    }
+
+    /// Assigns a new value to an existing variable, returning any previous un-moved value that must be cleaned up.
+    func assignCheckingPrevious(name: String, value: LilaValue) throws -> LilaValue? {
         if let binding = bindings[name] {
             guard binding.isMutable else {
                 throw LilaRuntimeError.cannotAssignToImmutableVariable(name)
@@ -539,72 +613,91 @@ public final class LilaEnvironment: @unchecked Sendable {
             guard binding.type.matches(value: value) else {
                 throw LilaRuntimeError.typeMismatch(expected: binding.type.descriptionName, actual: value.typeName)
             }
-            bindings[name] = LilaBinding(value: value, type: binding.type, isMutable: true)
-            return
+            let previous = binding.isMoved ? nil : binding.value
+            bindings[name] = LilaBinding(value: value, type: binding.type, isMutable: true, isMoved: false)
+            return previous
         }
         guard let parent = parent else {
             throw LilaRuntimeError.undefinedVariable(name)
         }
-        try parent.assign(name: name, value: value)
+        return try parent.assignCheckingPrevious(name: name, value: value)
     }
 
-    /// Assigns a new value to a member field on an existing struct or object variable.
+    /// Assigns a new value to an existing variable.
+    public func assign(name: String, value: LilaValue) throws {
+        _ = try assignCheckingPrevious(name: name, value: value)
+    }
+
+    /// Assigns a new value to a member field on an existing struct, object, or pointer variable.
     public func assignMember(variable: String, member: String, value: LilaValue, callerObjectType: String? = nil) throws {
         if let binding = bindings[variable] {
-            switch binding.value {
-            case .structInstance(let typeName, var fields):
-                guard binding.isMutable else {
+            if case .pointer(let kind, let box) = binding.value {
+                guard kind.isMutable else {
                     throw LilaRuntimeError.cannotAssignToImmutableVariable(variable)
                 }
-                guard let structDef = lookupStruct(name: typeName) else {
-                    throw LilaRuntimeError.undefinedType(typeName)
-                }
-                guard let fieldDef = structDef.fieldsByName[member] else {
-                    throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
-                }
-                guard fieldDef.type.matches(value: value) else {
-                    throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
-                }
-                fields[member] = value
-                bindings[variable] = LilaBinding(
-                    value: .structInstance(type: typeName, fields: fields),
-                    type: binding.type,
-                    isMutable: true
-                )
-            case .objectInstance(let typeName, var fields):
-                guard let objectDef = lookupObject(name: typeName) else {
-                    throw LilaRuntimeError.undefinedType(typeName)
-                }
-                guard let fieldDef = objectDef.fieldsByName[member] else {
-                    throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
-                }
-                guard fieldDef.visibility == .public || callerObjectType == typeName else {
-                    throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
-                }
-                guard binding.isMutable else {
-                    throw LilaRuntimeError.cannotAssignToImmutableVariable(variable)
-                }
-                guard fieldDef.isMutable else {
-                    throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
-                }
-                guard fieldDef.type.matches(value: value) else {
-                    throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
-                }
-                fields[member] = value
-                bindings[variable] = LilaBinding(
-                    value: .objectInstance(type: typeName, fields: fields),
-                    type: binding.type,
-                    isMutable: true
-                )
-            default:
-                throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: binding.value.typeName)
+                box.value = try updatingMember(in: box.value, member: member, value: value, callerObjectType: callerObjectType)
+                return
             }
+            guard binding.isMutable else {
+                throw LilaRuntimeError.cannotAssignToImmutableVariable(variable)
+            }
+            let updated = try updatingMember(in: binding.value, member: member, value: value, callerObjectType: callerObjectType)
+            bindings[variable] = LilaBinding(
+                value: updated,
+                type: binding.type,
+                isMutable: true,
+                isMoved: binding.isMoved
+            )
             return
         }
         guard let parent = parent else {
             throw LilaRuntimeError.undefinedVariable(variable)
         }
         try parent.assignMember(variable: variable, member: member, value: value, callerObjectType: callerObjectType)
+    }
+
+    private func updatingMember(
+        in targetValue: LilaValue,
+        member: String,
+        value: LilaValue,
+        callerObjectType: String?
+    ) throws -> LilaValue {
+        switch targetValue {
+        case .structInstance(let typeName, var fields):
+            guard let structDef = lookupStruct(name: typeName) else {
+                throw LilaRuntimeError.undefinedType(typeName)
+            }
+            guard let fieldDef = structDef.fieldsByName[member] else {
+                throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
+            }
+            guard fieldDef.type.matches(value: value) else {
+                throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
+            }
+            fields[member] = value
+            return .structInstance(type: typeName, fields: fields)
+
+        case .objectInstance(let typeName, var fields):
+            guard let objectDef = lookupObject(name: typeName) else {
+                throw LilaRuntimeError.undefinedType(typeName)
+            }
+            guard let fieldDef = objectDef.fieldsByName[member] else {
+                throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
+            }
+            guard fieldDef.visibility == .public || callerObjectType == typeName else {
+                throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+            }
+            guard fieldDef.isMutable else {
+                throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
+            }
+            guard fieldDef.type.matches(value: value) else {
+                throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
+            }
+            fields[member] = value
+            return .objectInstance(type: typeName, fields: fields)
+
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: targetValue.typeName)
+        }
     }
 
     /// Registers a function definition.
@@ -714,10 +807,13 @@ public final class LilaInterpreter: Sendable {
             return try env.lookupValue(name: name)
 
         case .selfRef:
-            guard let selfCtx = env.lookupSelfContext() else {
-                throw LilaRuntimeError.selfOutsideObject
+            if let selfCtx = env.lookupSelfContext() {
+                return selfCtx.asValue
             }
-            return selfCtx.asValue
+            if let selfVal = env.lookup(name: "self")?.value {
+                return selfVal
+            }
+            throw LilaRuntimeError.selfOutsideObject
 
         case .unary(let op, let operandExpr):
             let val = try evaluate(expr: operandExpr, in: env)
@@ -893,7 +989,16 @@ public final class LilaInterpreter: Sendable {
             )
 
         case .memberAccess(let targetExpr, let member):
-            let targetVal = try evaluate(expr: targetExpr, in: env)
+            let rawTargetVal = try evaluate(expr: targetExpr, in: env)
+            if !Self.isAddressableExpr(targetExpr) {
+                env.recordTemporary(rawTargetVal)
+            }
+            let targetVal: LilaValue
+            if case .pointer(_, let box) = rawTargetVal {
+                targetVal = box.value
+            } else {
+                targetVal = rawTargetVal
+            }
             switch targetVal {
             case .structInstance(let typeName, let fields):
                 guard let memberVal = fields[member] else {
@@ -919,7 +1024,13 @@ public final class LilaInterpreter: Sendable {
             }
 
         case .methodCall(let targetExpr, let methodName, let args):
-            let targetVal = try evaluate(expr: targetExpr, in: env)
+            let rawTargetVal = try evaluate(expr: targetExpr, in: env)
+            let targetVal: LilaValue
+            if case .pointer(_, let box) = rawTargetVal {
+                targetVal = box.value
+            } else {
+                targetVal = rawTargetVal
+            }
             switch targetVal {
             case .structInstance(let typeName, _):
                 throw LilaRuntimeError.undefinedMember(type: typeName, member: methodName)
@@ -937,7 +1048,7 @@ public final class LilaInterpreter: Sendable {
                 if method.isMutating {
                     resolvedTarget = try resolveMutableTarget(targetExpr, methodName: methodName, in: env)
                 }
-                let evaluatedArgs = try evaluateCallArguments(args, params: method.params, callerEnv: env)
+                let (evaluatedArgs, writeBacks) = try evaluateCallArguments(args, params: method.params, callerEnv: env)
                 var activeFields = fields
                 if let resolvedTarget,
                    case .objectInstance(_, let freshFields) = try readResolvedTarget(resolvedTarget, in: env) {
@@ -950,9 +1061,13 @@ public final class LilaInterpreter: Sendable {
                 )
                 let callEnv = LilaEnvironment(parent: objectDef.closureEnv, selfContext: methodSelfCtx)
                 for (i, param) in method.params.enumerated() {
-                    try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: true)
+                    let isLocal = param.type.pointerKind?.isLocal ?? false
+                    try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
                 }
                 let returnVal = try executeCallableBody(method.body, returnType: method.returnType, in: callEnv)
+                for (wbTarget, wbBox) in writeBacks {
+                    try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: env)
+                }
                 if let resolvedTarget {
                     try writeResolvedTarget(resolvedTarget, newValue: methodSelfCtx.asValue, in: env)
                 }
@@ -976,6 +1091,16 @@ public final class LilaInterpreter: Sendable {
 
         case .intrinsicCall(let name, _, let args):
             return try evaluateIntrinsic(name: name, args: args, in: env)
+
+        case .takes(let inner):
+            guard case .variable(let varName) = inner else {
+                throw LilaRuntimeError.invalidControlFlow("'takes' requires a variable operand")
+            }
+            return try env.takeVariable(name: varName)
+
+        case .allocPointer(let kind, let valueExpr):
+            let innerVal = try evaluate(expr: valueExpr, in: env)
+            return .pointer(kind: kind, box: LilaHeapBox(innerVal))
 
         case .arrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall:
             throw LilaRuntimeError.invalidControlFlow("unlowered expression cannot be evaluated at runtime")
@@ -1054,40 +1179,83 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
+    private static func isAddressableExpr(_ expr: LilaExpr) -> Bool {
+        switch expr {
+        case .variable, .selfRef:
+            return true
+        case .memberAccess(let inner, _):
+            return isAddressableExpr(inner)
+        default:
+            return false
+        }
+    }
+
     private func invokeFunction(_ fn: LilaFunction, args: [LilaCallArg], callerEnv env: LilaEnvironment) throws -> LilaValue {
-        let evaluatedArgs = try evaluateCallArguments(args, params: fn.params, callerEnv: env)
+        let (evaluatedArgs, writeBacks) = try evaluateCallArguments(args, params: fn.params, callerEnv: env)
         let callEnv = LilaEnvironment(parent: fn.closureEnv)
         for (i, param) in fn.params.enumerated() {
-            try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: true)
+            let isLocal = param.type.pointerKind?.isLocal ?? false
+            try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
         }
-        return try executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
+        let result = try executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
+        for (wbTarget, wbBox) in writeBacks {
+            try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: env)
+        }
+        return result
     }
 
     private func evaluateCallArguments(
         _ args: [LilaCallArg],
         params: [LilaParam],
         callerEnv: LilaEnvironment
-    ) throws -> [LilaValue] {
+    ) throws -> (values: [LilaValue], writeBacks: [(target: ResolvedMutableTarget, box: LilaHeapBox)]) {
         guard args.count == params.count else {
             throw LilaRuntimeError.argumentCountMismatch(expected: params.count, actual: args.count)
         }
         var evaluatedArgs: [LilaValue] = []
+        var writeBacks: [(target: ResolvedMutableTarget, box: LilaHeapBox)] = []
         for (i, param) in params.enumerated() {
             let arg = args[i]
             if let label = arg.label, label != param.name {
                 throw LilaRuntimeError.typeMismatch(expected: param.name, actual: label)
             }
             let val = try evaluate(expr: arg.expr, in: callerEnv)
-            guard param.type.matches(value: val) else {
-                throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+            if case .pointer(let paramKind, let expectedPointee) = param.type {
+                if case .pointer(_, let existingBox) = val {
+                    guard expectedPointee.matches(value: existingBox.value) else {
+                        throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                    }
+                    if paramKind.isLocal && !Self.isAddressableExpr(arg.expr) {
+                        callerEnv.recordTemporary(val)
+                    }
+                    evaluatedArgs.append(.pointer(kind: paramKind, box: existingBox))
+                } else {
+                    guard expectedPointee.matches(value: val) else {
+                        throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                    }
+                    let box = LilaHeapBox(val)
+                    if arg.marker == .mut {
+                        let resolved = try resolveMutableTarget(arg.expr, methodName: param.name, in: callerEnv)
+                        writeBacks.append((target: resolved, box: box))
+                    } else if !Self.isAddressableExpr(arg.expr) {
+                        callerEnv.recordTemporary(val)
+                    }
+                    evaluatedArgs.append(.pointer(kind: paramKind, box: box))
+                }
+            } else {
+                guard param.type.matches(value: val) else {
+                    throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                }
+                evaluatedArgs.append(val)
             }
-            evaluatedArgs.append(val)
         }
-        return evaluatedArgs
+        return (evaluatedArgs, writeBacks)
     }
 
     private func executeCallableBody(_ body: [LilaStmt], returnType: LilaType, in callEnv: LilaEnvironment) throws -> LilaValue {
-        switch try executeStatements(body, in: callEnv) {
+        let outcome = try executeStatements(body, in: callEnv)
+        try cleanupScope(callEnv)
+        switch outcome {
         case .next:
             if returnType != .void {
                 throw LilaRuntimeError.typeMismatch(expected: returnType.descriptionName, actual: "Void")
@@ -1126,13 +1294,17 @@ public final class LilaInterpreter: Sendable {
             if initDef.visibility == .private && callerEnv.lookupSelfContext()?.objectDef.name != name {
                 throw LilaRuntimeError.inaccessibleMember(type: name, member: "init")
             }
-            let evaluatedArgs = try evaluateCallArguments(args, params: initDef.params, callerEnv: callerEnv)
+            let (evaluatedArgs, writeBacks) = try evaluateCallArguments(args, params: initDef.params, callerEnv: callerEnv)
             let initSelfCtx = LilaSelfContext(objectDef: objectDef, fields: initialFields, mode: .initializing)
             let initEnv = LilaEnvironment(parent: objectDef.closureEnv, selfContext: initSelfCtx)
             for (i, param) in initDef.params.enumerated() {
-                try initEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: true)
+                let isLocal = param.type.pointerKind?.isLocal ?? false
+                try initEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
             }
             _ = try executeCallableBody(initDef.body, returnType: .void, in: initEnv)
+            for (wbTarget, wbBox) in writeBacks {
+                try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: callerEnv)
+            }
             for field in objectDef.fields {
                 if initSelfCtx.fields[field.name] == nil {
                     throw LilaRuntimeError.uninitializedField(type: name, field: field.name)
@@ -1186,6 +1358,7 @@ public final class LilaInterpreter: Sendable {
     private enum MutableTargetRoot {
         case selfRef(LilaSelfContext)
         case variable(env: LilaEnvironment, name: String)
+        case pointerBox(LilaHeapBox)
     }
 
     private struct ResolvedMutableTarget {
@@ -1214,6 +1387,12 @@ public final class LilaInterpreter: Sendable {
                 guard let varEnv = env.resolveVariableScope(name: name),
                       let binding = varEnv.lookup(name: name) else {
                     throw LilaRuntimeError.undefinedVariable(name)
+                }
+                if case .pointer(let kind, let box) = binding.value {
+                    guard kind.isMutable else {
+                        throw LilaRuntimeError.cannotAssignToImmutableVariable(name)
+                    }
+                    return (.pointerBox(box), [], box.value)
                 }
                 guard binding.isMutable else {
                     throw LilaRuntimeError.cannotAssignToImmutableVariable(name)
@@ -1249,6 +1428,12 @@ public final class LilaInterpreter: Sendable {
                 default:
                     throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: parentVal.typeName)
                 }
+                if case .pointer(let ptrKind, let box) = memberVal {
+                    guard ptrKind.isMutable else {
+                        throw LilaRuntimeError.cannotAssignToImmutableField(type: parentVal.typeName, field: member)
+                    }
+                    return (.pointerBox(box), [], box.value)
+                }
                 return (root, path + [member], memberVal)
 
             default:
@@ -1266,6 +1451,8 @@ public final class LilaInterpreter: Sendable {
             current = selfCtx.asValue
         case .variable(let varEnv, let name):
             current = try varEnv.lookupValue(name: name)
+        case .pointerBox(let box):
+            current = box.value
         }
         for member in resolved.memberPath {
             switch current {
@@ -1323,6 +1510,8 @@ public final class LilaInterpreter: Sendable {
                 callerSelfCtx.fields = updatedFields
             case .variable(let varEnv, let name):
                 try varEnv.assign(name: name, value: newValue)
+            case .pointerBox(let box):
+                box.value = newValue
             }
             return
         }
@@ -1340,8 +1529,10 @@ public final class LilaInterpreter: Sendable {
                 guard binding.type.matches(value: updatedRoot) else {
                     throw LilaRuntimeError.typeMismatch(expected: binding.type.descriptionName, actual: updatedRoot.typeName)
                 }
-                binding = LilaBinding(value: updatedRoot, type: binding.type, isMutable: binding.isMutable)
+                binding = LilaBinding(value: updatedRoot, type: binding.type, isMutable: binding.isMutable, isMoved: binding.isMoved)
             }
+        case .pointerBox(let box):
+            box.value = try updatingMemberPath(in: box.value, path: resolved.memberPath[...])
         }
     }
 
@@ -1370,30 +1561,113 @@ public final class LilaInterpreter: Sendable {
         return .next
     }
 
+    // MARK: - Deterministic Cleanup
+
+    private func cleanupScope(_ scopeEnv: LilaEnvironment) throws {
+        for (_, binding) in scopeEnv.orderedBindingsForCleanup() {
+            if binding.isMoved { continue }
+            try cleanupBindingValue(binding.value, in: scopeEnv)
+        }
+    }
+
+    private func cleanupBindingValue(_ value: LilaValue, in env: LilaEnvironment) throws {
+        switch value {
+        case .pointer(let kind, let box):
+            guard case .single = kind, !box.isCleanedUp else { return }
+            box.isCleanedUp = true
+            try cleanupBindingValue(box.value, in: env)
+        case .structInstance, .objectInstance:
+            try cleanupValue(value, in: env)
+        default:
+            break
+        }
+    }
+
+    private func cleanupValue(_ value: LilaValue, in env: LilaEnvironment) throws {
+        switch value {
+        case .pointer(let kind, let box):
+            guard case .single = kind, !box.isCleanedUp else { return }
+            box.isCleanedUp = true
+            try cleanupValue(box.value, in: env)
+
+        case .structInstance(let typeName, let fields):
+            guard let structDef = env.lookupStruct(name: typeName) else { return }
+            if let deinitBody = structDef.deinitBody {
+                let deinitEnv = LilaEnvironment(parent: env)
+                try deinitEnv.define(name: "self", value: value, type: .custom(typeName), isMutable: false)
+                for field in structDef.fields {
+                    if let fVal = fields[field.name] {
+                        try deinitEnv.define(name: field.name, value: fVal, type: field.type, isMutable: true)
+                    }
+                }
+                // Execute deinit body without running cleanupScope on deinitEnv's field copies.
+                _ = try executeStatements(deinitBody, in: deinitEnv)
+            }
+            for field in structDef.fields.reversed() {
+                if let fVal = fields[field.name] {
+                    try cleanupValue(fVal, in: env)
+                }
+            }
+
+        case .objectInstance(let typeName, let fields):
+            guard let objDef = env.lookupObject(name: typeName) else { return }
+            for field in objDef.fields.reversed() {
+                if let fVal = fields[field.name] {
+                    try cleanupValue(fVal, in: env)
+                }
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func flushTempFrame(_ temps: [LilaValue], in env: LilaEnvironment) throws {
+        for val in temps.reversed() {
+            try cleanupBindingValue(val, in: env)
+        }
+    }
+
     private func executeStatement(_ statement: LilaStmt, in env: LilaEnvironment) throws -> StmtOutcome {
         switch statement {
         case .letDecl(let name, let type, let valueExpr):
+            env.pushTempFrame()
             let value = try evaluate(expr: valueExpr, in: env)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
             try env.define(name: name, value: value, type: type ?? value.lilaType, isMutable: false)
             return .next
 
         case .varDecl(let name, let type, let valueExpr):
+            env.pushTempFrame()
             let value = try evaluate(expr: valueExpr, in: env)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
             try env.define(name: name, value: value, type: type ?? value.lilaType, isMutable: true)
             return .next
 
         case .assignment(let name, let valueExpr):
+            env.pushTempFrame()
             let value = try evaluate(expr: valueExpr, in: env)
-            try env.assign(name: name, value: value)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
+            if let previous = try env.assignCheckingPrevious(name: name, value: value) {
+                try cleanupBindingValue(previous, in: env)
+            }
             return .next
 
         case .memberAssignment(let target, let member, let valueExpr):
+            env.pushTempFrame()
             let value = try evaluate(expr: valueExpr, in: env)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
             try assignMemberTarget(target: target, member: member, value: value, in: env)
             return .next
 
         case .builtInCall(let name, let argExpr):
+            env.pushTempFrame()
             let value = try evaluate(expr: argExpr, in: env)
+            let temps = env.popTempFrame()
             switch name {
             case "print":
                 outputHandler(value.description)
@@ -1402,26 +1676,37 @@ public final class LilaInterpreter: Sendable {
             default:
                 throw LilaRuntimeError.undefinedFunction(name)
             }
+            try flushTempFrame(temps, in: env)
             return .next
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
+            env.pushTempFrame()
             let condValue = try evaluate(expr: condExpr, in: env)
+            let condTemps = env.popTempFrame()
+            try flushTempFrame(condTemps, in: env)
             guard case .boolean(let conditionMet) = condValue else {
                 throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: condValue.typeName)
             }
             if conditionMet {
                 let childEnv = LilaEnvironment(parent: env)
-                return try executeStatements(thenBranch, in: childEnv)
+                let outcome = try executeStatements(thenBranch, in: childEnv)
+                try cleanupScope(childEnv)
+                return outcome
             } else if let elseBranch = elseBranch {
                 let childEnv = LilaEnvironment(parent: env)
-                return try executeStatements(elseBranch, in: childEnv)
+                let outcome = try executeStatements(elseBranch, in: childEnv)
+                try cleanupScope(childEnv)
+                return outcome
             }
             return .next
 
         case .whileLoop(let condExpr, let body):
             var loopEnv = LilaEnvironment(parent: env)
             while true {
+                env.pushTempFrame()
                 let condVal = try evaluate(expr: condExpr, in: env)
+                let condTemps = env.popTempFrame()
+                try flushTempFrame(condTemps, in: env)
                 guard case .boolean(let conditionMet) = condVal else {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: condVal.typeName)
                 }
@@ -1431,7 +1716,9 @@ public final class LilaInterpreter: Sendable {
                 } else {
                     loopEnv.resetLocalScope()
                 }
-                switch try executeStatements(body, in: loopEnv) {
+                let outcome = try executeStatements(body, in: loopEnv)
+                try cleanupScope(loopEnv)
+                switch outcome {
                 case .next, .continueLoop:
                     continue
                 case .breakLoop:
@@ -1443,8 +1730,11 @@ public final class LilaInterpreter: Sendable {
             return .next
 
         case .forLoop(let varName, let startExpr, let endExpr, let body):
+            env.pushTempFrame()
             let startVal = try evaluate(expr: startExpr, in: env)
             let endVal = try evaluate(expr: endExpr, in: env)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
             switch (startVal, endVal) {
             case (.int16(let s), .int16(let e)):
                 return try executeForLoop(varName: varName, start: s, end: e, type: .int16, wrap: { .int16($0) }, body: body, in: env)
@@ -1485,14 +1775,17 @@ public final class LilaInterpreter: Sendable {
         case .returnStmt(let expr):
             let val: LilaValue
             if let expr = expr {
+                env.pushTempFrame()
                 val = try evaluate(expr: expr, in: env)
+                let temps = env.popTempFrame()
+                try flushTempFrame(temps, in: env)
             } else {
                 val = .void
             }
             return .returnValue(val)
 
-        case .structDecl(let name, _, _, _, let fields):
-            let def = LilaStructDef(name: name, fields: fields)
+        case .structDecl(let name, _, _, _, let fields, let deinitBody):
+            let def = LilaStructDef(name: name, fields: fields, deinitBody: deinitBody)
             env.defineStruct(def)
             return .next
 
@@ -1502,14 +1795,19 @@ public final class LilaInterpreter: Sendable {
             return .next
 
         case .matchStmt(let subjectExpr, let arms):
+            env.pushTempFrame()
             let subjectVal = try evaluate(expr: subjectExpr, in: env)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
             for arm in arms {
                 if let bindings = matchPattern(arm.pattern, value: subjectVal) {
                     let armEnv = LilaEnvironment(parent: env)
                     for (bName, bVal) in bindings {
                         try armEnv.define(name: bName, value: bVal, type: bVal.lilaType, isMutable: false)
                     }
-                    return try executeStatements(arm.body, in: armEnv)
+                    let outcome = try executeStatements(arm.body, in: armEnv)
+                    try cleanupScope(armEnv)
+                    return outcome
                 }
             }
             throw LilaRuntimeError.invalidControlFlow("non-exhaustive match at runtime")
@@ -1535,7 +1833,11 @@ public final class LilaInterpreter: Sendable {
             throw LilaRuntimeError.invalidControlFlow("unlowered statement cannot be evaluated at runtime")
 
         case .expr(let expr):
-            _ = try evaluate(expr: expr, in: env)
+            env.pushTempFrame()
+            let val = try evaluate(expr: expr, in: env)
+            env.recordTemporary(val)
+            let temps = env.popTempFrame()
+            try flushTempFrame(temps, in: env)
             return .next
         }
     }
@@ -1586,7 +1888,9 @@ public final class LilaInterpreter: Sendable {
                     loopEnv.resetLocalScope()
                 }
                 try loopEnv.define(name: varName, value: wrap(current), type: type, isMutable: false)
-                switch try executeStatements(body, in: loopEnv) {
+                let outcome = try executeStatements(body, in: loopEnv)
+                try cleanupScope(loopEnv)
+                switch outcome {
                 case .next, .continueLoop:
                     break
                 case .breakLoop:
@@ -1637,7 +1941,48 @@ public final class LilaInterpreter: Sendable {
             try env.assignMember(variable: name, member: member, value: value, callerObjectType: callerObjectType)
 
         case .memberAccess(let innerTarget, let innerMember):
-            let currentVal = try evaluate(expr: target, in: env)
+            let rawCurrentVal = try evaluate(expr: target, in: env)
+            if case .pointer(let kind, let box) = rawCurrentVal {
+                guard kind.isMutable else {
+                    throw LilaRuntimeError.cannotAssignToImmutableField(type: rawCurrentVal.typeName, field: member)
+                }
+                switch box.value {
+                case .structInstance(let typeName, var fields):
+                    guard let structDef = env.lookupStruct(name: typeName) else {
+                        throw LilaRuntimeError.undefinedType(typeName)
+                    }
+                    guard let fieldDef = structDef.fieldsByName[member] else {
+                        throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
+                    }
+                    guard fieldDef.type.matches(value: value) else {
+                        throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
+                    }
+                    fields[member] = value
+                    box.value = .structInstance(type: typeName, fields: fields)
+                case .objectInstance(let typeName, var fields):
+                    guard let objectDef = env.lookupObject(name: typeName) else {
+                        throw LilaRuntimeError.undefinedType(typeName)
+                    }
+                    guard let fieldDef = objectDef.fieldsByName[member] else {
+                        throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
+                    }
+                    if fieldDef.visibility == .private && callerObjectType != typeName {
+                        throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                    }
+                    guard fieldDef.isMutable else {
+                        throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
+                    }
+                    guard fieldDef.type.matches(value: value) else {
+                        throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
+                    }
+                    fields[member] = value
+                    box.value = .objectInstance(type: typeName, fields: fields)
+                default:
+                    throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: box.value.typeName)
+                }
+                return
+            }
+            let currentVal = rawCurrentVal
             let updatedVal: LilaValue
             switch currentVal {
             case .structInstance(let typeName, var fields):

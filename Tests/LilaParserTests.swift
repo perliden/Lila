@@ -858,7 +858,7 @@ final class LilaParserTests: XCTestCase {
         """
         let parsed = try parseLila(source: source)
         XCTAssertEqual(parsed.count, 6)
-        if case .structDecl(let name, let isSealed, let tp, let conf, _) = parsed[0] {
+        if case .structDecl(let name, let isSealed, let tp, let conf, _, _) = parsed[0] {
             XCTAssertEqual(name, "Pair")
             XCTAssertTrue(isSealed)
             XCTAssertEqual(tp.count, 2)

@@ -753,8 +753,55 @@ struct AnnotationListParser: Parser {
     }
 }
 
-/// Parses concrete, generic, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
+/// Parses concrete, generic, pointer, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
+    private static let pointerModifierWords: Set<String> = ["local", "single", "multiple", "mut", "ptr"]
+
+    private static func parsePointerModifiers(
+        _ modifiers: [(word: String, pos: Substring)]
+    ) throws -> LilaPointerKind {
+        let canonical = "local, single|multiple, mut, ptr"
+        guard modifiers.last?.word == "ptr" else {
+            if modifiers.map(\.word) == ["mut"] {
+                throw LilaSyntaxError(
+                    "'mut' cannot be used on a by-value type; pointer modifiers use canonical order: \(canonical)",
+                    at: modifiers[0].pos
+                )
+            }
+            throw LilaSyntaxError(
+                "invalid pointer modifier sequence '\(modifiers.map(\.word).joined(separator: " "))'; canonical order is: \(canonical)",
+                at: modifiers[0].pos
+            )
+        }
+        let prefix = modifiers.dropLast()
+        if prefix.isEmpty {
+            throw LilaSyntaxError(
+                "bare 'ptr' requires 'single', 'multiple', or 'local'; canonical order is: \(canonical)",
+                at: modifiers[0].pos
+            )
+        }
+        let words = prefix.map(\.word)
+        // Implementer's Addendum 3.2.5: accept non-canonical `local mut multiple ptr` so checker emits LP006.
+        if words == ["local", "mut", "multiple"] {
+            return .local(isMultiple: true, isMutable: true)
+        }
+        switch words {
+        case ["single"]: return .single(isMutable: false)
+        case ["single", "mut"]: return .single(isMutable: true)
+        case ["multiple"]: return .multiple(isMutable: false)
+        case ["multiple", "mut"]: return .multiple(isMutable: true)
+        case ["local"]: return .local(isMultiple: false, isMutable: false)
+        case ["local", "mut"]: return .local(isMultiple: false, isMutable: true)
+        case ["local", "multiple"]: return .local(isMultiple: true, isMutable: false)
+        case ["local", "multiple", "mut"]: return .local(isMultiple: true, isMutable: true)
+        default:
+            throw LilaSyntaxError(
+                "invalid pointer modifier order '\(modifiers.map(\.word).joined(separator: " "))'; canonical order is: \(canonical)",
+                at: modifiers[0].pos
+            )
+        }
+    }
+
     func parse(_ input: inout Substring) throws -> LilaType {
         if input.first == "@" {
             let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
@@ -766,6 +813,32 @@ struct TypeAnnotation: Parser {
         }
         if input.first == "(" {
             return try parseFunctionType(&input, annotations: .empty)
+        }
+        if let (firstWord, _) = LilaLexicon.peekWord(input), Self.pointerModifierWords.contains(String(firstWord)) {
+            var scan = input
+            var modifiers: [(word: String, pos: Substring)] = []
+            while let (w, afterW) = LilaLexicon.peekWord(scan), Self.pointerModifierWords.contains(String(w)) {
+                var nextProbe = afterW
+                let beforeSpace = nextProbe.startIndex
+                if !LilaLexicon.skipSpacesNonThrowing(&nextProbe) || nextProbe.startIndex == beforeSpace {
+                    break
+                }
+                guard let nextCh = nextProbe.first,
+                      LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" else {
+                    break
+                }
+                modifiers.append((String(w), scan))
+                scan = nextProbe
+                if w == "ptr" {
+                    break
+                }
+            }
+            if !modifiers.isEmpty {
+                input = scan
+                let kind = try Self.parsePointerModifiers(modifiers)
+                let pointee = try TypeAnnotation().parse(&input)
+                return .pointer(kind, pointee)
+            }
         }
         let basePos = input
         let baseName = try Name(role: "type name").parse(&input)
@@ -1455,11 +1528,24 @@ struct CallArgsParser: Parser {
                        afterName.first == ":" && !afterName.hasPrefix(":=") {
                         label = name
                         input = afterName.dropFirst()
+                        try Spaces(includesLineBreaks: true).parse(&input)
                     }
                 }
             }
+            var marker: LilaArgMarker = .none
+            if let (wordSlice, afterWord) = LilaLexicon.peekWord(input), wordSlice == "mut" || wordSlice == "takes" {
+                var afterMarker = afterWord
+                let beforeSpace = afterMarker.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&afterMarker),
+                   afterMarker.startIndex > beforeSpace,
+                   let nextChar = afterMarker.first,
+                   LilaLexicon.isIdentifierStart(nextChar) || LilaLexicon.isDigit(nextChar) || nextChar == "\"" || nextChar == "(" || nextChar == "[" || nextChar == "!" {
+                    marker = (wordSlice == "mut") ? .mut : .takes
+                    input = afterMarker
+                }
+            }
             let expr = try ExpressionParser(multiline: true).parse(&input)
-            args.append(LilaCallArg(label: label, expr: expr))
+            args.append(LilaCallArg(label: label, marker: marker, expr: expr))
 
             try Spaces(includesLineBreaks: true).parse(&input)
             if input.first == "," {
@@ -1713,6 +1799,18 @@ struct UnaryParser: Parser {
             let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
             input = comptimeCursor
             return .comptimeExpr(operand)
+        }
+        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "takes" {
+            var takesCursor = afterWord
+            let beforeSpace = takesCursor.startIndex
+            if LilaLexicon.skipSpacesNonThrowing(&takesCursor),
+               takesCursor.startIndex > beforeSpace,
+               let nextCh = takesCursor.first,
+               LilaLexicon.isIdentifierStart(nextCh) || LilaLexicon.isDigit(nextCh) || nextCh == "\"" || nextCh == "(" || nextCh == "[" || nextCh == "!" {
+                let operand = try UnaryParser(multiline: multiline).parse(&takesCursor)
+                input = takesCursor
+                return .takes(operand)
+            }
         }
         return try PostfixParser(multiline: multiline).parse(&input)
     }
@@ -1999,8 +2097,20 @@ struct ParamListParser: Parser {
                 try Spaces(includesLineBreaks: true).parse(&input)
                 try Symbol(":").parse(&input)
                 try Spaces(includesLineBreaks: true).parse(&input)
+                var isTakes = false
+                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
+                    var afterTakes = afterWord
+                    let beforeSpace = afterTakes.startIndex
+                    if LilaLexicon.skipSpacesNonThrowing(&afterTakes),
+                       afterTakes.startIndex > beforeSpace,
+                       let nextCh = afterTakes.first,
+                       LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
+                        isTakes = true
+                        input = afterTakes
+                    }
+                }
                 let pType = try TypeAnnotation().parse(&input)
-                params.append(LilaParam(name: pName, type: pType))
+                params.append(LilaParam(name: pName, type: pType, isTakes: isTakes))
                 try Spaces(includesLineBreaks: true).parse(&input)
                 if input.first == "," {
                     input = input.dropFirst()
@@ -2084,10 +2194,28 @@ struct StructDeclarationParser: Parser {
         try BlockOpen().parse(&input)
         var fields: [LilaStructField] = []
         var seenFields = Set<String>()
+        var deinitBody: [LilaStmt]? = nil
         _ = try StatementSeparators().parse(&input)
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
             let fieldPos = input
+            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "deinit" {
+                var braceProbe = afterWord
+                try Spaces().parse(&braceProbe)
+                if braceProbe.first == LilaLexicon.blockOpen {
+                    guard deinitBody == nil else {
+                        throw LilaSyntaxError("duplicate 'deinit' block in struct '\(name)'", at: fieldPos)
+                    }
+                    input = braceProbe
+                    deinitBody = try BlockParser().parse(&input)
+                    let separators = try StatementSeparators().parse(&input)
+                    if isAtBlockClose(input) { break }
+                    guard separators > 0 else {
+                        throw LilaSyntaxError("expected ',', ';', or newline after 'deinit' block", at: input)
+                    }
+                    continue
+                }
+            }
             guard let first = input.first, LilaLexicon.isIdentifierStart(first) else {
                 throw LilaSyntaxError("expected field declaration or '\(LilaLexicon.blockClose)'", at: input)
             }
@@ -2116,7 +2244,7 @@ struct StructDeclarationParser: Parser {
             }
         }
         try BlockClose().parse(&input)
-        return .structDecl(name: name, isSealed: isSealed, typeParams: typeParams, conformances: conformances, fields: fields)
+        return .structDecl(name: name, isSealed: isSealed, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
     }
 }
 

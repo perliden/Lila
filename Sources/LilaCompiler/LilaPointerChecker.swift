@@ -1,0 +1,1024 @@
+// LilaPointerChecker.swift
+//
+// Static pointer, access-mode, lifetime/escape, move-tracking, conversion-matrix,
+// and call-site exclusivity checking for LILA.
+
+import Foundation
+
+/// Stable diagnostic codes for pointer, access, and lifetime checks (LP001–LP016).
+public enum LilaPointerDiagnosticCode: String, Equatable, Hashable, Sendable {
+    case LP001 = "LP001" // use after takes
+    case LP002 = "LP002" // cannot copy single access
+    case LP003 = "LP003" // write through read-only access
+    case LP004 = "LP004" // mutable access from read-only source
+    case LP005 = "LP005" // local access escapes
+    case LP006 = "LP006" // local mutable multiple access not permitted
+    case LP007 = "LP007" // conflicting access
+    case LP008 = "LP008" // local type not allowed here
+    case LP009 = "LP009" // conversion not permitted
+    case LP010 = "LP010" // takes on unsupported operand
+    case LP011 = "LP011" // non-copyable value copied
+    case LP012 = "LP012" // invalid parameter modifier
+    case LP013 = "LP013" // resource type behind multiple ptr
+    case LP014 = "LP014" // pointer from existing ordinary value
+    case LP015 = "LP015" // call-site marker mismatch
+    case LP016 = "LP016" // mutable local access binding
+}
+
+extension LilaTypeChecker {
+    public struct VarKey: Equatable, Hashable, Sendable {
+        public let scopeDepth: Int
+        public let name: String
+
+        public init(scopeDepth: Int, name: String) {
+            self.scopeDepth = scopeDepth
+            self.name = name
+        }
+    }
+
+    public struct AccessPath: Equatable, Hashable, Sendable {
+        public let rootScopeDepth: Int
+        public let rootName: String
+        public let fields: [String]
+
+        public init(rootScopeDepth: Int, rootName: String, fields: [String] = []) {
+            self.rootScopeDepth = rootScopeDepth
+            self.rootName = rootName
+            self.fields = fields
+        }
+
+        public func appending(_ field: String) -> AccessPath {
+            AccessPath(rootScopeDepth: rootScopeDepth, rootName: rootName, fields: fields + [field])
+        }
+
+        public func overlaps(_ other: AccessPath) -> Bool {
+            guard rootScopeDepth == other.rootScopeDepth && rootName == other.rootName else {
+                return false
+            }
+            let prefixCount = min(fields.count, other.fields.count)
+            return fields.prefix(prefixCount) == other.fields.prefix(prefixCount)
+        }
+    }
+
+    enum PointerTypePosition {
+        case variable(name: String)
+        case field(owner: String, name: String)
+        case param(callable: String, name: String)
+        case returnType(callable: String)
+        case other(context: String)
+    }
+
+    enum PointerSourceKind {
+        case ordinaryVar
+        case ordinaryLet
+        case temporary
+        case singlePtr
+        case singleMutPtr
+        case multiplePtr
+        case multipleMutPtr
+        case localPtr
+        case localMutPtr
+        case localMultiplePtr
+    }
+
+    enum ParamAccessMode {
+        case localPtr
+        case localMutPtr
+        case localMultiplePtr
+        case multiplePtr
+        case multipleMutPtr
+        case takesSinglePtr
+        case takesSingleMutPtr
+        case byValue
+
+        var expectedMarker: LilaArgMarker {
+            switch self {
+            case .localMutPtr, .multipleMutPtr: return .mut
+            case .takesSinglePtr, .takesSingleMutPtr: return .takes
+            default: return .none
+            }
+        }
+
+        var isExclusive: Bool {
+            switch self {
+            case .localMutPtr, .multipleMutPtr, .takesSinglePtr, .takesSingleMutPtr:
+                return true
+            default:
+                return false
+            }
+        }
+
+        var isLocal: Bool {
+            switch self {
+            case .localPtr, .localMutPtr, .localMultiplePtr: return true
+            default: return false
+            }
+        }
+
+        var baseType: (LilaType) -> LilaType {
+            switch self {
+            case .localPtr: return { .pointer(.local(isMultiple: false, isMutable: false), $0) }
+            case .localMutPtr: return { .pointer(.local(isMultiple: false, isMutable: true), $0) }
+            case .localMultiplePtr: return { .pointer(.local(isMultiple: true, isMutable: false), $0) }
+            case .multiplePtr: return { .pointer(.multiple(isMutable: false), $0) }
+            case .multipleMutPtr: return { .pointer(.multiple(isMutable: true), $0) }
+            case .takesSinglePtr: return { .pointer(.single(isMutable: false), $0) }
+            case .takesSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
+            case .byValue: return { $0 }
+            }
+        }
+    }
+
+    // MARK: - Pointer Type Validation & Resource Boundaries
+
+    static func validatePointerType(
+        _ type: LilaType,
+        position: PointerTypePosition,
+        isTakes: Bool,
+        ctx: CheckContext
+    ) throws {
+        if isTakes {
+            guard case .pointer(let kind, let pointee) = type else {
+                throw LilaCompileError.pointerError(
+                    code: .LP012,
+                    message: "'takes' parameter modifier requires a 'single ptr' or 'single mut ptr' type, found '\(type.descriptionName)'"
+                )
+            }
+            if kind == .local(isMultiple: true, isMutable: true) {
+                throw LilaCompileError.pointerError(
+                    code: .LP006,
+                    message: "'local multiple mut ptr' is not permitted"
+                )
+            }
+            if kind.isLocal {
+                throw LilaCompileError.pointerError(
+                    code: .LP005,
+                    message: "'takes' cannot be combined with local access '\(kind.modifierDescription)'"
+                )
+            }
+            if case .multiple = kind {
+                throw LilaCompileError.pointerError(
+                    code: .LP012,
+                    message: "'takes' is not allowed on '\(kind.modifierDescription)'"
+                )
+            }
+            if case .pointer = pointee {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
+                )
+            }
+            try validatePointerType(pointee, position: .other(context: "pointee of '\(type.descriptionName)'"), isTakes: false, ctx: ctx)
+            return
+        }
+
+        switch type {
+        case .pointer(let kind, let pointee):
+            if kind == .local(isMultiple: true, isMutable: true) {
+                throw LilaCompileError.pointerError(
+                    code: .LP006,
+                    message: "'local multiple mut ptr' is not permitted"
+                )
+            }
+            if case .pointer = pointee {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
+                )
+            }
+            if kind.isLocal {
+                switch position {
+                case .param:
+                    break
+                case .variable, .field, .returnType, .other:
+                    throw LilaCompileError.pointerError(
+                        code: .LP008,
+                        message: "local access type '\(type.descriptionName)' is not allowed outside function parameter modes"
+                    )
+                }
+            } else if case .single = kind {
+                if case .param(let callable, let pName) = position {
+                    throw LilaCompileError.pointerError(
+                        code: .LP012,
+                        message: "parameter '\(pName)' of '\(callable)' has type '\(type.descriptionName)' and must use 'takes'"
+                    )
+                }
+            } else if case .multiple = kind {
+                try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
+            }
+            try validatePointerType(pointee, position: .other(context: "pointee of '\(type.descriptionName)'"), isTakes: false, ctx: ctx)
+
+        case .generic(_, let args):
+            for arg in args {
+                try validatePointerType(arg, position: .other(context: "generic argument"), isTakes: false, ctx: ctx)
+            }
+
+        case .buffer(let elem):
+            try validatePointerType(elem, position: .other(context: "buffer element"), isTakes: false, ctx: ctx)
+
+        case .function(let params, let ret, _, _):
+            for p in params {
+                try validatePointerType(p, position: .other(context: "function parameter"), isTakes: false, ctx: ctx)
+            }
+            try validatePointerType(ret, position: .other(context: "function return type"), isTakes: false, ctx: ctx)
+
+        case .associated(let base, _):
+            try validatePointerType(base, position: .other(context: "associated base"), isTakes: false, ctx: ctx)
+
+        default:
+            break
+        }
+    }
+
+    static func validateMultiplePtrResourceBoundary(
+        pointee: LilaType,
+        pointerType: LilaType,
+        ctx: CheckContext
+    ) throws {
+        var visited = Set<LilaType>()
+        if let reason = findResourceViolationForMultiplePtr(pointee, ctx: ctx, visited: &visited) {
+            throw LilaCompileError.pointerError(
+                code: .LP013,
+                message: "type '\(pointee.descriptionName)' cannot be placed behind '\(pointerType.descriptionName)': \(reason)"
+            )
+        }
+    }
+
+    private static func findResourceViolationForMultiplePtr(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> String? {
+        switch type {
+        case .string, .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .buffer, .constant, .reflectDescriptor:
+            return nil
+        case .pointer(let kind, let inner):
+            if case .single = kind {
+                return "contains 'single' pointer field of type '\(type.descriptionName)'"
+            }
+            return findResourceViolationForMultiplePtr(inner, ctx: ctx, visited: &visited)
+        case .custom(let name):
+            if name == "Array" || name == "FixedArray" { return nil }
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if let nt = ctx.env.lookupNewtype(name) {
+                return findResourceViolationForMultiplePtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.lookupStruct(name) {
+                if st.deinitBody != nil {
+                    return "struct '\(name)' declares 'deinit'"
+                }
+                for f in st.fields {
+                    if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) {
+                        return r
+                    }
+                }
+                return nil
+            }
+            if let obj = ctx.env.lookupObject(name) {
+                for f in obj.fields {
+                    if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) {
+                        return r
+                    }
+                }
+                return nil
+            }
+            if let u = ctx.env.lookupUnion(name) {
+                for v in u.variants {
+                    for f in v.fields {
+                        if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) {
+                            return r
+                        }
+                    }
+                }
+                return nil
+            }
+            return nil
+        case .generic(let baseName, let args):
+            if baseName == "Array" || baseName == "FixedArray" { return nil }
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if let st = ctx.env.lookupStruct(baseName) {
+                if st.deinitBody != nil {
+                    return "struct '\(baseName)' declares 'deinit'"
+                }
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in st.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let r = findResourceViolationForMultiplePtr(subType, ctx: ctx, visited: &visited) {
+                        return r
+                    }
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in obj.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let r = findResourceViolationForMultiplePtr(subType, ctx: ctx, visited: &visited) {
+                        return r
+                    }
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for v in u.variants {
+                    for f in v.fields {
+                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                        if let r = findResourceViolationForMultiplePtr(subType, ctx: ctx, visited: &visited) {
+                            return r
+                        }
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
+        var visited = Set<LilaType>()
+        return isNonCopyable(type, ctx: ctx, visited: &visited)
+    }
+
+    private static func isNonCopyable(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .pointer(let kind, _):
+            return kind.isSingle
+        case .custom(let name):
+            if visited.contains(type) { return false }
+            visited.insert(type)
+            if let nt = ctx.env.lookupNewtype(name) {
+                return isNonCopyable(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.lookupStruct(name) {
+                if st.deinitBody != nil { return true }
+                return st.fields.contains { isNonCopyable($0.type, ctx: ctx, visited: &visited) }
+            }
+            if let obj = ctx.env.lookupObject(name) {
+                return obj.fields.contains { isNonCopyable($0.type, ctx: ctx, visited: &visited) }
+            }
+            if let u = ctx.env.lookupUnion(name) {
+                return u.variants.contains { v in
+                    v.fields.contains { isNonCopyable($0.type, ctx: ctx, visited: &visited) }
+                }
+            }
+            return false
+        case .generic(let baseName, let args):
+            if visited.contains(type) { return false }
+            visited.insert(type)
+            if let st = ctx.env.lookupStruct(baseName) {
+                if st.deinitBody != nil { return true }
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return st.fields.contains { f in
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    return isNonCopyable(subType, ctx: ctx, visited: &visited)
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return obj.fields.contains { f in
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    return isNonCopyable(subType, ctx: ctx, visited: &visited)
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return u.variants.contains { v in
+                    v.fields.contains { f in
+                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                        return isNonCopyable(subType, ctx: ctx, visited: &visited)
+                    }
+                }
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Conversion Matrix (Section 7)
+
+    static func paramAccessMode(for param: LilaParam) -> ParamAccessMode {
+        if param.isTakes {
+            if case .pointer(.single(let isMut), _) = param.type {
+                return isMut ? .takesSingleMutPtr : .takesSinglePtr
+            }
+        }
+        if case .pointer(let kind, _) = param.type {
+            switch kind {
+            case .local(false, false): return .localPtr
+            case .local(false, true): return .localMutPtr
+            case .local(true, false): return .localMultiplePtr
+            case .local(true, true): return .localMultiplePtr
+            case .multiple(false): return .multiplePtr
+            case .multiple(true): return .multipleMutPtr
+            case .single(false): return .takesSinglePtr
+            case .single(true): return .takesSingleMutPtr
+            }
+        }
+        return .byValue
+    }
+
+    /// Explicit conversion matrix from Implementer's Addendum §7.
+    /// Returns `nil` when allowed, or the diagnostic code when rejected.
+    static func checkPointerConversion(
+        source: PointerSourceKind,
+        target: ParamAccessMode,
+        isNonCopyableValue: Bool
+    ) -> LilaPointerDiagnosticCode? {
+        switch (source, target) {
+        // Row: ordinary var
+        case (.ordinaryVar, .localPtr): return nil
+        case (.ordinaryVar, .localMutPtr): return nil
+        case (.ordinaryVar, .localMultiplePtr): return nil
+        case (.ordinaryVar, .multiplePtr): return .LP014
+        case (.ordinaryVar, .multipleMutPtr): return .LP014
+        case (.ordinaryVar, .takesSinglePtr): return .LP010
+        case (.ordinaryVar, .takesSingleMutPtr): return .LP010
+        case (.ordinaryVar, .byValue): return isNonCopyableValue ? .LP011 : nil
+
+        // Row: ordinary let
+        case (.ordinaryLet, .localPtr): return nil
+        case (.ordinaryLet, .localMutPtr): return .LP004
+        case (.ordinaryLet, .localMultiplePtr): return nil
+        case (.ordinaryLet, .multiplePtr): return .LP014
+        case (.ordinaryLet, .multipleMutPtr): return .LP014
+        case (.ordinaryLet, .takesSinglePtr): return .LP010
+        case (.ordinaryLet, .takesSingleMutPtr): return .LP010
+        case (.ordinaryLet, .byValue): return isNonCopyableValue ? .LP011 : nil
+
+        // Row: temporary (newly constructed / rvalue)
+        case (.temporary, .localPtr): return nil
+        case (.temporary, .localMutPtr): return .LP004
+        case (.temporary, .localMultiplePtr): return nil
+        case (.temporary, .multiplePtr): return .LP009
+        case (.temporary, .multipleMutPtr): return .LP009
+        case (.temporary, .takesSinglePtr): return .LP010
+        case (.temporary, .takesSingleMutPtr): return .LP010
+        case (.temporary, .byValue): return nil
+
+        // Row: single ptr
+        case (.singlePtr, .localPtr): return nil
+        case (.singlePtr, .localMutPtr): return .LP004
+        case (.singlePtr, .localMultiplePtr): return nil
+        case (.singlePtr, .multiplePtr): return .LP009
+        case (.singlePtr, .multipleMutPtr): return .LP009
+        case (.singlePtr, .takesSinglePtr): return nil
+        case (.singlePtr, .takesSingleMutPtr): return .LP004
+        case (.singlePtr, .byValue): return .LP009
+
+        // Row: single mut ptr
+        case (.singleMutPtr, .localPtr): return nil
+        case (.singleMutPtr, .localMutPtr): return nil
+        case (.singleMutPtr, .localMultiplePtr): return nil
+        case (.singleMutPtr, .multiplePtr): return .LP009
+        case (.singleMutPtr, .multipleMutPtr): return .LP009
+        case (.singleMutPtr, .takesSinglePtr): return nil
+        case (.singleMutPtr, .takesSingleMutPtr): return nil
+        case (.singleMutPtr, .byValue): return .LP009
+
+        // Row: multiple ptr
+        case (.multiplePtr, .localPtr): return nil
+        case (.multiplePtr, .localMutPtr): return .LP004
+        case (.multiplePtr, .localMultiplePtr): return nil
+        case (.multiplePtr, .multiplePtr): return nil
+        case (.multiplePtr, .multipleMutPtr): return .LP004
+        case (.multiplePtr, .takesSinglePtr): return .LP009
+        case (.multiplePtr, .takesSingleMutPtr): return .LP009
+        case (.multiplePtr, .byValue): return .LP009
+
+        // Row: multiple mut ptr
+        case (.multipleMutPtr, .localPtr): return nil
+        case (.multipleMutPtr, .localMutPtr): return nil
+        case (.multipleMutPtr, .localMultiplePtr): return nil
+        case (.multipleMutPtr, .multiplePtr): return nil
+        case (.multipleMutPtr, .multipleMutPtr): return nil
+        case (.multipleMutPtr, .takesSinglePtr): return .LP009
+        case (.multipleMutPtr, .takesSingleMutPtr): return .LP009
+        case (.multipleMutPtr, .byValue): return .LP009
+
+        // Row: local ptr
+        case (.localPtr, .localPtr): return nil
+        case (.localPtr, .localMutPtr): return .LP004
+        case (.localPtr, .localMultiplePtr): return .LP009
+        case (.localPtr, .multiplePtr): return .LP005
+        case (.localPtr, .multipleMutPtr): return .LP005
+        case (.localPtr, .takesSinglePtr): return .LP005
+        case (.localPtr, .takesSingleMutPtr): return .LP005
+        case (.localPtr, .byValue): return .LP009
+
+        // Row: local mut ptr
+        case (.localMutPtr, .localPtr): return nil
+        case (.localMutPtr, .localMutPtr): return nil
+        case (.localMutPtr, .localMultiplePtr): return .LP009
+        case (.localMutPtr, .multiplePtr): return .LP005
+        case (.localMutPtr, .multipleMutPtr): return .LP005
+        case (.localMutPtr, .takesSinglePtr): return .LP005
+        case (.localMutPtr, .takesSingleMutPtr): return .LP005
+        case (.localMutPtr, .byValue): return .LP009
+
+        // Row: local multiple ptr
+        case (.localMultiplePtr, .localPtr): return .LP009
+        case (.localMultiplePtr, .localMutPtr): return .LP004
+        case (.localMultiplePtr, .localMultiplePtr): return nil
+        case (.localMultiplePtr, .multiplePtr): return .LP005
+        case (.localMultiplePtr, .multipleMutPtr): return .LP005
+        case (.localMultiplePtr, .takesSinglePtr): return .LP005
+        case (.localMultiplePtr, .takesSingleMutPtr): return .LP005
+        case (.localMultiplePtr, .byValue): return .LP009
+        }
+    }
+
+    // MARK: - Path & Source Classification Helpers
+
+    static func isAddressablePath(_ expr: LilaExpr) -> Bool {
+        switch expr {
+        case .variable, .selfRef:
+            return true
+        case .memberAccess(let inner, _):
+            return isAddressablePath(inner)
+        default:
+            return false
+        }
+    }
+
+    static func resolveAccessPath(for expr: LilaExpr, ctx: CheckContext) -> AccessPath? {
+        switch expr {
+        case .variable(let name):
+            guard let (binding, depth) = ctx.env.lookupVariableWithDepth(name) else {
+                return nil
+            }
+            return binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: name, fields: [])
+        case .selfRef:
+            return AccessPath(rootScopeDepth: -1, rootName: "self", fields: [])
+        case .memberAccess(let inner, let member):
+            return resolveAccessPath(for: inner, ctx: ctx)?.appending(member)
+        default:
+            return nil
+        }
+    }
+
+    static func sourceKind(for expr: LilaExpr, type: LilaType, ctx: CheckContext) -> PointerSourceKind {
+        if case .pointer(let kind, _) = type {
+            switch kind {
+            case .single(false): return .singlePtr
+            case .single(true): return .singleMutPtr
+            case .multiple(false): return .multiplePtr
+            case .multiple(true): return .multipleMutPtr
+            case .local(false, false): return .localPtr
+            case .local(false, true): return .localMutPtr
+            case .local(true, _): return .localMultiplePtr
+            }
+        }
+        return isAddressablePathMutable(expr, ctx: ctx)
+    }
+
+    private static func isAddressablePathMutable(_ expr: LilaExpr, ctx: CheckContext) -> PointerSourceKind {
+        switch expr {
+        case .variable(let name):
+            guard let binding = ctx.env.lookupVariable(name) else { return .temporary }
+            return binding.isMutable ? .ordinaryVar : .ordinaryLet
+        case .selfRef:
+            return ctx.selfMode == .readOnly ? .ordinaryLet : .ordinaryVar
+        case .memberAccess(let inner, let member):
+            let innerKind = isAddressablePathMutable(inner, ctx: ctx)
+            if innerKind == .temporary { return .temporary }
+            // Look up if inner is a pointer or ordinary struct/object
+            guard let innerType = inferredPathType(inner, ctx: ctx) else { return innerKind }
+            if case .pointer(let ptrKind, let pointee) = innerType {
+                if !ptrKind.isMutable { return .ordinaryLet }
+                if let objDef = try? lookupCheckedObjectReadOnly(for: pointee, ctx: ctx),
+                   let fieldDef = objDef.fields.first(where: { $0.name == member }),
+                   !fieldDef.isMutable {
+                    return .ordinaryLet
+                }
+                return .ordinaryVar
+            }
+            if innerKind == .ordinaryLet { return .ordinaryLet }
+            if let objDef = try? lookupCheckedObjectReadOnly(for: innerType, ctx: ctx),
+               let fieldDef = objDef.fields.first(where: { $0.name == member }),
+               !fieldDef.isMutable {
+                return .ordinaryLet
+            }
+            return .ordinaryVar
+        default:
+            return .temporary
+        }
+    }
+
+    private static func inferredPathType(_ expr: LilaExpr, ctx: CheckContext) -> LilaType? {
+        switch expr {
+        case .variable(let name):
+            return ctx.env.lookupVariable(name)?.type
+        case .selfRef:
+            return ctx.currentSelfType
+        case .memberAccess(let inner, let member):
+            guard let innerType = inferredPathType(inner, ctx: ctx) else { return nil }
+            let target = innerType.pointeeType ?? innerType
+            if let st = try? lookupCheckedStructReadOnly(for: target, ctx: ctx) {
+                return st.fields.first(where: { $0.name == member })?.type
+            }
+            if let obj = try? lookupCheckedObjectReadOnly(for: target, ctx: ctx) {
+                return obj.fields.first(where: { $0.name == member })?.type
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func lookupCheckedStructReadOnly(for type: LilaType, ctx: CheckContext) throws -> CheckedStructDef? {
+        switch type {
+        case .custom(let name):
+            return ctx.env.lookupStruct(name)
+        case .generic(let baseName, _):
+            return ctx.env.instantiatedStructs[mangleType(type)] ?? ctx.env.lookupStruct(baseName)
+        default:
+            return nil
+        }
+    }
+
+    private static func lookupCheckedObjectReadOnly(for type: LilaType, ctx: CheckContext) throws -> CheckedObjectDef? {
+        switch type {
+        case .custom(let name):
+            return ctx.env.lookupObject(name)
+        case .generic(let baseName, _):
+            return ctx.env.instantiatedObjects[mangleType(type)] ?? ctx.env.lookupObject(baseName)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: - Call Argument Checking & Exclusivity (Rule A)
+
+    static func checkPointerAwareCallArguments(
+        _ args: [LilaCallArg],
+        params: [LilaParam],
+        preChecked: [(LilaExpr, LilaType)?]? = nil,
+        ctx: inout CheckContext,
+        stripMismatchedLabels: Bool = false
+    ) throws -> [LilaCallArg] {
+        guard args.count == params.count else {
+            throw LilaCompileError.argumentCountMismatch(expected: params.count, actual: args.count)
+        }
+
+        var loweredArgs: [LilaCallArg] = []
+        var argInfos: [(mode: ParamAccessMode, path: AccessPath?, marker: LilaArgMarker, takesVar: VarKey?)] = []
+
+        for (i, param) in params.enumerated() {
+            let arg = args[i]
+            if let label = arg.label, label != param.name {
+                throw LilaCompileError.typeMismatch(expected: param.name, actual: label)
+            }
+
+            let targetMode = paramAccessMode(for: param)
+            let expectedMarker = targetMode.expectedMarker
+            if arg.marker != expectedMarker {
+                let expDesc = expectedMarker == .none ? "no marker" : "'\(expectedMarker == .mut ? "mut" : "takes")'"
+                let actDesc = arg.marker == .none ? "no marker" : "'\(arg.marker == .mut ? "mut" : "takes")'"
+                throw LilaCompileError.pointerError(
+                    code: .LP015,
+                    message: "call-site marker mismatch for parameter '\(param.name)': expected \(expDesc), found \(actDesc)"
+                )
+            }
+
+            let expectedExprType = param.type.pointeeType ?? param.type
+            let (checkedExpr, valType): (LilaExpr, LilaType)
+            if let pre = preChecked?[i] {
+                (checkedExpr, valType) = pre
+            } else {
+                (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: expectedExprType, ctx: &ctx)
+            }
+
+            // Check pointee/value base type compatibility first when parameter is a pointer or value.
+            let actualBaseType = valType.pointeeType ?? valType
+            let expectedBaseType = param.type.pointeeType ?? param.type
+
+            if param.type.isPointer {
+                guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
+                    throw LilaCompileError.typeMismatch(
+                        expected: param.type.descriptionName,
+                        actual: valType.descriptionName
+                    )
+                }
+            } else if !valType.isPointer {
+                guard isTypeAssignable(valType, to: param.type) else {
+                    throw LilaCompileError.typeMismatch(
+                        expected: param.type.descriptionName,
+                        actual: valType.descriptionName
+                    )
+                }
+            } else {
+                // Passing a pointer to a by-value parameter: verify base type or report LP009.
+                guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
+                    throw LilaCompileError.typeMismatch(
+                        expected: param.type.descriptionName,
+                        actual: valType.descriptionName
+                    )
+                }
+            }
+
+            let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
+
+            // Non-variable `takes` (e.g. partial move `takes x.p` or temporary `takes make()`)
+            var takesVarKey: VarKey? = nil
+            if arg.marker == .takes {
+                if case .localPtr = srcKind {
+                    throw LilaCompileError.pointerError(code: .LP005, message: "local access cannot be passed to 'takes' parameter '\(param.name)'")
+                }
+                if case .localMutPtr = srcKind {
+                    throw LilaCompileError.pointerError(code: .LP005, message: "local access cannot be passed to 'takes' parameter '\(param.name)'")
+                }
+                if case .localMultiplePtr = srcKind {
+                    throw LilaCompileError.pointerError(code: .LP005, message: "local access cannot be passed to 'takes' parameter '\(param.name)'")
+                }
+                guard case .variable(let varName) = arg.expr,
+                      let (_, depth) = ctx.env.lookupVariableWithDepth(varName) else {
+                    throw LilaCompileError.pointerError(
+                        code: .LP010,
+                        message: "'takes' can only be applied to a whole variable of 'single' pointer type"
+                    )
+                }
+                takesVarKey = VarKey(scopeDepth: depth, name: varName)
+            }
+
+            if arg.marker == .mut && !isAddressablePath(arg.expr) {
+                throw LilaCompileError.pointerError(
+                    code: .LP004,
+                    message: "cannot pass a temporary expression as mutable parameter '\(param.name)'"
+                )
+            }
+
+            let nonCopyable = isNonCopyable(valType, ctx: ctx)
+            if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
+                throw LilaCompileError.pointerError(
+                    code: diag,
+                    message: pointerConversionMessage(code: diag, paramName: param.name, sourceType: valType, targetType: param.type)
+                )
+            }
+
+            let path = resolveAccessPath(for: arg.expr, ctx: ctx)
+            argInfos.append((mode: targetMode, path: path, marker: arg.marker, takesVar: takesVarKey))
+
+            let outLabel = stripMismatchedLabels ? nil : arg.label
+            let outExpr: LilaExpr = (arg.marker == .takes) ? .takes(checkedExpr) : checkedExpr
+            loweredArgs.append(LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr))
+        }
+
+        // Rule A: Within a single call, overlapping paths are rejected if either use is exclusive (mut or takes).
+        for i in 0..<argInfos.count {
+            guard let pathI = argInfos[i].path else { continue }
+            for j in (i + 1)..<argInfos.count {
+                guard let pathJ = argInfos[j].path else { continue }
+                if pathI.overlaps(pathJ) && (argInfos[i].mode.isExclusive || argInfos[j].mode.isExclusive) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP007,
+                        message: "conflicting access to overlapping path '\(pathI.rootName)' in function call"
+                    )
+                }
+            }
+        }
+
+        // Apply moves for `takes` arguments now that Rule A and conversions have succeeded.
+        for info in argInfos {
+            if let key = info.takesVar {
+                ctx.movedVariables.insert(key)
+            }
+        }
+
+        return loweredArgs
+    }
+
+    private static func pointerConversionMessage(
+        code: LilaPointerDiagnosticCode,
+        paramName: String,
+        sourceType: LilaType,
+        targetType: LilaType
+    ) -> String {
+        switch code {
+        case .LP004:
+            return "cannot obtain mutable access '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
+        case .LP005:
+            return "local access '\(sourceType.descriptionName)' cannot escape to parameter '\(paramName)' ('\(targetType.descriptionName)')"
+        case .LP009:
+            return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
+        case .LP010:
+            return "'takes' on parameter '\(paramName)' requires a whole variable of 'single' pointer type, found '\(sourceType.descriptionName)'"
+        case .LP011:
+            return "cannot copy non-copyable value of type '\(sourceType.descriptionName)' for parameter '\(paramName)'"
+        case .LP014:
+            return "cannot implicitly create persistent pointer '\(targetType.descriptionName)' from existing ordinary value '\(sourceType.descriptionName)'"
+        default:
+            return "incompatible access for parameter '\(paramName)': '\(sourceType.descriptionName)' -> '\(targetType.descriptionName)'"
+        }
+    }
+
+    // MARK: - Bindings, Assignments, and Returns
+
+    static func checkAndLowerPointerValueTransfer(
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        inferredType: LilaType,
+        targetType: LilaType?,
+        isMutableBinding: Bool,
+        contextDesc: String,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
+        // Explicit target type given (annotated var/let, reassignment, or function return)
+        if let target = targetType {
+            if case .pointer(let targetKind, let targetPointee) = target {
+                if targetKind.isLocal {
+                    throw LilaCompileError.pointerError(
+                        code: .LP008,
+                        message: "local access type '\(target.descriptionName)' is not allowed in \(contextDesc)"
+                    )
+                }
+
+                // Case 1: RHS is already a pointer
+                if case .pointer(let srcKind, let srcPointee) = inferredType {
+                    guard isTypeAssignable(srcPointee, to: targetPointee) else {
+                        throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+                    }
+                    if srcKind.isLocal {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "local access '\(inferredType.descriptionName)' cannot escape into \(contextDesc)"
+                        )
+                    }
+                    switch (srcKind, targetKind) {
+                    case (.single(let srcMut), .single(let dstMut)):
+                        if dstMut && !srcMut {
+                            throw LilaCompileError.pointerError(
+                                code: .LP004,
+                                message: "cannot obtain '\(target.descriptionName)' from read-only '\(inferredType.descriptionName)'"
+                            )
+                        }
+                        if case .takes = loweredValue {
+                            return (loweredValue, target, nil)
+                        }
+                        if case .variable(let vName) = rawValueExpr {
+                            // Returning a local single pointer variable implicitly transfers it.
+                            if contextDesc == "return statement",
+                               let (_, depth) = ctx.env.lookupVariableWithDepth(vName) {
+                                ctx.movedVariables.insert(VarKey(scopeDepth: depth, name: vName))
+                                return (.takes(.variable(vName)), target, nil)
+                            }
+                            throw LilaCompileError.pointerError(
+                                code: .LP002,
+                                message: "cannot copy single pointer '\(vName)'; use 'takes \(vName)' to transfer it"
+                            )
+                        }
+                        if isAddressablePath(rawValueExpr) {
+                            throw LilaCompileError.pointerError(
+                                code: .LP002,
+                                message: "cannot copy single pointer field without transfer"
+                            )
+                        }
+                        // Fresh single pointer returned by a call or allocation
+                        return (loweredValue, target, nil)
+
+                    case (.single, .multiple):
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
+                        )
+
+                    case (.multiple, .single):
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
+                        )
+
+                    case (.multiple(let srcMut), .multiple(let dstMut)):
+                        if dstMut && !srcMut {
+                            throw LilaCompileError.pointerError(
+                                code: .LP004,
+                                message: "cannot obtain '\(target.descriptionName)' from read-only '\(inferredType.descriptionName)'"
+                            )
+                        }
+                        return (loweredValue, target, nil)
+
+                    default:
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
+                        )
+                    }
+                }
+
+                // Case 2: RHS is an ordinary value — allowed ONLY if newly constructed (Section 5.2 / 5.3)
+                guard isTypeAssignable(inferredType, to: targetPointee) else {
+                    throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+                }
+                if isAddressablePath(rawValueExpr) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP014,
+                        message: "cannot implicitly create persistent pointer '\(target.descriptionName)' from existing ordinary value"
+                    )
+                }
+                return (.allocPointer(kind: targetKind, value: loweredValue), target, nil)
+            }
+
+            // Target is non-pointer type
+            if case .pointer(let srcKind, let srcPointee) = inferredType {
+                if srcKind.isLocal {
+                    throw LilaCompileError.pointerError(
+                        code: .LP005,
+                        message: "local access '\(inferredType.descriptionName)' cannot escape into \(contextDesc)"
+                    )
+                }
+                if isTypeAssignable(srcPointee, to: target) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP009,
+                        message: "cannot convert pointer '\(inferredType.descriptionName)' to value type '\(target.descriptionName)'"
+                    )
+                }
+                throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+            }
+
+            guard isTypeAssignable(inferredType, to: target) else {
+                throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+            }
+            if isAddressablePath(rawValueExpr) && isNonCopyable(inferredType, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable value of type '\(inferredType.descriptionName)'"
+                )
+            }
+            return (loweredValue, target, nil)
+        }
+
+        // Unannotated `let` / `var` declaration
+        if case .pointer(let srcKind, _) = inferredType {
+            switch srcKind {
+            case .local(isMultiple: true, isMutable: false):
+                if isMutableBinding {
+                    throw LilaCompileError.pointerError(
+                        code: .LP016,
+                        message: "inferred local access alias must be declared with 'let', not 'var'"
+                    )
+                }
+                let origin = resolveAccessPath(for: rawValueExpr, ctx: ctx)
+                return (loweredValue, inferredType, origin)
+
+            case .local(isMultiple: false, _):
+                throw LilaCompileError.pointerError(
+                    code: .LP002,
+                    message: "cannot copy single local pointer '\(inferredType.descriptionName)'"
+                )
+
+            case .local(isMultiple: true, isMutable: true):
+                throw LilaCompileError.pointerError(
+                    code: .LP006,
+                    message: "'local multiple mut ptr' is not permitted"
+                )
+
+            case .single:
+                if case .takes = loweredValue {
+                    return (loweredValue, inferredType, nil)
+                }
+                if isAddressablePath(rawValueExpr) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP002,
+                        message: "cannot copy single pointer without 'takes'"
+                    )
+                }
+                return (loweredValue, inferredType, nil)
+
+            case .multiple:
+                return (loweredValue, inferredType, nil)
+            }
+        }
+
+        if isAddressablePath(rawValueExpr) && isNonCopyable(inferredType, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                code: .LP011,
+                message: "cannot copy non-copyable value of type '\(inferredType.descriptionName)'"
+            )
+        }
+
+        return (loweredValue, inferredType, nil)
+    }
+
+    // MARK: - Control Flow Helpers
+
+    static func branchAlwaysExits(_ stmts: [LilaStmt]) -> Bool {
+        guard let last = stmts.last else { return false }
+        switch last {
+        case .returnStmt, .breakStmt, .continueStmt:
+            return true
+        case .ifElse(_, let thenB, let elseB):
+            guard let elseB = elseB else { return false }
+            return branchAlwaysExits(thenB) && branchAlwaysExits(elseB)
+        case .matchStmt(_, let arms):
+            return !arms.isEmpty && arms.allSatisfy { branchAlwaysExits($0.body) }
+        default:
+            return false
+        }
+    }
+}
