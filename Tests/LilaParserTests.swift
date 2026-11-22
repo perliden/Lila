@@ -769,7 +769,7 @@ final class LilaParserTests: XCTestCase {
         ])
     }
 
-    // MARK: Step 5 - Typespecs, Generics, Extend & Operators
+    // MARK: Step 5 - Typespecs, Generics & Operators
 
     func testTypespecDeclarationsParsing() throws {
         let source = """
@@ -829,9 +829,9 @@ final class LilaParserTests: XCTestCase {
         ])
     }
 
-    func testGenericDeclsExtendAndNestedTypesParsing() throws {
+    func testGenericDeclsAndNestedTypesParsing() throws {
         let source = """
-        sealed struct Pair<A, B: Printable> implements Equatable {
+        struct Pair<A, B: Printable> implements Equatable {
             first: A
             second: B
         }
@@ -842,13 +842,8 @@ final class LilaParserTests: XCTestCase {
                 return Box(item: a.item + b.item)
             }
         }
-        sealed newtype UserId = Int implements Comparable
+        newtype UserId = Int implements Comparable
         alias IntPair = Pair<Int, String>
-        extend<T: Comparable> Box<T> implements Comparable {
-            public func compare(other: Self) -> Int32 {
-                return 0
-            }
-        }
         func id<T: Number & Comparable>(x: Box<Pair<T, String>>, y: T.Element) -> T {
             let b := id<Int32>(x, 1)
             let ok := a < b && c > d
@@ -857,10 +852,9 @@ final class LilaParserTests: XCTestCase {
         }
         """
         let parsed = try parseLila(source: source)
-        XCTAssertEqual(parsed.count, 6)
-        if case .structDecl(let name, let isSealed, let tp, let conf, _, _) = parsed[0] {
+        XCTAssertEqual(parsed.count, 5)
+        if case .structDecl(let name, let tp, let conf, _, _) = parsed[0] {
             XCTAssertEqual(name, "Pair")
-            XCTAssertTrue(isSealed)
             XCTAssertEqual(tp.count, 2)
             XCTAssertEqual(conf, [LilaTypespecRef(name: "Equatable")])
         } else {
@@ -872,7 +866,7 @@ final class LilaParserTests: XCTestCase {
         } else {
             XCTFail("expected aliasTypeDecl")
         }
-        if case .funcDecl(_, _, let name, let tp, let params, _, let body) = parsed[5] {
+        if case .funcDecl(_, _, let name, let tp, let params, _, let body) = parsed[4] {
             XCTAssertEqual(name, "id")
             XCTAssertEqual(tp.count, 1)
             XCTAssertEqual(params[0].type, .generic(name: "Box", args: [.generic(name: "Pair", args: [.custom("T"), .string])]))
@@ -898,12 +892,15 @@ final class LilaParserTests: XCTestCase {
             "typespec Bad = object { func init() }",
             "typespec Bad for Foo = object {}",
             "sealed func foo() {}",
+            "sealed object X {}",
+            "sealed struct X { a: Int }",
+            "sealed union X = | A | B",
+            "sealed newtype X = Int",
+            "@pure sealed object X {}",
             "func foo<>() {}",
             "let x: Box<> := 1",
-            "extend Int implements Foo { private func bar() {} }",
-            "extend Int implements Foo { mutating func bar() {} }",
-            "extend Int implements Foo { var x: Int := 1 }",
-            "extend Int implements Foo { func init() {} }",
+            "extend Int implements Foo {}",
+            "extend Int implements Foo",
             "object X { mutating operator +(a: Self, b: Self) -> Self { return a } }",
             "object X { operator +(a: Self) -> Self { return a } }",
             "object X { operator +(a: Self, b: Self) { } }",
@@ -979,8 +976,8 @@ final class LilaParserTests: XCTestCase {
         // 5. Reserved keywords rejected as call argument labels
         XCTAssertThrowsError(try parseLila(source: "let x := foo(if: 1)"))
 
-        // 6. `public type` rejected in `extend`
-        XCTAssertThrowsError(try parseLila(source: "extend Int implements Spec { public type Elem = Int }"))
+        // 6. `public type` rejected in `object`
+        XCTAssertThrowsError(try parseLila(source: "object X { public type Elem = Int }"))
 
         // 7. `\r` and `\0` string escapes
         XCTAssertEqual(

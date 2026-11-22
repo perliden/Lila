@@ -1,17 +1,13 @@
 // Example demonstrating basic features step 5 in LILA:
 // - Built-in numeric typespec categories (Number, Integer, SignedInt, UnsignedInt, FloatingPoint)
+// - Built-in value typespecs (Equatable, Comparable, Hashable)
 // - Behavioral typespecs with fields, methods, mutating methods, operators, and associated types
 // - Hierarchical composition (&, |) and transitive conformance
 // - Marker/semantic typespecs
 // - Generic functions, generic objects, generic structs, and generic typespecs
-// - External conformance (extend) on built-in and user types
-// - Sealed types and sealed typespecs
+// - Complete type declarations and sealed typespecs
 
 typespec ThreadSafe
-
-typespec Comparable = object {
-    func compare(other: Self) -> Int32
-}
 
 typespec Addable = object {
     operator +(a: Self, b: Self) -> Self
@@ -36,9 +32,23 @@ typespec PairCollection = object {
 
 sealed typespec OfficialRecord for Version
 
-sealed struct Version implements OfficialRecord {
+struct Version implements OfficialRecord {
     major: Int32
     minor: Int32
+}
+
+object UserId implements Comparable, Hashable {
+    public let value: UInt64
+
+    public func compare(other: UserId) -> Int {
+        if self.value < other.value { return -1 }
+        if self.value > other.value { return 1 }
+        return 0
+    }
+
+    public func hash() -> UInt64 {
+        return self.value
+    }
 }
 
 object SingleSlot<T> implements MutableContainer<T>, ThreadSafe {
@@ -89,19 +99,6 @@ object NumericPair implements PairCollection {
     public func second() -> Int32 { return self.b }
 }
 
-extend UInt32 implements Comparable {
-    public func compare(other: Self) -> Int32 {
-        if self < other {
-            return -1
-        } else {
-            if self > other {
-                return 1
-            }
-        }
-        return 0
-    }
-}
-
 func calculate<T: Number>(a: T, b: T) -> T {
     return a + b
 }
@@ -129,6 +126,10 @@ func checkTag<T: OfficialRecord>(item: T) -> Bool {
     return true
 }
 
+func hashValue<T: Hashable>(item: T) -> UInt64 {
+    return item.hash()
+}
+
 func main() -> Int {
     let intSum: Int32 := calculate(Int32(10), Int32(25))
     let floatSum: Float := calculate(1.5, 2.25)
@@ -144,6 +145,8 @@ func main() -> Int {
     let u1: UInt32 := 42
     let u2: UInt32 := 100
     println(maxVal(u1, u2))
+    println(hashValue(UserId(value: 7)))
+    println(maxVal(UserId(value: 10), UserId(value: 25)).value)
 
     var slot := SingleSlot<Int32>(99, 0)
     println(inspectAndReset(slot))

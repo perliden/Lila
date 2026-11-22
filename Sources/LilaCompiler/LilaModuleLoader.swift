@@ -201,7 +201,7 @@ public enum LilaModuleLoader {
                 result.append(contentsOf: nested)
             case .letDecl, .varDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl,
                  .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-                 .extendDecl, .comptimeBlock:
+                 .comptimeBlock:
                 result.append(stmt)
             default:
                 throw LilaCompileError.invalidImport("module '\(moduleKey)' contains non-declaration statement")

@@ -10,23 +10,22 @@ This document describes the syntax, type system, typespecs, generics, operators,
 A LILA program consists of top-level declarations:
 - **Module Imports**: Standard-library import directives (`import Collections`, `import Collections.Array`).
 - **Variable Declarations**: Global constants (`let`) and global variables (`var`), with optional explicit type annotations and initializer expressions.
-- **Newtype Declarations**: Distinct nominal wrapper types (`newtype`) backed by existing types, with optional `sealed` and `implements` clauses.
+- **Newtype Declarations**: Distinct nominal wrapper types (`newtype`) backed by existing types, with optional `implements` clauses.
 - **Alias Declarations**: Compile-time type aliases (including instantiated or parameterized generic types), typespec aliases, and function aliases (`alias`).
 - **Typespec Declarations**: Compile-time capability, category, and behavioral specifications (`typespec` / `sealed typespec`).
-- **Struct Declarations**: Lightweight value record types (`struct` / `sealed struct`) with public fields, optional generic parameters, and optional `implements` clauses.
-- **Union Declarations**: Tagged algebraic sum types (`union` / `sealed union`) with variants, associated fields, optional generic parameters, automatic recursive indirection, and optional `implements` clauses.
-- **Object Declarations**: Encapsulated value types (`object` / `sealed object`) with visibility modifiers, fields, constructors, methods, operators, associated type bindings, optional generic parameters, and optional `implements` clauses.
-- **External Conformance Extensions**: Retroactive conformance declarations (`extend`) adding typespec conformance, methods, operators, and associated types to existing or generic types.
+- **Struct Declarations**: Lightweight value record types (`struct`) with public fields, optional generic parameters, and optional `implements` clauses.
+- **Union Declarations**: Tagged algebraic sum types (`union`) with variants, associated fields, optional generic parameters, automatic recursive indirection, and optional `implements` clauses.
+- **Object Declarations**: Encapsulated value types (`object`) with visibility modifiers, fields, constructors, methods, operators, associated type bindings, optional generic parameters, and optional `implements` clauses.
 - **Function Declarations**: User-defined subroutines (`func`), including generic functions, `comptime func` compile-time functions, and the required entry point `main()`.
 - **Compile-Time Blocks**: Compile-time verification and evaluation blocks (`comptime { ... }`).
 
 > [!IMPORTANT]
 > **Top-Level Declarations vs. Executable Statements**:
-> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) and `comptime { ... }` blocks are permitted at the top level. Standalone runtime executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, `print`/`println`, and bare expression statements) are **not permitted** at the top level of a file. All runtime executable code must reside inside functions, object methods/initializers/operators, `extend` methods/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
+> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) and `comptime { ... }` blocks are permitted at the top level. Standalone runtime executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, `print`/`println`, and bare expression statements) are **not permitted** at the top level of a file. All runtime executable code must reside inside functions, object methods/initializers/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
 
 > [!NOTE]
 > **Compile-Time Checking vs. Runtime Execution**:
-> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `extend` blocks, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `func init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
+> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `func init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
 
 ### Entry Point (`func main`) & Runtime Errors
 Execution of a LILA program begins with the `main` function:
@@ -50,11 +49,11 @@ func main() {
 - **Forward References & Global Initialization**:
   - Type declarations (`struct`, `union`, `object`, `newtype`), `typespec`s, `alias`es, and `func` declarations within a scope may be referenced before their textual declaration order (including from global initializers).
   - Global `let` and `var` bindings are checked and initialized in declaration order before `main()` is invoked. A global initializer may read earlier globals, but cannot reference globals declared later in the file.
-  - Global bindings are accessible throughout `main()`, functions, object methods, and `extend` blocks. If a global initializer triggers a runtime error, execution halts immediately before `main()` runs.
+  - Global bindings are accessible throughout `main()`, functions, and object methods. If a global initializer triggers a runtime error, execution halts immediately before `main()` runs.
 - **Error Reporting**: Parse errors, compile-time errors, and runtime errors print a descriptive diagnostic message to `stderr` and terminate standalone program execution with exit code `1`.
 
 ### Interactive Mode (REPL)
-In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`. Non-`Void` top-level expressions print their result automatically. Type definitions, `typespec`, `extend`, `newtype`, `alias`, generic functions, and variables persist across lines in the REPL session; attempting to redeclare an already defined name in the same session raises a compile-time duplicate declaration error.
+In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`. Non-`Void` top-level expressions print their result automatically. Type definitions, `typespec`, `newtype`, `alias`, generic functions, and variables persist across lines in the REPL session; attempting to redeclare an already defined name in the same session raises a compile-time duplicate declaration error.
 
 ---
 
@@ -97,7 +96,7 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 | `String` | UTF-8 double-quoted string | `"Hello, world!\n"` |
 | `Bool` | Boolean truth value | `true`, `false` |
 | `Void` | Unit / no return value | *Valid only as a function/method return type* |
-| `Self` | Current conforming/enclosing type | *Valid inside `typespec`, `object`, `union` variant fields, `extend`, and `implements`* |
+| `Self` | Current conforming/enclosing type | *Valid inside `typespec`, `object`, `union` variant fields, and `implements`* |
 | `(P1, P2) -> R` | First-class function type (right-associative) | `(Int, Int) -> Int`, `() -> (Int) -> Void` |
 | `<Identifier>` | User-defined `struct`, `union`, `object`, `newtype`, `alias`, or type parameter | `Point(x: 10, y: 20)`, `CustomerID(42)` |
 | `Name<T1, T2>` | Instantiated generic `object`, `struct`, `union`, or parameterized `alias` | `Box<Int32>`, `Result<Int, String>` |
@@ -105,7 +104,7 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 
 > [!NOTE]
 > **`Void` Restrictions**:
-> `Void` is valid only as a function or method return type (including in function types such as `(Int) -> Void`). It cannot be used as the type of a variable, parameter, `struct`/`object`/`union` field, `newtype` underlying type, associated type binding, `extend` target, or generic type argument.
+> `Void` is valid only as a function or method return type (including in function types such as `(Int) -> Void`). It cannot be used as the type of a variable, parameter, `struct`/`object`/`union` field, `newtype` underlying type, associated type binding, or generic type argument.
 
 > [!NOTE]
 > **Typespecs Are Constraints, Not Value Types**:
@@ -193,10 +192,10 @@ Operators are evaluated according to the following precedence levels (highest to
 | Numeric types (`Int*`, `UInt*`, `Float*`) | Value equality (standard IEEE 754 comparisons for floats) |
 | `Bool` | Value equality |
 | `String` | UTF-8 content equality |
-| `struct` | Structural field-by-field equality (unless overridden via `extend`; compile error if any field contains a function type) |
+| `struct` | Structural field-by-field equality (compile error if any field contains a function type) |
 | `object` | Structural field-by-field equality (unless overridden via `operator ==`/`!=`; compile error if any field contains a function type without custom override) |
-| `union` | Structural equality by variant and field values (unless overridden via `extend`; compile error if any variant field contains a function type) |
-| `newtype` | Equality of underlying value (unless overridden via `extend`; compile error if underlying type contains a function type) |
+| `union` | Structural equality by variant and field values (compile error if any variant field contains a function type) |
+| `newtype` | Equality of underlying value (compile error if underlying type contains a function type) |
 | Function types (`(P) -> R`) | Not supported (compile-time error) |
 
 > [!NOTE]
@@ -250,7 +249,7 @@ count := count + 1
 Reassigning to a `let` binding or assigning a value of mismatched type produces a compile-time error.
 
 ### Newtype Declarations (`newtype`)
-A `newtype` introduces a distinct nominal type backed by an existing concrete/instantiated type (primitive, `struct`, `union`, `object`, generic instantiation, or another `newtype`), optionally marked `sealed` and optionally declaring typespec conformance (`implements`):
+A `newtype` introduces a distinct nominal type backed by an existing concrete/instantiated type (primitive, `struct`, `union`, `object`, generic instantiation, or another `newtype`), optionally declaring typespec conformance (`implements`):
 
 ```lila
 typespec TemperatureUnit
@@ -258,7 +257,7 @@ typespec TemperatureUnit
 newtype CustomerID = Int
 newtype OrderID = Int
 newtype SpecialCustomerID = CustomerID
-sealed newtype Celsius = Float implements TemperatureUnit
+newtype Celsius = Float implements TemperatureUnit
 ```
 
 - **Nominal Identity**: `CustomerID`, `OrderID`, and `Int` are three distinct, incompatible types at compile time.
@@ -272,8 +271,8 @@ sealed newtype Celsius = Float implements TemperatureUnit
     let baseId := CustomerID(special)
     let rawInt := Int(special)
     ```
-- **No Automatic Forwarding**: Newtypes do not inherit operators (`+`, `-`, `<`), struct fields, object methods, or typespec conformances from their underlying type; unwrap explicitly or use `extend` / `implements` on the newtype (`==` and `!=` remain available between two values of the same newtype unless its underlying type contains a function type).
-- **Conformance on `sealed newtype`**: Because a `newtype` declaration has no body and a `sealed newtype` prohibits `extend`, a `sealed newtype` can only conform to marker typespecs or behavioral typespecs whose requirements are satisfied solely by built-in `==`/`!=`.
+- **No Automatic Forwarding**: Newtypes do not inherit operators (`+`, `-`, `<`), struct fields, object methods, or typespec conformances from their underlying type; unwrap explicitly or declare `implements` directly on the newtype (`==` and `!=` remain available between two values of the same newtype unless its underlying type contains a function type).
+- **Conformance on `newtype`**: Because a `newtype` declaration has no body, a `newtype` can only conform to marker typespecs or behavioral typespecs whose requirements are satisfied solely by built-in `==`/`!=` (such as `Equatable`).
 - **Cycle Detection**: Circular or recursive newtype definitions (such as `newtype A = B; newtype B = A`) fail at compile time.
 - **Representation**: Newtypes are resolved and erased during type checking, adding no runtime wrappers or overhead.
 
@@ -308,7 +307,7 @@ alias calculate = calculateSomething
 | Supported targets | Types, parameterized types, typespecs, and functions | Concrete / instantiated types |
 
 ### Struct Declarations & Instantiation
-Structs define lightweight composite value types with always-public mutable fields and no methods. Structs may optionally be marked `sealed`, declare generic parameters, and declare `implements` conformances:
+Structs define lightweight composite value types with always-public mutable fields and no methods. Structs may optionally declare generic parameters and `implements` conformances:
 
 ```lila
 // Field declarations can be newline-separated or comma-separated
@@ -317,7 +316,7 @@ struct Point {
     y: Int32
 }
 
-sealed struct Pair<A, B> {
+struct Pair<A, B> {
     first: A
     second: B
 }
@@ -334,11 +333,11 @@ sealed struct Pair<A, B> {
 - **Member Access, Mutability & Equality**:
   - Access fields via dot syntax (`p1.x`).
   - Structs follow value semantics: a `let` binding makes the entire struct and all of its fields immutable (`let p := Point(10, 20); p.x := 30` is a compile-time error). Individual fields can only be mutated on a `var` binding (`var p := Point(10, 20); p.x := 30`).
-  - Structs support built-in structural equality (`==`, `!=`) unless overridden via `extend` (or if any field contains a function type).
+  - Structs support built-in structural equality (`==`, `!=`) unless any field contains a function type.
   - Directly or mutually recursive structs (without an intervening `union` or function type introducing indirection) are rejected at compile time.
 
 ### Objects, Methods, Associated Types & Operators (`object`)
-Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional `sealed`, generic parameters, and `implements` conformances:
+Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional generic parameters and `implements` conformances:
 
 ```lila
 object Person {
@@ -363,7 +362,7 @@ object Person {
 - **Visibility (`public` / `private`)**:
   - Fields, methods, and `operator` declarations default to **`private`** when visibility is omitted.
   - `func init` defaults to **`public`** when visibility is omitted.
-  - Privacy is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code, `extend` blocks, and other object types cannot.
+  - Privacy is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code and other object types cannot.
 - **Fields (`let` / `var`)**:
   - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`). Default field initializers cannot reference `self` or other fields of the object.
   - Directly or mutually recursive objects (without an intervening `union` or function type introducing indirection) are rejected at compile time.
@@ -535,16 +534,16 @@ typespec Container = object {
     func isEmpty() -> Bool
 }
 
-typespec Comparable = object {
-    func compare(other: Self) -> Int32
+typespec Describable = object {
+    func describe() -> String
 }
 ```
 
 - Inside a behavioral typespec, `Self` refers to the conforming type.
 - Requirements in a typespec cannot be marked `private`, field requirements cannot specify `:=` default values, and method/operator requirements cannot specify `{ ... }` bodies or `init`.
-- Typespec requirements are satisfied by `public` members of a conforming type (or public members added via `extend`). A `var` field requirement requires a `var` field, while a `let` field requirement is satisfied by either `let` or `var`. A non-`mutating` method requirement requires a non-`mutating` method, while a `mutating` method requirement is satisfied by either `mutating` or non-`mutating`.
+- Typespec requirements are satisfied by `public` members of a conforming type. A `var` field requirement requires a `var` field, while a `let` field requirement is satisfied by either `let` or `var`. A non-`mutating` method requirement requires a non-`mutating` method, while a `mutating` method requirement is satisfied by either `mutating` or non-`mutating`.
 
-### Built-In & User Type Categories
+### Built-In Typespecs & Built-In Type Conformances
 LILA pre-defines five **sealed** numeric category typespecs:
 
 | Built-In Typespec | Meaning / Membership |
@@ -557,6 +556,25 @@ LILA pre-defines five **sealed** numeric category typespecs:
 
 Built-in numeric typespecs cannot be redefined or manually implemented by user types.
 
+LILA also pre-defines three **behavioral** typespecs (which cannot be redefined, and may be implemented inline by user-defined types):
+
+| Built-In Typespec | Required Members |
+|---|---|
+| `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool` |
+| `Comparable` | `func compare(other: Self) -> Int` |
+| `Hashable` | `func hash() -> UInt64` |
+
+Built-in value types are a special case whose implementations and conformances are provided directly by the compiler and runtime:
+
+| Built-In Types | Compiler-Registered Conformances |
+|---|---|
+| `Int16`, `Int32`, `Int64` (`Int`) | `Equatable`, `Comparable`, `Hashable`, `SignedInt`, `Integer`, `Number` |
+| `UInt16`, `UInt32`, `UInt64` | `Equatable`, `Comparable`, `Hashable`, `UnsignedInt`, `Integer`, `Number` |
+| `Float32`, `Float64` (`Float`) | `Equatable`, `Comparable`, `Hashable`, `FloatingPoint`, `Number` |
+| `String`, `Bool` | `Equatable`, `Comparable`, `Hashable` |
+
+Built-in value types expose `.compare(other: Self) -> Int` (returning `-1`, `0`, or `1`, with `false < true` for `Bool`) and `.hash() -> UInt64` directly at compile time and runtime. This central compiler registration applies only to built-in types and is not an extension mechanism available to user code.
+
 ### Hierarchical Composition (`&`, `|`) & Transitive Conformance
 Typespecs compose using intersection (`&`, higher precedence), union (`|`, lower precedence), and parentheses `( ... )`:
 - **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { func clear() }`. Generic parameters can combine constraints directly:
@@ -566,7 +584,7 @@ Typespecs compose using intersection (`&`, higher precedence), union (`|`, lower
   }
   ```
 - **Union Typespecs (`A | B`)**: A type satisfies either `A` or `B`. Union typespecs cannot be implemented directly via `implements`; types implement one of the constituent typespecs. *(Note: union typespecs `A | B` are compile-time constraint compositions, distinct from algebraic `union` value types in Section 8.)*
-- **Transitive Conformance**: If `Sequence = Container & Iterable`, any type implementing `Sequence` automatically satisfies `Container` and `Iterable` without re-declaring them. Similarly, `SignedInt` implies `Integer`, which implies `Number`.
+- **Transitive Conformance**: If `Sequence = Container & Iterable`, any type implementing `Sequence` automatically satisfies `Container` and `Iterable` without re-declaring them. Similarly, `SignedInt` implies `Integer`, `Integer` and `FloatingPoint` imply `Number`, and `Number` implies `Equatable`, `Comparable`, and `Hashable`.
 
 ### Semantic / Marker Typespecs
 A typespec with no `= ...` body defines a semantic / marker typespec representing a programmer-declared property that the compiler does not infer structurally:
@@ -578,60 +596,41 @@ typespec Serializable
 
 Marker typespecs are nominal: two distinct marker typespecs are never equivalent, and conformance must be declared explicitly.
 
-### Explicit Conformance (`implements`)
-Types declare conformance explicitly via `implements`:
+### Complete Type Declarations & Explicit Conformance (`implements`)
+Every user-defined type in LILA must have its complete definition in one place. Its declaration defines all fields, methods, operators, associated types, and typespec conformances together:
 
 ```lila
-object Array<T> implements Container {
-    ...
-}
-```
+object UserId implements Comparable, Hashable {
+    public let value: UInt64
 
-Structural similarity alone never establishes conformance to a behavioral or marker typespec. Omitting `implements` prevents a type from satisfying the corresponding generic constraint even if all methods or built-in operators match structurally.
-
-### External Conformance (`extend`)
-Existing types—including built-in types, `struct`s, `union`s, `object`s, `newtype`s, and generic types—can gain additional typespec conformances via `extend`:
-
-```lila
-extend UInt32 implements Comparable {
-    public func compare(other: Self) -> Int32 {
-        if self < other { return -1 }
-        if self > other { return 1 }
+    public func compare(other: UserId) -> Int {
+        if self.value < other.value { return -1 }
+        if self.value > other.value { return 1 }
         return 0
     }
-}
 
-object CompareBox<T> {
-    public let value: T
-}
-
-extend<T: Comparable> CompareBox<T> implements Comparable {
-    public func compare(other: Self) -> Int32 {
-        return self.value.compare(other.value)
+    public func hash() -> UInt64 {
+        return self.value
     }
 }
 ```
 
-- Members declared in `extend` default to `public` and cannot be `private`, `mutating`, `init`, or stored fields (`let`/`var`).
-- Extension methods on `object` types do not have access to the object's `private` fields or `private` methods.
-- Built-in operators on built-in types (e.g., `+` on `Int32`) cannot be redefined in `extend`. However, built-in types still require an explicit `extend` declaration (such as `extend Int32 implements Addable` or `extend Int32 implements Addable {}`; the `{ ... }` body is optional when empty) to conform to a user-defined typespec; once declared, built-in operators automatically satisfy matching `operator` requirements.
-- **Uniqueness & Conflict Rules**:
-  - A type can conform to a given typespec only once: duplicate conformances—including transitive duplicates where one typespec equals or implies the other (such as implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`), or extending both `Int` and `Int64`—are compile-time errors. Implementing two independent typespecs that both refine a common ancestor (diamond refinement, e.g., `A = Base & X` and `B = Base & Y`) is permitted.
-  - Overlapping generic/conditional conformances to the same typespec on the same base type constructor (e.g., `extend<T: Integer> CompareBox<T> implements S` together with `extend<T: Number> CompareBox<T> implements S`) are rejected at compile time. Provably disjoint concrete specializations (e.g., `extend CompareBox<Int32> implements S` and `extend CompareBox<String> implements S`) are permitted.
-  - Declaring a method, operator, or associated type in `extend` whose name or signature conflicts with a member already declared on the target type (including fields on `struct` or `object` types) or with another overlapping extension produces a compile-time conflict error.
+- **No External Extensions or Retroactive Conformances**: LILA does not support external type extensions, extension methods, or retroactive conformances. Another module or declaration cannot add methods, operators, fields, associated types, or typespec conformances to an existing type, or override existing implementations.
+- **No Structural Duck Typing**: Structural similarity alone never establishes conformance to a behavioral or marker typespec. Omitting `implements` prevents a type from satisfying the corresponding generic constraint even if all methods or built-in operators match structurally.
+- **Conformance Uniqueness**: A type can conform to a given typespec only once: duplicate conformances—including transitive duplicates where one typespec equals or implies the other (such as implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`)—are compile-time errors. Implementing two independent typespecs that both refine a common ancestor (diamond refinement, e.g., `A = Base & X` and `B = Base & Y`) is permitted.
+- **Preparation for Planned Isolation Support**: Requiring all methods and conformances to reside inside a type's single declaration establishes a clear, complete boundary for LILA's planned future isolation model so that external code cannot introduce unanticipated access to a type's state. *(Isolation is a future feature and is not yet implemented.)*
 
-### Sealed Types & Sealed Typespecs (`sealed`)
-- **Sealed Types (`sealed object`, `sealed struct`, `sealed union`, `sealed newtype`)**: All `sealed` type declarations share the same rule: they may declare their own inline `implements` clauses, but prohibit any external `extend` declarations. Because `struct`, `union`, and `newtype` declarations cannot declare methods inline, a `sealed struct`, `sealed union`, or `sealed newtype` can only satisfy marker typespecs, public field requirements (`struct`), or operator requirements fulfilled by built-in `==`/`!=`.
-- **Sealed Typespecs (`sealed typespec`)**: Restrict which types may implement them. Use `for TypeA, TypeB` to specify an explicit allow-list of base type names (including built-in types or generic type base names):
-  ```lila
-  sealed typespec KernelHandle for DeviceHandle, PipeHandle = object {
-      func close()
-  }
-  ```
-  A `sealed typespec` without `for` allows no external implementations.
+### Sealed Typespecs (`sealed typespec`)
+`sealed typespec` restricts which types may implement a typespec. Use `for TypeA, TypeB` to specify an explicit allow-list of base type names (including built-in types or generic type base names):
+```lila
+sealed typespec KernelHandle for DeviceHandle, PipeHandle = object {
+    func close()
+}
+```
+A `sealed typespec` without `for` allows no user implementations.
 
 ### Generics & Type Inference
-Functions, `object`s, `struct`s, `union`s, `typespec`s, parameterized `alias`es, and `extend` declarations can declare generic parameters `<T, U: Constraint>`:
+Functions, `object`s, `struct`s, `union`s, `typespec`s, and parameterized `alias`es can declare generic parameters `<T, U: Constraint>`:
 
 ```lila
 func calculate<T: Number>(a: T, b: T) -> T {
@@ -671,7 +670,7 @@ typespec Addable = object {
 }
 ```
 
-Both built-in types (via explicit `extend` conformance with built-in operator support) and user-defined `object`s/`extend`s (via `operator` declarations) can satisfy operator requirements.
+Both built-in types (via built-in operators and compiler-registered conformances such as `Equatable`) and user-defined `object`s (via `operator` declarations) can satisfy operator requirements.
 
 ---
 
@@ -709,7 +708,7 @@ func main() {
 
 ## 8. Union Types & Pattern Matching
 
-Tagged unions declare explicit variants with zero, one, or multiple named associated fields, optional `sealed` and `implements` modifiers, and optional generic parameters:
+Tagged unions declare explicit variants with zero, one, or multiple named associated fields, optional `implements` clauses, and optional generic parameters:
 
 ```lila
 union ParseError =
@@ -755,7 +754,7 @@ union List<T> =
   - Wildcard `_` at the top level of an arm matches all remaining uncovered variants; nested `_` matches any value for that field.
   - `break` and `continue` inside a `match` arm target the innermost enclosing loop (`while` or `for`).
 - **Exhaustiveness & Reachability**: The compiler rejects non-exhaustive matches (reporting missing variants) and unreachable/duplicate branches at compile time.
-- **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), `implements`, and `extend` (unless `sealed`).
+- **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), and inline `implements`.
 
 ---
 
@@ -764,7 +763,7 @@ union List<T> =
 LILA verifies external side effects and functional purity statically at compile time via `@sideEffects(...)` and `@pure` annotations.
 
 ### Default Permissions
-- **Functions & Objects**: Unannotated functions, `object`s, `extend` methods/operators, and function types default to `@sideEffects(none)` (no external side effects allowed).
+- **Functions & Objects**: Unannotated functions, `object`s, and function types default to `@sideEffects(none)` (no external side effects allowed).
 - **Entry Point & REPL**: Unannotated top-level `func main()` and top-level REPL statements default to allowing all effect categories (`@sideEffects(IO, Environment, Time, Random, State)`). Explicit annotations on `func main()` restrict it accordingly.
 
 ### Effect Hierarchy
@@ -802,7 +801,7 @@ object Logger {
 Members that declare an explicit `@sideEffects(...)` outside the object's bound fail at compile time.
 
 ### Purity (`@pure`)
-Functions, methods, `func init`, operators, `extend` members, and function types marked `@pure` enforce stronger guarantees:
+Functions, methods, `func init`, operators, and function types marked `@pure` enforce stronger guarantees:
 - Cannot perform any external side effects or call non-`@pure` functions, methods, constructors, or operators.
 - Cannot read or modify mutable top-level `var` globals (reading immutable `let` globals is permitted).
 - Cannot mutate parameters or call `mutating` methods on parameters or `self` (`mutating func` cannot be marked `@pure`; `@pure func init` may initialize `self`'s fields).
@@ -972,14 +971,10 @@ func main() {
 }
 ```
 
-### Example 4: Typespecs, Generics, Associated Types, Operators, and `extend`
+### Example 4: Typespecs, Generics, Associated Types, Operators, and Built-In Conformances
 ```lila
 typespec Addable = object {
     operator +(a: Self, b: Self) -> Self
-}
-
-typespec Comparable = object {
-    func compare(other: Self) -> Int32
 }
 
 typespec ValueContainer = object {
@@ -1011,11 +1006,17 @@ object ValueBox<T: Number> implements ValueContainer {
     public func first() -> T { return self.val }
 }
 
-extend UInt32 implements Comparable {
-    public func compare(other: Self) -> Int32 {
-        if self < other { return -1 }
-        if self > other { return 1 }
+object UserId implements Comparable, Hashable {
+    public let value: UInt64
+
+    public func compare(other: UserId) -> Int {
+        if self.value < other.value { return -1 }
+        if self.value > other.value { return 1 }
         return 0
+    }
+
+    public func hash() -> UInt64 {
+        return self.value
     }
 }
 
@@ -1041,6 +1042,10 @@ func main() {
     let bigger: UInt32 := maxVal(UInt32(10), UInt32(25))
     println(bigger) // Prints 25
 
+    let maxId := maxVal(UserId(value: 10), UserId(value: 42))
+    println(maxId.value) // Prints 42
+    println(maxId.hash())
+
     let box := ValueBox<Int32>(val: 77)
     println(extract(box)) // Prints 77
 }
@@ -1051,9 +1056,10 @@ func main() {
 ## 13. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
-1. **Additional Standard Library Collections**: `Hashable`, `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics.
-3. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
-4. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
-5. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-6. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return / `init` definite-initialization analysis.
+1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
+2. **Object Isolation & Concurrency**: Isolated fields, `LiThread`s, synchronized objects, and manual locking are planned future features not yet implemented.
+3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
+4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
+5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
+6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
+7. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return / `init` definite-initialization analysis.

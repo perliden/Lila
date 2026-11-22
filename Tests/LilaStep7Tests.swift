@@ -532,47 +532,41 @@ final class LilaStep7Tests: XCTestCase {
         }
     }
 
-    func testSealedUnionImplementsAndExtend() throws {
+    func testUnionInlineImplementsAndCompleteDeclaration() throws {
         let valid = """
         typespec Marker
-        typespec Describable = object {
-            func describe() -> String
-        }
 
-        union Status implements Marker =
+        union Status implements Marker, Equatable =
             | Active
             | Paused(reason: String)
 
-        extend Status implements Describable {
-            public func describe() -> String {
-                match self {
-                    Active => { return "active" }
-                    Paused(r) => { return "paused: " ++ r }
-                }
-            }
-        }
-
         @sideEffects(IO.Console)
-        func printDesc<T: Describable & Marker>(x: T) {
-            println(x.describe())
+        func sameStatus<T: Marker & Equatable>(a: T, b: T) {
+            println(a == b)
         }
 
         func main() {
             let s1 := Active
             let s2 := Paused("lunch")
-            printDesc(s1)
-            printDesc(s2)
+            sameStatus(s1, s1)
+            sameStatus(s1, s2)
         }
         """
-        XCTAssertEqual(try run(valid), "active\npaused: lunch\n")
+        XCTAssertEqual(try run(valid), "true\nfalse\n")
 
-        assertCompileError("""
+        // External `extend` and `sealed union` are rejected at parse time
+        XCTAssertThrowsError(try parseLila(source: """
         typespec Marker
+        union Status = | One | Two
+        extend Status implements Marker {}
+        """)) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+
+        XCTAssertThrowsError(try parseLila(source: """
         sealed union Locked = | One | Two
-        extend Locked implements Marker {}
-        func main() {}
-        """) { err in
-            XCTAssertEqual(err, .cannotExtendSealedType(type: "Locked"))
+        """)) { err in
+            XCTAssertTrue(err is LilaParseError)
         }
     }
 

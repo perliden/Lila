@@ -173,6 +173,108 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .pointer(let kind, let box): return .pointer(kind, box.value.lilaType)
         }
     }
+
+    static func builtInCompare(_ lhs: LilaValue, _ rhs: LilaValue) -> Int64? {
+        func cmp<T: Comparable>(_ a: T, _ b: T) -> Int64 {
+            if a < b { return -1 }
+            if a > b { return 1 }
+            return 0
+        }
+        switch (lhs, rhs) {
+        case (.int16(let a), .int16(let b)): return cmp(a, b)
+        case (.int32(let a), .int32(let b)): return cmp(a, b)
+        case (.int64(let a), .int64(let b)): return cmp(a, b)
+        case (.uint16(let a), .uint16(let b)): return cmp(a, b)
+        case (.uint32(let a), .uint32(let b)): return cmp(a, b)
+        case (.uint64(let a), .uint64(let b)): return cmp(a, b)
+        case (.float32(let a), .float32(let b)):
+            if a == b { return 0 }
+            if a.isNaN { return b.isNaN ? 0 : 1 }
+            if b.isNaN { return -1 }
+            return a < b ? -1 : 1
+        case (.float64(let a), .float64(let b)):
+            if a == b { return 0 }
+            if a.isNaN { return b.isNaN ? 0 : 1 }
+            if b.isNaN { return -1 }
+            return a < b ? -1 : 1
+        case (.string(let a), .string(let b)):
+            if a == b { return 0 }
+            return a < b ? -1 : 1
+        case (.boolean(let a), .boolean(let b)):
+            if a == b { return 0 }
+            return a ? 1 : -1
+        default:
+            return nil
+        }
+    }
+
+    static func builtInHash(_ value: LilaValue) -> UInt64? {
+        var h: UInt64 = 0xcbf29ce484222325
+        @inline(__always)
+        func mixByte(_ b: UInt8) {
+            h ^= UInt64(b)
+            h &*= 0x100000001b3
+        }
+        func mixInt<T: FixedWidthInteger>(_ val: T) {
+            var v = val.littleEndian
+            withUnsafeBytes(of: &v) { raw in
+                for b in raw { mixByte(b) }
+            }
+        }
+        switch value {
+        case .int16(let v):
+            mixByte(1)
+            mixInt(v)
+        case .int32(let v):
+            mixByte(2)
+            mixInt(v)
+        case .int64(let v):
+            mixByte(3)
+            mixInt(v)
+        case .uint16(let v):
+            mixByte(4)
+            mixInt(v)
+        case .uint32(let v):
+            mixByte(5)
+            mixInt(v)
+        case .uint64(let v):
+            mixByte(6)
+            mixInt(v)
+        case .float32(let v):
+            mixByte(7)
+            let normalizedBits: UInt32
+            if v.isNaN {
+                normalizedBits = Float.nan.bitPattern
+            } else if v == 0.0 {
+                normalizedBits = Float(0.0).bitPattern
+            } else {
+                normalizedBits = v.bitPattern
+            }
+            mixInt(normalizedBits)
+        case .float64(let v):
+            mixByte(8)
+            let normalizedBits: UInt64
+            if v.isNaN {
+                normalizedBits = Double.nan.bitPattern
+            } else if v == 0.0 {
+                normalizedBits = Double(0.0).bitPattern
+            } else {
+                normalizedBits = v.bitPattern
+            }
+            mixInt(normalizedBits)
+        case .string(let s):
+            mixByte(9)
+            for b in s.utf8 {
+                mixByte(b)
+            }
+        case .boolean(let b):
+            mixByte(10)
+            mixByte(b ? 1 : 0)
+        default:
+            return nil
+        }
+        return h
+    }
 }
 
 // MARK: - Runtime Errors
@@ -1174,6 +1276,27 @@ public final class LilaInterpreter: Sendable {
             elems[Int(idx)] = nil
             return .buffer(elements: elems, capacity: cap)
 
+        case "__builtinCompare":
+            func unwrap(_ v: LilaValue) -> LilaValue {
+                if case .pointer(_, let box) = v { return box.value }
+                return v
+            }
+            let lhs = unwrap(try evaluate(expr: args[0], in: env))
+            let rhs = unwrap(try evaluate(expr: args[1], in: env))
+            guard let result = LilaValue.builtInCompare(lhs, rhs) else {
+                throw LilaRuntimeError.typeMismatch(expected: lhs.typeName, actual: rhs.typeName)
+            }
+            return .int64(result)
+
+        case "__builtinHash":
+            let rawVal = try evaluate(expr: args[0], in: env)
+            let val: LilaValue
+            if case .pointer(_, let box) = rawVal { val = box.value } else { val = rawVal }
+            guard let hash = LilaValue.builtInHash(val) else {
+                throw LilaRuntimeError.typeMismatch(expected: "Hashable built-in value", actual: val.typeName)
+            }
+            return .uint64(hash)
+
         default:
             throw LilaRuntimeError.undefinedFunction(name)
         }
@@ -1784,12 +1907,12 @@ public final class LilaInterpreter: Sendable {
             }
             return .returnValue(val)
 
-        case .structDecl(let name, _, _, _, let fields, let deinitBody):
+        case .structDecl(let name, _, _, let fields, let deinitBody):
             let def = LilaStructDef(name: name, fields: fields, deinitBody: deinitBody)
             env.defineStruct(def)
             return .next
 
-        case .unionDecl(let name, _, _, _, let variants):
+        case .unionDecl(let name, _, _, let variants):
             let def = LilaUnionDef(name: name, variants: variants)
             env.defineUnion(def)
             return .next
@@ -1812,7 +1935,7 @@ public final class LilaInterpreter: Sendable {
             }
             throw LilaRuntimeError.invalidControlFlow("non-exhaustive match at runtime")
 
-        case .objectDecl(_, let name, _, _, _, _, let fields, let initializer, let methods, _):
+        case .objectDecl(_, let name, _, _, _, let fields, let initializer, let methods, _):
             let def = LilaObjectDef(
                 name: name,
                 fields: fields,
@@ -1823,7 +1946,7 @@ public final class LilaInterpreter: Sendable {
             env.defineObject(def)
             return .next
 
-        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .extendDecl:
+        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
             return .next
 
         case .comptimeBlock:

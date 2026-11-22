@@ -319,7 +319,7 @@ final class LilaSideEffectsTests: XCTestCase {
         """))
     }
 
-    // MARK: - Objects, Extensions & Operators
+    // MARK: - Objects & Operators
 
     func testObjectBoundsInheritanceNarrowingAndOperators() throws {
         let validObj = """
@@ -359,18 +359,20 @@ final class LilaSideEffectsTests: XCTestCase {
             func dump()
         }
 
-        extend Int implements Dumpable {
+        @sideEffects(IO.Console)
+        object IntPrinter implements Dumpable {
+            public let value: Int
             @sideEffects(IO.Console)
             public func dump() {
-                println(self)
+                println(self.value)
             }
         }
 
         @sideEffects(IO.Console)
         func callerIOOnly() -> Int {
-            let x := 10
+            let x := IntPrinter(value: 10)
             x.dump()
-            return x
+            return x.value
         }
 
         func main() {
@@ -541,44 +543,44 @@ final class LilaSideEffectsTests: XCTestCase {
 
     func testTypespecEffectAndPurityConformance() throws {
         let validConformance = """
-        typespec Hashable = object {
+        typespec PureDigest = object {
             @pure
-            func hash() -> Int
+            func digest() -> Int
         }
         typespec Printable = object {
             @sideEffects(IO.Console)
             func display()
         }
 
-        object Key implements Hashable, Printable {
+        object Key implements PureDigest, Printable {
             public let code: Int
             @pure
-            public func hash() -> Int { return self.code }
+            public func digest() -> Int { return self.code }
             @pure
             public func display() {}
         }
 
         @pure
-        func getHash<T: Hashable>(x: T) -> Int {
-            return x.hash()
+        func getDigest<T: PureDigest>(x: T) -> Int {
+            return x.digest()
         }
 
         func main() {
             let k := Key(code: 123)
-            println(getHash(k))
+            println(getDigest(k))
         }
         """
         XCTAssertEqual(try run(validConformance), "123\n")
 
         // Non-pure method cannot satisfy @pure typespec requirement
         assertCompileError("""
-        typespec Hashable = object {
+        typespec PureDigest = object {
             @pure
-            func hash() -> Int
+            func digest() -> Int
         }
-        object BadKey implements Hashable {
+        object BadKey implements PureDigest {
             public let code: Int
-            public func hash() -> Int { return self.code }
+            public func digest() -> Int { return self.code }
         }
         func main() {}
         """) { err in

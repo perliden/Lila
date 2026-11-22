@@ -209,10 +209,8 @@ final class LilaStep5Tests: XCTestCase {
             public func label() -> String { return "pkt" }
         }
 
-        struct Tag {
-            text: String
-        }
-        extend Tag implements HasLabel, HasSize {
+        object Tag implements HasLabel, HasSize {
+            public let text: String
             public func label() -> String { return self.text }
             public func size() -> Int { return 1 }
         }
@@ -462,10 +460,6 @@ final class LilaStep5Tests: XCTestCase {
             operator -(v: Self) -> Self
         }
 
-        typespec Equatable = object {
-            operator ==(a: Self, b: Self) -> Bool
-        }
-
         object Vec2 implements Addable, Negatable, Equatable {
             private var x: Int32
             private var y: Int32
@@ -488,10 +482,9 @@ final class LilaStep5Tests: XCTestCase {
             }
         }
 
-        struct Meter {
-            value: Int
-        }
-        extend Meter implements Addable {
+        object Meter implements Addable {
+            public let value: Int
+
             public operator +(a: Self, b: Self) -> Self {
                 return Meter(value: a.value + b.value)
             }
@@ -505,50 +498,52 @@ final class LilaStep5Tests: XCTestCase {
             return a == b
         }
 
-        extend Int32 implements Addable, Negatable, Equatable
-
         func main() {
             let v := addAndNegate(Vec2(2, 3), Vec2(4, 1))
             println(v.total())
             println(areEqual(Vec2(1, 2), Vec2(1, 2)))
-            println(addAndNegate(Int32(10), Int32(5)))
+            println(areEqual(Int32(10), Int32(10)))
             let m := Meter(value: 7) + Meter(value: 8)
             println(m.value)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "-10\ntrue\n-15\n15\n")
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "-10\ntrue\ntrue\n15\n")
 
-        // UInt32 cannot implement Negatable (no unary -)
-        let unsignedNegatable = """
+        // Object missing unary `-` fails Negatable conformance
+        let missingNegOp = """
         typespec Negatable = object {
             operator -(v: Self) -> Self
         }
-        extend UInt32 implements Negatable
+        object PositiveOnly implements Negatable {
+            public let v: Int
+        }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: unsignedNegatable)) { err in
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingNegOp)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
-                .conformanceViolation(type: "UInt32", typespec: "Negatable", reason: "missing operator '-'")
+                .conformanceViolation(type: "PositiveOnly", typespec: "Negatable", reason: "missing operator '-'")
             )
         }
 
-        // Cannot redefine built-in operator on built-in type
-        let redefineBuiltinOp = """
-        typespec Addable = object { operator +(a: Self, b: Self) -> Self }
-        extend Int32 implements Addable {
-            public operator +(a: Self, b: Self) -> Self { return a }
+        // Object containing a function field cannot satisfy Equatable without custom == / !=
+        let fnFieldEquatable = """
+        object CallbackBox implements Equatable {
+            public let cb: (Int) -> Int
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: redefineBuiltinOp)) { err in
-            XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInOperator(type: "Int32", op: "+"))
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: fnFieldEquatable)) { err in
+            XCTAssertEqual(
+                err as? LilaCompileError,
+                .conformanceViolation(type: "CallbackBox", typespec: "Equatable", reason: "missing operator '=='")
+            )
         }
     }
 
-    // MARK: - 7. Marker Typespecs, External Conformance, Sealed Types & Conflicts
+    // MARK: - 7. Marker Typespecs, Complete Declarations, Sealed Typespecs & Conflicts
 
-    func testMarkerTypespecsSealedTypesAndConflictRules() throws {
+    func testMarkerTypespecsSealedTypespecsAndDuplicateRules() throws {
         // Marker typespecs are nominal and distinct
         let markerCheck = """
         typespec ThreadSafe
@@ -564,17 +559,6 @@ final class LilaStep5Tests: XCTestCase {
                 err as? LilaCompileError,
                 .constraintNotSatisfied(type: "SafeObj", constraint: "Serializable", param: "T")
             )
-        }
-
-        // Sealed object cannot be extended externally
-        let extendSealed = """
-        typespec Marker
-        sealed object Locked {}
-        extend Locked implements Marker
-        func main() {}
-        """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: extendSealed)) { err in
-            XCTAssertEqual(err as? LilaCompileError, .cannotExtendSealedType(type: "Locked"))
         }
 
         // Sealed typespec `for` allow-list enforcement
@@ -595,67 +579,28 @@ final class LilaStep5Tests: XCTestCase {
             )
         }
 
-        // Sealed struct and sealed newtype reject external `extend`, while allowing inline `implements`
-        let sealedStructOk = """
+        // Inline `implements` on struct and newtype works cleanly
+        let inlineStructAndNewtypeOk = """
         typespec Mark
-        sealed struct Token implements Mark { val: Int }
+        struct Token implements Mark { val: Int }
+        newtype Code = Int implements Mark, Equatable
         func check<T: Mark>(t: T) -> Bool { return true }
+        func same<T: Equatable>(a: T, b: T) -> Bool { return a == b }
         func main() {
             println(check(Token(val: 1)))
+            println(same(Code(7), Code(7)))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: sealedStructOk), "true\n")
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: inlineStructAndNewtypeOk), "true\ntrue\n")
 
-        let sealedNewtypeExtend = """
+        // Duplicate direct conformance within `implements`
+        let directDuplicate = """
         typespec Mark
-        sealed newtype Code = Int
-        extend Code implements Mark
+        object Dup implements Mark, Mark {}
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: sealedNewtypeExtend)) { err in
-            XCTAssertEqual(err as? LilaCompileError, .cannotExtendSealedType(type: "Code"))
-        }
-
-        // Inline generic conformance + specialized extend conflict
-        let inlinePlusExtendConflict = """
-        typespec Mark
-        object Box<T> implements Mark { public let v: T }
-        extend Box<Int32> implements Mark
-        func main() {}
-        """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: inlinePlusExtendConflict)) { err in
-            guard case .conflictingConformance(let type, let spec, _) = err as? LilaCompileError else {
-                XCTFail("Expected conflictingConformance, got \(err)")
-                return
-            }
-            XCTAssertEqual(type, "Box<Int32>")
-            XCTAssertEqual(spec, "Mark")
-        }
-
-        // Extend cannot access private fields of an object
-        let extendPrivateAccess = """
-        typespec Reader = object { func read() -> Int }
-        object SecretBox {
-            private var val: Int := 42
-        }
-        extend SecretBox implements Reader {
-            public func read() -> Int { return self.val }
-        }
-        func main() {}
-        """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: extendPrivateAccess)) { err in
-            XCTAssertEqual(err as? LilaCompileError, .inaccessibleMember(type: "SecretBox", member: "val"))
-        }
-
-        // Duplicate conformance via alias (`Int` vs `Int64`)
-        let aliasDuplicate = """
-        typespec Mark
-        extend Int implements Mark
-        extend Int64 implements Mark
-        func main() {}
-        """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: aliasDuplicate)) { err in
-            XCTAssertEqual(err as? LilaCompileError, .duplicateConformance(type: "Int64", typespec: "Mark"))
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: directDuplicate)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .duplicateConformance(type: "Dup", typespec: "Mark"))
         }
 
         // Duplicate transitive conformance (`Sequence` already implies `Container`)
@@ -663,51 +608,29 @@ final class LilaStep5Tests: XCTestCase {
         typespec Container = object { func count() -> Int }
         typespec Iterable = object { func iter() -> Int }
         typespec Sequence = Container & Iterable
-        object List implements Sequence {
+        object List implements Sequence, Container {
             public func count() -> Int { return 0 }
             public func iter() -> Int { return 0 }
         }
-        extend List implements Container
         func main() {}
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: transitiveDuplicate)) { err in
             XCTAssertEqual(err as? LilaCompileError, .duplicateConformance(type: "List", typespec: "Container"))
         }
 
-        // Overlapping conditional conformances rejected
-        let overlappingGeneric = """
-        typespec Mark
-        object Box<T> { public let v: T }
-        extend<T: Integer> Box<T> implements Mark
-        extend<T: Number> Box<T> implements Mark
-        func main() {}
-        """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: overlappingGeneric)) { err in
-            guard case .conflictingConformance(let type, let spec, _) = err as? LilaCompileError else {
-                XCTFail("Expected conflictingConformance, got \(err)")
-                return
-            }
-            XCTAssertEqual(type, "Box<T>")
-            XCTAssertEqual(spec, "Mark")
+        // Private members remain inaccessible outside their object
+        let privateAccessRejected = """
+        object SecretBox {
+            private var val: Int := 42
         }
-
-        // Disjoint concrete specializations succeed and dispatch separately
-        let disjointSpecializations = """
-        typespec Show = object { func show() -> String }
-        object Box<T> { public let v: T }
-        extend Box<Int32> implements Show {
-            public func show() -> String { return "int32" }
-        }
-        extend Box<String> implements Show {
-            public func show() -> String { return self.v }
-        }
-        func display<T: Show>(x: T) -> String { return x.show() }
         func main() {
-            println(display(Box<Int32>(v: 1)))
-            println(display(Box<String>(v: "text")))
+            let b := SecretBox(val: 42)
+            println(b.val)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: disjointSpecializations), "int32\ntext\n")
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateAccessRejected)) { err in
+            XCTAssertEqual(err as? LilaCompileError, .inaccessibleMember(type: "SecretBox", member: "val"))
+        }
     }
 
     // MARK: - 8. Compile-Time-Only Guarantees & REPL Persistence
@@ -729,14 +652,11 @@ final class LilaStep5Tests: XCTestCase {
         typespec NumBoxed = object { func get() -> Int32 }
         object Box<T> implements NumBoxed {
             public let val: T
-            public func get() -> Int32 { return 1 }
+            public func get() -> Int32 { return 5 }
         }
         func id<T>(x: T) -> T { return x }
-        extend Int32 implements NumBoxed {
-            public func get() -> Int32 { return self }
-        }
         func main() {
-            let a := id(Int32(5))
+            let a := id(Box<Int32>(val: 1))
             println(a.get())
         }
         """
@@ -744,11 +664,11 @@ final class LilaStep5Tests: XCTestCase {
         let checked = try LilaTypeChecker.checkProgram(parsed)
         for stmt in checked.statements {
             switch stmt {
-            case .typespecDecl, .extendDecl, .aliasDecl, .aliasTypeDecl, .newtypeDecl:
+            case .typespecDecl, .aliasDecl, .aliasTypeDecl, .newtypeDecl:
                 XCTFail("Expected compile-time declaration to be erased, found \(stmt)")
             case .funcDecl(_, _, _, let tp, _, _, _):
                 XCTAssertTrue(tp.isEmpty)
-            case .objectDecl(_, _, _, let tp, _, _, _, _, _, let ops):
+            case .objectDecl(_, _, let tp, _, _, _, _, _, let ops):
                 XCTAssertTrue(tp.isEmpty)
                 XCTAssertTrue(ops.isEmpty)
             default:
@@ -764,7 +684,7 @@ final class LilaStep5Tests: XCTestCase {
             environment: env
         )
         _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "extend Int32 implements Named { public func name() -> String { return \"i32\" } }",
+            source: "object NamedInt implements Named { public let v: Int32; public func name() -> String { return \"i32\" } }",
             environment: env
         )
         _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
@@ -772,7 +692,7 @@ final class LilaStep5Tests: XCTestCase {
             environment: env
         )
         let (out, val) = try LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "labelOf(Int32(9))",
+            source: "labelOf(NamedInt(v: 9))",
             environment: env
         )
         XCTAssertEqual(out, "i32\n")
@@ -922,33 +842,151 @@ final class LilaStep5Tests: XCTestCase {
         XCTAssertThrowsError(try LilaTypeChecker.checkProgram(dupBehavioralAST)) { err in
             XCTAssertEqual(err as? LilaCompileError, .duplicateMember(type: "typespec", member: "f"))
         }
+    }
 
-        // 8. `sealed struct` rejects external `extend`
-        let extendSealedStruct = """
-        typespec Mark
-        sealed struct LockedStruct { v: Int }
-        extend LockedStruct implements Mark
+    // MARK: - 10. Complete Type Declarations & Built-In Value Capabilities
+
+    func testCompleteTypeDeclarationsAndBuiltInCapabilities() throws {
+        let builtInCapabilitiesSource = """
+        func checkOrd<T: Comparable>(a: T, b: T) -> Int {
+            return a.compare(b)
+        }
+
+        func checkEq<T: Equatable>(a: T, b: T) -> Bool {
+            return a == b && !(a != b)
+        }
+
+        func checkHash<T: Hashable>(a: T, b: T) -> Bool {
+            return a.hash() == b.hash()
+        }
+
+        @pure
+        func pureCompareNumber<T: Number>(a: T, b: T) -> Int {
+            return a.compare(b)
+        }
+
+        func numberViaOrd<T: Number>(a: T, b: T) -> Int {
+            return checkOrd(a, b)
+        }
+
+        @pure
+        func pureHashSigned<T: SignedInt>(v: T) -> UInt64 {
+            return v.hash()
+        }
+
+        object UserId implements Comparable, Hashable {
+            public let value: UInt64
+
+            public func compare(other: UserId) -> Int {
+                if self.value < other.value { return -1 }
+                if self.value > other.value { return 1 }
+                return 0
+            }
+
+            public func hash() -> UInt64 {
+                return self.value
+            }
+        }
+
+        func main() {
+            println(checkOrd(Int16(-5), Int16(3)))
+            println(checkOrd(Int32(10), Int32(10)))
+            println(checkOrd(Int64(9), Int64(2)))
+            println(checkOrd(UInt16(1), UInt16(4)))
+            println(checkOrd(UInt32(5), UInt32(5)))
+            println(checkOrd(UInt64(8), UInt64(2)))
+            println(checkOrd(Float32(1.5), Float32(2.5)))
+            println(checkOrd(Float64(3.5), Float64(1.25)))
+            println(checkOrd("alpha", "beta"))
+            println(checkOrd(false, true))
+
+            println(checkEq(Int32(7), Int32(7)))
+            println(checkEq("lila", "lila"))
+            println(checkEq(true, true))
+
+            println(checkHash(Int16(4), Int16(4)))
+            println(checkHash(UInt32(99), UInt32(99)))
+            println(checkHash(Float32(-0.0), Float32(0.0)))
+            println(checkHash(-0.0, 0.0))
+            println(checkHash("abc", "abc"))
+            println(checkHash(false, false))
+            println(Int32(12).hash() != Int32(13).hash())
+
+            println(pureCompareNumber(Int32(2), Int32(5)))
+            println(numberViaOrd(Float32(3.0), Float32(1.0)))
+            println(pureHashSigned(Int32(42)) == Int32(42).hash())
+
+            let u1 := UserId(value: 100)
+            let u2 := UserId(value: 200)
+            println(checkOrd(u1, u2))
+            println(u1.hash())
+
+            let ctOrd := comptime "a".compare("b")
+            let ctHashMatch := comptime ("hello".hash() == "hello".hash())
+            let ctNegZero := comptime ((-0.0).hash() == (0.0).hash())
+            println(ctOrd)
+            println(ctHashMatch)
+            println(ctNegZero)
+        }
+        """
+        let expectedOutput = [
+            "-1", "0", "1", "-1", "0", "1", "-1", "1", "-1", "-1",
+            "true", "true", "true",
+            "true", "true", "true", "true", "true", "true", "true",
+            "-1", "1", "true",
+            "-1", "100",
+            "-1", "true", "true",
+        ].joined(separator: "\n") + "\n"
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: builtInCapabilitiesSource), expectedOutput)
+
+        // Comptime and runtime hashes match identically for built-in values
+        let comptimeRuntimeHashSync = """
+        func main() {
+            let ct := comptime Int32(42).hash()
+            let rt := Int32(42).hash()
+            let ctStr := comptime "lila".hash()
+            let rtStr := "lila".hash()
+            println(ct == rt)
+            println(ctStr == rtStr)
+        }
+        """
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: comptimeRuntimeHashSync), "true\ntrue\n")
+
+        // Built-in typespecs Equatable, Comparable, Hashable cannot be redefined
+        for specName in ["Equatable", "Comparable", "Hashable"] {
+            XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+            typespec \(specName)
+            func main() {}
+            """)) { err in
+                XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInTypespec(specName))
+            }
+        }
+
+        // User-defined types do not get built-in Comparable or Hashable automatically
+        let userMissingComparable = """
+        struct Point { x: Int, y: Int }
+        func cmp<T: Comparable>(a: T, b: T) -> Int { return a.compare(b) }
+        func main() {
+            println(cmp(Point(1, 2), Point(3, 4)))
+        }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: userMissingComparable)) { err in
+            XCTAssertEqual(
+                err as? LilaCompileError,
+                .constraintNotSatisfied(type: "Point", constraint: "Comparable", param: "T")
+            )
+        }
+
+        // Newtype does not inherit Comparable/Hashable from its underlying built-in type
+        let newtypeNoInheritance = """
+        newtype Id = Int implements Comparable
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: extendSealedStruct)) { err in
-            XCTAssertEqual(err as? LilaCompileError, .cannotExtendSealedType(type: "LockedStruct"))
-        }
-
-        // 9. `extend` on function type and unused `extend` type parameter are rejected
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
-        typespec Mark
-        extend (Int) -> Int implements Mark
-        func main() {}
-        """)) { err in
-            XCTAssertTrue(err is LilaCompileError)
-        }
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
-        typespec Mark
-        struct Box<T> { v: T }
-        extend<U> Box<Int> implements Mark
-        func main() {}
-        """)) { err in
-            XCTAssertTrue(err is LilaCompileError)
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: newtypeNoInheritance)) { err in
+            XCTAssertEqual(
+                err as? LilaCompileError,
+                .conformanceViolation(type: "Id", typespec: "Comparable", reason: "missing method 'compare'")
+            )
         }
     }
 

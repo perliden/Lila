@@ -195,9 +195,10 @@ extension LilaType {
         "String", "Bool", "Void", "Self",
     ]
 
-    /// Built-in sealed numeric typespec names that cannot be redefined or manually implemented.
+    /// Built-in sealed numeric and value-capability typespec names that cannot be redefined.
     public static let builtInTypespecNames: Set<String> = [
         "SignedInt", "UnsignedInt", "Integer", "FloatingPoint", "Number",
+        "Equatable", "Comparable", "Hashable",
     ]
 
     /// Maps a type name as written in source to its AST representation.
@@ -292,6 +293,18 @@ extension LilaType {
 
     public var isNumeric: Bool {
         isInteger || isFloat
+    }
+
+    public var isBuiltInValueType: Bool {
+        switch self {
+        case .int16, .int32, .int64,
+             .uint16, .uint32, .uint64,
+             .float32, .float64,
+             .string, .bool:
+            return true
+        default:
+            return false
+        }
     }
 
     public var isPointer: Bool {
@@ -805,7 +818,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case returnStmt(LilaExpr?)
     case structDecl(
         name: String,
-        isSealed: Bool,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
         fields: [LilaStructField],
@@ -813,7 +825,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case unionDecl(
         name: String,
-        isSealed: Bool,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
         variants: [LilaUnionVariant]
@@ -822,7 +833,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case objectDecl(
         annotations: LilaAnnotations,
         name: String,
-        isSealed: Bool,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
         associatedTypes: [LilaAssociatedTypeBinding],
@@ -833,7 +843,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case newtypeDecl(
         name: String,
-        isSealed: Bool,
         underlyingType: LilaType,
         conformances: [LilaTypespecRef]
     )
@@ -847,14 +856,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
         typeParams: [LilaTypeParam],
         permittedTypes: [String]?,
         body: LilaTypespecExpr?
-    )
-    case extendDecl(
-        typeParams: [LilaTypeParam],
-        targetType: LilaType,
-        conformances: [LilaTypespecRef],
-        associatedTypes: [LilaAssociatedTypeBinding],
-        methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl]
     )
     case comptimeBlock([LilaStmt])
     case expr(LilaExpr)
@@ -901,12 +902,11 @@ extension LilaStmt {
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(name: name, isSealed: false, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
+        .structDecl(name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
     }
 
     public static func objectDecl(
         name: String,
-        isSealed: Bool,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
         associatedTypes: [LilaAssociatedTypeBinding],
@@ -918,7 +918,6 @@ extension LilaStmt {
         .objectDecl(
             annotations: .empty,
             name: name,
-            isSealed: isSealed,
             typeParams: typeParams,
             conformances: conformances,
             associatedTypes: associatedTypes,
@@ -938,7 +937,6 @@ extension LilaStmt {
         .objectDecl(
             annotations: .empty,
             name: name,
-            isSealed: false,
             typeParams: [],
             conformances: [],
             associatedTypes: [],
@@ -953,13 +951,13 @@ extension LilaStmt {
         name: String,
         underlyingType: LilaType
     ) -> LilaStmt {
-        .newtypeDecl(name: name, isSealed: false, underlyingType: underlyingType, conformances: [])
+        .newtypeDecl(name: name, underlyingType: underlyingType, conformances: [])
     }
 
     public static func unionDecl(
         name: String,
         variants: [LilaUnionVariant]
     ) -> LilaStmt {
-        .unionDecl(name: name, isSealed: false, typeParams: [], conformances: [], variants: variants)
+        .unionDecl(name: name, typeParams: [], conformances: [], variants: variants)
     }
 }

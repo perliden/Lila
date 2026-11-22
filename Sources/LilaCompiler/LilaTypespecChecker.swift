@@ -194,7 +194,7 @@ extension LilaTypeChecker {
         case .named(let name, _):
             if visited.contains(name) { return false }
             guard let def = env.lookupTypespec(name) else { return true }
-            if def.isBuiltIn || def.body == nil {
+            if (def.isBuiltIn && def.isSealed) || def.body == nil {
                 return false
             }
             var next = visited
@@ -256,16 +256,24 @@ extension LilaTypeChecker {
             var nextVisited = visited
             nextVisited.insert("H:\(haveName)")
 
-            // Built-in numeric hierarchy: SignedInt -> Integer -> Number, UnsignedInt -> Integer -> Number, FloatingPoint -> Number.
+            // Built-in numeric hierarchy: SignedInt / UnsignedInt -> Integer -> Number, FloatingPoint -> Number,
+            // and Number -> Equatable, Comparable, Hashable.
             if haveName == "SignedInt" || haveName == "UnsignedInt" {
                 let integerExpr = LilaTypespecExpr.named(name: "Integer", typeArgs: [])
                 if constraintImplies(integerExpr, need, env: env, visited: nextVisited) {
                     return true
                 }
-            } else if haveName == "FloatingPoint" {
+            } else if haveName == "Integer" || haveName == "FloatingPoint" {
                 let numberExpr = LilaTypespecExpr.named(name: "Number", typeArgs: [])
                 if constraintImplies(numberExpr, need, env: env, visited: nextVisited) {
                     return true
+                }
+            } else if haveName == "Number" {
+                for builtinSpec in ["Equatable", "Comparable", "Hashable"] {
+                    let specExpr = LilaTypespecExpr.named(name: builtinSpec, typeArgs: [])
+                    if constraintImplies(specExpr, need, env: env, visited: nextVisited) {
+                        return true
+                    }
                 }
             }
 
@@ -340,7 +348,7 @@ extension LilaTypeChecker {
                 // Allow satisfaction of non-sealed pure compositional typespecs (e.g. `Sequence = Container & Iterable` or `Integer = SignedInt | UnsignedInt`)
                 // when components are satisfied.
                 if let def = ctx.env.lookupTypespec(specName), let body = def.body,
-                   def.isBuiltIn || (!def.isSealed && isPurelyCompositional(body)) {
+                   isPurelyCompositional(body) && (def.isBuiltIn || !def.isSealed) {
                     let subMap = typeParamSubstitutionMap(def.typeParams, args: specArgs)
                     let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: type)
                     return typeSatisfies(type, subBody, ctx: ctx)
@@ -352,7 +360,7 @@ extension LilaTypeChecker {
     }
 
     /// Finds all type-argument tuples `[T1, ...]` with which `type` conforms to `typespecName`
-    /// (directly, via applicable `extend`, or transitively via implemented `&` typespecs).
+    /// (directly, via built-in compiler-registered conformances, or transitively via `&` typespecs).
     static func findConformanceTypeArgs(
         of type: LilaType,
         to typespecName: String,
@@ -360,7 +368,7 @@ extension LilaTypeChecker {
     ) -> [[LilaType]] {
         var results: [[LilaType]] = []
 
-        // Built-in numeric sealed category memberships
+        // Built-in numeric sealed category memberships and built-in value conformances
         switch typespecName {
         case "SignedInt" where type.isSignedInteger:
             results.append([])
@@ -371,6 +379,10 @@ extension LilaTypeChecker {
         case "FloatingPoint" where type.isFloat:
             results.append([])
         case "Number" where type.isNumeric:
+            results.append([])
+        case "Equatable" where type.isBuiltInValueType,
+             "Comparable" where type.isBuiltInValueType,
+             "Hashable" where type.isBuiltInValueType:
             results.append([])
         default:
             break
@@ -413,17 +425,6 @@ extension LilaTypeChecker {
             break
         }
 
-        // Applicable `extend` declarations
-        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
-        for ext in extCandidates {
-            if let bindings = matchExtension(ext, targetType: type, ctx: ctx) {
-                for conf in ext.conformances {
-                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: bindings, selfType: type) }
-                    directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
-                }
-            }
-        }
-
         // Collect direct matches and transitive matches via `&` intersections
         var visited = Set<String>()
         func collectFromExpr(_ expr: LilaTypespecExpr) {
@@ -453,33 +454,6 @@ extension LilaTypeChecker {
         }
 
         return results
-    }
-
-    /// Attempts to match an `extend` declaration against a concrete or instantiated `targetType`,
-    /// verifying that all of the extension's generic constraints are satisfied.
-    static func matchExtension(
-        _ ext: CheckedExtensionDef,
-        targetType: LilaType,
-        ctx: CheckContext
-    ) -> [String: LilaType]? {
-        if ext.typeParams.isEmpty {
-            return ext.targetType == targetType ? [:] : nil
-        }
-        let paramNames = Set(ext.typeParams.map(\.name))
-        var bindings: [String: LilaType] = [:]
-        guard unifyType(pattern: ext.targetType, concrete: targetType, typeParamNames: paramNames, bindings: &bindings) else {
-            return nil
-        }
-        for tp in ext.typeParams {
-            guard let bound = bindings[tp.name] else { return nil }
-            if let constraint = tp.constraint {
-                let subConstraint = substituteTypespecExprRaw(constraint, map: bindings, selfType: targetType)
-                if !typeSatisfies(bound, subConstraint, ctx: ctx) {
-                    return nil
-                }
-            }
-        }
-        return bindings
     }
 
     // MARK: - Capability Extraction (for Generic Bodies)
@@ -623,6 +597,28 @@ extension LilaTypeChecker {
         if signedInt || float {
             caps.operators[OperatorKey(op: .subtract, arity: 1)] = [([selfType], selfType, pureAnn)]
         }
+        caps.methods["compare"] = [
+            LilaObjectMethod(
+                annotations: pureAnn,
+                visibility: .public,
+                isMutating: false,
+                name: "compare",
+                params: [LilaParam(name: "other", type: selfType)],
+                returnType: .int64,
+                body: []
+            ),
+        ]
+        caps.methods["hash"] = [
+            LilaObjectMethod(
+                annotations: pureAnn,
+                visibility: .public,
+                isMutating: false,
+                name: "hash",
+                params: [],
+                returnType: .uint64,
+                body: []
+            ),
+        ]
         return caps
     }
 
@@ -740,19 +736,11 @@ extension LilaTypeChecker {
 
     // MARK: - Conformance Validation & Verification
 
-    private struct ConformanceRecord {
-        let typeParams: [LilaTypeParam]
-        let targetType: LilaType
-        let conformances: [LilaTypespecRef]
-        let isExtension: Bool
-    }
-
     static func verifyAllConformances(
         newtypeNames: [String],
         structNames: [String],
         unionNames: [String],
         objectNames: [String],
-        newExtensions: [CheckedExtensionDef],
         scopeIdx: Int,
         ctx: inout CheckContext
     ) throws {
@@ -763,7 +751,6 @@ extension LilaTypeChecker {
                 type: .custom(ntName),
                 typeParams: [],
                 conformances: nt.conformances,
-                isExtension: false,
                 ctx: ctx
             )
         }
@@ -779,7 +766,6 @@ extension LilaTypeChecker {
                 type: targetType,
                 typeParams: st.typeParams,
                 conformances: st.conformances,
-                isExtension: false,
                 ctx: innerCtx
             )
         }
@@ -795,7 +781,6 @@ extension LilaTypeChecker {
                 type: targetType,
                 typeParams: u.typeParams,
                 conformances: u.conformances,
-                isExtension: false,
                 ctx: innerCtx
             )
         }
@@ -812,133 +797,25 @@ extension LilaTypeChecker {
                 type: targetType,
                 typeParams: obj.typeParams,
                 conformances: obj.conformances,
-                isExtension: false,
                 ctx: innerCtx
             )
         }
 
-        // 2. Validate & verify new `extend` declarations.
-        for ext in newExtensions {
-            var innerCtx = ctx
-            for tp in ext.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
-            innerCtx.currentSelfType = ext.targetType
-            innerCtx.currentAssociatedTypes = ext.associatedTypes
-            try validateAndVerifyTypeConformances(
-                type: ext.targetType,
-                typeParams: ext.typeParams,
-                conformances: ext.conformances,
-                isExtension: true,
-                ctx: innerCtx
-            )
-        }
-
-        // 3. Check duplicate & overlapping conformances across all declarations in scope + enclosing scopes.
-        try checkDuplicateAndOverlappingConformances(
+        // 2. Check duplicate & transitive-duplicate conformances within each declaration's `implements` list.
+        try checkDuplicateConformances(
             newtypeNames: newtypeNames,
             structNames: structNames,
             unionNames: unionNames,
             objectNames: objectNames,
-            newExtensions: newExtensions,
             scopeIdx: scopeIdx,
             ctx: ctx
         )
-
-        // 4. Check extension member/operator/associated-type conflicts with target types and overlapping extensions.
-        try verifyNoExtensionMemberConflicts(newExtensions: newExtensions, ctx: ctx)
-    }
-
-    private static func verifyNoExtensionMemberConflicts(
-        newExtensions: [CheckedExtensionDef],
-        ctx: CheckContext
-    ) throws {
-        for ext in newExtensions {
-            let targetDesc = ext.targetType.descriptionName
-            let specDesc = ext.conformances.first?.descriptionName ?? "extend"
-            let base = baseTypeName(of: ext.targetType)
-            if let base {
-                if let obj = ctx.env.lookupObject(base) {
-                    for assocName in ext.associatedTypes.keys where obj.associatedTypes[assocName] != nil {
-                        throw LilaCompileError.conflictingConformance(
-                            type: targetDesc,
-                            typespec: specDesc,
-                            reason: "associated type '\(assocName)' is already declared on '\(base)'"
-                        )
-                    }
-                    let fieldNames = Set(obj.fields.map(\.name))
-                    for methodName in ext.methods.keys where obj.methods[methodName] != nil || fieldNames.contains(methodName) {
-                        throw LilaCompileError.conflictingConformance(
-                            type: targetDesc,
-                            typespec: specDesc,
-                            reason: "member '\(methodName)' is already declared on '\(base)'"
-                        )
-                    }
-                    for opKey in ext.operators.keys where obj.operators[opKey] != nil {
-                        throw LilaCompileError.conflictingConformance(
-                            type: targetDesc,
-                            typespec: specDesc,
-                            reason: "operator '\(opKey.op.rawValue)' is already declared on '\(base)'"
-                        )
-                    }
-                } else if let st = ctx.env.lookupStruct(base) {
-                    let fieldNames = Set(st.fields.map(\.name))
-                    for methodName in ext.methods.keys where fieldNames.contains(methodName) {
-                        throw LilaCompileError.conflictingConformance(
-                            type: targetDesc,
-                            typespec: specDesc,
-                            reason: "member '\(methodName)' is already declared on '\(base)'"
-                        )
-                    }
-                }
-            }
-
-            let r1 = ConformanceRecord(
-                typeParams: ext.typeParams,
-                targetType: ext.targetType,
-                conformances: ext.conformances,
-                isExtension: true
-            )
-            let candidateExts = base.map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
-            for other in candidateExts where other.id != ext.id {
-                let b1 = baseTypeName(of: ext.targetType)
-                let b2 = baseTypeName(of: other.targetType)
-                if b1 != b2 { continue }
-                let r2 = ConformanceRecord(
-                    typeParams: other.typeParams,
-                    targetType: other.targetType,
-                    conformances: other.conformances,
-                    isExtension: true
-                )
-                guard overlapReason(r1: r1, r2: r2, ctx: ctx) != nil else { continue }
-                for assocName in ext.associatedTypes.keys where other.associatedTypes[assocName] != nil {
-                    throw LilaCompileError.conflictingConformance(
-                        type: targetDesc,
-                        typespec: specDesc,
-                        reason: "associated type '\(assocName)' conflicts with another extension for '\(other.targetType.descriptionName)'"
-                    )
-                }
-                for methodName in ext.methods.keys where other.methods[methodName] != nil {
-                    throw LilaCompileError.conflictingConformance(
-                        type: targetDesc,
-                        typespec: specDesc,
-                        reason: "method '\(methodName)' conflicts with another extension for '\(other.targetType.descriptionName)'"
-                    )
-                }
-                for opKey in ext.operators.keys where other.operators[opKey] != nil {
-                    throw LilaCompileError.conflictingConformance(
-                        type: targetDesc,
-                        typespec: specDesc,
-                        reason: "operator '\(opKey.op.rawValue)' conflicts with another extension for '\(other.targetType.descriptionName)'"
-                    )
-                }
-            }
-        }
     }
 
     private static func validateAndVerifyTypeConformances(
         type: LilaType,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
-        isExtension: Bool,
         ctx: CheckContext
     ) throws {
         let typeDisplay = type.descriptionName
@@ -1276,7 +1153,7 @@ extension LilaTypeChecker {
             if visited.contains(name) { return }
             let subArgs = args.map { resolveReqType($0) }
             if let def = ctx.env.lookupTypespec(name) {
-                if def.isBuiltIn {
+                if def.isBuiltIn && def.isSealed {
                     reqs.unions.append(.named(name: name, typeArgs: subArgs))
                     return
                 }
@@ -1343,14 +1220,6 @@ extension LilaTypeChecker {
             }
         default:
             break
-        }
-        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
-        for ext in extCandidates {
-            if let bindings = matchExtension(ext, targetType: type, ctx: ctx) {
-                for (k, v) in ext.associatedTypes {
-                    result[k] = substituteTypeRaw(v, map: bindings, selfType: type)
-                }
-            }
         }
         return result
     }
@@ -1423,25 +1292,6 @@ extension LilaTypeChecker {
         default:
             break
         }
-        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
-        for ext in extCandidates {
-            if let bindings = matchExtension(ext, targetType: type, ctx: ctx), let m = ext.methods[name] {
-                let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: bindings, selfType: type))
-                }
-                let subRet = substituteTypeRaw(m.returnType, map: bindings, selfType: type)
-                let subM = LilaObjectMethod(
-                    annotations: m.annotations,
-                    visibility: m.visibility,
-                    isMutating: m.isMutating,
-                    name: m.name,
-                    params: subParams,
-                    returnType: subRet,
-                    body: m.body
-                )
-                return (subM, m.annotations.effectiveEffects(default: .none), m.annotations.isPure)
-            }
-        }
         return nil
     }
 
@@ -1477,150 +1327,60 @@ extension LilaTypeChecker {
         default:
             break
         }
-        let extCandidates = baseTypeName(of: type).map(ctx.env.extensions(forBase:)) ?? ctx.env.allExtensions()
-        for ext in extCandidates {
-            if let bindings = matchExtension(ext, targetType: type, ctx: ctx), let opDecl = ext.operators[key] {
-                let subParams = opDecl.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: bindings, selfType: type))
-                }
-                let subRet = substituteTypeRaw(opDecl.returnType, map: bindings, selfType: type)
-                let subOp = LilaOperatorDecl(
-                    annotations: opDecl.annotations,
-                    visibility: opDecl.visibility,
-                    op: opDecl.op,
-                    params: subParams,
-                    returnType: subRet,
-                    body: opDecl.body
-                )
-                return (subOp, opDecl.annotations.effectiveEffects(default: .none), opDecl.annotations.isPure)
-            }
-        }
         return nil
     }
 
-    // MARK: - Duplicate & Overlapping Conformance Detection
+    // MARK: - Duplicate Conformance Detection
 
-    private static func checkDuplicateAndOverlappingConformances(
+    private static func checkDuplicateConformances(
         newtypeNames: [String],
         structNames: [String],
         unionNames: [String],
         objectNames: [String],
-        newExtensions: [CheckedExtensionDef],
         scopeIdx: Int,
         ctx: CheckContext
     ) throws {
-        // Only examine base types touched by declarations in the current batch.
-        var touchedBases = Set<String>()
-        for n in newtypeNames where !(ctx.env.scopes[scopeIdx].newtypes[n]?.conformances.isEmpty ?? true) { touchedBases.insert(n) }
-        for s in structNames where !(ctx.env.scopes[scopeIdx].structs[s]?.conformances.isEmpty ?? true) { touchedBases.insert(s) }
-        for u in unionNames where !(ctx.env.scopes[scopeIdx].unions[u]?.conformances.isEmpty ?? true) { touchedBases.insert(u) }
-        for o in objectNames where !(ctx.env.scopes[scopeIdx].objects[o]?.conformances.isEmpty ?? true) { touchedBases.insert(o) }
-        for ext in newExtensions {
-            if let base = baseTypeName(of: ext.targetType) {
-                touchedBases.insert(base)
+        func verifyList(targetType: LilaType, conformances: [LilaTypespecRef]) throws {
+            var seenInSameList: [LilaTypespecRef] = []
+            for ref in conformances {
+                if let prev = seenInSameList.first(where: {
+                    $0 == ref || typespecRefImplies($0, ref, env: ctx.env) || typespecRefImplies(ref, $0, env: ctx.env)
+                }) {
+                    let dupName = typespecRefImplies(prev, ref, env: ctx.env) ? ref.descriptionName : prev.descriptionName
+                    throw LilaCompileError.duplicateConformance(type: targetType.descriptionName, typespec: dupName)
+                }
+                seenInSameList.append(ref)
             }
         }
-        if touchedBases.isEmpty { return }
 
-        // Group conformance records across scopes for touched base types only.
-        var recordsByBase: [String: [ConformanceRecord]] = [:]
-
-        for scope in ctx.env.scopes {
-            for (name, nt) in scope.newtypes where touchedBases.contains(name) && !nt.conformances.isEmpty {
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: [], targetType: .custom(name), conformances: nt.conformances, isExtension: false)
-                )
+        let scope = ctx.env.scopes[scopeIdx]
+        for name in newtypeNames {
+            if let nt = scope.newtypes[name], !nt.conformances.isEmpty {
+                try verifyList(targetType: .custom(name), conformances: nt.conformances)
             }
-            for (name, st) in scope.structs where touchedBases.contains(name) && !st.conformances.isEmpty {
+        }
+        for name in structNames {
+            if let st = scope.structs[name], !st.conformances.isEmpty {
                 let target: LilaType = st.typeParams.isEmpty
                     ? .custom(name)
                     : .generic(name: name, args: st.typeParams.map { .custom($0.name) })
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: st.typeParams, targetType: target, conformances: st.conformances, isExtension: false)
-                )
+                try verifyList(targetType: target, conformances: st.conformances)
             }
-            for (name, u) in scope.unions where touchedBases.contains(name) && !u.conformances.isEmpty {
+        }
+        for name in unionNames {
+            if let u = scope.unions[name], !u.conformances.isEmpty {
                 let target: LilaType = u.typeParams.isEmpty
                     ? .custom(name)
                     : .generic(name: name, args: u.typeParams.map { .custom($0.name) })
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: u.typeParams, targetType: target, conformances: u.conformances, isExtension: false)
-                )
+                try verifyList(targetType: target, conformances: u.conformances)
             }
-            for (name, obj) in scope.objects where touchedBases.contains(name) && !obj.conformances.isEmpty {
+        }
+        for name in objectNames {
+            if let obj = scope.objects[name], !obj.conformances.isEmpty {
                 let target: LilaType = obj.typeParams.isEmpty
                     ? .custom(name)
                     : .generic(name: name, args: obj.typeParams.map { .custom($0.name) })
-                recordsByBase[name, default: []].append(
-                    ConformanceRecord(typeParams: obj.typeParams, targetType: target, conformances: obj.conformances, isExtension: false)
-                )
-            }
-            for ext in scope.extensions {
-                let base = baseTypeName(of: ext.targetType) ?? ext.targetType.descriptionName
-                guard touchedBases.contains(base) else { continue }
-                recordsByBase[base, default: []].append(
-                    ConformanceRecord(typeParams: ext.typeParams, targetType: ext.targetType, conformances: ext.conformances, isExtension: true)
-                )
-            }
-        }
-
-        for base in touchedBases {
-            let records = recordsByBase[base] ?? []
-            // Flatten into individual (recordIndex, record, confRef) entries
-            var entries: [(recIdx: Int, rec: ConformanceRecord, ref: LilaTypespecRef)] = []
-            for (recIdx, rec) in records.enumerated() {
-                // Direct duplicates within the same `implements` list
-                var seenInSameList: [LilaTypespecRef] = []
-                for ref in rec.conformances {
-                    if let prev = seenInSameList.first(where: {
-                        $0 == ref || typespecRefImplies($0, ref, env: ctx.env) || typespecRefImplies(ref, $0, env: ctx.env)
-                    }) {
-                        let dupName = typespecRefImplies(prev, ref, env: ctx.env) ? ref.descriptionName : prev.descriptionName
-                        throw LilaCompileError.duplicateConformance(type: rec.targetType.descriptionName, typespec: dupName)
-                    }
-                    seenInSameList.append(ref)
-                    entries.append((recIdx, rec, ref))
-                }
-            }
-
-            // Pairwise check across different records for the same base type
-            for i in 0..<entries.count {
-                for j in (i + 1)..<entries.count {
-                    let e1 = entries[i]
-                    let e2 = entries[j]
-                    if e1.recIdx == e2.recIdx {
-                        continue
-                    }
-
-                    // Check if targeting the same typespec or one implies the other
-                    let sameOrTransitive = (e1.ref.name == e2.ref.name) ||
-                        typespecRefImplies(e1.ref, e2.ref, env: ctx.env) ||
-                        typespecRefImplies(e2.ref, e1.ref, env: ctx.env)
-                    guard sameOrTransitive else { continue }
-
-                    // Exact identical target types and identical parameter constraints -> duplicateConformance
-                    if e1.rec.typeParams.isEmpty && e2.rec.typeParams.isEmpty && e1.rec.targetType == e2.rec.targetType {
-                        let dupSpec = typespecRefImplies(e1.ref, e2.ref, env: ctx.env) ? e2.ref.descriptionName : e1.ref.descriptionName
-                        throw LilaCompileError.duplicateConformance(type: e1.rec.targetType.descriptionName, typespec: dupSpec)
-                    }
-
-                    // Check if target patterns can unify (overlap)
-                    if let unifiedReason = overlapReason(
-                        r1: e1.rec,
-                        r2: e2.rec,
-                        ctx: ctx
-                    ) {
-                        if e1.rec.targetType == e2.rec.targetType && e1.rec.typeParams == e2.rec.typeParams {
-                            let dupSpec = typespecRefImplies(e1.ref, e2.ref, env: ctx.env) ? e2.ref.descriptionName : e1.ref.descriptionName
-                            throw LilaCompileError.duplicateConformance(type: e1.rec.targetType.descriptionName, typespec: dupSpec)
-                        }
-                        throw LilaCompileError.conflictingConformance(
-                            type: e2.rec.targetType.descriptionName,
-                            typespec: e2.ref.descriptionName,
-                            reason: unifiedReason
-                        )
-                    }
-                }
+                try verifyList(targetType: target, conformances: obj.conformances)
             }
         }
     }
@@ -1632,139 +1392,6 @@ extension LilaTypeChecker {
             .named(name: b.name, typeArgs: b.typeArgs),
             env: env
         )
-    }
-
-    private static func overlapReason(
-        r1: ConformanceRecord,
-        r2: ConformanceRecord,
-        ctx: CheckContext
-    ) -> String? {
-        // Rename type parameters of r1 and r2 to disjoint fresh meta-names `$1_<name>` and `$2_<name>`
-        let map1 = Dictionary(uniqueKeysWithValues: r1.typeParams.map { ($0.name, LilaType.custom("$1_\($0.name)")) })
-        let map2 = Dictionary(uniqueKeysWithValues: r2.typeParams.map { ($0.name, LilaType.custom("$2_\($0.name)")) })
-        let t1 = substituteTypeRaw(r1.targetType, map: map1, selfType: nil)
-        let t2 = substituteTypeRaw(r2.targetType, map: map2, selfType: nil)
-
-        var constraints1: [String: LilaTypespecExpr?] = [:]
-        for tp in r1.typeParams {
-            let subC = tp.constraint.map { substituteTypespecExprRaw($0, map: map1, selfType: nil) }
-            constraints1["$1_\(tp.name)"] = subC
-        }
-        var constraints2: [String: LilaTypespecExpr?] = [:]
-        for tp in r2.typeParams {
-            let subC = tp.constraint.map { substituteTypespecExprRaw($0, map: map2, selfType: nil) }
-            constraints2["$2_\(tp.name)"] = subC
-        }
-
-        let metaNames = Set(constraints1.keys).union(constraints2.keys)
-        var mgu: [String: LilaType] = [:]
-        guard unifyTwoPatterns(t1, t2, metaVars: metaNames, bindings: &mgu) else {
-            // Provably disjoint targets (e.g., `Box<Int64>` vs `Box<String>`)
-            return nil
-        }
-
-        // Check if any bound meta-variable has mutually incompatible concrete or built-in constraints
-        for (meta, boundType) in mgu {
-            let cOpt = constraints1[meta] ?? constraints2[meta] ?? nil
-            if let c = cOpt {
-                // If boundType is concrete (no meta-vars), check if it satisfies c
-                if case .custom(let bName) = boundType, metaNames.contains(bName) {
-                    let otherC = (constraints1[bName] ?? constraints2[bName]) ?? nil
-                    if let c2 = otherC, areProvablyDisjointConstraints(c, c2, env: ctx.env) {
-                        return nil
-                    }
-                } else if !containsMeta(boundType, metaVars: metaNames) {
-                    if !typeSatisfies(boundType, c, ctx: ctx) {
-                        return nil
-                    }
-                }
-            }
-        }
-
-        return "overlaps with existing conformance for '\(r1.targetType.descriptionName)'"
-    }
-
-    private static func containsMeta(_ type: LilaType, metaVars: Set<String>) -> Bool {
-        switch type {
-        case .custom(let n): return metaVars.contains(n)
-        case .generic(_, let args): return args.contains { containsMeta($0, metaVars: metaVars) }
-        case .buffer(let elem): return containsMeta(elem, metaVars: metaVars)
-        case .pointer(_, let pointee): return containsMeta(pointee, metaVars: metaVars)
-        case .associated(let b, _): return containsMeta(b, metaVars: metaVars)
-        case .function(let params, let ret, _, _):
-            return params.contains { containsMeta($0, metaVars: metaVars) } || containsMeta(ret, metaVars: metaVars)
-        default: return false
-        }
-    }
-
-    private static func areProvablyDisjointConstraints(_ a: LilaTypespecExpr, _ b: LilaTypespecExpr, env: LilaTypeEnv) -> Bool {
-        let builtInSets: [String: Set<String>] = [
-            "SignedInt": ["Int16", "Int32", "Int64"],
-            "UnsignedInt": ["UInt16", "UInt32", "UInt64"],
-            "Integer": ["Int16", "Int32", "Int64", "UInt16", "UInt32", "UInt64"],
-            "FloatingPoint": ["Float32", "Float64"],
-            "Number": ["Int16", "Int32", "Int64", "UInt16", "UInt32", "UInt64", "Float32", "Float64"],
-        ]
-        if case .named(let na, _) = a, let sa = builtInSets[na],
-           case .named(let nb, _) = b, let sb = builtInSets[nb] {
-            return sa.isDisjoint(with: sb)
-        }
-        return false
-    }
-
-    private static func unifyTwoPatterns(
-        _ a: LilaType,
-        _ b: LilaType,
-        metaVars: Set<String>,
-        bindings: inout [String: LilaType]
-    ) -> Bool {
-        let ra = resolveMeta(a, metaVars: metaVars, bindings: bindings)
-        let rb = resolveMeta(b, metaVars: metaVars, bindings: bindings)
-        if ra == rb { return true }
-        if case .custom(let na) = ra, metaVars.contains(na) {
-            if containsMeta(rb, metaVars: [na]) { return false }
-            bindings[na] = rb
-            return true
-        }
-        if case .custom(let nb) = rb, metaVars.contains(nb) {
-            if containsMeta(ra, metaVars: [nb]) { return false }
-            bindings[nb] = ra
-            return true
-        }
-        if case .generic(let na, let aa) = ra, case .generic(let nb, let ab) = rb,
-           na == nb, aa.count == ab.count {
-            for (x, y) in zip(aa, ab) {
-                if !unifyTwoPatterns(x, y, metaVars: metaVars, bindings: &bindings) {
-                    return false
-                }
-            }
-            return true
-        }
-        if case .buffer(let ea) = ra, case .buffer(let eb) = rb {
-            return unifyTwoPatterns(ea, eb, metaVars: metaVars, bindings: &bindings)
-        }
-        if case .pointer(let ka, let pa) = ra, case .pointer(let kb, let pb) = rb, ka == kb {
-            return unifyTwoPatterns(pa, pb, metaVars: metaVars, bindings: &bindings)
-        }
-        if case .function(let pa, let reta, let ea, let pureA) = ra,
-           case .function(let pb, let retb, let eb, let pureB) = rb,
-           pa.count == pb.count, ea == eb, pureA == pureB {
-            for (x, y) in zip(pa, pb) {
-                if !unifyTwoPatterns(x, y, metaVars: metaVars, bindings: &bindings) {
-                    return false
-                }
-            }
-            return unifyTwoPatterns(reta, retb, metaVars: metaVars, bindings: &bindings)
-        }
-        return false
-    }
-
-    private static func resolveMeta(_ type: LilaType, metaVars: Set<String>, bindings: [String: LilaType]) -> LilaType {
-        var cur = type
-        while case .custom(let n) = cur, metaVars.contains(n), let next = bindings[n] {
-            cur = next
-        }
-        return cur
     }
 
     // MARK: - Type Unification & Substitution
@@ -2144,7 +1771,7 @@ extension LilaTypeChecker {
             }
             return .matchStmt(subject: subSubject, arms: subArms)
 
-        case .structDecl(let name, let isSealed, let typeParams, let conformances, let fields, let deinitBody):
+        case .structDecl(let name, let typeParams, let conformances, let fields, let deinitBody):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2155,14 +1782,13 @@ extension LilaTypeChecker {
             let subDeinit = try deinitBody.map { try $0.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) } }
             return .structDecl(
                 name: name,
-                isSealed: isSealed,
                 typeParams: subTypeParams,
                 conformances: subConf,
                 fields: subFields,
                 deinitBody: subDeinit
             )
 
-        case .unionDecl(let name, let isSealed, let typeParams, let conformances, let variants):
+        case .unionDecl(let name, let typeParams, let conformances, let variants):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2177,13 +1803,12 @@ extension LilaTypeChecker {
             }
             return .unionDecl(
                 name: name,
-                isSealed: isSealed,
                 typeParams: subTypeParams,
                 conformances: subConf,
                 variants: subVariants
             )
 
-        case .objectDecl(let annotations, let name, let isSealed, let typeParams, let conformances, let assocTypes, let fields, let initializer, let methods, let operators):
+        case .objectDecl(let annotations, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let methods, let operators):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2217,7 +1842,6 @@ extension LilaTypeChecker {
             return .objectDecl(
                 annotations: annotations,
                 name: name,
-                isSealed: isSealed,
                 typeParams: subTypeParams,
                 conformances: subConf,
                 associatedTypes: subAssoc,
@@ -2227,12 +1851,12 @@ extension LilaTypeChecker {
                 operators: subOps
             )
 
-        case .newtypeDecl(let name, let isSealed, let underlyingType, let conformances):
+        case .newtypeDecl(let name, let underlyingType, let conformances):
             let subUnderlying = try substituteType(underlyingType, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: map, selfType: nil) })
             }
-            return .newtypeDecl(name: name, isSealed: isSealed, underlyingType: subUnderlying, conformances: subConf)
+            return .newtypeDecl(name: name, underlyingType: subUnderlying, conformances: subConf)
 
         case .aliasDecl(let name, let target):
             if let sub = map[target] {
@@ -2260,31 +1884,6 @@ extension LilaTypeChecker {
                 typeParams: subTypeParams,
                 permittedTypes: permittedTypes,
                 body: subBody
-            )
-
-        case .extendDecl(let typeParams, let targetType, let conformances, let assocTypes, let methods, let operators):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
-            let subTarget = try substituteType(targetType, map: innerMap, selfType: nil, ctx: ctx)
-            let subConf = conformances.map {
-                LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
-            }
-            let subAssoc = try assocTypes.map {
-                LilaAssociatedTypeBinding(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
-            }
-            let (subMethods, subOps) = try substituteMethodsAndOperators(
-                methods: methods,
-                operators: operators,
-                map: innerMap,
-                selfType: nil,
-                ctx: ctx
-            )
-            return .extendDecl(
-                typeParams: subTypeParams,
-                targetType: subTarget,
-                conformances: subConf,
-                associatedTypes: subAssoc,
-                methods: subMethods,
-                operators: subOps
             )
 
         case .comptimeBlock(let body):

@@ -329,11 +329,11 @@ enum LilaComptimeEvaluator {
     private static func indexDeclarations(in stmts: [LilaStmt], into state: EvaluatorState) {
         for stmt in stmts {
             switch stmt {
-            case .structDecl(let name, _, _, _, let fields, _):
+            case .structDecl(let name, _, _, let fields, _):
                 state.rootEnv.structs[name] = fields
-            case .unionDecl(let name, _, _, _, let variants):
+            case .unionDecl(let name, _, _, let variants):
                 state.rootEnv.unions[name] = variants
-            case .objectDecl(_, let name, _, _, _, _, let fields, let initializer, let methods, _):
+            case .objectDecl(_, let name, _, _, _, let fields, let initializer, let methods, _):
                 state.rootEnv.objects[name] = ComptimeObjectDef(
                     name: name,
                     fields: fields,
@@ -462,7 +462,7 @@ enum LilaComptimeEvaluator {
             let loweredBody = try lowerStatements(body, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
             return .funcDecl(annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody)
 
-        case .objectDecl(let ann, let name, let isSealed, let tp, let conf, let assoc, let fields, let initDef, let methods, let ops):
+        case .objectDecl(let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let methods, let ops):
             let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                 methods.contains(where: {
                     LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -512,7 +512,6 @@ enum LilaComptimeEvaluator {
             return .objectDecl(
                 annotations: ann,
                 name: name,
-                isSealed: isSealed,
                 typeParams: tp,
                 conformances: conf,
                 associatedTypes: assoc,
@@ -534,7 +533,7 @@ enum LilaComptimeEvaluator {
             return .expr(try lowerExpr(expr, in: env, state: state))
 
         case .breakStmt, .continueStmt, .structDecl, .unionDecl,
-             .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .extendDecl,
+             .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
              .importDecl, .subscriptAssignment, .forEachLoop:
             return stmt
         }
@@ -885,15 +884,15 @@ enum LilaComptimeEvaluator {
             )
             return .next
 
-        case .structDecl(let name, _, _, _, let fields, _):
+        case .structDecl(let name, _, _, let fields, _):
             env.structs[name] = fields
             return .next
 
-        case .unionDecl(let name, _, _, _, let variants):
+        case .unionDecl(let name, _, _, let variants):
             env.unions[name] = variants
             return .next
 
-        case .objectDecl(_, let name, _, _, _, _, let fields, let initializer, let methods, _):
+        case .objectDecl(_, let name, _, _, _, let fields, let initializer, let methods, _):
             env.objects[name] = ComptimeObjectDef(name: name, fields: fields, initializer: initializer, methods: methods)
             return .next
 
@@ -917,7 +916,7 @@ enum LilaComptimeEvaluator {
             let childEnv = ComptimeEnv(parent: env)
             return try executeStatements(body, in: childEnv, state: state)
 
-        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .extendDecl:
+        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
             return .next
 
         case .expr(let expr):
@@ -1348,6 +1347,23 @@ enum LilaComptimeEvaluator {
             }
             elems[Int(idx)] = nil
             return normalizeBuffer(elements: elems, capacity: cap)
+
+        case "__builtinCompare":
+            let lhsVal = try evaluate(expr: args[0], in: env, state: state)
+            let rhsVal = try evaluate(expr: args[1], in: env, state: state)
+            guard case .runtime(let lhs) = lhsVal, case .runtime(let rhs) = rhsVal,
+                  let result = LilaValue.builtInCompare(lhs, rhs) else {
+                throw LilaCompileError.comptimeUnsupportedOperation("compare is not supported on '\(lhsVal.typeName)'")
+            }
+            return .runtime(.int64(result))
+
+        case "__builtinHash":
+            let val = try evaluate(expr: args[0], in: env, state: state)
+            guard case .runtime(let runtimeVal) = val,
+                  let hash = LilaValue.builtInHash(runtimeVal) else {
+                throw LilaCompileError.comptimeUnsupportedOperation("hash is not supported on '\(val.typeName)'")
+            }
+            return .runtime(.uint64(hash))
 
         default:
             throw LilaCompileError.undefinedFunction(name)
