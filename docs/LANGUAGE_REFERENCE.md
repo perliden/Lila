@@ -423,6 +423,16 @@ func greet(name: String) {
   - Bare `return` exits a void function early.
   - Reaching the end of a non-`Void` function (or method/operator) without executing a `return` raises a runtime error (there is currently no compile-time definite-return analysis).
 - **Recursion**: Functions (including generic functions) can call themselves recursively and resolve through lexical scoping.
+- **Single-Expression Functions (`= expr`)**: Functions (including `comptime func`), object methods, and operators whose body is a single expression can use `= expr` instead of `{ return expr }`:
+  ```lila
+  func isPositive(n: Int32) -> Bool = n > 0
+  func square(n: Int32) -> Int32 = n * n
+  @sideEffects(IO.Console)
+  func printHello() -> Void = println("Hello!")
+  ```
+  - The return type **must** be explicitly declared (including `-> Void`).
+  - The expression may start on the same line or on the next line after `=`.
+  - Semantics, type checking, and side-effect checking are identical to `{ return expr }`.
 
 ### Loops & Loop Control
 LILA provides both `while` loops and range-based closed `for` loops:
@@ -632,7 +642,7 @@ object UserId implements Comparable, Hashable {
 - **No External Extensions or Retroactive Conformances**: LILA does not support external type extensions, extension methods, or retroactive conformances. Another module or declaration cannot add methods, operators, fields, associated types, or typespec conformances to an existing type, or override existing implementations.
 - **No Structural Duck Typing**: Structural similarity alone never establishes conformance to a behavioral or marker typespec. Omitting `implements` prevents a type from satisfying the corresponding generic constraint even if all methods or built-in operators match structurally.
 - **Conformance Uniqueness**: A type can conform to a given typespec only once: duplicate conformances—including transitive duplicates where one typespec equals or implies the other (such as implementing both `Sequence` and `Container` when `Sequence = Container & Iterable`)—are compile-time errors. Implementing two independent typespecs that both refine a common ancestor (diamond refinement, e.g., `A = Base & X` and `B = Base & Y`) is permitted.
-- **Preparation for Planned Isolation Support**: Requiring all methods and conformances to reside inside a type's single declaration establishes a clear, complete boundary for LILA's planned future isolation model so that external code cannot introduce unanticipated access to a type's state. *(Isolation is a future feature and is not yet implemented.)*
+- **Helps isolation checking**: Requiring all methods and conformances to reside inside a type's single declaration establishes a clear, complete boundary for LILA's isolation model so that external code cannot introduce unanticipated access to a type's internal state. 
 
 ### Sealed Typespecs (`sealed typespec`)
 `sealed typespec` restricts which types may implement a typespec. Use `for TypeA, TypeB` to specify an explicit allow-list of base type names (including built-in types or generic type base names):

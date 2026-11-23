@@ -354,15 +354,34 @@ private func parseOptionalConformances(_ input: inout Substring) throws -> [Lila
     return try ConformanceListParser().parse(&input)
 }
 
-private func parseOptionalReturnType(_ input: inout Substring) throws -> LilaType {
+private func parseOptionalReturnTypeWithFlag(_ input: inout Substring) throws -> (type: LilaType, isExplicit: Bool) {
     var retProbe = input
     try Spaces(includesLineBreaks: false).parse(&retProbe)
-    guard retProbe.hasPrefix("->") else { return .void }
+    guard retProbe.hasPrefix("->") else { return (.void, false) }
     retProbe = retProbe.dropFirst(2)
     try Spaces(includesLineBreaks: false).parse(&retProbe)
     let returnType = try TypeAnnotation().parse(&retProbe)
     input = retProbe
-    return returnType
+    return (returnType, true)
+}
+
+private func parseOptionalReturnType(_ input: inout Substring) throws -> LilaType {
+    try parseOptionalReturnTypeWithFlag(&input).type
+}
+
+private func parseFunctionBody(_ input: inout Substring, hasExplicitReturnType: Bool) throws -> [LilaStmt] {
+    var probe = input
+    try Spaces().parse(&probe)
+    if probe.first == "=" && !probe.hasPrefix("==") {
+        guard hasExplicitReturnType else {
+            throw LilaSyntaxError("single-expression function must declare an explicit return type (e.g. '-> Void')", at: probe)
+        }
+        input = probe.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&input)
+        let expr = try ExpressionParser().parse(&input)
+        return [.returnStmt(expr)]
+    }
+    return try BlockParser().parse(&input)
 }
 
 private func parseRequiredOperatorReturnType(
@@ -1499,6 +1518,15 @@ struct AtomicParser: Parser {
                 try Spaces(includesLineBreaks: true).parse(&input)
                 try Symbol(")").parse(&input)
                 return .compileError(msgExpr)
+            case "print", "println":
+                var parenProbe = input
+                try Spaces().parse(&parenProbe)
+                guard parenProbe.first == "(" else {
+                    throw LilaSyntaxError("keyword '\(word)' cannot be used as an expression", at: start)
+                }
+                input = parenProbe
+                let args = try CallArgsParser().parse(&input)
+                return .call(name: word, args: args)
             default:
                 guard !LilaLexicon.keywords.contains(word) else {
                     throw LilaSyntaxError("keyword '\(word)' cannot be used as an expression", at: start)
@@ -2136,7 +2164,7 @@ struct ParamListParser: Parser {
     }
 }
 
-/// `[comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] block`
+/// `[comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr)`
 struct FuncDeclarationParser: Parser {
     var annotations = LilaAnnotations.empty
     var isComptime = false
@@ -2152,8 +2180,8 @@ struct FuncDeclarationParser: Parser {
         let name = try Name(role: "function name").parse(&input)
         let typeParams = try parseOptionalGenericParams(&input)
         let params = try ParamListParser().parse(&input)
-        let returnType = try parseOptionalReturnType(&input)
-        let body = try BlockParser().parse(&input)
+        let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
+        let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
         return .funcDecl(
             annotations: annotations,
             isComptime: isComptime,
@@ -2420,8 +2448,8 @@ struct ObjectDeclarationParser: Parser {
                     }
                     seenMembers.insert(methodName)
                     let params = try ParamListParser().parse(&input)
-                    let returnType = try parseOptionalReturnType(&input)
-                    let body = try BlockParser().parse(&input)
+                    let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
+                    let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
                     methods.append(LilaObjectMethod(
                         annotations: memberAnnotations,
                         visibility: explicitVisibility ?? .private,
@@ -2452,7 +2480,7 @@ struct ObjectDeclarationParser: Parser {
                     &input,
                     missingArrowMessage: "expected '->' and return type in operator declaration"
                 )
-                let body = try BlockParser().parse(&input)
+                let body = try parseFunctionBody(&input, hasExplicitReturnType: true)
                 operators.append(LilaOperatorDecl(
                     annotations: memberAnnotations,
                     visibility: explicitVisibility ?? .private,

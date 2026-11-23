@@ -1490,4 +1490,91 @@ final class LilaInterpreterTests: XCTestCase {
         """
         XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: chainedMutating), "16\n16\n")
     }
+
+    func testSingleExpressionFunctions() throws {
+        let source = """
+        func isPositive(n: Int32) -> Bool = n > 0
+
+        func square(n: Int32) -> Int32 = n * n
+
+        func add(a: Int32, b: Int32) -> Int32 =
+            a + b
+
+        @sideEffects(IO.Console)
+        func printHello() -> Void = println("Hello!")
+
+        func identity<T>(x: T) -> T = x
+
+        comptime func ctDouble(n: Int) -> Int = n * 2
+
+        object Vec2 {
+            public var x: Int32
+            public var y: Int32
+
+            public func sum() -> Int32 = self.x + self.y
+
+            public mutating func bumpX() -> Int32 {
+                self.x := self.x + 1
+                return self.x
+            }
+
+            public mutating func bumpTwice() -> Int32 = self.bumpX() + self.bumpX()
+
+            public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 = Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y)
+        }
+
+        func apply(f: (Int32) -> Int32, x: Int32) -> Int32 = f(x)
+
+        func main() {
+            println(isPositive(5))
+            println(isPositive(-2))
+            println(square(6))
+            println(add(10, 25))
+            printHello()
+            println(identity<String>("hi"))
+            let ctVal := comptime ctDouble(21)
+            println(ctVal)
+            var v := Vec2(x: 2, y: 3)
+            println(v.sum())
+            let v2 := v + Vec2(x: 10, y: 20)
+            println(v2.sum())
+            println(v.bumpTwice())
+            println(v.x)
+            println(apply(square, 7))
+        }
+        """
+        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        XCTAssertEqual(output, "true\nfalse\n36\n35\nHello!\nhi\n42\n5\n35\n7\n4\n49\n")
+
+        // Single-expression `main` returning Void works directly.
+        let singleExprMain = #"func main() -> Void = println("single-expr main")"#
+        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: singleExprMain), "single-expr main\n")
+
+        // Type mismatch on return value is rejected at compile time.
+        let wrongReturnType = """
+        func bad(n: Int32) -> Bool = n * n
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: wrongReturnType)) { err in
+            XCTAssertTrue(err is LilaCompileError)
+        }
+
+        // Returning a non-Void expression from a `-> Void` single-expression function is rejected.
+        let nonVoidInVoid = """
+        func bad() -> Void = 42
+        func main() {}
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: nonVoidInVoid)) { err in
+            XCTAssertTrue(err is LilaCompileError)
+        }
+
+        // Side-effect checking still applies to single-expression functions.
+        let missingSideEffects = """
+        func printHello() -> Void = println("Hello!")
+        func main() { printHello() }
+        """
+        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingSideEffects)) { err in
+            XCTAssertTrue(err is LilaCompileError)
+        }
+    }
 }

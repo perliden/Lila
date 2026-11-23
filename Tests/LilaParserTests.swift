@@ -1044,4 +1044,80 @@ final class LilaParserTests: XCTestCase {
             XCTAssertTrue(err is LilaParseError)
         }
     }
+
+    func testSingleExpressionFunctionsMethodsAndOperators() throws {
+        // Standalone single-expression functions desugar identically to `{ return expr }`.
+        let singleExpr = """
+        func isPositive(n: Int32) -> Bool = n > 0
+        func square(n: Int32) -> Int32 = n * n
+        func add(a: Int32, b: Int32) -> Int32 = a + b
+        func printHello() -> Void = println("Hello!")
+        comptime func twice(n: Int) -> Int = n * 2
+        func id<T>(x: T) -> T =
+            x
+        """
+        let blockEquiv = """
+        func isPositive(n: Int32) -> Bool {
+            return n > 0
+        }
+        func square(n: Int32) -> Int32 {
+            return n * n
+        }
+        func add(a: Int32, b: Int32) -> Int32 {
+            return a + b
+        }
+        func printHello() -> Void {
+            return println("Hello!")
+        }
+        comptime func twice(n: Int) -> Int {
+            return n * 2
+        }
+        func id<T>(x: T) -> T {
+            return x
+        }
+        """
+        XCTAssertEqual(try parseLila(source: singleExpr), try parseLila(source: blockEquiv))
+
+        // Object methods and operators also support `= expr`.
+        let objSingle = """
+        object Vec2 {
+            public let x: Int32
+            public let y: Int32
+            public func sum() -> Int32 = self.x + self.y
+            public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 = Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y)
+        }
+        """
+        let objBlock = """
+        object Vec2 {
+            public let x: Int32
+            public let y: Int32
+            public func sum() -> Int32 { return self.x + self.y }
+            public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 { return Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y) }
+        }
+        """
+        XCTAssertEqual(try parseLila(source: objSingle), try parseLila(source: objBlock))
+
+        // Explicit return type is required (even for Void).
+        XCTAssertThrowsError(try parseLila(source: "func square(n: Int32) = n * n")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+        XCTAssertThrowsError(try parseLila(source: #"func printHello() = println("Hello!")"#)) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+        XCTAssertThrowsError(try parseLila(source: "object A { public func f() = 1 }")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+
+        // Missing expression or `==` typo is a syntax error.
+        XCTAssertThrowsError(try parseLila(source: "func f() -> Int32 =")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+        XCTAssertThrowsError(try parseLila(source: "func f() -> Int32 == 1")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+        // Bare `println` without `(` is still rejected as an expression.
+        XCTAssertThrowsError(try parseLila(source: "func f() -> Void = println")) { err in
+            XCTAssertTrue(err is LilaParseError)
+        }
+    }
 }
