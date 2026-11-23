@@ -250,21 +250,25 @@ extension LilaTypeChecker {
         visited: inout Set<LilaType>
     ) -> String? {
         switch type {
-        case .string, .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .buffer, .constant, .reflectDescriptor:
+        case .string, .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .constant, .reflectDescriptor:
             return nil
+        case .buffer(let elem):
+            return findResourceViolationForMultiplePtr(elem, ctx: ctx, visited: &visited)
         case .pointer(let kind, let inner):
             if case .single = kind {
                 return "contains 'single' pointer field of type '\(type.descriptionName)'"
             }
             return findResourceViolationForMultiplePtr(inner, ctx: ctx, visited: &visited)
         case .custom(let name):
-            if name == "Array" || name == "FixedArray" { return nil }
             if visited.contains(type) { return nil }
             visited.insert(type)
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return findResourceViolationForMultiplePtr(aliasT, ctx: ctx, visited: &visited)
+            }
             if let nt = ctx.env.lookupNewtype(name) {
                 return findResourceViolationForMultiplePtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
             }
-            if let st = ctx.env.lookupStruct(name) {
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
                 if st.deinitBody != nil {
                     return "struct '\(name)' declares 'deinit'"
                 }
@@ -275,7 +279,7 @@ extension LilaTypeChecker {
                 }
                 return nil
             }
-            if let obj = ctx.env.lookupObject(name) {
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
                 for f in obj.fields {
                     if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) {
                         return r
@@ -283,7 +287,7 @@ extension LilaTypeChecker {
                 }
                 return nil
             }
-            if let u = ctx.env.lookupUnion(name) {
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
                 for v in u.variants {
                     for f in v.fields {
                         if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) {
@@ -295,7 +299,6 @@ extension LilaTypeChecker {
             }
             return nil
         case .generic(let baseName, let args):
-            if baseName == "Array" || baseName == "FixedArray" { return nil }
             if visited.contains(type) { return nil }
             visited.insert(type)
             if let st = ctx.env.lookupStruct(baseName) {
@@ -349,20 +352,26 @@ extension LilaTypeChecker {
         switch type {
         case .pointer(let kind, _):
             return kind.isSingle
+        case .buffer(let elem):
+            return isNonCopyable(elem, ctx: ctx, visited: &visited)
         case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return false }
             if visited.contains(type) { return false }
             visited.insert(type)
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return isNonCopyable(aliasT, ctx: ctx, visited: &visited)
+            }
             if let nt = ctx.env.lookupNewtype(name) {
                 return isNonCopyable(nt.baseRuntimeType, ctx: ctx, visited: &visited)
             }
-            if let st = ctx.env.lookupStruct(name) {
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
                 if st.deinitBody != nil { return true }
                 return st.fields.contains { isNonCopyable($0.type, ctx: ctx, visited: &visited) }
             }
-            if let obj = ctx.env.lookupObject(name) {
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
                 return obj.fields.contains { isNonCopyable($0.type, ctx: ctx, visited: &visited) }
             }
-            if let u = ctx.env.lookupUnion(name) {
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
                 return u.variants.contains { v in
                     v.fields.contains { isNonCopyable($0.type, ctx: ctx, visited: &visited) }
                 }
@@ -399,6 +408,200 @@ extension LilaTypeChecker {
         default:
             return false
         }
+    }
+
+    // MARK: - Isolation Type Queries
+
+    static func validateIsolatedFieldType(
+        _ type: LilaType,
+        objectName: String,
+        fieldName: String,
+        ctx: CheckContext
+    ) throws {
+        if let offending = containsMultiplePtr(type, ctx: ctx) {
+            throw LilaCompileError.isolationError(
+                "A 'multiple ptr' cannot be isolated (field '\(objectName).\(fieldName)' reaches '\(offending)'). Declare this field 'private' or 'public'."
+            )
+        }
+    }
+
+    static func containsMultiplePtr(_ type: LilaType, ctx: CheckContext) -> String? {
+        var visited = Set<LilaType>()
+        return containsMultiplePtr(type, ctx: ctx, visited: &visited)
+    }
+
+    private static func containsMultiplePtr(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> String? {
+        switch type {
+        case .pointer(let kind, let inner):
+            if case .multiple = kind {
+                return type.descriptionName
+            }
+            if case .single = kind {
+                return containsMultiplePtr(inner, ctx: ctx, visited: &visited)
+            }
+            return nil
+        case .buffer(let elem):
+            return containsMultiplePtr(elem, ctx: ctx, visited: &visited)
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return nil }
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return containsMultiplePtr(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return containsMultiplePtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                for f in st.fields {
+                    if let hit = containsMultiplePtr(f.type, ctx: ctx, visited: &visited) {
+                        return hit
+                    }
+                }
+                return nil
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                for f in obj.fields {
+                    if let hit = containsMultiplePtr(f.type, ctx: ctx, visited: &visited) {
+                        return hit
+                    }
+                }
+                return nil
+            }
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                for v in u.variants {
+                    for f in v.fields {
+                        if let hit = containsMultiplePtr(f.type, ctx: ctx, visited: &visited) {
+                            return hit
+                        }
+                    }
+                }
+                return nil
+            }
+            return nil
+        case .generic(let baseName, let args):
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if (baseName == "Array" || baseName == "FixedArray"), let elem = args.first {
+                if let hit = containsMultiplePtr(elem, ctx: ctx, visited: &visited) {
+                    return hit
+                }
+            }
+            if let st = ctx.env.lookupStruct(baseName) {
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in st.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let hit = containsMultiplePtr(subType, ctx: ctx, visited: &visited) {
+                        return hit
+                    }
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in obj.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let hit = containsMultiplePtr(subType, ctx: ctx, visited: &visited) {
+                        return hit
+                    }
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for v in u.variants {
+                    for f in v.fields {
+                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                        if let hit = containsMultiplePtr(subType, ctx: ctx, visited: &visited) {
+                            return hit
+                        }
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func isPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
+        var visited = Set<LilaType>()
+        return isPointerFree(type, ctx: ctx, visited: &visited)
+    }
+
+    private static func isPointerFree(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .pointer:
+            return false
+        case .buffer(let elem):
+            return isPointerFree(elem, ctx: ctx, visited: &visited)
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return true }
+            if visited.contains(type) { return true }
+            visited.insert(type)
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return isPointerFree(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return isPointerFree(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                return st.fields.allSatisfy { isPointerFree($0.type, ctx: ctx, visited: &visited) }
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                return obj.fields.allSatisfy { isPointerFree($0.type, ctx: ctx, visited: &visited) }
+            }
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy { isPointerFree($0.type, ctx: ctx, visited: &visited) }
+                }
+            }
+            return true
+        case .generic(let baseName, let args):
+            if visited.contains(type) { return true }
+            visited.insert(type)
+            if (baseName == "Array" || baseName == "FixedArray"), let elem = args.first {
+                if !isPointerFree(elem, ctx: ctx, visited: &visited) {
+                    return false
+                }
+            }
+            if let st = ctx.env.lookupStruct(baseName) {
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return st.fields.allSatisfy { f in
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    return isPointerFree(subType, ctx: ctx, visited: &visited)
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return obj.fields.allSatisfy { f in
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    return isPointerFree(subType, ctx: ctx, visited: &visited)
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy { f in
+                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                        return isPointerFree(subType, ctx: ctx, visited: &visited)
+                    }
+                }
+            }
+            return true
+        default:
+            return true
+        }
+    }
+
+    static func isCopyableAndPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
+        !isNonCopyable(type, ctx: ctx) && isPointerFree(type, ctx: ctx)
     }
 
     // MARK: - Conversion Matrix (Section 7)
@@ -558,13 +761,49 @@ extension LilaTypeChecker {
             return AccessPath(rootScopeDepth: -1, rootName: "self", fields: [])
         case .memberAccess(let inner, let member):
             return resolveAccessPath(for: inner, ctx: ctx)?.appending(member)
+        case .subscriptAccess(let inner, _):
+            return resolveAccessPath(for: inner, ctx: ctx)?.appending("[]")
         default:
             return nil
         }
     }
 
+    static func isPathRootedAtIsolatedSelfField(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
+        guard let objName = ctx.currentObjectType else { return false }
+        let objDef = ctx.env.instantiatedObjects[objName] ?? ctx.env.lookupObject(objName)
+        var curr = expr
+        while true {
+            switch curr {
+            case .memberAccess(let inner, let member):
+                if case .selfRef = inner {
+                    return objDef?.fields.first(where: { $0.name == member })?.visibility == .isolated
+                }
+                curr = inner
+            case .subscriptAccess(let inner, _):
+                curr = inner
+            default:
+                return false
+            }
+        }
+    }
+
+    static func recordVariableEscape(_ expr: LilaExpr, type: LilaType, context: String, ctx: inout CheckContext) {
+        guard case .variable(let name) = expr else { return }
+        guard !isCopyableAndPointerFree(type, ctx: ctx) else { return }
+        guard let (_, depth) = ctx.env.lookupVariableWithDepth(name) else { return }
+        let key = VarKey(scopeDepth: depth, name: name)
+        if ctx.escapedVariables[key] == nil {
+            ctx.escapedVariables[key] = context
+        }
+    }
+
     static func sourceKind(for expr: LilaExpr, type: LilaType, ctx: CheckContext) -> PointerSourceKind {
         if case .pointer(let kind, _) = type {
+            if ctx.selfMode == .readOnly,
+               case .single(true) = kind,
+               isPathRootedAtIsolatedSelfField(expr, ctx: ctx) {
+                return .singlePtr
+            }
             switch kind {
             case .single(false): return .singlePtr
             case .single(true): return .singleMutPtr
@@ -659,7 +898,9 @@ extension LilaTypeChecker {
     static func checkPointerAwareCallArguments(
         _ args: [LilaCallArg],
         params: [LilaParam],
-        preChecked: [(LilaExpr, LilaType)?]? = nil,
+        preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
+        receiverPath: AccessPath? = nil,
+        receiverIsExclusive: Bool = false,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> [LilaCallArg] {
@@ -688,11 +929,11 @@ extension LilaTypeChecker {
             }
 
             let expectedExprType = param.type.pointeeType ?? param.type
-            let (checkedExpr, valType): (LilaExpr, LilaType)
+            let (checkedExpr, valType, valIsolation): (LilaExpr, LilaType, IsolationOrigin?)
             if let pre = preChecked?[i] {
-                (checkedExpr, valType) = pre
+                (checkedExpr, valType, valIsolation) = pre
             } else {
-                (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: expectedExprType, ctx: &ctx)
+                (checkedExpr, valType, valIsolation) = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
             }
 
             // Check pointee/value base type compatibility first when parameter is a pointer or value.
@@ -721,6 +962,17 @@ extension LilaTypeChecker {
                         actual: valType.descriptionName
                     )
                 }
+            }
+
+            if let origin = valIsolation, !targetMode.isLocal {
+                if arg.marker == .takes {
+                    throw LilaCompileError.isolationError(
+                        "cannot move out of 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)' via 'takes'"
+                    )
+                }
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to non-local parameter '\(param.name)' of type '\(param.type.descriptionName)'; use a 'local' pointer parameter"
+                )
             }
 
             let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
@@ -762,6 +1014,10 @@ extension LilaTypeChecker {
                 )
             }
 
+            if !targetMode.isLocal {
+                recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
+            }
+
             let path = resolveAccessPath(for: arg.expr, ctx: ctx)
             argInfos.append((mode: targetMode, path: path, marker: arg.marker, takesVar: takesVarKey))
 
@@ -779,6 +1035,20 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError(
                         code: .LP007,
                         message: "conflicting access to overlapping path '\(pathI.rootName)' in function call"
+                    )
+                }
+            }
+        }
+
+        // Receiver-aware Rule A (`LP007`): mutating method receiver overlaps `self`-rooted pointer arguments,
+        // and non-mutating method receiver conflicts with exclusive (`mut`/`takes`) `self`-rooted arguments.
+        if let recvPath = receiverPath {
+            for info in argInfos where info.mode != .byValue {
+                guard let argPath = info.path else { continue }
+                if recvPath.overlaps(argPath) && (receiverIsExclusive || info.mode.isExclusive) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP007,
+                        message: "conflicting access to overlapping path '\(recvPath.rootName)' between method receiver and argument"
                     )
                 }
             }

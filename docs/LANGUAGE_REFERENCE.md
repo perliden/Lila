@@ -359,17 +359,20 @@ object Person {
 }
 ```
 
-- **Visibility (`public` / `private`)**:
-  - Fields, methods, and `operator` declarations default to **`private`** when visibility is omitted.
-  - `func init` defaults to **`public`** when visibility is omitted.
-  - Privacy is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code and other object types cannot.
+- **Visibility (`isolated` / `private` / `public`)**:
+  - `isolated`, `private`, and `public` are mutually exclusive visibility modifiers.
+  - Object **fields** default to **`isolated`** when visibility is omitted.
+  - Object **methods** and **`operator`** declarations default to **`private`** when visibility is omitted (and cannot be marked `isolated`).
+  - `func init` defaults to **`public`** when visibility is omitted (and cannot be marked `isolated`).
+  - `private` is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code and other object types cannot.
+  - `isolated` is **per-instance**: an `isolated` field can only be accessed when the immediate syntactic target is the literal `self` inside a method or `init` of that object (not on another instance `other.field` or chained `self.next.field`), and its data is exclusively owned by that instance (see **Object Isolation** below).
 - **Fields (`let` / `var`)**:
   - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`). Default field initializers cannot reference `self` or other fields of the object.
   - Directly or mutually recursive objects (without an intervening `union` or function type introducing indirection) are rejected at compile time.
 - **Constructors (`func init` vs. Automatic Constructor)**:
   - An object may declare at most one explicit initializer (`[public | private] func init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
-  - Default field initializers are evaluated before the `init` body. Inside `init`, both `var` and `let` fields may be assigned via `self.field := expr` (a `let` field—including one with a default initializer—can be assigned at most once during `init`), and `self.method(...)` may be called once any fields it accesses are initialized (`self.init(...)` is not supported). Every field must be initialized before `init` returns; these definite-initialization checks are currently enforced at runtime.
-  - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. Note that the auto-generated constructor exposes all declared fields, including `private` fields; declare an explicit `func init` when `private` fields should not be caller-supplied.
+  - Default field initializers are evaluated before the `init` body. Inside `init`, the compiler enforces **compile-time definite initialization** across all control-flow paths: an individual field `self.f` cannot be read or borrowed until definitely initialized, a `let` field (including one with a default initializer) can be assigned at most once along any path, `self` as a whole cannot be used or used to call `self.method(...)` until every field is definitely initialized (`self.init(...)` is not supported), and every field must be initialized before `init` returns.
+  - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression (`LP011`). Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `func init` when internal fields should not be caller-supplied.
 - **`self` & Methods**:
   - All member methods inside `object` require `func`.
   - Inside methods and `init`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
@@ -378,11 +381,22 @@ object Person {
 - **Custom Operators (`[public | private] operator <op>(...) -> Ret`)**:
   - Overloadable binary operators: `+`, `-`, `*`, `/`, `++`, `==`, `!=`, `<`, `<=`, `>`, `>=` (require 2 parameters, at least one of type `Self`, non-`Void` return type).
   - Overloadable unary operators: `-`, `!` (require 1 parameter of type `Self`, non-`Void` return type).
-  - Operators cannot be marked `mutating`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`).
+  - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (`LP011`).
 - **Mutating Methods & Value Semantics**:
-  - Objects use **value semantics**: assignment and parameter passing copy the value, and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
+  - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or `deinit` struct), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
   - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating func` on `p` is allowed.
   - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating func`. Calling a `mutating func` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time.
+
+#### Object Isolation (`isolated` fields)
+
+`isolated` establishes a per-instance exclusive-ownership boundary around an object's internal data, enforced statically with zero runtime overhead:
+
+- **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned. A `multiple ptr` or `multiple mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single [mut] ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error; declare such fields `private` or `public`.
+- **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving a `single [mut] ptr` via `takes`.
+- **Pointer-Free / Copyable Values (Rule 0)**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
+- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, or aliased via an inferred `let` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `func`, moved out via `takes`, or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, `for..in`, or custom `operator`s.
+- **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a `local` receiver (mutating method calls also enforce receiver-aware Rule A `LP007` exclusivity against overlapping `self`-rooted arguments).
+- **Non-Copyable Buffers & `struct deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct deinit` blocks cannot leak references to non-copyable/pointer fields.
 
 ### Functions
 User-defined functions are declared with `func`, optionally with generic parameters:
@@ -643,7 +657,7 @@ typespec IndexedContainer<T> = object {
 ```
 
 - **Explicit & Inferred Type Arguments**: Type arguments can be passed explicitly (`calculate<Int32>(a, b)`, `CompareBox<Int32>(42)`) or inferred from argument types, expected return/assignment types (`let b: CompareBox<Int32> := CompareBox(42)`), and constrained type parameters (`<E, C: IndexedContainer<E>>`).
-- **Parametric Body Checking & Monomorphization**: Generic bodies are statically checked at declaration time against their parameter constraints, and specialized at compile time into concrete monomorphized code with zero runtime overhead.
+- **Parametric Body Checking & Monomorphization**: Generic bodies are statically checked at declaration time against their parameter constraints, and specialized at compile time into concrete monomorphized code with zero runtime overhead. For generic `object`s with `isolated` fields of type parameter `T`, concrete `multiple ptr` violations are rejected at declaration time, unconstrained `T` is checked provisionally, and full isolation and copyability rules are enforced when each concrete instantiation is monomorphized.
 - **Compile-Time Generic Parameters (`comptime`)**: Generic parameter lists may include compile-time constants (`comptime N: Int`, `String`, `Bool`, or fixed-width integers) and compile-time non-generic function parameters (`comptime cmp: (T, T) -> Bool`). Compile-time parameters must follow all type parameters, cannot be inferred from value arguments, and must be supplied explicitly when instantiating.
 - **Typespec Effect & Purity Contracts**: Behavioral `typespec` method and operator requirements may include `@sideEffects(...)` and `@pure` annotations. Implementations must be at least as restrictive (`implEffects ⊆ reqEffects`, and `@pure` when required).
 
@@ -833,7 +847,7 @@ Inside `comptime` contexts (and abstractly inside generic functions, where they 
 | `reflect.name(T)` | `String` canonical display name of type `T` |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, or `"primitive"`) |
 | `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
-| `reflect.fields(T)` | `Array<ReflectFieldInfo>` (each `ReflectFieldInfo`: `.name()`, `.typeName()`, `.isMutable()`, `.isPublic()`) |
+| `reflect.fields(T)` | `Array<ReflectFieldInfo>` (each `ReflectFieldInfo`: `.name()`, `.typeName()`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
 | `reflect.variants(T)` | `Array<ReflectVariantInfo>` (each `ReflectVariantInfo`: `.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`) |
 | `reflect.params(fn)` / `reflect.args(fn)` | `Array<ReflectParamInfo>` (each `ReflectParamInfo`: `.name()`, `.typeName()`) |
 | `reflect.returnType(fn)` | `String` return type name of `fn` |
@@ -1057,9 +1071,9 @@ func main() {
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Object Isolation & Concurrency**: Isolated fields, `LiThread`s, synchronized objects, and manual locking are planned future features not yet implemented.
+2. **Concurrency & Deferred Isolation Extensions**: `LiThread`s, synchronized objects, manual locking, moving out of `isolated` fields, `object deinit`, and borrowed views/slices/iterators are planned future features not yet implemented.
 3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
 6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-7. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return / `init` definite-initialization analysis.
+7. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return analysis.

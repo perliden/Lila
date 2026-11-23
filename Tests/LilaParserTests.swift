@@ -561,7 +561,7 @@ final class LilaParserTests: XCTestCase {
                 fields: [
                     LilaObjectField(visibility: .private, isMutable: true, name: "age", type: .int32, defaultValue: .intLiteral("0")),
                     LilaObjectField(visibility: .public, isMutable: false, name: "name", type: .string, defaultValue: nil),
-                    LilaObjectField(visibility: .private, isMutable: true, name: "hiddenTag", type: .string, defaultValue: .string("none")),
+                    LilaObjectField(visibility: .isolated, isMutable: true, name: "hiddenTag", type: .string, defaultValue: .string("none")),
                 ],
                 initializer: LilaObjectInit(
                     visibility: .public,

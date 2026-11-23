@@ -523,6 +523,7 @@ public struct LilaMatchArm: Equatable, Sendable {
 public enum LilaVisibility: Equatable, Sendable {
     case `public`
     case `private`
+    case isolated
 }
 
 public struct LilaObjectField: Equatable, Sendable {
@@ -533,7 +534,7 @@ public struct LilaObjectField: Equatable, Sendable {
     public let defaultValue: LilaExpr?
 
     public init(
-        visibility: LilaVisibility = .private,
+        visibility: LilaVisibility = .isolated,
         isMutable: Bool,
         name: String,
         type: LilaType,

@@ -827,7 +827,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: uninitialized)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .uninitializedField(type: "Person", field: "age"))
+            XCTAssertEqual(error as? LilaCompileError, .uninitializedField(type: "Person", field: "age"))
         }
 
         let letAssignedTwiceInInit = """
@@ -843,7 +843,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: letAssignedTwiceInInit)) { error in
-            XCTAssertEqual(error as? LilaRuntimeError, .cannotAssignToImmutableField(type: "Person", field: "id"))
+            XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Person", field: "id"))
         }
 
         let returnExprInInit = """
@@ -886,7 +886,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testObjectVisibilityRules() throws {
         let sameTypeSuccess = """
         object Person {
-            var age: Int32
+            private var age: Int32
             func init(age: Int32) {
                 self.age := age
             }
@@ -908,7 +908,7 @@ final class LilaInterpreterTests: XCTestCase {
         // Private field read externally
         let privateFieldRead = """
         object Person {
-            var age: Int32 := 10
+            private var age: Int32 := 10
         }
         func main() {
             let p: Person := Person()
@@ -922,7 +922,7 @@ final class LilaInterpreterTests: XCTestCase {
         // Private field write externally
         let privateFieldWrite = """
         object Person {
-            var age: Int32 := 10
+            private var age: Int32 := 10
         }
         func main() {
             var p: Person := Person()
@@ -1303,7 +1303,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: uninitMethodReadInInit)) { err in
-            XCTAssertEqual(err as? LilaRuntimeError, .uninitializedField(type: "Bad", field: "val"))
+            XCTAssertEqual(err as? LilaCompileError, .selfUsedBeforeInit(type: "Bad", uninitializedField: "val"))
         }
 
         let missingReturn = """
@@ -1431,7 +1431,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: overrideTwice)) { err in
-            XCTAssertEqual(err as? LilaRuntimeError, .cannotAssignToImmutableField(type: "BadConfig", field: "port"))
+            XCTAssertEqual(err as? LilaCompileError, .cannotAssignToImmutableField(type: "BadConfig", field: "port"))
         }
     }
 

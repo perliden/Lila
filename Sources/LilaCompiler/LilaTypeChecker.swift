@@ -107,6 +107,11 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     // Pointers, Access & Lifetime
     case pointerError(code: LilaPointerDiagnosticCode, message: String)
 
+    // Object Isolation & Definite Initialization
+    case isolationError(String)
+    case uninitializedField(type: String, field: String)
+    case selfUsedBeforeInit(type: String, uninitializedField: String)
+
     public var description: String {
         switch self {
         case .undefinedVariable(let name):
@@ -275,6 +280,12 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: \(msg)"
         case .pointerError(let code, let message):
             return "compile error [\(code.rawValue)]: \(message)"
+        case .isolationError(let message):
+            return "compile error: \(message)"
+        case .uninitializedField(let type, let field):
+            return "compile error: field '\(field)' of object '\(type)' used before being initialized"
+        case .selfUsedBeforeInit(let type, let uninitializedField):
+            return "compile error: 'self' cannot be used in '\(type).init' before field '\(uninitializedField)' is initialized"
         }
     }
 }
@@ -291,15 +302,34 @@ public struct OperatorKey: Equatable, Hashable, Sendable {
     }
 }
 
+public struct IsolationOrigin: Equatable, Hashable, Sendable {
+    public let objectName: String
+    public let fieldName: String
+    public let pathDescription: String
+
+    public init(objectName: String, fieldName: String, pathDescription: String) {
+        self.objectName = objectName
+        self.fieldName = fieldName
+        self.pathDescription = pathDescription
+    }
+}
+
 public struct CheckedVarBinding: Equatable, Sendable {
     public let type: LilaType
     public let isMutable: Bool
     public let localOrigin: LilaTypeChecker.AccessPath?
+    public let isolationOrigin: IsolationOrigin?
 
-    public init(type: LilaType, isMutable: Bool, localOrigin: LilaTypeChecker.AccessPath? = nil) {
+    public init(
+        type: LilaType,
+        isMutable: Bool,
+        localOrigin: LilaTypeChecker.AccessPath? = nil,
+        isolationOrigin: IsolationOrigin? = nil
+    ) {
         self.type = type
         self.isMutable = isMutable
         self.localOrigin = localOrigin
+        self.isolationOrigin = isolationOrigin
     }
 }
 
@@ -1129,6 +1159,18 @@ public enum LilaTypeChecker {
         func clear() { entries.removeAll(keepingCapacity: true) }
     }
 
+    struct InitDefiniteState: Equatable {
+        let objectName: String
+        let allFieldNames: [String]
+        let letFieldNames: Set<String>
+        var definitelyInitialized: Set<String>
+        var maybeAssignedLetFields: Set<String>
+
+        func firstUninitializedField() -> String? {
+            allFieldNames.first { !definitelyInitialized.contains($0) }
+        }
+    }
+
     struct SavedContextState {
         let currentReturnType: LilaType?
         let currentObjectType: String?
@@ -1145,6 +1187,12 @@ public enum LilaTypeChecker {
         let allowImplicitReflectionArray: Bool
         let movedVariables: Set<VarKey>
         let activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)?
+        let initState: InitDefiniteState?
+        let activeLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)?
+        let isolatedVariables: [VarKey: IsolationOrigin]
+        let escapedVariables: [VarKey: String]
+        let currentCallableScopeDepth: Int?
+        let isInStructDeinit: Bool
     }
 
     struct CheckContext {
@@ -1164,6 +1212,12 @@ public enum LilaTypeChecker {
         var allowImplicitReflectionArray: Bool = false
         var movedVariables: Set<VarKey> = []
         var activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)? = nil
+        var initState: InitDefiniteState? = nil
+        var activeLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)? = nil
+        var isolatedVariables: [VarKey: IsolationOrigin] = [:]
+        var escapedVariables: [VarKey: String] = [:]
+        var currentCallableScopeDepth: Int? = nil
+        var isInStructDeinit: Bool = false
         var emittedMonoDeclsByDepth: [Int: [LilaStmt]] = [:]
         var activeMonoKeys: [String] = []
         /// While true, function constants that cannot be resolved yet (functions are declared
@@ -1171,6 +1225,13 @@ public enum LilaTypeChecker {
         var deferFunctionConstants: Bool = false
         var didDeferInstantiation: Bool = false
         var capabilitiesCache = CapabilitiesCache()
+
+        mutating func popScope() {
+            env.popScope()
+            let count = env.scopes.count
+            isolatedVariables = isolatedVariables.filter { $0.key.scopeDepth < count }
+            escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
+        }
 
         func saveState() -> SavedContextState {
             SavedContextState(
@@ -1188,7 +1249,13 @@ public enum LilaTypeChecker {
                 isInComptimeContext: isInComptimeContext,
                 allowImplicitReflectionArray: allowImplicitReflectionArray,
                 movedVariables: movedVariables,
-                activeLoopMovedCheck: activeLoopMovedCheck
+                activeLoopMovedCheck: activeLoopMovedCheck,
+                initState: initState,
+                activeLoopInitCheck: activeLoopInitCheck,
+                isolatedVariables: isolatedVariables,
+                escapedVariables: escapedVariables,
+                currentCallableScopeDepth: currentCallableScopeDepth,
+                isInStructDeinit: isInStructDeinit
             )
         }
 
@@ -1208,6 +1275,12 @@ public enum LilaTypeChecker {
             allowImplicitReflectionArray = state.allowImplicitReflectionArray
             movedVariables = state.movedVariables
             activeLoopMovedCheck = state.activeLoopMovedCheck
+            initState = state.initState
+            activeLoopInitCheck = state.activeLoopInitCheck
+            isolatedVariables = state.isolatedVariables
+            escapedVariables = state.escapedVariables
+            currentCallableScopeDepth = state.currentCallableScopeDepth
+            isInStructDeinit = state.isInStructDeinit
         }
 
         mutating func withSavedState<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
@@ -2805,6 +2878,9 @@ public enum LilaTypeChecker {
                     for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for f in obj.fields {
                         try validatePointerType(f.type, position: .field(owner: objectName, name: f.name), isTakes: false, ctx: ctx)
+                        if f.visibility == .isolated {
+                            try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, ctx: ctx)
+                        }
                         try ensureTypeReady(f.type, ctx: &ctx)
                     }
                     if let initDef = obj.initializer {
@@ -3050,6 +3126,32 @@ public enum LilaTypeChecker {
 
     // MARK: Statement Checking & Lowering
 
+    private static func isolatedFieldAccessError(
+        target: LilaExpr,
+        objName: String,
+        fieldName: String,
+        ctx: CheckContext
+    ) -> LilaCompileError {
+        if ctx.currentObjectType == objName {
+            if ctx.selfMode == nil {
+                if case .variable(let paramName) = target {
+                    return .isolationError(
+                        "'isolated' field '\(fieldName)' can only be accessed on 'self', not on parameter '\(paramName)'. Access it through a method or declare '\(fieldName)' as 'private'."
+                    )
+                }
+                return .isolationError(
+                    "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self'. Access it through a method or declare '\(fieldName)' as 'private'."
+                )
+            }
+            return .isolationError(
+                "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self', not on another instance. Access it through a method or declare '\(fieldName)' as 'private'."
+            )
+        }
+        return .isolationError(
+            "field '\(fieldName)' of object '\(objName)' is 'isolated' and can only be accessed on 'self' inside '\(objName)'"
+        )
+    }
+
     private static func checkStatement(
         _ stmt: LilaStmt,
         ctx: inout CheckContext
@@ -3073,7 +3175,23 @@ public enum LilaTypeChecker {
             }
             try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: true, ctx: ctx)
             let expectedExprType = binding.type.pointeeType ?? binding.type
-            let (checkedVal, valType) = try checkExpr(valueExpr, expectedType: expectedExprType, ctx: &ctx)
+            let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
+            let targetKey = VarKey(scopeDepth: depth, name: name)
+            if let origin = valIsolation {
+                if depth == 0 {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in global variable '\(name)'"
+                    )
+                }
+                if let escapeCtx = ctx.escapedVariables[targetKey] {
+                    throw LilaCompileError.isolationError(
+                        "variable '\(name)' cannot receive isolated access from '\(origin.objectName).\(origin.fieldName)' because it escapes via \(escapeCtx)"
+                    )
+                }
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be assigned to variable '\(name)'"
+                )
+            }
             let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
                 rawValueExpr: valueExpr,
                 loweredValue: checkedVal,
@@ -3083,7 +3201,10 @@ public enum LilaTypeChecker {
                 contextDesc: "assignment to '\(name)'",
                 ctx: &ctx
             )
-            ctx.movedVariables.remove(VarKey(scopeDepth: depth, name: name))
+            if depth == 0 {
+                recordVariableEscape(valueExpr, type: valType, context: "global variable '\(name)'", ctx: &ctx)
+            }
+            ctx.movedVariables.remove(targetKey)
             return .assignment(name: name, value: finalVal)
 
         case .memberAssignment(let target, let member, let valueExpr):
@@ -3097,10 +3218,16 @@ public enum LilaTypeChecker {
                 guard fieldCap.isMutable else {
                     throw LilaCompileError.cannotAssignToImmutableField(type: targetType.descriptionName, field: member)
                 }
-                let (loweredVal, valType) = try checkExpr(valueExpr, expectedType: fieldCap.type, ctx: &ctx)
+                let (loweredVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: fieldCap.type, ctx: &ctx)
+                if let origin = valIsolation {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in field '\(targetType.descriptionName).\(member)'"
+                    )
+                }
                 guard isTypeAssignable(valType, to: fieldCap.type) else {
                     throw LilaCompileError.typeMismatch(expected: fieldCap.type.descriptionName, actual: valType.descriptionName)
                 }
+                recordVariableEscape(valueExpr, type: valType, context: "field '\(targetType.descriptionName).\(member)'", ctx: &ctx)
                 let (loweredTarget, _) = try checkExpr(target, expectedType: nil, ctx: &ctx)
                 return .memberAssignment(target: loweredTarget, member: member, value: loweredVal)
             }
@@ -3109,7 +3236,12 @@ public enum LilaTypeChecker {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
                 let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                let (checkedVal, valType) = try checkExpr(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
+                let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
+                if let origin = valIsolation {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in field '\(structDef.name).\(member)'"
+                    )
+                }
                 let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: valueExpr,
                     loweredValue: checkedVal,
@@ -3119,20 +3251,37 @@ public enum LilaTypeChecker {
                     contextDesc: "field assignment '\(structDef.name).\(member)'",
                     ctx: &ctx
                 )
+                recordVariableEscape(valueExpr, type: valType, context: "field '\(structDef.name).\(member)'", ctx: &ctx)
                 let (loweredTarget, _) = try checkExpr(target, expectedType: nil, ctx: &ctx)
                 return .memberAssignment(target: loweredTarget, member: member, value: finalVal)
             } else if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx) {
                 guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
-                if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
+                let isLiteralSelf: Bool
+                if case .selfRef = target { isLiteralSelf = true } else { isLiteralSelf = false }
+                if fieldDef.visibility == .isolated {
+                    if !isLiteralSelf || ctx.currentObjectType != objDef.name {
+                        throw isolatedFieldAccessError(target: target, objName: objDef.name, fieldName: member, ctx: ctx)
+                    }
+                } else if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
                     throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: member)
                 }
-                if !fieldDef.isMutable && !lvalue.canAssignLetField {
-                    throw LilaCompileError.cannotAssignToImmutableField(type: targetType.descriptionName, field: member)
+                if !fieldDef.isMutable {
+                    if !lvalue.canAssignLetField {
+                        throw LilaCompileError.cannotAssignToImmutableField(type: targetType.descriptionName, field: member)
+                    }
+                    if isLiteralSelf, let initState = ctx.initState, initState.maybeAssignedLetFields.contains(member) {
+                        throw LilaCompileError.cannotAssignToImmutableField(type: targetType.descriptionName, field: member)
+                    }
                 }
                 let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                let (checkedVal, valType) = try checkExpr(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
+                let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
+                if let origin = valIsolation {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in field '\(objDef.name).\(member)'"
+                    )
+                }
                 let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: valueExpr,
                     loweredValue: checkedVal,
@@ -3142,7 +3291,19 @@ public enum LilaTypeChecker {
                     contextDesc: "field assignment '\(objDef.name).\(member)'",
                     ctx: &ctx
                 )
-                let (loweredTarget, _) = try checkExpr(target, expectedType: nil, ctx: &ctx)
+                recordVariableEscape(valueExpr, type: valType, context: "field '\(objDef.name).\(member)'", ctx: &ctx)
+                let loweredTarget: LilaExpr
+                if isLiteralSelf {
+                    loweredTarget = .selfRef
+                } else {
+                    (loweredTarget, _) = try checkExpr(target, expectedType: nil, ctx: &ctx)
+                }
+                if isLiteralSelf && ctx.initState != nil {
+                    ctx.initState?.definitelyInitialized.insert(member)
+                    if !fieldDef.isMutable {
+                        ctx.initState?.maybeAssignedLetFields.insert(member)
+                    }
+                }
                 return .memberAssignment(target: loweredTarget, member: member, value: finalVal)
             } else {
                 throw LilaCompileError.typeMismatch(expected: "struct or object", actual: targetType.descriptionName)
@@ -3174,31 +3335,44 @@ public enum LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: "Bool", actual: condType.descriptionName)
             }
             let beforeBranches = ctx.movedVariables
+            let beforeInitState = ctx.initState
             ctx.env.pushScope()
             let loweredThen = try checkStatementList(thenBranch, ctx: &ctx)
-            ctx.env.popScope()
+            ctx.popScope()
             let afterThen = ctx.movedVariables.filter { $0.scopeDepth < ctx.env.scopes.count }
+            let afterThenInit = ctx.initState
             let thenExits = branchAlwaysExits(thenBranch)
 
             var loweredElse: [LilaStmt]? = nil
             var afterElse = beforeBranches
+            var afterElseInit = beforeInitState
             var elseExits = false
             if let elseBranch = elseBranch {
                 ctx.movedVariables = beforeBranches
+                ctx.initState = beforeInitState
                 ctx.env.pushScope()
                 loweredElse = try checkStatementList(elseBranch, ctx: &ctx)
-                ctx.env.popScope()
+                ctx.popScope()
                 afterElse = ctx.movedVariables.filter { $0.scopeDepth < ctx.env.scopes.count }
+                afterElseInit = ctx.initState
                 elseExits = branchAlwaysExits(elseBranch)
             }
             if thenExits && elseExits {
                 ctx.movedVariables = afterThen.intersection(afterElse)
+                ctx.initState = beforeInitState
             } else if thenExits {
                 ctx.movedVariables = afterElse
+                ctx.initState = afterElseInit
             } else if elseExits {
                 ctx.movedVariables = afterThen
+                ctx.initState = afterThenInit
             } else {
                 ctx.movedVariables = afterThen.union(afterElse)
+                if var joined = beforeInitState, let thenInit = afterThenInit, let elseInit = afterElseInit {
+                    joined.definitelyInitialized = thenInit.definitelyInitialized.intersection(elseInit.definitelyInitialized)
+                    joined.maybeAssignedLetFields = thenInit.maybeAssignedLetFields.union(elseInit.maybeAssignedLetFields)
+                    ctx.initState = joined
+                }
             }
             return .ifElse(cond: loweredCond, thenBranch: loweredThen, elseBranch: loweredElse)
 
@@ -3209,14 +3383,20 @@ public enum LilaTypeChecker {
             }
             let beforeLoop = ctx.movedVariables
             let savedLoopCheck = ctx.activeLoopMovedCheck
+            let beforeInitState = ctx.initState
+            let savedLoopInitCheck = ctx.activeLoopInitCheck
+            if let initBefore = beforeInitState {
+                ctx.activeLoopInitCheck = (baselineMaybeLet: initBefore.maybeAssignedLetFields, baselineDefInit: initBefore.definitelyInitialized)
+            }
             ctx.env.pushScope()
             let bodyScopeDepth = ctx.env.scopes.count - 1
             ctx.loopDepth += 1
             ctx.activeLoopMovedCheck = (bodyScopeDepth: bodyScopeDepth, baseline: beforeLoop)
             let loweredBody = try checkStatementList(body, ctx: &ctx)
             ctx.activeLoopMovedCheck = savedLoopCheck
+            ctx.activeLoopInitCheck = savedLoopInitCheck
             ctx.loopDepth -= 1
-            ctx.env.popScope()
+            ctx.popScope()
             let afterBody = ctx.movedVariables.filter { $0.scopeDepth < bodyScopeDepth }
             let newlyMovedOuter = afterBody.subtracting(beforeLoop)
             if let movedKey = newlyMovedOuter.sorted(by: { $0.name < $1.name }).first,
@@ -3225,6 +3405,14 @@ public enum LilaTypeChecker {
                     code: .LP001,
                     message: "variable '\(movedKey.name)' declared outside loop cannot be moved via 'takes' inside the loop without reassignment before the end of the iteration"
                 )
+            }
+            if var initBefore = beforeInitState, let initAfter = ctx.initState {
+                let newlyAssignedLet = initAfter.maybeAssignedLetFields.subtracting(initBefore.maybeAssignedLetFields)
+                if !branchAlwaysExits(body), let letField = newlyAssignedLet.sorted().first {
+                    throw LilaCompileError.cannotAssignToImmutableField(type: initBefore.objectName, field: letField)
+                }
+                initBefore.maybeAssignedLetFields = initAfter.maybeAssignedLetFields
+                ctx.initState = initBefore
             }
             ctx.movedVariables = beforeLoop.union(afterBody)
             return .whileLoop(cond: loweredCond, body: loweredBody)
@@ -3239,6 +3427,11 @@ public enum LilaTypeChecker {
             }
             let beforeLoop = ctx.movedVariables
             let savedLoopCheck = ctx.activeLoopMovedCheck
+            let beforeInitState = ctx.initState
+            let savedLoopInitCheck = ctx.activeLoopInitCheck
+            if let initBefore = beforeInitState {
+                ctx.activeLoopInitCheck = (baselineMaybeLet: initBefore.maybeAssignedLetFields, baselineDefInit: initBefore.definitelyInitialized)
+            }
             ctx.env.pushScope()
             let scopeIdx = ctx.env.scopes.count - 1
             ctx.env.scopes[scopeIdx].variables[varName] = CheckedVarBinding(type: startType, isMutable: false)
@@ -3246,8 +3439,9 @@ public enum LilaTypeChecker {
             ctx.activeLoopMovedCheck = (bodyScopeDepth: scopeIdx, baseline: beforeLoop)
             let loweredBody = try checkStatementList(body, ctx: &ctx)
             ctx.activeLoopMovedCheck = savedLoopCheck
+            ctx.activeLoopInitCheck = savedLoopInitCheck
             ctx.loopDepth -= 1
-            ctx.env.popScope()
+            ctx.popScope()
             let afterBody = ctx.movedVariables.filter { $0.scopeDepth < scopeIdx }
             let newlyMovedOuter = afterBody.subtracting(beforeLoop)
             if let movedKey = newlyMovedOuter.sorted(by: { $0.name < $1.name }).first,
@@ -3257,11 +3451,33 @@ public enum LilaTypeChecker {
                     message: "variable '\(movedKey.name)' declared outside loop cannot be moved via 'takes' inside the loop without reassignment before the end of the iteration"
                 )
             }
+            if var initBefore = beforeInitState, let initAfter = ctx.initState {
+                let newlyAssignedLet = initAfter.maybeAssignedLetFields.subtracting(initBefore.maybeAssignedLetFields)
+                if !branchAlwaysExits(body), let letField = newlyAssignedLet.sorted().first {
+                    throw LilaCompileError.cannotAssignToImmutableField(type: initBefore.objectName, field: letField)
+                }
+                initBefore.maybeAssignedLetFields = initAfter.maybeAssignedLetFields
+                ctx.initState = initBefore
+            }
             ctx.movedVariables = beforeLoop.union(afterBody)
             return .forLoop(varName: varName, start: loweredStart, end: loweredEnd, body: loweredBody)
 
         case .forEachLoop(let varName, let collectionExpr, let body):
-            let (checkedColl, collType) = try checkExpr(collectionExpr, expectedType: nil, ctx: &ctx)
+            let (checkedColl, collType, collIsolation) = try checkExprFull(collectionExpr, expectedType: nil, ctx: &ctx)
+            if let origin = collIsolation {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be copied into a 'for..in' loop"
+                )
+            }
+            let (finalColl, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: collectionExpr,
+                loweredValue: checkedColl,
+                inferredType: collType,
+                targetType: nil,
+                isMutableBinding: false,
+                contextDesc: "for..in collection",
+                ctx: &ctx
+            )
             let collVar = ctx.env.freshCanonicalName(for: "$__iter_coll")
             let lenVar = ctx.env.freshCanonicalName(for: "$__iter_len")
             let idxVar = ctx.env.freshCanonicalName(for: "$__iter_idx")
@@ -3279,11 +3495,11 @@ public enum LilaTypeChecker {
                     ctx: &ctx
                 )
             } catch {
-                ctx.env.popScope()
+                ctx.popScope()
                 throw error
             }
             guard countType == .int64 else {
-                ctx.env.popScope()
+                ctx.popScope()
                 throw LilaCompileError.typeMismatch(expected: "Int64", actual: countType.descriptionName)
             }
 
@@ -3299,26 +3515,64 @@ public enum LilaTypeChecker {
                     ctx: &ctx
                 )
             } catch {
-                ctx.env.popScope()
+                ctx.popScope()
                 throw error
             }
+            if isNonCopyable(elemType, ctx: ctx) {
+                ctx.popScope()
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable element of type '\(elemType.descriptionName)' in 'for..in' loop"
+                )
+            }
 
+            let beforeLoop = ctx.movedVariables
+            let savedLoopCheck = ctx.activeLoopMovedCheck
+            let beforeInitState = ctx.initState
+            let savedLoopInitCheck = ctx.activeLoopInitCheck
+            if let initBefore = beforeInitState {
+                ctx.activeLoopInitCheck = (baselineMaybeLet: initBefore.maybeAssignedLetFields, baselineDefInit: initBefore.definitelyInitialized)
+            }
             ctx.env.pushScope()
             let bodyScopeIdx = ctx.env.scopes.count - 1
             ctx.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: elemType, isMutable: false)
             ctx.loopDepth += 1
+            ctx.activeLoopMovedCheck = (bodyScopeDepth: bodyScopeIdx, baseline: beforeLoop)
             let loweredBody: [LilaStmt]
             do {
                 loweredBody = try checkStatementList(body, ctx: &ctx)
             } catch {
+                ctx.activeLoopMovedCheck = savedLoopCheck
+                ctx.activeLoopInitCheck = savedLoopInitCheck
                 ctx.loopDepth -= 1
-                ctx.env.popScope()
-                ctx.env.popScope()
+                ctx.popScope()
+                ctx.popScope()
                 throw error
             }
+            ctx.activeLoopMovedCheck = savedLoopCheck
+            ctx.activeLoopInitCheck = savedLoopInitCheck
             ctx.loopDepth -= 1
-            ctx.env.popScope()
-            ctx.env.popScope()
+            ctx.popScope()
+            ctx.popScope()
+
+            let afterBody = ctx.movedVariables.filter { $0.scopeDepth < bodyScopeIdx }
+            let newlyMovedOuter = afterBody.subtracting(beforeLoop)
+            if let movedKey = newlyMovedOuter.sorted(by: { $0.name < $1.name }).first,
+               !branchAlwaysExits(body) {
+                throw LilaCompileError.pointerError(
+                    code: .LP001,
+                    message: "variable '\(movedKey.name)' declared outside loop cannot be moved via 'takes' inside the loop without reassignment before the end of the iteration"
+                )
+            }
+            if var initBefore = beforeInitState, let initAfter = ctx.initState {
+                let newlyAssignedLet = initAfter.maybeAssignedLetFields.subtracting(initBefore.maybeAssignedLetFields)
+                if !branchAlwaysExits(body), let letField = newlyAssignedLet.sorted().first {
+                    throw LilaCompileError.cannotAssignToImmutableField(type: initBefore.objectName, field: letField)
+                }
+                initBefore.maybeAssignedLetFields = initAfter.maybeAssignedLetFields
+                ctx.initState = initBefore
+            }
+            ctx.movedVariables = beforeLoop.union(afterBody)
 
             let erasedCollType = ctx.env.eraseToRuntimeType(collType)
             let erasedElemType = ctx.env.eraseToRuntimeType(elemType)
@@ -3338,7 +3592,7 @@ public enum LilaTypeChecker {
             return .ifElse(
                 cond: .boolean(true),
                 thenBranch: [
-                    .letDecl(name: collVar, type: erasedCollType, value: checkedColl),
+                    .letDecl(name: collVar, type: erasedCollType, value: finalColl),
                     .letDecl(name: lenVar, type: .int64, value: checkedCountCall),
                     guardedLoop,
                 ],
@@ -3366,6 +3620,12 @@ public enum LilaTypeChecker {
                     )
                 }
             }
+            if let loopInitCheck = ctx.activeLoopInitCheck, let initCurr = ctx.initState {
+                let newlyAssignedLet = initCurr.maybeAssignedLetFields.subtracting(loopInitCheck.baselineMaybeLet)
+                if let letField = newlyAssignedLet.sorted().first {
+                    throw LilaCompileError.cannotAssignToImmutableField(type: initCurr.objectName, field: letField)
+                }
+            }
             return .continueStmt
 
         case .returnStmt(let expr):
@@ -3374,7 +3634,12 @@ public enum LilaTypeChecker {
             }
             if let expr = expr {
                 let expectedExprType = expectedRet.pointeeType ?? expectedRet
-                let (checkedExpr, exprType) = try checkExpr(expr, expectedType: expectedExprType, ctx: &ctx)
+                let (checkedExpr, exprType, exprIsolation) = try checkExprFull(expr, expectedType: expectedExprType, ctx: &ctx)
+                if let origin = exprIsolation {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be returned"
+                    )
+                }
                 let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: expr,
                     loweredValue: checkedExpr,
@@ -3384,10 +3649,14 @@ public enum LilaTypeChecker {
                     contextDesc: "return statement",
                     ctx: &ctx
                 )
+                recordVariableEscape(expr, type: exprType, context: "return statement", ctx: &ctx)
                 return .returnStmt(finalExpr)
             } else {
                 guard expectedRet == .void else {
                     throw LilaCompileError.typeMismatch(expected: expectedRet.descriptionName, actual: "Void")
+                }
+                if let initState = ctx.initState, let missing = initState.firstUninitializedField() {
+                    throw LilaCompileError.uninitializedField(type: initState.objectName, field: missing)
                 }
                 return .returnStmt(nil)
             }
@@ -3404,6 +3673,9 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = nil
                 ctx.currentSelfType = nil
                 ctx.selfMode = nil
+                ctx.initState = nil
+                ctx.activeLoopInitCheck = nil
+                ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.currentAssociatedTypes = [:]
                 ctx.isInComptimeContext = isComptime
@@ -3414,8 +3686,9 @@ public enum LilaTypeChecker {
                     // Abstract check generic function body at declaration time.
                     for tp in sig.typeParams { ctx.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
                     ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
+                    defer { ctx.popScope() }
                     let bodyScopeIdx = ctx.env.scopes.count - 1
+                    ctx.currentCallableScopeDepth = bodyScopeIdx
                     bindComptimeParams(sig.typeParams, scopeIdx: bodyScopeIdx, ctx: &ctx)
                     ctx.currentParamNames = Set(sig.params.map(\.name))
                     ctx.currentParamScopeDepth = bodyScopeIdx
@@ -3428,8 +3701,9 @@ public enum LilaTypeChecker {
                 }
 
                 ctx.env.pushScope()
-                defer { ctx.env.popScope() }
+                defer { ctx.popScope() }
                 let bodyScopeIdx = ctx.env.scopes.count - 1
+                ctx.currentCallableScopeDepth = bodyScopeIdx
                 ctx.currentParamNames = Set(sig.params.map(\.name))
                 ctx.currentParamScopeDepth = bodyScopeIdx
                 for param in sig.params {
@@ -3480,15 +3754,29 @@ public enum LilaTypeChecker {
                     ctx.currentObjectType = nil
                     ctx.currentSelfType = .custom(name)
                     ctx.selfMode = .mutating
+                    ctx.initState = nil
+                    ctx.activeLoopInitCheck = nil
+                    ctx.isInStructDeinit = true
                     ctx.loopDepth = 0
                     ctx.currentAllowedEffects = .all
                     ctx.currentIsPure = false
                     ctx.isInComptimeContext = false
                     ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
+                    defer { ctx.popScope() }
                     let deinitScopeIdx = ctx.env.scopes.count - 1
+                    ctx.currentCallableScopeDepth = deinitScopeIdx
                     for field in def.fields {
-                        ctx.env.scopes[deinitScopeIdx].variables[field.name] = CheckedVarBinding(type: field.type, isMutable: true)
+                        let origin: IsolationOrigin? = isCopyableAndPointerFree(field.type, ctx: ctx)
+                            ? nil
+                            : IsolationOrigin(objectName: name, fieldName: field.name, pathDescription: field.name)
+                        ctx.env.scopes[deinitScopeIdx].variables[field.name] = CheckedVarBinding(
+                            type: field.type,
+                            isMutable: true,
+                            isolationOrigin: origin
+                        )
+                        if let origin = origin {
+                            ctx.isolatedVariables[VarKey(scopeDepth: deinitScopeIdx, name: field.name)] = origin
+                        }
                     }
                     return try checkStatementList(rawDeinit, ctx: &ctx)
                 }
@@ -3534,7 +3822,7 @@ public enum LilaTypeChecker {
 
                 // Compile-time parameters are visible (as constants) throughout the abstract body check.
                 ctx.env.pushScope()
-                defer { ctx.env.popScope() }
+                defer { ctx.popScope() }
                 bindComptimeParams(def.typeParams, scopeIdx: ctx.env.scopes.count - 1, ctx: &ctx)
 
                 var loweredFields: [LilaObjectField] = []
@@ -3544,13 +3832,28 @@ public enum LilaTypeChecker {
                         ctx.currentObjectType = nil
                         ctx.currentSelfType = nil
                         ctx.selfMode = nil
+                        ctx.initState = nil
+                        ctx.activeLoopInitCheck = nil
+                        ctx.isInStructDeinit = false
                         ctx.currentAllowedEffects = .none
                         ctx.currentIsPure = true
-                        let (checkedDefault, defaultType) = try checkExpr(defaultExpr, expectedType: field.type, ctx: &ctx)
-                        guard isTypeAssignable(defaultType, to: field.type) else {
-                            throw LilaCompileError.typeMismatch(expected: field.type.descriptionName, actual: defaultType.descriptionName)
+                        let expectedDefaultType = field.type.pointeeType ?? field.type
+                        let (checkedDefault, defaultType, defaultIsolation) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
+                        if let origin = defaultIsolation {
+                            throw LilaCompileError.isolationError(
+                                "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be used as default initializer for field '\(name).\(field.name)'"
+                            )
                         }
-                        loweredDefault = checkedDefault
+                        let (finalDefault, _, _) = try checkAndLowerPointerValueTransfer(
+                            rawValueExpr: defaultExpr,
+                            loweredValue: checkedDefault,
+                            inferredType: defaultType,
+                            targetType: field.type,
+                            isMutableBinding: field.isMutable,
+                            contextDesc: "default initializer for field '\(name).\(field.name)'",
+                            ctx: &ctx
+                        )
+                        loweredDefault = finalDefault
                     }
                     loweredFields.append(LilaObjectField(
                         visibility: field.visibility,
@@ -3567,20 +3870,39 @@ public enum LilaTypeChecker {
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
                     ctx.selfMode = .initializing
+                    ctx.isInStructDeinit = false
                     ctx.loopDepth = 0
                     ctx.currentIsPure = initDef.annotations.isPure || objIsPure
                     ctx.currentAllowedEffects = ctx.currentIsPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
+                    let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
+                    ctx.initState = InitDefiniteState(
+                        objectName: name,
+                        allFieldNames: def.fields.map(\.name),
+                        letFieldNames: Set(def.fields.filter { !$0.isMutable }.map(\.name)),
+                        definitelyInitialized: defaultInitFields,
+                        maybeAssignedLetFields: []
+                    )
+                    ctx.activeLoopInitCheck = nil
                     ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
+                    defer {
+                        ctx.popScope()
+                        ctx.initState = nil
+                        ctx.activeLoopInitCheck = nil
+                    }
                     let initScopeIdx = ctx.env.scopes.count - 1
+                    ctx.currentCallableScopeDepth = initScopeIdx
                     ctx.currentParamNames = Set(initDef.params.map(\.name))
                     ctx.currentParamScopeDepth = initScopeIdx
                     for param in initDef.params {
-                        ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                        let isLocal = param.type.pointerKind?.isLocal ?? false
+                        ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
                     }
                     let loweredInitBody = try checkStatementList(initDef.body, ctx: &ctx)
+                    if !branchAlwaysExits(initDef.body), let missing = ctx.initState?.firstUninitializedField() {
+                        throw LilaCompileError.uninitializedField(type: name, field: missing)
+                    }
                     let erasedInitParams = initDef.params.map {
-                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
+                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes)
                     }
                     loweredInit = LilaObjectInit(
                         annotations: initDef.annotations,
@@ -3597,20 +3919,25 @@ public enum LilaTypeChecker {
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
                     ctx.selfMode = methodDef.isMutating ? .mutating : .readOnly
+                    ctx.initState = nil
+                    ctx.activeLoopInitCheck = nil
+                    ctx.isInStructDeinit = false
                     ctx.loopDepth = 0
                     ctx.currentIsPure = methodDef.annotations.isPure || objIsPure
                     ctx.currentAllowedEffects = ctx.currentIsPure ? .none : methodDef.annotations.effectiveEffects(default: objDefault)
                     ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
+                    defer { ctx.popScope() }
                     let mScopeIdx = ctx.env.scopes.count - 1
+                    ctx.currentCallableScopeDepth = mScopeIdx
                     ctx.currentParamNames = Set(methodDef.params.map(\.name))
                     ctx.currentParamScopeDepth = mScopeIdx
                     for param in methodDef.params {
-                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                        let isLocal = param.type.pointerKind?.isLocal ?? false
+                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
                     }
                     let loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
                     let erasedParams = methodDef.params.map {
-                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type))
+                        LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes)
                     }
                     loweredMethods.append(LilaObjectMethod(
                         annotations: methodDef.annotations,
@@ -3631,16 +3958,21 @@ public enum LilaTypeChecker {
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
                     ctx.selfMode = nil
+                    ctx.initState = nil
+                    ctx.activeLoopInitCheck = nil
+                    ctx.isInStructDeinit = false
                     ctx.loopDepth = 0
                     ctx.currentIsPure = opDef.annotations.isPure || objIsPure
                     ctx.currentAllowedEffects = ctx.currentIsPure ? .none : opDef.annotations.effectiveEffects(default: objDefault)
                     ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
+                    defer { ctx.popScope() }
                     let oScopeIdx = ctx.env.scopes.count - 1
+                    ctx.currentCallableScopeDepth = oScopeIdx
                     ctx.currentParamNames = Set(opDef.params.map(\.name))
                     ctx.currentParamScopeDepth = oScopeIdx
                     for param in opDef.params {
-                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                        let isLocal = param.type.pointerKind?.isLocal ?? false
+                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
                     }
                     let loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
                     if def.typeParams.isEmpty {
@@ -3763,7 +4095,12 @@ public enum LilaTypeChecker {
             try ensureTypeReady(t, ctx: &ctx)
         }
         let expectedExprType = resolvedAnnotation?.pointeeType ?? resolvedAnnotation
-        let (checkedVal, inferredType) = try checkExpr(valueExpr, expectedType: expectedExprType, ctx: &ctx)
+        let (checkedVal, inferredType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
+        if let origin = valIsolation, scopeIdx == 0 {
+            throw LilaCompileError.isolationError(
+                "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in global variable '\(name)'"
+            )
+        }
         let (loweredVal, finalType, localOrigin) = try checkAndLowerPointerValueTransfer(
             rawValueExpr: valueExpr,
             loweredValue: checkedVal,
@@ -3773,14 +4110,35 @@ public enum LilaTypeChecker {
             contextDesc: "variable '\(name)'",
             ctx: &ctx
         )
+        if let origin = valIsolation {
+            let isAllowedLocalMultipleAlias = !isMutable
+                && resolvedAnnotation == nil
+                && finalType.pointerKind == .local(isMultiple: true, isMutable: false)
+            if !isAllowedLocalMultipleAlias {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in variable '\(name)'"
+                )
+            }
+        }
         if resolvedAnnotation == nil {
             if finalType == .void || ctx.env.eraseToRuntimeType(finalType) == .void {
                 throw LilaCompileError.voidVariable(name)
             }
             try forbidComptimeOnlyTypeAtRuntime(finalType, contextDesc: "variable '\(name)'", allowComptimeOnly: ctx.isInComptimeContext)
         }
+        if scopeIdx == 0 {
+            recordVariableEscape(valueExpr, type: finalType, context: "global variable '\(name)'", ctx: &ctx)
+        }
 
-        ctx.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(type: finalType, isMutable: isMutable, localOrigin: localOrigin)
+        ctx.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
+            type: finalType,
+            isMutable: isMutable,
+            localOrigin: localOrigin,
+            isolationOrigin: valIsolation
+        )
+        if let origin = valIsolation {
+            ctx.isolatedVariables[VarKey(scopeDepth: scopeIdx, name: name)] = origin
+        }
         let erasedType = ctx.env.eraseToRuntimeType(finalType)
         return isMutable
             ? .varDecl(name: name, type: erasedType, value: loweredVal)
@@ -3852,6 +4210,9 @@ public enum LilaTypeChecker {
             do {
                 innerInfo = try checkMutableLValue(innerTarget, operation: operation, ctx: &ctx)
             } catch let outerErr {
+                if ctx.selfMode == .readOnly && isPathRootedAtIsolatedSelfField(target, ctx: ctx) {
+                    throw outerErr
+                }
                 if let (innerExpr, innerType) = try? checkExpr(innerTarget, expectedType: nil, ctx: &ctx) {
                     _ = innerExpr
                     let derefType = innerType.pointeeType ?? innerType
@@ -3869,7 +4230,13 @@ public enum LilaTypeChecker {
                     if let obj = try? lookupCheckedObject(for: derefType, ctx: &ctx),
                        let f = obj.fields.first(where: { $0.name == member }),
                        case .pointer(let pKind, let pointee) = f.type {
-                        if f.visibility == .private && ctx.currentObjectType != obj.name {
+                        let isLiteralSelf: Bool
+                        if case .selfRef = innerTarget { isLiteralSelf = true } else { isLiteralSelf = false }
+                        if f.visibility == .isolated {
+                            if !isLiteralSelf || ctx.currentObjectType != obj.name {
+                                throw isolatedFieldAccessError(target: innerTarget, objName: obj.name, fieldName: member, ctx: ctx)
+                            }
+                        } else if f.visibility == .private && ctx.currentObjectType != obj.name {
                             throw LilaCompileError.inaccessibleMember(type: derefType.descriptionName, member: member)
                         }
                         if !pKind.isMutable {
@@ -3882,6 +4249,9 @@ public enum LilaTypeChecker {
                     }
                 }
                 throw outerErr
+            }
+            if case .selfRef = innerTarget, let initState = ctx.initState, !initState.definitelyInitialized.contains(member) {
+                throw LilaCompileError.uninitializedField(type: initState.objectName, field: member)
             }
             if isAbstractType(innerInfo.type, ctx: ctx) {
                 let caps = capabilities(for: innerInfo.type, ctx: ctx)
@@ -3920,7 +4290,13 @@ public enum LilaTypeChecker {
                 guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: innerInfo.type.descriptionName, member: member)
                 }
-                if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
+                let isLiteralSelf: Bool
+                if case .selfRef = innerTarget { isLiteralSelf = true } else { isLiteralSelf = false }
+                if fieldDef.visibility == .isolated {
+                    if !isLiteralSelf || ctx.currentObjectType != objDef.name {
+                        throw isolatedFieldAccessError(target: innerTarget, objName: objDef.name, fieldName: member, ctx: ctx)
+                    }
+                } else if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
                     throw LilaCompileError.inaccessibleMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
@@ -4006,35 +4382,45 @@ public enum LilaTypeChecker {
         }
     }
 
+    private static func checkNumericPairFull(
+        _ lhsExpr: LilaExpr,
+        _ rhsExpr: LilaExpr,
+        expectedHint: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType, IsolationOrigin?, LilaExpr, LilaType, IsolationOrigin?) {
+        let lhsUntyped = isUntypedNumericExpr(lhsExpr)
+        let rhsUntyped = isUntypedNumericExpr(rhsExpr)
+
+        if !lhsUntyped && rhsUntyped {
+            let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
+            let hint = isNumericOrAbstractNumeric(lType, ctx: ctx) ? lType : expectedHint
+            let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: hint, ctx: &ctx)
+            return (lExpr, lType, lIso, rExpr, rType, rIso)
+        } else if lhsUntyped && !rhsUntyped {
+            let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
+            let hint = isNumericOrAbstractNumeric(rType, ctx: ctx) ? rType : expectedHint
+            let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: hint, ctx: &ctx)
+            return (lExpr, lType, lIso, rExpr, rType, rIso)
+        } else if lhsUntyped && rhsUntyped {
+            let hint = (expectedHint.map { isNumericOrAbstractNumeric($0, ctx: ctx) } == true) ? expectedHint : nil
+            let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: hint, ctx: &ctx)
+            let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: hint, ctx: &ctx)
+            return (lExpr, lType, lIso, rExpr, rType, rIso)
+        } else {
+            let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
+            let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
+            return (lExpr, lType, lIso, rExpr, rType, rIso)
+        }
+    }
+
     private static func checkNumericPair(
         _ lhsExpr: LilaExpr,
         _ rhsExpr: LilaExpr,
         expectedHint: LilaType?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType, LilaExpr, LilaType) {
-        let lhsUntyped = isUntypedNumericExpr(lhsExpr)
-        let rhsUntyped = isUntypedNumericExpr(rhsExpr)
-
-        if !lhsUntyped && rhsUntyped {
-            let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: nil, ctx: &ctx)
-            let hint = isNumericOrAbstractNumeric(lType, ctx: ctx) ? lType : expectedHint
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: hint, ctx: &ctx)
-            return (lExpr, lType, rExpr, rType)
-        } else if lhsUntyped && !rhsUntyped {
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: nil, ctx: &ctx)
-            let hint = isNumericOrAbstractNumeric(rType, ctx: ctx) ? rType : expectedHint
-            let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: hint, ctx: &ctx)
-            return (lExpr, lType, rExpr, rType)
-        } else if lhsUntyped && rhsUntyped {
-            let hint = (expectedHint.map { isNumericOrAbstractNumeric($0, ctx: ctx) } == true) ? expectedHint : nil
-            let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: hint, ctx: &ctx)
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: hint, ctx: &ctx)
-            return (lExpr, lType, rExpr, rType)
-        } else {
-            let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: nil, ctx: &ctx)
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: nil, ctx: &ctx)
-            return (lExpr, lType, rExpr, rType)
-        }
+        let (lExpr, lType, _, rExpr, rType, _) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: expectedHint, ctx: &ctx)
+        return (lExpr, lType, rExpr, rType)
     }
 
     static func checkExpr(
@@ -4042,6 +4428,15 @@ public enum LilaTypeChecker {
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
+        let (lowered, type, _) = try checkExprFull(expr, expectedType: expectedType, ctx: &ctx)
+        return (lowered, type)
+    }
+
+    static func checkExprFull(
+        _ expr: LilaExpr,
+        expectedType: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         switch expr {
         case .intLiteral(let raw):
             if let exp = expectedType, isAbstractType(exp, ctx: ctx) {
@@ -4054,7 +4449,7 @@ public enum LilaTypeChecker {
                     } else if Int64(raw) == nil && UInt64(raw) == nil {
                         throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: exp.descriptionName)
                     }
-                    return (.intLiteral(raw), exp)
+                    return (.intLiteral(raw), exp, nil)
                 }
             }
             let targetType = (expectedType?.isInteger == true) ? expectedType! : .int64
@@ -4063,37 +4458,37 @@ public enum LilaTypeChecker {
                 guard let v = Int16(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
-                return (.int16(v), .int16)
+                return (.int16(v), .int16, nil)
             case .int32:
                 guard let v = Int32(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
-                return (.int32(v), .int32)
+                return (.int32(v), .int32, nil)
             case .int64:
                 guard let v = Int64(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
-                return (.int64(v), .int64)
+                return (.int64(v), .int64, nil)
             case .uint16:
                 guard let v = UInt16(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
-                return (.uint16(v), .uint16)
+                return (.uint16(v), .uint16, nil)
             case .uint32:
                 guard let v = UInt32(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
-                return (.uint32(v), .uint32)
+                return (.uint32(v), .uint32, nil)
             case .uint64:
                 guard let v = UInt64(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
-                return (.uint64(v), .uint64)
+                return (.uint64(v), .uint64, nil)
             default:
                 guard let v = Int64(raw) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: "Int64")
                 }
-                return (.int64(v), .int64)
+                return (.int64(v), .int64, nil)
             }
 
         case .floatLiteral(let raw):
@@ -4103,50 +4498,76 @@ public enum LilaTypeChecker {
                     guard let d = Double(raw), d.isFinite else {
                         throw LilaCompileError.invalidFloatLiteral(raw)
                     }
-                    return (.floatLiteral(raw), exp)
+                    return (.floatLiteral(raw), exp, nil)
                 }
             }
             if expectedType == .float32 {
                 guard let f = Float(raw), f.isFinite else {
                     throw LilaCompileError.invalidFloatLiteral(raw)
                 }
-                return (.float32(f), .float32)
+                return (.float32(f), .float32, nil)
             } else {
                 guard let d = Double(raw), d.isFinite else {
                     throw LilaCompileError.invalidFloatLiteral(raw)
                 }
-                return (.float64(d), .float64)
+                return (.float64(d), .float64, nil)
             }
 
-        case .int16(let v): return (.int16(v), .int16)
-        case .int32(let v): return (.int32(v), .int32)
-        case .int64(let v): return (.int64(v), .int64)
-        case .uint16(let v): return (.uint16(v), .uint16)
-        case .uint32(let v): return (.uint32(v), .uint32)
-        case .uint64(let v): return (.uint64(v), .uint64)
-        case .float32(let v): return (.float32(v), .float32)
-        case .float64(let v): return (.float64(v), .float64)
+        case .int16(let v): return (.int16(v), .int16, nil)
+        case .int32(let v): return (.int32(v), .int32, nil)
+        case .int64(let v): return (.int64(v), .int64, nil)
+        case .uint16(let v): return (.uint16(v), .uint16, nil)
+        case .uint32(let v): return (.uint32(v), .uint32, nil)
+        case .uint64(let v): return (.uint64(v), .uint64, nil)
+        case .float32(let v): return (.float32(v), .float32, nil)
+        case .float64(let v): return (.float64(v), .float64, nil)
 
         case .numericConvert(let target, let inner):
             let (checkedInner, _) = try checkExpr(inner, expectedType: nil, ctx: &ctx)
-            return (.numericConvert(target: target, expr: checkedInner), target)
+            return (.numericConvert(target: target, expr: checkedInner), target, nil)
 
         case .string(let s):
-            return (.string(s), .string)
+            return (.string(s), .string, nil)
 
         case .boolean(let b):
-            return (.boolean(b), .bool)
+            return (.boolean(b), .bool, nil)
 
         case .variable(let name):
             if let (binding, depth) = ctx.env.lookupVariableWithDepth(name) {
-                if ctx.movedVariables.contains(VarKey(scopeDepth: depth, name: name)) {
+                let varKey = VarKey(scopeDepth: depth, name: name)
+                if ctx.movedVariables.contains(varKey) {
                     throw LilaCompileError.pointerError(
                         code: .LP001,
                         message: "use of moved variable '\(name)' after 'takes'"
                     )
                 }
+                if let callableDepth = ctx.currentCallableScopeDepth, depth > 0 && depth < callableDepth {
+                    if let isoOrigin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin {
+                        throw LilaCompileError.isolationError(
+                            "nested function cannot capture isolated variable '\(name)' (from 'isolated' field '\(isoOrigin.fieldName)' of '\(isoOrigin.objectName)')"
+                        )
+                    }
+                    if binding.type.pointerKind?.isLocal == true {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "nested function cannot capture local pointer '\(name)'"
+                        )
+                    }
+                    if isNonCopyable(binding.type, ctx: ctx) {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "nested function cannot capture non-copyable variable '\(name)'"
+                        )
+                    }
+                }
                 try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
-                return (.variable(name), binding.type)
+                let origin: IsolationOrigin?
+                if isCopyableAndPointerFree(binding.type, ctx: ctx) {
+                    origin = nil
+                } else {
+                    origin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin
+                }
+                return (.variable(name), binding.type, origin)
             }
             // A bare named function used as a value (no special syntax required).
             if let fn = ctx.env.lookupFunctionOrAlias(name) {
@@ -4165,10 +4586,10 @@ public enum LilaTypeChecker {
                     effects: fnEff,
                     isPure: fn.annotations.isPure
                 )
-                return (.functionRef(fn.canonicalName), fnType)
+                return (.functionRef(fn.canonicalName), fnType, nil)
             }
             if let (uDef, variant) = try resolveUnqualifiedVariant(name: name, expectedType: expectedType, ctx: &ctx) {
-                return try checkUnionVariantConstruction(
+                let (e, t) = try checkUnionVariantConstruction(
                     unionDef: uDef,
                     variant: variant,
                     explicitTypeArgs: nil,
@@ -4176,6 +4597,7 @@ public enum LilaTypeChecker {
                     expectedType: expectedType,
                     ctx: &ctx
                 )
+                return (e, t, nil)
             }
             throw LilaCompileError.undefinedVariable(name)
 
@@ -4195,7 +4617,7 @@ public enum LilaTypeChecker {
                 effects: fnEff,
                 isPure: fn.annotations.isPure
             )
-            return (expr, fnType)
+            return (expr, fnType, nil)
 
         case .callValue(let calleeExpr, let args):
             let (loweredCallee, calleeType) = try checkExpr(calleeExpr, expectedType: nil, ctx: &ctx)
@@ -4211,53 +4633,81 @@ public enum LilaTypeChecker {
             let loweredArgs = try checkCallArguments(args, params: params, ctx: &ctx)
             // A compile-time function argument is known statically: call it directly (no indirection).
             if case .functionRef(let canonical) = loweredCallee {
-                return (.call(name: canonical, args: loweredArgs), returnType)
+                return (.call(name: canonical, args: loweredArgs), returnType, nil)
             }
-            return (.callValue(callee: loweredCallee, args: loweredArgs), returnType)
+            return (.callValue(callee: loweredCallee, args: loweredArgs), returnType, nil)
 
         case .selfRef:
             guard let selfType = ctx.currentSelfType, ctx.selfMode != nil else {
                 throw LilaCompileError.selfOutsideObject
             }
-            return (.selfRef, selfType)
+            if let initState = ctx.initState, let missing = initState.firstUninitializedField() {
+                throw LilaCompileError.selfUsedBeforeInit(type: initState.objectName, uninitializedField: missing)
+            }
+            var origin: IsolationOrigin? = nil
+            if isNonCopyable(selfType, ctx: ctx),
+               let objDef = try? lookupCheckedObject(for: selfType, ctx: &ctx),
+               let isoField = objDef.fields.first(where: { $0.visibility == .isolated && !isCopyableAndPointerFree($0.type, ctx: ctx) }) {
+                origin = IsolationOrigin(objectName: objDef.name, fieldName: isoField.name, pathDescription: "self")
+            }
+            return (.selfRef, selfType, origin)
 
         case .unary(let op, let operandExpr):
             switch op {
             case .not:
-                let (loweredOperand, operandType) = try checkExpr(operandExpr, expectedType: .bool, ctx: &ctx)
-                if let custom = try resolveCustomUnaryOperator(op: .not, operandExpr: loweredOperand, operandType: operandType, ctx: &ctx) {
-                    return custom
+                let (loweredOperand, operandType, operandIso) = try checkExprFull(operandExpr, expectedType: .bool, ctx: &ctx)
+                if let custom = try resolveCustomUnaryOperator(
+                    op: .not,
+                    rawOperand: operandExpr,
+                    operandExpr: loweredOperand,
+                    operandType: operandType,
+                    operandIsolation: operandIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
                 }
                 guard operandType == .bool || (isAbstractType(operandType, ctx: ctx) && capabilities(for: operandType, ctx: ctx).isBool) else {
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: operandType.descriptionName)
                 }
-                return (.unary(op: .not, expr: loweredOperand), operandType)
+                return (.unary(op: .not, expr: loweredOperand), operandType, nil)
 
             case .negate:
                 if case .intLiteral(let raw) = operandExpr, !raw.hasPrefix("-") {
                     if expectedType == nil || expectedType!.isSignedInteger || expectedType!.isUnsignedInteger {
-                        return try checkExpr(.intLiteral("-" + raw), expectedType: expectedType, ctx: &ctx)
+                        return try checkExprFull(.intLiteral("-" + raw), expectedType: expectedType, ctx: &ctx)
                     }
                     if let exp = expectedType, isAbstractType(exp, ctx: ctx), capabilities(for: exp, ctx: ctx).isInteger {
-                        return try checkExpr(.intLiteral("-" + raw), expectedType: exp, ctx: &ctx)
+                        return try checkExprFull(.intLiteral("-" + raw), expectedType: exp, ctx: &ctx)
                     }
                 }
-                let (loweredOperand, operandType) = try checkExpr(operandExpr, expectedType: expectedType, ctx: &ctx)
-                if let custom = try resolveCustomUnaryOperator(op: .subtract, operandExpr: loweredOperand, operandType: operandType, ctx: &ctx) {
-                    return custom
+                let (loweredOperand, operandType, operandIso) = try checkExprFull(operandExpr, expectedType: expectedType, ctx: &ctx)
+                if let custom = try resolveCustomUnaryOperator(
+                    op: .subtract,
+                    rawOperand: operandExpr,
+                    operandExpr: loweredOperand,
+                    operandType: operandType,
+                    operandIsolation: operandIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
                 }
                 guard isSignedNumericOrAbstract(operandType, ctx: ctx) else {
                     throw LilaCompileError.typeMismatch(expected: "signed numeric type", actual: operandType.descriptionName)
                 }
-                return (.unary(op: .negate, expr: loweredOperand), operandType)
+                return (.unary(op: .negate, expr: loweredOperand), operandType, nil)
             }
 
         case .binary(let op, let lhsExpr, let rhsExpr):
             switch op {
             case .add, .subtract, .multiply, .divide:
-                let (lExpr, lType, rExpr, rType) = try checkNumericPair(lhsExpr, rhsExpr, expectedHint: expectedType, ctx: &ctx)
-                if let custom = try resolveCustomBinaryOperator(op: LilaOperatorSymbol(binaryOp: op), lhs: lExpr, lhsType: lType, rhs: rExpr, rhsType: rType, ctx: &ctx) {
-                    return custom
+                let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: expectedType, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: LilaOperatorSymbol(binaryOp: op),
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
                 }
                 guard isNumericOrAbstractNumeric(lType, ctx: ctx) && isNumericOrAbstractNumeric(rType, ctx: ctx) else {
                     if !isNumericOrAbstractNumeric(lType, ctx: ctx) {
@@ -4273,13 +4723,18 @@ public enum LilaTypeChecker {
                         rhs: rType.descriptionName
                     )
                 }
-                return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType)
+                return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType, nil)
 
             case .concat:
-                let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: nil, ctx: &ctx)
-                let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: nil, ctx: &ctx)
-                if let custom = try resolveCustomBinaryOperator(op: .concat, lhs: lExpr, lhsType: lType, rhs: rExpr, rhsType: rType, ctx: &ctx) {
-                    return custom
+                let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
+                let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: .concat,
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
                 }
                 guard lType == .string else {
                     throw LilaCompileError.typeMismatch(expected: "String", actual: lType.descriptionName)
@@ -4287,12 +4742,17 @@ public enum LilaTypeChecker {
                 guard rType == .string else {
                     throw LilaCompileError.typeMismatch(expected: "String", actual: rType.descriptionName)
                 }
-                return (.binary(op: .concat, lhs: lExpr, rhs: rExpr), .string)
+                return (.binary(op: .concat, lhs: lExpr, rhs: rExpr), .string, nil)
 
             case .equal, .notEqual:
-                let (lExpr, lType, rExpr, rType) = try checkEqualityPair(lhsExpr, rhsExpr, ctx: &ctx)
-                if let custom = try resolveCustomBinaryOperator(op: LilaOperatorSymbol(binaryOp: op), lhs: lExpr, lhsType: lType, rhs: rExpr, rhsType: rType, ctx: &ctx) {
-                    return custom
+                let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkEqualityPairFull(lhsExpr, rhsExpr, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: LilaOperatorSymbol(binaryOp: op),
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
                 }
                 guard lType != .void && ctx.env.eraseToRuntimeType(lType) != .void else {
                     throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
@@ -4303,12 +4763,17 @@ public enum LilaTypeChecker {
                 guard lType == rType else {
                     throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
                 }
-                return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool)
+                return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
 
             case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
-                let (lExpr, lType, rExpr, rType) = try checkNumericPair(lhsExpr, rhsExpr, expectedHint: nil, ctx: &ctx)
-                if let custom = try resolveCustomBinaryOperator(op: LilaOperatorSymbol(binaryOp: op), lhs: lExpr, lhsType: lType, rhs: rExpr, rhsType: rType, ctx: &ctx) {
-                    return custom
+                let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: nil, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: LilaOperatorSymbol(binaryOp: op),
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
                 }
                 guard isNumericOrAbstractNumeric(lType, ctx: ctx) else {
                     throw LilaCompileError.typeMismatch(expected: "numeric", actual: lType.descriptionName)
@@ -4316,7 +4781,7 @@ public enum LilaTypeChecker {
                 guard lType == rType else {
                     throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
                 }
-                return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool)
+                return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
 
             case .logicalAnd, .logicalOr:
                 let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: .bool, ctx: &ctx)
@@ -4327,14 +4792,16 @@ public enum LilaTypeChecker {
                 guard rType == .bool else {
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: rType.descriptionName)
                 }
-                return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool)
+                return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
             }
 
         case .call(let name, let args):
-            return try checkCall(name: name, explicitTypeArgs: nil, args: args, expectedType: expectedType, ctx: &ctx)
+            let (e, t) = try checkCall(name: name, explicitTypeArgs: nil, args: args, expectedType: expectedType, ctx: &ctx)
+            return (e, t, nil)
 
         case .genericCall(let name, let typeArgs, let args):
-            return try checkCall(name: name, explicitTypeArgs: typeArgs, args: args, expectedType: expectedType, ctx: &ctx)
+            let (e, t) = try checkCall(name: name, explicitTypeArgs: typeArgs, args: args, expectedType: expectedType, ctx: &ctx)
+            return (e, t, nil)
 
         case .memberAccess(let targetExpr, let member):
             if case .variable(let typeName) = targetExpr,
@@ -4344,7 +4811,7 @@ public enum LilaTypeChecker {
                 guard let variant = uDef.variants.first(where: { $0.name == member }) else {
                     throw LilaCompileError.invalidMatchVariant(union: uDef.name, variant: member)
                 }
-                return try checkUnionVariantConstruction(
+                let (e, t) = try checkUnionVariantConstruction(
                     unionDef: uDef,
                     variant: variant,
                     explicitTypeArgs: aliasTypeArgs,
@@ -4352,29 +4819,68 @@ public enum LilaTypeChecker {
                     expectedType: expectedType,
                     ctx: &ctx
                 )
+                return (e, t, nil)
             }
-            let (loweredTarget, rawTargetType) = try checkExpr(targetExpr, expectedType: nil, ctx: &ctx)
+            if case .selfRef = targetExpr {
+                guard let selfType = ctx.currentSelfType, ctx.selfMode != nil else {
+                    throw LilaCompileError.selfOutsideObject
+                }
+                if let structDef = try lookupCheckedStruct(for: selfType, ctx: &ctx) {
+                    guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
+                        throw LilaCompileError.undefinedMember(type: selfType.descriptionName, member: member)
+                    }
+                    let origin: IsolationOrigin? = (ctx.isInStructDeinit && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
+                        ? IsolationOrigin(objectName: structDef.name, fieldName: member, pathDescription: "self.\(member)")
+                        : nil
+                    return (.memberAccess(target: .selfRef, member: member), fieldDef.type, origin)
+                } else if let objDef = try lookupCheckedObject(for: selfType, ctx: &ctx) {
+                    guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
+                        throw LilaCompileError.undefinedMember(type: selfType.descriptionName, member: member)
+                    }
+                    if let initState = ctx.initState, !initState.definitelyInitialized.contains(member) {
+                        throw LilaCompileError.uninitializedField(type: initState.objectName, field: member)
+                    }
+                    let origin: IsolationOrigin? = (fieldDef.visibility == .isolated && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
+                        ? IsolationOrigin(objectName: objDef.name, fieldName: member, pathDescription: "self.\(member)")
+                        : nil
+                    return (.memberAccess(target: .selfRef, member: member), fieldDef.type, origin)
+                } else {
+                    throw LilaCompileError.typeMismatch(expected: "struct or object", actual: selfType.descriptionName)
+                }
+            }
+            let (loweredTarget, rawTargetType, targetIsolation) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
             let targetType = rawTargetType.pointeeType ?? rawTargetType
             if isAbstractType(targetType, ctx: ctx) {
                 let caps = capabilities(for: targetType, ctx: ctx)
                 guard let fieldCap = caps.fields[member] else {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
-                return (.memberAccess(target: loweredTarget, member: member), fieldCap.type)
+                let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldCap.type, ctx: ctx)
+                    ? nil
+                    : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
+                return (.memberAccess(target: loweredTarget, member: member), fieldCap.type, fieldIso)
             }
             if let structDef = try lookupCheckedStruct(for: targetType, ctx: &ctx) {
                 guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
-                return (.memberAccess(target: loweredTarget, member: member), fieldDef.type)
+                let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldDef.type, ctx: ctx)
+                    ? nil
+                    : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
+                return (.memberAccess(target: loweredTarget, member: member), fieldDef.type, fieldIso)
             } else if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx) {
                 guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
-                if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
+                if fieldDef.visibility == .isolated {
+                    throw isolatedFieldAccessError(target: targetExpr, objName: objDef.name, fieldName: member, ctx: ctx)
+                } else if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
                     throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: member)
                 }
-                return (.memberAccess(target: loweredTarget, member: member), fieldDef.type)
+                let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldDef.type, ctx: ctx)
+                    ? nil
+                    : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
+                return (.memberAccess(target: loweredTarget, member: member), fieldDef.type, fieldIso)
             } else {
                 throw LilaCompileError.typeMismatch(expected: "struct or object", actual: targetType.descriptionName)
             }
@@ -4387,11 +4893,25 @@ public enum LilaTypeChecker {
                 guard let variant = uDef.variants.first(where: { $0.name == methodName }) else {
                     throw LilaCompileError.invalidMatchVariant(union: uDef.name, variant: methodName)
                 }
-                return try checkUnionVariantConstruction(
+                let (e, t) = try checkUnionVariantConstruction(
                     unionDef: uDef,
                     variant: variant,
                     explicitTypeArgs: aliasTypeArgs,
                     args: args,
+                    expectedType: expectedType,
+                    ctx: &ctx
+                )
+                return (e, t, nil)
+            }
+            if case .selfRef = targetExpr,
+               ctx.initState != nil,
+               let selfType = ctx.currentSelfType,
+               let objDef = try? lookupCheckedObject(for: selfType, ctx: &ctx),
+               objDef.methods[methodName] == nil,
+               let fieldType = try? functionFieldType(of: selfType, member: methodName, target: .selfRef, ctx: &ctx),
+               case .function = fieldType {
+                return try checkExprFull(
+                    .callValue(callee: .memberAccess(target: .selfRef, member: methodName), args: args),
                     expectedType: expectedType,
                     ctx: &ctx
                 )
@@ -4406,13 +4926,14 @@ public enum LilaTypeChecker {
                         "reflection descriptor '\(rType.descriptionName)' cannot be used outside 'comptime'"
                     )
                 }
-                return try checkReflectDescriptorMethod(
+                let (e, t) = try checkReflectDescriptorMethod(
                     rType,
                     targetExpr: loweredTarget,
                     method: methodName,
                     args: args,
                     ctx: &ctx
                 )
+                return (e, t, nil)
             }
 
             // 1. Abstract type parameter / associated type method call
@@ -4428,8 +4949,15 @@ public enum LilaTypeChecker {
                 if method.isMutating {
                     _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
                 }
-                let loweredArgs = try checkCallArguments(args, params: method.params, ctx: &ctx)
-                return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType)
+                let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+                let loweredArgs = try checkPointerAwareCallArguments(
+                    args,
+                    params: method.params,
+                    receiverPath: recvPath,
+                    receiverIsExclusive: method.isMutating,
+                    ctx: &ctx
+                )
+                return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
             }
 
             // 2. Concrete or generic object own method
@@ -4443,13 +4971,21 @@ public enum LilaTypeChecker {
                 if method.isMutating {
                     _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
                 }
-                let loweredArgs = try checkCallArguments(args, params: method.params, ctx: &ctx, stripMismatchedLabels: false)
-                return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType)
+                let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+                let loweredArgs = try checkPointerAwareCallArguments(
+                    args,
+                    params: method.params,
+                    receiverPath: recvPath,
+                    receiverIsExclusive: method.isMutating,
+                    ctx: &ctx,
+                    stripMismatchedLabels: false
+                )
+                return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
             }
 
             // 2b. Field holding a function value: `obj.callback(args)`
-            if let fieldType = try functionFieldType(of: targetType, member: methodName, ctx: &ctx), case .function = fieldType {
-                return try checkExpr(
+            if let fieldType = try functionFieldType(of: targetType, member: methodName, target: targetExpr, ctx: &ctx), case .function = fieldType {
+                return try checkExprFull(
                     .callValue(callee: .memberAccess(target: targetExpr, member: methodName), args: args),
                     expectedType: expectedType,
                     ctx: &ctx
@@ -4468,12 +5004,12 @@ public enum LilaTypeChecker {
                         ctx: &ctx,
                         stripMismatchedLabels: true
                     )
-                    return (.intrinsicCall(name: "__builtinCompare", typeArgs: [targetType], args: [loweredTarget, loweredArgs[0].expr]), .int64)
+                    return (.intrinsicCall(name: "__builtinCompare", typeArgs: [targetType], args: [loweredTarget, loweredArgs[0].expr]), .int64, nil)
                 case "hash":
                     try requireEffects(.none, operation: "method '\(targetType.descriptionName).hash'", ctx: ctx)
                     try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).hash'", ctx: ctx)
                     _ = try checkCallArguments(args, params: [], ctx: &ctx)
-                    return (.intrinsicCall(name: "__builtinHash", typeArgs: [targetType], args: [loweredTarget]), .uint64)
+                    return (.intrinsicCall(name: "__builtinHash", typeArgs: [targetType], args: [loweredTarget]), .uint64, nil)
                 default:
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
                 }
@@ -4526,7 +5062,7 @@ public enum LilaTypeChecker {
             guard let variant = unionDef.variants.first(where: { $0.name == variantName }) else {
                 throw LilaCompileError.invalidMatchVariant(union: unionDef.name, variant: variantName)
             }
-            return try checkUnionVariantConstruction(
+            let (e, t) = try checkUnionVariantConstruction(
                 unionDef: unionDef,
                 variant: variant,
                 explicitTypeArgs: finalTypeArgs,
@@ -4534,15 +5070,17 @@ public enum LilaTypeChecker {
                 expectedType: expectedType,
                 ctx: &ctx
             )
+            return (e, t, nil)
 
         case .constructUnion(let typeName, _, _):
-            return (expr, .custom(typeName))
+            return (expr, .custom(typeName), nil)
 
         case .arrayLiteral(let elements):
-            return try checkArrayLiteral(elements, expectedType: expectedType, ctx: &ctx)
+            let (e, t) = try checkArrayLiteral(elements, expectedType: expectedType, ctx: &ctx)
+            return (e, t, nil)
 
         case .subscriptAccess(let targetExpr, let indexExpr):
-            return try checkExpr(
+            return try checkExprFull(
                 .methodCall(target: targetExpr, method: "get", args: [LilaCallArg(expr: indexExpr)]),
                 expectedType: expectedType,
                 ctx: &ctx
@@ -4551,15 +5089,15 @@ public enum LilaTypeChecker {
         case .intrinsicCall(let name, let typeArgs, _):
             switch name {
             case "__bufAlloc", "__bufSet", "__bufClear":
-                return (expr, .buffer(typeArgs[0]))
+                return (expr, .buffer(typeArgs[0]), nil)
             case "__bufGet":
-                return (expr, typeArgs[0])
+                return (expr, typeArgs[0], nil)
             case "__trap":
-                return (expr, .void)
+                return (expr, .void, nil)
             case "__builtinCompare":
-                return (expr, .int64)
+                return (expr, .int64, nil)
             case "__builtinHash":
-                return (expr, .uint64)
+                return (expr, .uint64, nil)
             default:
                 throw LilaCompileError.undefinedFunction(name)
             }
@@ -4567,12 +5105,12 @@ public enum LilaTypeChecker {
         case .constructBuffer(let elements, _):
             if let first = elements.first {
                 let (_, elemType) = try checkExpr(first, expectedType: nil, ctx: &ctx)
-                return (expr, .buffer(elemType))
+                return (expr, .buffer(elemType), nil)
             }
-            return (expr, .buffer(.void))
+            return (expr, .buffer(.void), nil)
 
         case .constructObjectDirect(let typeName, _):
-            return (expr, .custom(typeName))
+            return (expr, .custom(typeName), nil)
 
         case .comptimeExpr(let inner):
             let (loweredInner, innerType) = try ctx.withSavedState { ctx -> (LilaExpr, LilaType) in
@@ -4586,7 +5124,7 @@ public enum LilaTypeChecker {
                     "compile-time reflection descriptor '\(innerType.descriptionName)' cannot escape 'comptime' expression"
                 )
             }
-            return (.comptimeExpr(loweredInner), innerType)
+            return (.comptimeExpr(loweredInner), innerType, nil)
 
         case .compileError(let msgExpr):
             guard ctx.isInComptimeContext else {
@@ -4596,15 +5134,21 @@ public enum LilaTypeChecker {
             guard msgType == .string else {
                 throw LilaCompileError.typeMismatch(expected: "String", actual: msgType.descriptionName)
             }
-            return (.compileError(loweredMsg), .void)
+            return (.compileError(loweredMsg), .void, nil)
 
         case .reflectCall(let method, let targetType, let args):
-            return try checkReflectCall(method: method, targetType: targetType, args: args, ctx: &ctx)
+            let (e, t) = try checkReflectCall(method: method, targetType: targetType, args: args, ctx: &ctx)
+            return (e, t, nil)
 
         case .takes(let inner):
             guard case .variable(let varName) = inner else {
                 if case .memberAccess = inner {
-                    _ = try checkExpr(inner, expectedType: nil, ctx: &ctx)
+                    let (_, _, innerIso) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
+                    if let origin = innerIso {
+                        throw LilaCompileError.isolationError(
+                            "cannot move out of 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)' via 'takes'"
+                        )
+                    }
                 }
                 throw LilaCompileError.pointerError(
                     code: .LP010,
@@ -4614,10 +5158,27 @@ public enum LilaTypeChecker {
             guard let (binding, depth) = ctx.env.lookupVariableWithDepth(varName) else {
                 throw LilaCompileError.undefinedVariable(varName)
             }
-            if ctx.movedVariables.contains(VarKey(scopeDepth: depth, name: varName)) {
+            let varKey = VarKey(scopeDepth: depth, name: varName)
+            if ctx.movedVariables.contains(varKey) {
                 throw LilaCompileError.pointerError(
                     code: .LP001,
                     message: "use of moved variable '\(varName)' after 'takes'"
+                )
+            }
+            if let callableDepth = ctx.currentCallableScopeDepth, depth > 0 && depth < callableDepth {
+                if let isoOrigin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin {
+                    throw LilaCompileError.isolationError(
+                        "nested function cannot capture isolated variable '\(varName)' (from 'isolated' field '\(isoOrigin.fieldName)' of '\(isoOrigin.objectName)')"
+                    )
+                }
+                throw LilaCompileError.pointerError(
+                    code: .LP005,
+                    message: "nested function cannot capture non-copyable variable '\(varName)'"
+                )
+            }
+            if ctx.isInStructDeinit, let origin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin {
+                throw LilaCompileError.isolationError(
+                    "cannot move out of field '\(origin.fieldName)' of '\(origin.objectName)' in 'deinit' via 'takes'"
                 )
             }
             try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, isWrite: false, ctx: ctx)
@@ -4639,12 +5200,13 @@ public enum LilaTypeChecker {
                     message: "'takes' requires a 'single ptr' or 'single mut ptr' variable, found '\(binding.type.descriptionName)'"
                 )
             }
-            ctx.movedVariables.insert(VarKey(scopeDepth: depth, name: varName))
-            return (.takes(.variable(varName)), binding.type)
+            ctx.movedVariables.insert(varKey)
+            let origin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin
+            return (.takes(.variable(varName)), binding.type, origin)
 
         case .allocPointer(let kind, let value):
             let (checkedVal, valType) = try checkExpr(value, expectedType: expectedType?.pointeeType, ctx: &ctx)
-            return (.allocPointer(kind: kind, value: checkedVal), .pointer(kind, valType))
+            return (.allocPointer(kind: kind, value: checkedVal), .pointer(kind, valType), nil)
         }
     }
 
@@ -4730,12 +5292,25 @@ public enum LilaTypeChecker {
                     )
                 }
                 var loweredElems: [LilaExpr] = []
+                let expectedElType = elemType.pointeeType ?? elemType
                 for el in elements {
-                    let (checkedEl, elType) = try checkExpr(el, expectedType: elemType, ctx: &ctx)
-                    guard isTypeAssignable(elType, to: elemType) else {
-                        throw LilaCompileError.typeMismatch(expected: elemType.descriptionName, actual: elType.descriptionName)
+                    let (checkedEl, elType, elIso) = try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
+                    if let origin = elIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
+                        )
                     }
-                    loweredElems.append(checkedEl)
+                    let (finalEl, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: el,
+                        loweredValue: checkedEl,
+                        inferredType: elType,
+                        targetType: elemType,
+                        isMutableBinding: true,
+                        contextDesc: "FixedArray literal element",
+                        ctx: &ctx
+                    )
+                    recordVariableEscape(el, type: elType, context: "FixedArray literal", ctx: &ctx)
+                    loweredElems.append(finalEl)
                 }
                 try ensureTypeReady(exp, ctx: &ctx)
                 let mangled = mangleType(exp)
@@ -4759,12 +5334,25 @@ public enum LilaTypeChecker {
                 }
                 let elemType = typeArgs[0]
                 var loweredElems: [LilaExpr] = []
+                let expectedElType = elemType.pointeeType ?? elemType
                 for el in elements {
-                    let (checkedEl, elType) = try checkExpr(el, expectedType: elemType, ctx: &ctx)
-                    guard isTypeAssignable(elType, to: elemType) else {
-                        throw LilaCompileError.typeMismatch(expected: elemType.descriptionName, actual: elType.descriptionName)
+                    let (checkedEl, elType, elIso) = try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
+                    if let origin = elIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
+                        )
                     }
-                    loweredElems.append(checkedEl)
+                    let (finalEl, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: el,
+                        loweredValue: checkedEl,
+                        inferredType: elType,
+                        targetType: elemType,
+                        isMutableBinding: true,
+                        contextDesc: "Array literal element",
+                        ctx: &ctx
+                    )
+                    recordVariableEscape(el, type: elType, context: "Array literal", ctx: &ctx)
+                    loweredElems.append(finalEl)
                 }
                 try ensureTypeReady(exp, ctx: &ctx)
                 let mangled = mangleType(exp)
@@ -4796,17 +5384,33 @@ public enum LilaTypeChecker {
         }
 
         let seedIdx = elements.firstIndex(where: { !isUntypedNumericExpr($0) }) ?? 0
-        let (_, elemType) = try checkExpr(elements[seedIdx], expectedType: nil, ctx: &ctx)
+        let seedChecked = try checkExprFull(elements[seedIdx], expectedType: nil, ctx: &ctx)
+        let elemType = seedChecked.type
         guard elemType != .void && ctx.env.eraseToRuntimeType(elemType) != .void else {
             throw LilaCompileError.invalidArrayLiteral("array element cannot have type 'Void'")
         }
         var loweredElems: [LilaExpr] = []
-        for el in elements {
-            let (checkedEl, elType) = try checkExpr(el, expectedType: elemType, ctx: &ctx)
-            guard isTypeAssignable(elType, to: elemType) else {
-                throw LilaCompileError.typeMismatch(expected: elemType.descriptionName, actual: elType.descriptionName)
+        let expectedElType = elemType.pointeeType ?? elemType
+        for (i, el) in elements.enumerated() {
+            let (checkedEl, elType, elIso) = (i == seedIdx)
+                ? seedChecked
+                : try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
+            if let origin = elIso {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
+                )
             }
-            loweredElems.append(checkedEl)
+            let (finalEl, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: el,
+                loweredValue: checkedEl,
+                inferredType: elType,
+                targetType: elemType,
+                isMutableBinding: true,
+                contextDesc: "Array literal element",
+                ctx: &ctx
+            )
+            recordVariableEscape(el, type: elType, context: "Array literal", ctx: &ctx)
+            loweredElems.append(finalEl)
         }
 
         let arrType = LilaType.generic(name: "Array", args: [elemType])
@@ -5018,7 +5622,7 @@ public enum LilaTypeChecker {
 
         switch (rType, method) {
         case (.fieldInfo, "name"), (.fieldInfo, "typeName"): return try noArgs(.string)
-        case (.fieldInfo, "isMutable"), (.fieldInfo, "isPublic"): return try noArgs(.bool)
+        case (.fieldInfo, "isMutable"), (.fieldInfo, "isPublic"), (.fieldInfo, "isIsolated"): return try noArgs(.bool)
         case (.variantInfo, "name"): return try noArgs(.string)
         case (.variantInfo, "fieldCount"): return try noArgs(.int64)
         case (.variantInfo, "fieldName"), (.variantInfo, "fieldType"): return try oneArg(expected: .int64, returning: .string)
@@ -5032,8 +5636,10 @@ public enum LilaTypeChecker {
 
     private static func resolveCustomUnaryOperator(
         op: LilaOperatorSymbol,
+        rawOperand: LilaExpr,
         operandExpr: LilaExpr,
         operandType: LilaType,
+        operandIsolation: IsolationOrigin?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
         let key = OperatorKey(op: op, arity: 1)
@@ -5058,8 +5664,23 @@ public enum LilaTypeChecker {
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
             try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: ctx)
+            if let origin = operandIsolation {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
+                )
+            }
+            let (finalOperand, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawOperand,
+                loweredValue: operandExpr,
+                inferredType: operandType,
+                targetType: opDecl.params[0].type,
+                isMutableBinding: false,
+                contextDesc: "operator '\(op.rawValue)'",
+                ctx: &ctx
+            )
+            recordVariableEscape(rawOperand, type: operandType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             let methodName = objectOperatorMethodName(op: op, arity: 1)
-            return (.methodCall(target: operandExpr, method: methodName, args: []), opDecl.returnType)
+            return (.methodCall(target: finalOperand, method: methodName, args: []), opDecl.returnType)
         }
 
         return nil
@@ -5067,10 +5688,14 @@ public enum LilaTypeChecker {
 
     private static func resolveCustomBinaryOperator(
         op: LilaOperatorSymbol,
+        rawLhs: LilaExpr,
         lhs: LilaExpr,
         lhsType: LilaType,
+        lhsIsolation: IsolationOrigin?,
+        rawRhs: LilaExpr,
         rhs: LilaExpr,
         rhsType: LilaType,
+        rhsIsolation: IsolationOrigin?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
         let key = OperatorKey(op: op, arity: 2)
@@ -5112,8 +5737,38 @@ public enum LilaTypeChecker {
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
             try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(lhsType.descriptionName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: ctx)
+            if let origin = lhsIsolation {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
+                )
+            }
+            if let origin = rhsIsolation {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
+                )
+            }
+            let (finalLhs, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawLhs,
+                loweredValue: lhs,
+                inferredType: lhsType,
+                targetType: opDecl.params[0].type,
+                isMutableBinding: false,
+                contextDesc: "operator '\(op.rawValue)'",
+                ctx: &ctx
+            )
+            let (finalRhs, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawRhs,
+                loweredValue: rhs,
+                inferredType: rhsType,
+                targetType: opDecl.params[1].type,
+                isMutableBinding: false,
+                contextDesc: "operator '\(op.rawValue)'",
+                ctx: &ctx
+            )
+            recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
+            recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             let methodName = objectOperatorMethodName(op: op, arity: 2)
-            return (.methodCall(target: lhs, method: methodName, args: [LilaCallArg(expr: rhs)]), opDecl.returnType)
+            return (.methodCall(target: finalLhs, method: methodName, args: [LilaCallArg(expr: finalRhs)]), opDecl.returnType)
         }
         if let objDef = try lookupCheckedObject(for: rhsType, ctx: &ctx),
            let opDecl = objDef.operators[key],
@@ -5124,8 +5779,38 @@ public enum LilaTypeChecker {
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
             try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(rhsType.descriptionName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: ctx)
+            if let origin = lhsIsolation {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
+                )
+            }
+            if let origin = rhsIsolation {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
+                )
+            }
+            let (finalLhs, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawLhs,
+                loweredValue: lhs,
+                inferredType: lhsType,
+                targetType: opDecl.params[0].type,
+                isMutableBinding: false,
+                contextDesc: "operator '\(op.rawValue)'",
+                ctx: &ctx
+            )
+            let (finalRhs, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawRhs,
+                loweredValue: rhs,
+                inferredType: rhsType,
+                targetType: opDecl.params[1].type,
+                isMutableBinding: false,
+                contextDesc: "operator '\(op.rawValue)'",
+                ctx: &ctx
+            )
+            recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
+            recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             let methodName = objectOperatorMethodName(op: op, arity: 2)
-            return (.methodCall(target: rhs, method: methodName, args: [LilaCallArg(expr: lhs)]), opDecl.returnType)
+            return (.methodCall(target: finalRhs, method: methodName, args: [LilaCallArg(expr: finalLhs)]), opDecl.returnType)
         }
 
         return nil
@@ -5299,7 +5984,7 @@ public enum LilaTypeChecker {
             }
             let subInit: LilaObjectInit? = try objDef.initializer.map { initDef in
                 let p = try initDef.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let b = try initDef.body.map { try substituteStmt($0, map: map, selfType: type, ctx: ctx) }
                 return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: b)
@@ -5308,7 +5993,7 @@ public enum LilaTypeChecker {
             var subMethodList: [LilaObjectMethod] = []
             for m in objDef.rawMethods {
                 let p = try m.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let ret = try substituteType(m.returnType, map: map, selfType: type, ctx: ctx)
                 let b = try m.body.map { try substituteStmt($0, map: map, selfType: type, ctx: ctx) }
@@ -5328,7 +6013,7 @@ public enum LilaTypeChecker {
             var subOperatorList: [LilaOperatorDecl] = []
             for opDecl in objDef.rawOperators {
                 let p = try opDecl.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let ret = try substituteType(opDecl.returnType, map: map, selfType: type, ctx: ctx)
                 let b = try opDecl.body.map { try substituteStmt($0, map: map, selfType: type, ctx: ctx) }
@@ -5367,122 +6052,183 @@ public enum LilaTypeChecker {
             let objIsPure = objDef.annotations.isPure
             let isComptimeOnlyMono = containsComptimeOnlyType(type)
             let allowImplicitArr = (baseName == "Array" && ctx.env.isImplicitReflectionArray)
-            let (loweredFields, loweredInit, loweredMethods, loweredOpMethods) = try ctx.withSavedState {
-                ctx -> ([LilaObjectField], LilaObjectInit?, [LilaObjectMethod], [LilaObjectMethod]) in
-                ctx.activeTypeParams = [:]
-                ctx.currentAssociatedTypes = subAssoc
-                ctx.isInComptimeContext = isComptimeOnlyMono
-                ctx.allowImplicitReflectionArray = allowImplicitArr
+            let loweredFields: [LilaObjectField]
+            let loweredInit: LilaObjectInit?
+            let loweredMethods: [LilaObjectMethod]
+            let loweredOpMethods: [LilaObjectMethod]
+            do {
+                (loweredFields, loweredInit, loweredMethods, loweredOpMethods) = try ctx.withSavedState {
+                    ctx -> ([LilaObjectField], LilaObjectInit?, [LilaObjectMethod], [LilaObjectMethod]) in
+                    ctx.activeTypeParams = [:]
+                    ctx.currentAssociatedTypes = subAssoc
+                    ctx.isInComptimeContext = isComptimeOnlyMono
+                    ctx.allowImplicitReflectionArray = allowImplicitArr
 
-                var fieldsOut: [LilaObjectField] = []
-                for field in subFields {
-                    try ensureTypeReady(field.type, ctx: &ctx)
-                    var loweredDefault: LilaExpr? = nil
-                    if let defaultExpr = field.defaultValue {
-                        ctx.currentObjectType = nil
-                        ctx.currentSelfType = nil
-                        ctx.selfMode = nil
-                        ctx.currentAllowedEffects = .none
-                        ctx.currentIsPure = true
-                        let (checkedDefault, defaultType) = try checkExpr(defaultExpr, expectedType: field.type, ctx: &ctx)
-                        guard isTypeAssignable(defaultType, to: field.type) else {
-                            throw LilaCompileError.typeMismatch(expected: field.type.descriptionName, actual: defaultType.descriptionName)
+                    var fieldsOut: [LilaObjectField] = []
+                    for field in subFields {
+                        try validatePointerType(field.type, position: .field(owner: type.descriptionName, name: field.name), isTakes: false, ctx: ctx)
+                        if field.visibility == .isolated {
+                            try validateIsolatedFieldType(field.type, objectName: type.descriptionName, fieldName: field.name, ctx: ctx)
                         }
-                        loweredDefault = checkedDefault
+                        try ensureTypeReady(field.type, ctx: &ctx)
+                        var loweredDefault: LilaExpr? = nil
+                        if let defaultExpr = field.defaultValue {
+                            ctx.currentObjectType = nil
+                            ctx.currentSelfType = nil
+                            ctx.selfMode = nil
+                            ctx.initState = nil
+                            ctx.activeLoopInitCheck = nil
+                            ctx.isInStructDeinit = false
+                            ctx.currentAllowedEffects = .none
+                            ctx.currentIsPure = true
+                            let expectedDefaultType = field.type.pointeeType ?? field.type
+                            let (checkedDefault, defaultType, defaultIso) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
+                            if let origin = defaultIso {
+                                throw LilaCompileError.isolationError(
+                                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be used as default initializer for field '\(type.descriptionName).\(field.name)'"
+                                )
+                            }
+                            let (finalDefault, _, _) = try checkAndLowerPointerValueTransfer(
+                                rawValueExpr: defaultExpr,
+                                loweredValue: checkedDefault,
+                                inferredType: defaultType,
+                                targetType: field.type,
+                                isMutableBinding: field.isMutable,
+                                contextDesc: "default initializer for field '\(type.descriptionName).\(field.name)'",
+                                ctx: &ctx
+                            )
+                            loweredDefault = finalDefault
+                        }
+                        fieldsOut.append(LilaObjectField(
+                            visibility: field.visibility,
+                            isMutable: field.isMutable,
+                            name: field.name,
+                            type: ctx.env.eraseToRuntimeType(field.type),
+                            defaultValue: loweredDefault
+                        ))
                     }
-                    fieldsOut.append(LilaObjectField(
-                        visibility: field.visibility,
-                        isMutable: field.isMutable,
-                        name: field.name,
-                        type: ctx.env.eraseToRuntimeType(field.type),
-                        defaultValue: loweredDefault
-                    ))
-                }
 
-                var initOut: LilaObjectInit? = nil
-                if let initDef = subInit {
-                    ctx.currentReturnType = .void
-                    ctx.currentObjectType = mangled
-                    ctx.currentSelfType = type
-                    ctx.selfMode = .initializing
-                    ctx.loopDepth = 0
-                    ctx.currentIsPure = initDef.annotations.isPure || objIsPure
-                    ctx.currentAllowedEffects = ctx.currentIsPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
-                    ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
-                    let initScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentParamNames = Set(initDef.params.map(\.name))
-                    ctx.currentParamScopeDepth = initScopeIdx
-                    for param in initDef.params {
-                        try ensureTypeReady(param.type, ctx: &ctx)
-                        ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    var initOut: LilaObjectInit? = nil
+                    if let initDef = subInit {
+                        ctx.currentReturnType = .void
+                        ctx.currentObjectType = mangled
+                        ctx.currentSelfType = type
+                        ctx.selfMode = .initializing
+                        ctx.isInStructDeinit = false
+                        ctx.loopDepth = 0
+                        ctx.currentIsPure = initDef.annotations.isPure || objIsPure
+                        ctx.currentAllowedEffects = ctx.currentIsPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
+                        let defaultInitFields = Set(subFields.filter { $0.defaultValue != nil }.map(\.name))
+                        ctx.initState = InitDefiniteState(
+                            objectName: type.descriptionName,
+                            allFieldNames: subFields.map(\.name),
+                            letFieldNames: Set(subFields.filter { !$0.isMutable }.map(\.name)),
+                            definitelyInitialized: defaultInitFields,
+                            maybeAssignedLetFields: []
+                        )
+                        ctx.activeLoopInitCheck = nil
+                        ctx.env.pushScope()
+                        defer {
+                            ctx.popScope()
+                            ctx.initState = nil
+                            ctx.activeLoopInitCheck = nil
+                        }
+                        let initScopeIdx = ctx.env.scopes.count - 1
+                        ctx.currentCallableScopeDepth = initScopeIdx
+                        ctx.currentParamNames = Set(initDef.params.map(\.name))
+                        ctx.currentParamScopeDepth = initScopeIdx
+                        for param in initDef.params {
+                            try ensureTypeReady(param.type, ctx: &ctx)
+                            let isLocal = param.type.pointerKind?.isLocal ?? false
+                            ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
+                        }
+                        let loweredBody = try checkStatementList(initDef.body, ctx: &ctx)
+                        if !branchAlwaysExits(initDef.body), let missing = ctx.initState?.firstUninitializedField() {
+                            throw LilaCompileError.uninitializedField(type: type.descriptionName, field: missing)
+                        }
+                        let erasedParams = initDef.params.map {
+                            LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes)
+                        }
+                        initOut = LilaObjectInit(
+                            annotations: initDef.annotations,
+                            visibility: initDef.visibility,
+                            params: erasedParams,
+                            body: loweredBody
+                        )
                     }
-                    let loweredBody = try checkStatementList(initDef.body, ctx: &ctx)
-                    let erasedParams = initDef.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
-                    initOut = LilaObjectInit(
-                        annotations: initDef.annotations,
-                        visibility: initDef.visibility,
-                        params: erasedParams,
-                        body: loweredBody
-                    )
-                }
 
-                var methodsOut: [LilaObjectMethod] = []
-                for m in subMethodList {
-                    ctx.currentReturnType = m.returnType
-                    ctx.currentObjectType = mangled
-                    ctx.currentSelfType = type
-                    ctx.selfMode = m.isMutating ? .mutating : .readOnly
-                    ctx.loopDepth = 0
-                    ctx.currentIsPure = m.annotations.isPure || objIsPure
-                    ctx.currentAllowedEffects = ctx.currentIsPure ? .none : m.annotations.effectiveEffects(default: objDefault)
-                    ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
-                    let mScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentParamNames = Set(m.params.map(\.name))
-                    ctx.currentParamScopeDepth = mScopeIdx
-                    for param in m.params {
-                        try ensureTypeReady(param.type, ctx: &ctx)
-                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    var methodsOut: [LilaObjectMethod] = []
+                    for m in subMethodList {
+                        ctx.currentReturnType = m.returnType
+                        ctx.currentObjectType = mangled
+                        ctx.currentSelfType = type
+                        ctx.selfMode = m.isMutating ? .mutating : .readOnly
+                        ctx.initState = nil
+                        ctx.activeLoopInitCheck = nil
+                        ctx.isInStructDeinit = false
+                        ctx.loopDepth = 0
+                        ctx.currentIsPure = m.annotations.isPure || objIsPure
+                        ctx.currentAllowedEffects = ctx.currentIsPure ? .none : m.annotations.effectiveEffects(default: objDefault)
+                        ctx.env.pushScope()
+                        defer { ctx.popScope() }
+                        let mScopeIdx = ctx.env.scopes.count - 1
+                        ctx.currentCallableScopeDepth = mScopeIdx
+                        ctx.currentParamNames = Set(m.params.map(\.name))
+                        ctx.currentParamScopeDepth = mScopeIdx
+                        for param in m.params {
+                            try ensureTypeReady(param.type, ctx: &ctx)
+                            let isLocal = param.type.pointerKind?.isLocal ?? false
+                            ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
+                        }
+                        try ensureTypeReady(m.returnType, ctx: &ctx)
+                        let loweredBody = try checkStatementList(m.body, ctx: &ctx)
+                        let erasedParams = m.params.map {
+                            LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes)
+                        }
+                        methodsOut.append(LilaObjectMethod(
+                            annotations: m.annotations,
+                            visibility: m.visibility,
+                            isMutating: m.isMutating,
+                            name: m.name,
+                            params: erasedParams,
+                            returnType: ctx.env.eraseToRuntimeType(m.returnType),
+                            body: loweredBody
+                        ))
                     }
-                    try ensureTypeReady(m.returnType, ctx: &ctx)
-                    let loweredBody = try checkStatementList(m.body, ctx: &ctx)
-                    let erasedParams = m.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
-                    methodsOut.append(LilaObjectMethod(
-                        annotations: m.annotations,
-                        visibility: m.visibility,
-                        isMutating: m.isMutating,
-                        name: m.name,
-                        params: erasedParams,
-                        returnType: ctx.env.eraseToRuntimeType(m.returnType),
-                        body: loweredBody
-                    ))
-                }
 
-                var opMethodsOut: [LilaObjectMethod] = []
-                for opDecl in subOperatorList {
-                    ctx.currentReturnType = opDecl.returnType
-                    ctx.currentObjectType = mangled
-                    ctx.currentSelfType = type
-                    ctx.selfMode = nil
-                    ctx.loopDepth = 0
-                    ctx.currentIsPure = opDecl.annotations.isPure || objIsPure
-                    ctx.currentAllowedEffects = ctx.currentIsPure ? .none : opDecl.annotations.effectiveEffects(default: objDefault)
-                    ctx.env.pushScope()
-                    defer { ctx.env.popScope() }
-                    let oScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentParamNames = Set(opDecl.params.map(\.name))
-                    ctx.currentParamScopeDepth = oScopeIdx
-                    for param in opDecl.params {
-                        try ensureTypeReady(param.type, ctx: &ctx)
-                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    var opMethodsOut: [LilaObjectMethod] = []
+                    for opDecl in subOperatorList {
+                        ctx.currentReturnType = opDecl.returnType
+                        ctx.currentObjectType = mangled
+                        ctx.currentSelfType = type
+                        ctx.selfMode = nil
+                        ctx.initState = nil
+                        ctx.activeLoopInitCheck = nil
+                        ctx.isInStructDeinit = false
+                        ctx.loopDepth = 0
+                        ctx.currentIsPure = opDecl.annotations.isPure || objIsPure
+                        ctx.currentAllowedEffects = ctx.currentIsPure ? .none : opDecl.annotations.effectiveEffects(default: objDefault)
+                        ctx.env.pushScope()
+                        defer { ctx.popScope() }
+                        let oScopeIdx = ctx.env.scopes.count - 1
+                        ctx.currentCallableScopeDepth = oScopeIdx
+                        ctx.currentParamNames = Set(opDecl.params.map(\.name))
+                        ctx.currentParamScopeDepth = oScopeIdx
+                        for param in opDecl.params {
+                            try ensureTypeReady(param.type, ctx: &ctx)
+                            let isLocal = param.type.pointerKind?.isLocal ?? false
+                            ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
+                        }
+                        try ensureTypeReady(opDecl.returnType, ctx: &ctx)
+                        let loweredBody = try checkStatementList(opDecl.body, ctx: &ctx)
+                        opMethodsOut.append(lowerObjectOperatorToMethod(opDecl, selfType: type, env: ctx.env, checkedBody: loweredBody))
                     }
-                    try ensureTypeReady(opDecl.returnType, ctx: &ctx)
-                    let loweredBody = try checkStatementList(opDecl.body, ctx: &ctx)
-                    opMethodsOut.append(lowerObjectOperatorToMethod(opDecl, selfType: type, env: ctx.env, checkedBody: loweredBody))
-                }
 
-                return (fieldsOut, initOut, methodsOut, opMethodsOut)
+                    return (fieldsOut, initOut, methodsOut, opMethodsOut)
+                }
+            } catch {
+                ctx.env.instantiatedObjects.removeValue(forKey: mangled)
+                throw error
             }
 
             ctx.emittedMonoDeclsByDepth[objDef.definingScopeDepth, default: []].append(
@@ -5693,7 +6439,12 @@ public enum LilaTypeChecker {
     }
 
     /// Returns the declared type of a visible struct/object field, if any.
-    private static func functionFieldType(of type: LilaType, member: String, ctx: inout CheckContext) throws -> LilaType? {
+    private static func functionFieldType(
+        of type: LilaType,
+        member: String,
+        target: LilaExpr,
+        ctx: inout CheckContext
+    ) throws -> LilaType? {
         if isAbstractType(type, ctx: ctx) {
             return capabilities(for: type, ctx: ctx).fields[member]?.type
         }
@@ -5702,7 +6453,13 @@ public enum LilaTypeChecker {
         }
         if let objDef = try lookupCheckedObject(for: type, ctx: &ctx),
            let field = objDef.fields.first(where: { $0.name == member }) {
-            if field.visibility == .private && ctx.currentObjectType != objDef.name {
+            let isLiteralSelf: Bool
+            if case .selfRef = target { isLiteralSelf = true } else { isLiteralSelf = false }
+            if field.visibility == .isolated {
+                if !isLiteralSelf || ctx.currentObjectType != objDef.name {
+                    throw isolatedFieldAccessError(target: target, objName: objDef.name, fieldName: member, ctx: ctx)
+                }
+            } else if field.visibility == .private && ctx.currentObjectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: type.descriptionName, member: member)
             }
             return field.type
@@ -5769,7 +6526,7 @@ public enum LilaTypeChecker {
             var subMethods: [String: LilaObjectMethod] = [:]
             for (mName, m) in objDef.methods {
                 let p = try m.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let r = try substituteType(m.returnType, map: map, selfType: type, ctx: ctx)
                 subMethods[mName] = LilaObjectMethod(
@@ -5784,7 +6541,7 @@ public enum LilaTypeChecker {
             var subOps: [OperatorKey: LilaOperatorDecl] = [:]
             for (k, opDecl) in objDef.operators {
                 let p = try opDecl.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let r = try substituteType(opDecl.returnType, map: map, selfType: type, ctx: ctx)
                 subOps[k] = LilaOperatorDecl(visibility: opDecl.visibility, op: opDecl.op, params: p, returnType: r, body: opDecl.body)
@@ -6091,6 +6848,18 @@ public enum LilaTypeChecker {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
             }
             let elemType = ta[0]
+            if name == "__bufGet" && isNonCopyable(elemType, ctx: ctx) {
+                if case .pointer(.single, _) = elemType {
+                    throw LilaCompileError.pointerError(
+                        code: .LP002,
+                        message: "cannot copy single pointer element of type '\(elemType.descriptionName)' out of buffer"
+                    )
+                }
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable element of type '\(elemType.descriptionName)' out of buffer"
+                )
+            }
             guard args.count == 2 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
             }
@@ -6123,11 +6892,24 @@ public enum LilaTypeChecker {
             guard idxType == .int64 else {
                 throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
             }
-            let (valExpr, valType) = try checkExpr(args[2].expr, expectedType: elemType, ctx: &ctx)
-            guard isTypeAssignable(valType, to: elemType) else {
-                throw LilaCompileError.typeMismatch(expected: elemType.descriptionName, actual: valType.descriptionName)
+            let rawValExpr: LilaExpr = (args[2].marker == .takes) ? .takes(args[2].expr) : args[2].expr
+            let (valExpr, valType, valIso) = try checkExprFull(rawValExpr, expectedType: elemType.pointeeType ?? elemType, ctx: &ctx)
+            if let origin = valIso {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in buffer"
+                )
             }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr, valExpr]), expectedBuf)
+            let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawValExpr,
+                loweredValue: valExpr,
+                inferredType: valType,
+                targetType: elemType,
+                isMutableBinding: true,
+                contextDesc: "__bufSet",
+                ctx: &ctx
+            )
+            recordVariableEscape(rawValExpr, type: valType, context: "__bufSet", ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr, finalVal]), expectedBuf)
 
         default:
             throw LilaCompileError.undefinedFunction(name)
@@ -6236,6 +7018,9 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = nil
                 ctx.currentSelfType = nil
                 ctx.selfMode = nil
+                ctx.initState = nil
+                ctx.activeLoopInitCheck = nil
+                ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.currentAssociatedTypes = [:]
                 ctx.isInComptimeContext = sig.isComptime
@@ -6247,12 +7032,14 @@ public enum LilaTypeChecker {
                 let subBody = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
 
                 ctx.env.pushScope()
-                defer { ctx.env.popScope() }
+                defer { ctx.popScope() }
                 let bodyScopeIdx = ctx.env.scopes.count - 1
+                ctx.currentCallableScopeDepth = bodyScopeIdx
                 ctx.currentParamNames = Set(subParams.map(\.name))
                 ctx.currentParamScopeDepth = bodyScopeIdx
                 for param in subParams {
-                    ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: true)
+                    let isLocal = param.type.pointerKind?.isLocal ?? false
+                    ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(type: param.type, isMutable: !isLocal)
                 }
                 return try checkStatementList(subBody, ctx: &ctx)
             }
@@ -6272,7 +7059,7 @@ public enum LilaTypeChecker {
                 ctx.env.comptimeFunctions[monoName] = fullSig
                 ctx.env.instantiatedFunctions[monoName] = fullSig
             } else {
-                let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
+                let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes) }
                 let erasedRet = ctx.env.eraseToRuntimeType(subRet)
                 // Emit where every function referenced by compile-time arguments is also visible.
                 var emitDepth = sig.definingScopeDepth
@@ -6312,23 +7099,43 @@ public enum LilaTypeChecker {
            args[0].label == nil,
            !isUntypedNumericExpr(args[0].expr) {
             let instantiated = LilaType.generic(name: name, args: explicit)
-            let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
+            let savedMoved = ctx.movedVariables
+            let rawArgExpr: LilaExpr = (args[0].marker == .takes) ? .takes(args[0].expr) : args[0].expr
+            let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
             if ctx.env.isNewtypeDescendant(argType, of: instantiated) {
+                if args[0].marker == .mut {
+                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
+                }
+                if let origin = argIso {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be converted via newtype"
+                    )
+                }
                 try verifyTypeArgsAgainstParams(name: name, typeParams: stDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
                 if ctx.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiated, ctx: &ctx)
                 }
-                return (checkedArg, instantiated)
+                let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: rawArgExpr,
+                    loweredValue: checkedArg,
+                    inferredType: ctx.env.eraseToRuntimeType(argType),
+                    targetType: ctx.env.eraseToRuntimeType(instantiated),
+                    isMutableBinding: false,
+                    contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
+                    ctx: &ctx
+                )
+                return (finalArg, instantiated)
             }
+            ctx.movedVariables = savedMoved
         }
         let paramTypes = try matchStructArgTypes(stDef: stDef, args: args)
         let selfPattern = LilaType.generic(name: name, args: stDef.typeParams.map { .custom($0.name) })
-        let (bindings, _) = try inferTypeArguments(
+        let (bindings, preChecked) = try inferTypeArguments(
             targetName: name,
             typeParams: stDef.typeParams,
             explicitTypeArgs: explicitTypeArgs,
             paramTypes: paramTypes,
-            argExprs: args.map(\.expr),
+            argExprs: args.map { $0.marker == .takes ? .takes($0.expr) : $0.expr },
             returnPattern: selfPattern,
             expectedReturnType: expectedType,
             ctx: &ctx
@@ -6356,7 +7163,7 @@ public enum LilaTypeChecker {
                 fields: subFields,
                 definingScopeDepth: stDef.definingScopeDepth
             )
-            let loweredArgs = try checkStructConstructor(structDef: abstractStruct, args: args, ctx: &ctx)
+            let loweredArgs = try checkStructConstructor(structDef: abstractStruct, args: args, preChecked: preChecked, ctx: &ctx)
             return (.genericCall(name: name, typeArgs: typeArgs, args: loweredArgs), instantiatedType)
         }
 
@@ -6365,7 +7172,7 @@ public enum LilaTypeChecker {
         guard let monoDef = ctx.env.instantiatedStructs[mangled] else {
             throw LilaCompileError.undefinedType(mangled)
         }
-        let loweredArgs = try checkStructConstructor(structDef: monoDef, args: args, ctx: &ctx)
+        let loweredArgs = try checkStructConstructor(structDef: monoDef, args: args, preChecked: preChecked, ctx: &ctx)
         return (.call(name: mangled, args: loweredArgs), instantiatedType)
     }
 
@@ -6383,23 +7190,46 @@ public enum LilaTypeChecker {
            args[0].label == nil,
            !isUntypedNumericExpr(args[0].expr) {
             let instantiated = LilaType.generic(name: name, args: explicit)
-            let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
+            let savedMoved = ctx.movedVariables
+            let rawArgExpr: LilaExpr = (args[0].marker == .takes) ? .takes(args[0].expr) : args[0].expr
+            let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
             if ctx.env.isNewtypeDescendant(argType, of: instantiated) {
+                if args[0].marker == .mut {
+                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
+                }
+                if let origin = argIso {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be converted via newtype"
+                    )
+                }
                 try verifyTypeArgsAgainstParams(name: name, typeParams: objDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
                 if ctx.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiated, ctx: &ctx)
                 }
-                return (checkedArg, instantiated)
+                let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: rawArgExpr,
+                    loweredValue: checkedArg,
+                    inferredType: ctx.env.eraseToRuntimeType(argType),
+                    targetType: ctx.env.eraseToRuntimeType(instantiated),
+                    isMutableBinding: false,
+                    contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
+                    ctx: &ctx
+                )
+                return (finalArg, instantiated)
             }
+            ctx.movedVariables = savedMoved
         }
         let paramTypes = try matchObjectArgTypes(objDef: objDef, args: args)
         let selfPattern = LilaType.generic(name: name, args: objDef.typeParams.map { .custom($0.name) })
-        let (bindings, _) = try inferTypeArguments(
+        let inferArgExprs: [LilaExpr] = (objDef.initializer != nil)
+            ? args.map(\.expr)
+            : args.map { $0.marker == .takes ? .takes($0.expr) : $0.expr }
+        let (bindings, preChecked) = try inferTypeArguments(
             targetName: name,
             typeParams: objDef.typeParams,
             explicitTypeArgs: explicitTypeArgs,
             paramTypes: paramTypes,
-            argExprs: args.map(\.expr),
+            argExprs: inferArgExprs,
             returnPattern: selfPattern,
             expectedReturnType: expectedType,
             ctx: &ctx
@@ -6428,7 +7258,7 @@ public enum LilaTypeChecker {
             }
             let subInit: LilaObjectInit? = try objDef.initializer.map { initDef in
                 let p = try initDef.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx), isTakes: $0.isTakes)
                 }
                 return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: initDef.body)
             }
@@ -6444,7 +7274,7 @@ public enum LilaTypeChecker {
                 operators: objDef.operators,
                 definingScopeDepth: objDef.definingScopeDepth
             )
-            let loweredArgs = try checkObjectConstructor(objDef: abstractObj, args: args, ctx: &ctx)
+            let loweredArgs = try checkObjectConstructor(objDef: abstractObj, args: args, preChecked: preChecked, ctx: &ctx)
             return (.genericCall(name: name, typeArgs: typeArgs, args: loweredArgs), instantiatedType)
         }
 
@@ -6453,7 +7283,7 @@ public enum LilaTypeChecker {
         guard let monoDef = ctx.env.instantiatedObjects[mangled] else {
             throw LilaCompileError.undefinedType(mangled)
         }
-        let loweredArgs = try checkObjectConstructor(objDef: monoDef, args: args, ctx: &ctx)
+        let loweredArgs = try checkObjectConstructor(objDef: monoDef, args: args, preChecked: preChecked, ctx: &ctx)
         return (.call(name: mangled, args: loweredArgs), instantiatedType)
     }
 
@@ -6532,8 +7362,8 @@ public enum LilaTypeChecker {
         returnPattern: LilaType,
         expectedReturnType: LilaType?,
         ctx: inout CheckContext
-    ) throws -> (bindings: [String: LilaType], preChecked: [(LilaExpr, LilaType)?]) {
-        var preChecked: [(LilaExpr, LilaType)?] = Array(repeating: nil, count: argExprs.count)
+    ) throws -> (bindings: [String: LilaType], preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]) {
+        var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = Array(repeating: nil, count: argExprs.count)
 
         if let explicit = explicitTypeArgs {
             guard explicit.count == typeParams.count else {
@@ -6566,10 +7396,10 @@ public enum LilaTypeChecker {
         for i in 0..<argExprs.count where i < paramTypes.count {
             if !isUntypedNumericExpr(argExprs[i]) {
                 let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
-                let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
+                let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? (subPat.pointeeType ?? subPat) : nil
                 do {
-                    let (checkedExpr, actualType) = try checkExpr(argExprs[i], expectedType: hint, ctx: &ctx)
-                    preChecked[i] = (checkedExpr, actualType)
+                    let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
+                    preChecked[i] = (checkedExpr, actualType, actualIso)
                     _ = unifyType(pattern: paramTypes[i], concrete: actualType, typeParamNames: paramNames, bindings: &bindings)
                 } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
                     deferredIndices.append(i)
@@ -6581,8 +7411,8 @@ public enum LilaTypeChecker {
         for i in 0..<argExprs.count where i < paramTypes.count && preChecked[i] == nil && isUntypedNumericExpr(argExprs[i]) {
             let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
             let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (subPat.isNumeric || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
-            let (checkedExpr, actualType) = try checkExpr(argExprs[i], expectedType: hint, ctx: &ctx)
-            preChecked[i] = (checkedExpr, actualType)
+            let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
+            preChecked[i] = (checkedExpr, actualType, actualIso)
             _ = unifyType(pattern: paramTypes[i], concrete: actualType, typeParamNames: paramNames, bindings: &bindings)
         }
 
@@ -6592,10 +7422,10 @@ public enum LilaTypeChecker {
             var progressed = false
             for i in deferredIndices {
                 let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
-                let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
+                let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? (subPat.pointeeType ?? subPat) : nil
                 do {
-                    let (checkedExpr, actualType) = try checkExpr(argExprs[i], expectedType: hint, ctx: &ctx)
-                    preChecked[i] = (checkedExpr, actualType)
+                    let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
+                    preChecked[i] = (checkedExpr, actualType, actualIso)
                     _ = unifyType(pattern: paramTypes[i], concrete: actualType, typeParamNames: paramNames, bindings: &bindings)
                     progressed = true
                 } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
@@ -6605,7 +7435,7 @@ public enum LilaTypeChecker {
             if !progressed {
                 let firstIdx = remaining[0]
                 let subPat = substituteTypeRaw(paramTypes[firstIdx], map: bindings, selfType: nil)
-                let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? subPat : nil
+                let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? (subPat.pointeeType ?? subPat) : nil
                 _ = try checkExpr(argExprs[firstIdx], expectedType: hint, ctx: &ctx)
                 break
             }
@@ -6656,6 +7486,8 @@ public enum LilaTypeChecker {
             return args.contains { containsAnyTypeParam($0, paramNames) }
         case .buffer(let elem):
             return containsAnyTypeParam(elem, paramNames)
+        case .pointer(_, let pointee):
+            return containsAnyTypeParam(pointee, paramNames)
         case .associated(let base, _):
             return containsAnyTypeParam(base, paramNames)
         case .function(let params, let ret, _, _):
@@ -6766,28 +7598,66 @@ public enum LilaTypeChecker {
             guard args[0].label == nil else {
                 throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: args[0].label!)
             }
-            let rawArgExpr = args[0].expr
+            if args[0].marker == .mut {
+                throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in newtype conversion to '\(typeName)'")
+            }
+            let rawArgExpr: LilaExpr = (args[0].marker == .takes) ? .takes(args[0].expr) : args[0].expr
             let baseErased = ctx.env.eraseToRuntimeType(ntDef.baseRuntimeType)
             let hint: LilaType? = (isUntypedNumericExpr(rawArgExpr) && baseErased.isNumeric)
                 ? baseErased
-                : nil
-            let (checkedArg, argType) = try checkExpr(rawArgExpr, expectedType: hint, ctx: &ctx)
+                : baseErased.pointeeType
+            let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: hint, ctx: &ctx)
+            if let origin = argIso {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be wrapped in newtype '\(typeName)'"
+                )
+            }
 
             let valid = (argType == targetType) ||
                         ctx.env.isNewtypeDescendant(targetType, of: argType) ||
-                        ctx.env.isNewtypeDescendant(argType, of: targetType)
+                        ctx.env.isNewtypeDescendant(argType, of: targetType) ||
+                        (baseErased.isPointer && isTypeAssignable(argType, to: baseErased.pointeeType ?? baseErased))
             guard valid else {
                 throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: typeName)
             }
-            return (checkedArg, targetType)
+            let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawArgExpr,
+                loweredValue: checkedArg,
+                inferredType: ctx.env.eraseToRuntimeType(argType),
+                targetType: baseErased,
+                isMutableBinding: false,
+                contextDesc: "newtype '\(typeName)'",
+                ctx: &ctx
+            )
+            return (finalArg, targetType)
         }
 
         if let structDef = ctx.env.lookupStruct(typeName) {
             if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
+                let savedMoved = ctx.movedVariables
+                let rawArgExpr: LilaExpr = (args[0].marker == .takes) ? .takes(args[0].expr) : args[0].expr
+                let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
                 if ctx.env.isNewtypeDescendant(argType, of: targetType) {
-                    return (checkedArg, targetType)
+                    if args[0].marker == .mut {
+                        throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
+                    }
+                    if let origin = argIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be unwrapped from newtype"
+                        )
+                    }
+                    let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: rawArgExpr,
+                        loweredValue: checkedArg,
+                        inferredType: ctx.env.eraseToRuntimeType(argType),
+                        targetType: ctx.env.eraseToRuntimeType(targetType),
+                        isMutableBinding: false,
+                        contextDesc: "newtype unwrap to '\(typeName)'",
+                        ctx: &ctx
+                    )
+                    return (finalArg, targetType)
                 }
+                ctx.movedVariables = savedMoved
             }
             let loweredArgs = try checkStructConstructor(structDef: structDef, args: args, ctx: &ctx)
             return (.call(name: typeName, args: loweredArgs), targetType)
@@ -6795,10 +7665,30 @@ public enum LilaTypeChecker {
 
         if let objDef = ctx.env.lookupObject(typeName) {
             if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
+                let savedMoved = ctx.movedVariables
+                let rawArgExpr: LilaExpr = (args[0].marker == .takes) ? .takes(args[0].expr) : args[0].expr
+                let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
                 if ctx.env.isNewtypeDescendant(argType, of: targetType) {
-                    return (checkedArg, targetType)
+                    if args[0].marker == .mut {
+                        throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
+                    }
+                    if let origin = argIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be unwrapped from newtype"
+                        )
+                    }
+                    let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: rawArgExpr,
+                        loweredValue: checkedArg,
+                        inferredType: ctx.env.eraseToRuntimeType(argType),
+                        targetType: ctx.env.eraseToRuntimeType(targetType),
+                        isMutableBinding: false,
+                        contextDesc: "newtype unwrap to '\(typeName)'",
+                        ctx: &ctx
+                    )
+                    return (finalArg, targetType)
                 }
+                ctx.movedVariables = savedMoved
             }
             let loweredArgs = try checkObjectConstructor(objDef: objDef, args: args, ctx: &ctx)
             return (.call(name: typeName, args: loweredArgs), targetType)
@@ -6806,9 +7696,27 @@ public enum LilaTypeChecker {
 
         if ctx.env.lookupUnion(typeName) != nil {
             if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
+                let rawArgExpr: LilaExpr = (args[0].marker == .takes) ? .takes(args[0].expr) : args[0].expr
+                let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
                 if ctx.env.isNewtypeDescendant(argType, of: targetType) {
-                    return (checkedArg, targetType)
+                    if args[0].marker == .mut {
+                        throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
+                    }
+                    if let origin = argIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be unwrapped from newtype"
+                        )
+                    }
+                    let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: rawArgExpr,
+                        loweredValue: checkedArg,
+                        inferredType: ctx.env.eraseToRuntimeType(argType),
+                        targetType: ctx.env.eraseToRuntimeType(targetType),
+                        isMutableBinding: false,
+                        contextDesc: "newtype unwrap to '\(typeName)'",
+                        ctx: &ctx
+                    )
+                    return (finalArg, targetType)
                 }
             }
         }
@@ -6834,20 +7742,22 @@ public enum LilaTypeChecker {
     private static func checkStructConstructor(
         structDef: CheckedStructDef,
         args: [LilaCallArg],
+        preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = structDef.name
         let hasLabels = args.contains { $0.label != nil }
         var loweredArgs: [LilaCallArg] = []
+        var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
 
         if hasLabels {
             var seenFields = Set<String>()
-            for arg in args {
+            for (i, arg) in args.enumerated() {
                 guard let label = arg.label else {
                     throw LilaCompileError.unknownStructField(structName: name, fieldName: "(positional)")
                 }
-                guard arg.marker == .none else {
-                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected marker in struct constructor '\(name)'")
+                if arg.marker == .mut {
+                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in struct constructor '\(name)'")
                 }
                 guard let fieldDef = structDef.fields.first(where: { $0.name == label }) else {
                     throw LilaCompileError.unknownStructField(structName: name, fieldName: label)
@@ -6855,10 +7765,21 @@ public enum LilaTypeChecker {
                 if seenFields.contains(label) {
                     throw LilaCompileError.duplicateArgumentLabel(type: name, label: label)
                 }
+                let rawExpr: LilaExpr = (arg.marker == .takes) ? .takes(arg.expr) : arg.expr
                 let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                let (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: expectedExprType, ctx: &ctx)
+                let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
+                if let cached = preChecked?[i] {
+                    (checkedExpr, valType, valIso) = cached
+                } else {
+                    (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
+                }
+                if let origin = valIso {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in struct field '\(name).\(label)'"
+                    )
+                }
                 let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: arg.expr,
+                    rawValueExpr: rawExpr,
                     loweredValue: checkedExpr,
                     inferredType: valType,
                     targetType: fieldDef.type,
@@ -6866,6 +7787,8 @@ public enum LilaTypeChecker {
                     contextDesc: "struct field '\(name).\(label)'",
                     ctx: &ctx
                 )
+                recordVariableEscape(arg.expr, type: valType, context: "struct field '\(name).\(label)'", ctx: &ctx)
+                argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .takes))
                 seenFields.insert(label)
                 loweredArgs.append(LilaCallArg(label: label, expr: finalExpr))
             }
@@ -6879,13 +7802,24 @@ public enum LilaTypeChecker {
                 throw LilaCompileError.argumentCountMismatch(expected: structDef.fields.count, actual: args.count)
             }
             for (i, fieldDef) in structDef.fields.enumerated() {
-                guard args[i].marker == .none else {
-                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected marker in struct constructor '\(name)'")
+                if args[i].marker == .mut {
+                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in struct constructor '\(name)'")
                 }
+                let rawExpr: LilaExpr = (args[i].marker == .takes) ? .takes(args[i].expr) : args[i].expr
                 let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                let (checkedExpr, valType) = try checkExpr(args[i].expr, expectedType: expectedExprType, ctx: &ctx)
+                let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
+                if let cached = preChecked?[i] {
+                    (checkedExpr, valType, valIso) = cached
+                } else {
+                    (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
+                }
+                if let origin = valIso {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in struct field '\(name).\(fieldDef.name)'"
+                    )
+                }
                 let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: args[i].expr,
+                    rawValueExpr: rawExpr,
                     loweredValue: checkedExpr,
                     inferredType: valType,
                     targetType: fieldDef.type,
@@ -6893,7 +7827,21 @@ public enum LilaTypeChecker {
                     contextDesc: "struct field '\(name).\(fieldDef.name)'",
                     ctx: &ctx
                 )
+                recordVariableEscape(args[i].expr, type: valType, context: "struct field '\(name).\(fieldDef.name)'", ctx: &ctx)
+                argPaths.append((resolveAccessPath(for: args[i].expr, ctx: ctx), args[i].marker == .takes))
                 loweredArgs.append(LilaCallArg(label: nil, expr: finalExpr))
+            }
+        }
+        for i in 0..<argPaths.count {
+            guard let pathI = argPaths[i].path else { continue }
+            for j in (i + 1)..<argPaths.count {
+                guard let pathJ = argPaths[j].path else { continue }
+                if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP007,
+                        message: "conflicting access to overlapping path '\(pathI.rootName)' in struct constructor '\(name)'"
+                    )
+                }
             }
         }
         return loweredArgs
@@ -6902,6 +7850,7 @@ public enum LilaTypeChecker {
     private static func checkObjectConstructor(
         objDef: CheckedObjectDef,
         args: [LilaCallArg],
+        preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = objDef.name
@@ -6912,19 +7861,23 @@ public enum LilaTypeChecker {
             let (initEffects, initPure) = effectiveMemberEffects(initDef.annotations, on: objDef)
             try requireEffects(initEffects, operation: "initializer of '\(name)'", ctx: ctx)
             try requirePureCall(calleeIsPure: initPure, operation: "initializer of '\(name)'", ctx: ctx)
-            return try checkCallArguments(args, params: initDef.params, ctx: &ctx)
+            return try checkPointerAwareCallArguments(args, params: initDef.params, preChecked: preChecked, ctx: &ctx)
         } else {
             var initialized = Set<String>()
             for field in objDef.fields where field.defaultValue != nil {
                 initialized.insert(field.name)
             }
             var loweredArgs: [LilaCallArg] = []
+            var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
             let hasLabels = args.contains { $0.label != nil }
             if hasLabels {
                 var seenLabels = Set<String>()
-                for arg in args {
+                for (i, arg) in args.enumerated() {
                     guard let label = arg.label else {
                         throw LilaCompileError.unknownObjectField(objectName: name, fieldName: "(positional)")
+                    }
+                    if arg.marker == .mut {
+                        throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in object constructor '\(name)'")
                     }
                     guard let fieldDef = objDef.fields.first(where: { $0.name == label }) else {
                         throw LilaCompileError.unknownObjectField(objectName: name, fieldName: label)
@@ -6933,12 +7886,32 @@ public enum LilaTypeChecker {
                         throw LilaCompileError.duplicateArgumentLabel(type: name, label: label)
                     }
                     seenLabels.insert(label)
-                    let (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: fieldDef.type, ctx: &ctx)
-                    guard isTypeAssignable(valType, to: fieldDef.type) else {
-                        throw LilaCompileError.typeMismatch(expected: fieldDef.type.descriptionName, actual: valType.descriptionName)
+                    let rawExpr: LilaExpr = (arg.marker == .takes) ? .takes(arg.expr) : arg.expr
+                    let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
+                    let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
+                    if let cached = preChecked?[i] {
+                        (checkedExpr, valType, valIso) = cached
+                    } else {
+                        (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
+                    if let origin = valIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in object field '\(name).\(label)'"
+                        )
+                    }
+                    let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: rawExpr,
+                        loweredValue: checkedExpr,
+                        inferredType: valType,
+                        targetType: fieldDef.type,
+                        isMutableBinding: fieldDef.isMutable,
+                        contextDesc: "object field '\(name).\(label)'",
+                        ctx: &ctx
+                    )
+                    recordVariableEscape(arg.expr, type: valType, context: "object field '\(name).\(label)'", ctx: &ctx)
+                    argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .takes))
                     initialized.insert(label)
-                    loweredArgs.append(LilaCallArg(label: label, expr: checkedExpr))
+                    loweredArgs.append(LilaCallArg(label: label, expr: finalExpr))
                 }
             } else {
                 guard args.count <= objDef.fields.count else {
@@ -6946,12 +7919,47 @@ public enum LilaTypeChecker {
                 }
                 for (i, arg) in args.enumerated() {
                     let fieldDef = objDef.fields[i]
-                    let (checkedExpr, valType) = try checkExpr(arg.expr, expectedType: fieldDef.type, ctx: &ctx)
-                    guard isTypeAssignable(valType, to: fieldDef.type) else {
-                        throw LilaCompileError.typeMismatch(expected: fieldDef.type.descriptionName, actual: valType.descriptionName)
+                    if arg.marker == .mut {
+                        throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in object constructor '\(name)'")
                     }
+                    let rawExpr: LilaExpr = (arg.marker == .takes) ? .takes(arg.expr) : arg.expr
+                    let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
+                    let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
+                    if let cached = preChecked?[i] {
+                        (checkedExpr, valType, valIso) = cached
+                    } else {
+                        (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
+                    }
+                    if let origin = valIso {
+                        throw LilaCompileError.isolationError(
+                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in object field '\(name).\(fieldDef.name)'"
+                        )
+                    }
+                    let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: rawExpr,
+                        loweredValue: checkedExpr,
+                        inferredType: valType,
+                        targetType: fieldDef.type,
+                        isMutableBinding: fieldDef.isMutable,
+                        contextDesc: "object field '\(name).\(fieldDef.name)'",
+                        ctx: &ctx
+                    )
+                    recordVariableEscape(arg.expr, type: valType, context: "object field '\(name).\(fieldDef.name)'", ctx: &ctx)
+                    argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .takes))
                     initialized.insert(fieldDef.name)
-                    loweredArgs.append(LilaCallArg(label: nil, expr: checkedExpr))
+                    loweredArgs.append(LilaCallArg(label: nil, expr: finalExpr))
+                }
+            }
+            for i in 0..<argPaths.count {
+                guard let pathI = argPaths[i].path else { continue }
+                for j in (i + 1)..<argPaths.count {
+                    guard let pathJ = argPaths[j].path else { continue }
+                    if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
+                        throw LilaCompileError.pointerError(
+                            code: .LP007,
+                            message: "conflicting access to overlapping path '\(pathI.rootName)' in object constructor '\(name)'"
+                        )
+                    }
                 }
             }
             for fieldDef in objDef.fields {
@@ -6965,22 +7973,22 @@ public enum LilaTypeChecker {
 
     // MARK: Unions & Pattern Matching
 
-    private static func checkEqualityPair(
+    private static func checkEqualityPairFull(
         _ lhsExpr: LilaExpr,
         _ rhsExpr: LilaExpr,
         ctx: inout CheckContext
-    ) throws -> (LilaExpr, LilaType, LilaExpr, LilaType) {
+    ) throws -> (LilaExpr, LilaType, IsolationOrigin?, LilaExpr, LilaType, IsolationOrigin?) {
         if isUntypedNumericExpr(lhsExpr) || isUntypedNumericExpr(rhsExpr) {
-            return try checkNumericPair(lhsExpr, rhsExpr, expectedHint: nil, ctx: &ctx)
+            return try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: nil, ctx: &ctx)
         }
         do {
-            let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: nil, ctx: &ctx)
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: lType, ctx: &ctx)
-            return (lExpr, lType, rExpr, rType)
+            let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
+            let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: lType, ctx: &ctx)
+            return (lExpr, lType, lIso, rExpr, rType, rIso)
         } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: nil, ctx: &ctx)
-            let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: rType, ctx: &ctx)
-            return (lExpr, lType, rExpr, rType)
+            let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
+            let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: rType, ctx: &ctx)
+            return (lExpr, lType, lIso, rExpr, rType, rIso)
         }
     }
 
@@ -7101,13 +8109,43 @@ public enum LilaTypeChecker {
                 )
             }
             var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
+            var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
             for i in 0..<args.count {
-                let fieldType = argFieldTypes[i]
-                let (checkedExpr, valType) = try checkExpr(args[i].expr, expectedType: fieldType, ctx: &ctx)
-                guard isTypeAssignable(valType, to: fieldType) else {
-                    throw LilaCompileError.typeMismatch(expected: fieldType.descriptionName, actual: valType.descriptionName)
+                if args[i].marker == .mut {
+                    throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in union variant '\(unionDef.name).\(variant.name)'")
                 }
-                orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: checkedExpr)
+                let fieldType = argFieldTypes[i]
+                let rawExpr: LilaExpr = (args[i].marker == .takes) ? .takes(args[i].expr) : args[i].expr
+                let (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
+                if let origin = valIso {
+                    throw LilaCompileError.isolationError(
+                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
+                    )
+                }
+                let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: rawExpr,
+                    loweredValue: checkedExpr,
+                    inferredType: valType,
+                    targetType: fieldType,
+                    isMutableBinding: true,
+                    contextDesc: "union variant '\(unionDef.name).\(variant.name)'",
+                    ctx: &ctx
+                )
+                recordVariableEscape(args[i].expr, type: valType, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: &ctx)
+                argPaths.append((resolveAccessPath(for: args[i].expr, ctx: ctx), args[i].marker == .takes))
+                orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: finalExpr)
+            }
+            for i in 0..<argPaths.count {
+                guard let pathI = argPaths[i].path else { continue }
+                for j in (i + 1)..<argPaths.count {
+                    guard let pathJ = argPaths[j].path else { continue }
+                    if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
+                        throw LilaCompileError.pointerError(
+                            code: .LP007,
+                            message: "conflicting access to overlapping path '\(pathI.rootName)' in union variant '\(unionDef.name).\(variant.name)'"
+                        )
+                    }
+                }
             }
             return (.constructUnion(typeName: unionDef.name, variant: variant.name, args: orderedArgs), .custom(unionDef.name))
         }
@@ -7118,7 +8156,7 @@ public enum LilaTypeChecker {
             typeParams: unionDef.typeParams,
             explicitTypeArgs: explicitTypeArgs,
             paramTypes: argFieldTypes,
-            argExprs: args.map(\.expr),
+            argExprs: args.map { $0.marker == .takes ? .takes($0.expr) : $0.expr },
             returnPattern: selfPattern,
             expectedReturnType: expectedType,
             ctx: &ctx
@@ -7136,18 +8174,48 @@ public enum LilaTypeChecker {
         )
 
         var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
+        var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
         for i in 0..<args.count {
+            if args[i].marker == .mut {
+                throw LilaCompileError.pointerError(code: .LP015, message: "unexpected 'mut' marker in union variant '\(unionDef.name).\(variant.name)'")
+            }
             let subFieldType = try substituteType(argFieldTypes[i], map: bindings, selfType: instantiatedType, ctx: ctx)
-            let (checkedExpr, valType): (LilaExpr, LilaType)
+            let rawExpr: LilaExpr = (args[i].marker == .takes) ? .takes(args[i].expr) : args[i].expr
+            let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
             if let cached = preChecked[i] {
-                (checkedExpr, valType) = cached
+                (checkedExpr, valType, valIso) = cached
             } else {
-                (checkedExpr, valType) = try checkExpr(args[i].expr, expectedType: subFieldType, ctx: &ctx)
+                (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: subFieldType.pointeeType ?? subFieldType, ctx: &ctx)
             }
-            guard isTypeAssignable(valType, to: subFieldType) else {
-                throw LilaCompileError.typeMismatch(expected: subFieldType.descriptionName, actual: valType.descriptionName)
+            if let origin = valIso {
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
+                )
             }
-            orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: checkedExpr)
+            let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawExpr,
+                loweredValue: checkedExpr,
+                inferredType: valType,
+                targetType: subFieldType,
+                isMutableBinding: true,
+                contextDesc: "union variant '\(unionDef.name).\(variant.name)'",
+                ctx: &ctx
+            )
+            recordVariableEscape(args[i].expr, type: valType, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: &ctx)
+            argPaths.append((resolveAccessPath(for: args[i].expr, ctx: ctx), args[i].marker == .takes))
+            orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: finalExpr)
+        }
+        for i in 0..<argPaths.count {
+            guard let pathI = argPaths[i].path else { continue }
+            for j in (i + 1)..<argPaths.count {
+                guard let pathJ = argPaths[j].path else { continue }
+                if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP007,
+                        message: "conflicting access to overlapping path '\(pathI.rootName)' in union variant '\(unionDef.name).\(variant.name)'"
+                    )
+                }
+            }
         }
 
         if ctx.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
@@ -7162,15 +8230,29 @@ public enum LilaTypeChecker {
         arms: [LilaMatchArm],
         ctx: inout CheckContext
     ) throws -> LilaStmt {
-        let (loweredSubject, subjectType) = try checkExpr(subjectExpr, expectedType: nil, ctx: &ctx)
+        let (loweredSubject, subjectType, subjectIso) = try checkExprFull(subjectExpr, expectedType: nil, ctx: &ctx)
         guard (try lookupCheckedUnionInfo(for: subjectType, ctx: &ctx)) != nil else {
             throw LilaCompileError.invalidMatchTarget(subjectType.descriptionName)
+        }
+        if let origin = subjectIso {
+            throw LilaCompileError.isolationError(
+                "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(subjectType.descriptionName)' is non-copyable"
+            )
+        }
+        if isAddressablePath(subjectExpr) && isNonCopyable(subjectType, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                code: .LP011,
+                message: "cannot copy non-copyable union value of type '\(subjectType.descriptionName)' in 'match'"
+            )
         }
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchArm] = []
         let beforeArms = ctx.movedVariables
         var joinedAfterArms: Set<VarKey>? = nil
+        let beforeInitState = ctx.initState
+        var joinedDefInit: Set<String>? = nil
+        var joinedMaybeLet: Set<String> = beforeInitState?.maybeAssignedLetFields ?? []
 
         for arm in arms {
             var seenBindings = Set<String>()
@@ -7188,21 +8270,31 @@ public enum LilaTypeChecker {
             matrix.append([loweredPattern])
 
             ctx.movedVariables = beforeArms
+            ctx.initState = beforeInitState
             ctx.env.pushScope()
             let armScopeIdx = ctx.env.scopes.count - 1
             for (bName, bType) in bindings {
                 ctx.env.scopes[armScopeIdx].variables[bName] = CheckedVarBinding(type: bType, isMutable: false)
             }
             let loweredBody = try checkStatementList(arm.body, ctx: &ctx)
-            ctx.env.popScope()
+            ctx.popScope()
             let afterArm = ctx.movedVariables.filter { $0.scopeDepth < ctx.env.scopes.count }
             if !branchAlwaysExits(arm.body) {
                 joinedAfterArms = joinedAfterArms?.union(afterArm) ?? afterArm
+                if let armInit = ctx.initState {
+                    joinedDefInit = joinedDefInit?.intersection(armInit.definitelyInitialized) ?? armInit.definitelyInitialized
+                    joinedMaybeLet.formUnion(armInit.maybeAssignedLetFields)
+                }
             }
 
             loweredArms.append(LilaMatchArm(pattern: loweredPattern, body: loweredBody))
         }
         ctx.movedVariables = joinedAfterArms ?? beforeArms
+        if var st = beforeInitState {
+            st.definitelyInitialized = joinedDefInit ?? st.definitelyInitialized
+            st.maybeAssignedLetFields = joinedMaybeLet
+            ctx.initState = st
+        }
 
         if try isPatternUseful(row: [.wildcard], against: matrix, types: [subjectType], ctx: &ctx) {
             let missing = try missingMatchPatterns(against: matrix, type: subjectType, ctx: &ctx)

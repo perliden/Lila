@@ -207,10 +207,10 @@ final class LilaComptimeTests: XCTestCase {
             }
 
             let af := reflect.fields(Account)
-            if af.count() != 2 || !af.get(0).isPublic() || af.get(0).isMutable() {
+            if af.count() != 2 || !af.get(0).isPublic() || af.get(0).isMutable() || af.get(0).isIsolated() {
                 compileError("Account field 0 flags failed")
             }
-            if af.get(1).isPublic() || !af.get(1).isMutable() {
+            if af.get(1).isPublic() || !af.get(1).isMutable() || af.get(1).isIsolated() {
                 compileError("Account field 1 flags failed")
             }
 

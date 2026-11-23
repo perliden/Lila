@@ -1,5 +1,5 @@
 // Example demonstrating object features in LILA:
-// - public / private visibility (default: private for fields/methods, public for init)
+// - isolated / private / public visibility (default: isolated for fields, private for methods, public for init)
 // - let / var fields and default field initializers
 // - explicit func init and automatic constructor
 // - self.field and self.method(...)

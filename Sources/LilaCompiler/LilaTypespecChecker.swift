@@ -1428,7 +1428,22 @@ extension LilaTypeChecker {
             return unifyType(pattern: pElem, concrete: cElem, typeParamNames: typeParamNames, bindings: &bindings)
 
         case .pointer(let pKind, let pPointee):
-            guard case .pointer(let cKind, let cPointee) = concrete, pKind == cKind else { return false }
+            if pKind.isLocal {
+                let cPointee = concrete.pointeeType ?? concrete
+                return unifyType(pattern: pPointee, concrete: cPointee, typeParamNames: typeParamNames, bindings: &bindings)
+            }
+            guard case .pointer(let cKind, let cPointee) = concrete else { return false }
+            let kindCompatible: Bool
+            if pKind == cKind {
+                kindCompatible = true
+            } else if pKind == .single(isMutable: false) && cKind == .single(isMutable: true) {
+                kindCompatible = true
+            } else if pKind == .multiple(isMutable: false) && cKind == .multiple(isMutable: true) {
+                kindCompatible = true
+            } else {
+                kindCompatible = false
+            }
+            guard kindCompatible else { return false }
             return unifyType(pattern: pPointee, concrete: cPointee, typeParamNames: typeParamNames, bindings: &bindings)
 
         case .function(let pParams, let pRet, let pEffects, let pPure):
@@ -1510,13 +1525,13 @@ extension LilaTypeChecker {
                     return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
                 case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType))
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTakes: $0.isTakes)
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .method(annotations: annotations, isMutating: isMutating, name: name, params: subParams, returnType: subRet)
                 case .operatorReq(let annotations, let op, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType))
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTakes: $0.isTakes)
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet)
@@ -1638,7 +1653,7 @@ extension LilaTypeChecker {
     ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
         let subMethods = try methods.map { m in
             let subParams = try m.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx))
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes)
             }
             let subRet = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -1654,7 +1669,7 @@ extension LilaTypeChecker {
         }
         let subOps = try operators.map { op in
             let subParams = try op.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx))
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes)
             }
             let subRet = try substituteType(op.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try op.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -1747,7 +1762,7 @@ extension LilaTypeChecker {
         case .funcDecl(let annotations, let isComptime, let name, let typeParams, let params, let ret, let body):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx))
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTakes: $0.isTakes)
             }
             let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
@@ -1827,7 +1842,7 @@ extension LilaTypeChecker {
             }
             let subInit: LilaObjectInit? = try initializer.map { initDef in
                 let p = try initDef.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let b = try initDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
                 return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: b)
@@ -1919,7 +1934,7 @@ extension LilaTypeChecker {
             return .callValue(
                 callee: try substituteExpr(callee, map: map, selfType: selfType, ctx: ctx),
                 args: try args.map {
-                    LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
                 }
             )
 
@@ -1941,7 +1956,7 @@ extension LilaTypeChecker {
 
         case .call(let name, let args):
             let subArgs = try args.map {
-                LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                LilaCallArg(label: $0.label, marker: $0.marker, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
             if case .constant(.function(let fname))? = map[name] {
                 return .callValue(callee: .functionRef(fname), args: subArgs)
@@ -1951,7 +1966,7 @@ extension LilaTypeChecker {
         case .genericCall(let name, let typeArgs, let args):
             let subTypeArgs = try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
             let subArgs = try args.map {
-                LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                LilaCallArg(label: $0.label, marker: $0.marker, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
             return .genericCall(name: name, typeArgs: subTypeArgs, args: subArgs)
 
@@ -1963,7 +1978,7 @@ extension LilaTypeChecker {
 
         case .methodCall(let target, let method, let args):
             let subArgs = try args.map {
-                LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                LilaCallArg(label: $0.label, marker: $0.marker, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
             return .methodCall(
                 target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
@@ -1975,14 +1990,14 @@ extension LilaTypeChecker {
             let subTypeArgs = try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
             let subArgs = try args.map { arr in
                 try arr.map {
-                    LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
                 }
             }
             return .qualifiedVariant(typeName: typeName, typeArgs: subTypeArgs, variant: variant, args: subArgs)
 
         case .constructUnion(let typeName, let variant, let args):
             let subArgs = try args.map {
-                LilaCallArg(label: $0.label, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
+                LilaCallArg(label: $0.label, marker: $0.marker, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx))
             }
             return .constructUnion(typeName: typeName, variant: variant, args: subArgs)
 

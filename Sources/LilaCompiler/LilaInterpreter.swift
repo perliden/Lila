@@ -730,32 +730,38 @@ public final class LilaEnvironment: @unchecked Sendable {
         _ = try assignCheckingPrevious(name: name, value: value)
     }
 
-    /// Assigns a new value to a member field on an existing struct, object, or pointer variable.
-    public func assignMember(variable: String, member: String, value: LilaValue, callerObjectType: String? = nil) throws {
+    /// Assigns a new value to a member field on an existing struct, object, or pointer variable, returning the overwritten value if any.
+    public func assignMemberCheckingPrevious(variable: String, member: String, value: LilaValue, callerObjectType: String? = nil) throws -> LilaValue? {
         if let binding = bindings[variable] {
             if case .pointer(let kind, let box) = binding.value {
                 guard kind.isMutable else {
                     throw LilaRuntimeError.cannotAssignToImmutableVariable(variable)
                 }
-                box.value = try updatingMember(in: box.value, member: member, value: value, callerObjectType: callerObjectType)
-                return
+                let (updated, previous) = try updatingMember(in: box.value, member: member, value: value, callerObjectType: callerObjectType)
+                box.value = updated
+                return previous
             }
             guard binding.isMutable else {
                 throw LilaRuntimeError.cannotAssignToImmutableVariable(variable)
             }
-            let updated = try updatingMember(in: binding.value, member: member, value: value, callerObjectType: callerObjectType)
+            let (updated, previous) = try updatingMember(in: binding.value, member: member, value: value, callerObjectType: callerObjectType)
             bindings[variable] = LilaBinding(
                 value: updated,
                 type: binding.type,
                 isMutable: true,
                 isMoved: binding.isMoved
             )
-            return
+            return previous
         }
         guard let parent = parent else {
             throw LilaRuntimeError.undefinedVariable(variable)
         }
-        try parent.assignMember(variable: variable, member: member, value: value, callerObjectType: callerObjectType)
+        return try parent.assignMemberCheckingPrevious(variable: variable, member: member, value: value, callerObjectType: callerObjectType)
+    }
+
+    /// Assigns a new value to a member field on an existing struct, object, or pointer variable.
+    public func assignMember(variable: String, member: String, value: LilaValue, callerObjectType: String? = nil) throws {
+        _ = try assignMemberCheckingPrevious(variable: variable, member: member, value: value, callerObjectType: callerObjectType)
     }
 
     private func updatingMember(
@@ -763,7 +769,7 @@ public final class LilaEnvironment: @unchecked Sendable {
         member: String,
         value: LilaValue,
         callerObjectType: String?
-    ) throws -> LilaValue {
+    ) throws -> (updated: LilaValue, previous: LilaValue?) {
         switch targetValue {
         case .structInstance(let typeName, var fields):
             guard let structDef = lookupStruct(name: typeName) else {
@@ -775,8 +781,9 @@ public final class LilaEnvironment: @unchecked Sendable {
             guard fieldDef.type.matches(value: value) else {
                 throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
             }
+            let previous = fields[member]
             fields[member] = value
-            return .structInstance(type: typeName, fields: fields)
+            return (.structInstance(type: typeName, fields: fields), previous)
 
         case .objectInstance(let typeName, var fields):
             guard let objectDef = lookupObject(name: typeName) else {
@@ -785,7 +792,7 @@ public final class LilaEnvironment: @unchecked Sendable {
             guard let fieldDef = objectDef.fieldsByName[member] else {
                 throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
             }
-            guard fieldDef.visibility == .public || callerObjectType == typeName else {
+            guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerObjectType == typeName) else {
                 throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
             }
             guard fieldDef.isMutable else {
@@ -794,8 +801,9 @@ public final class LilaEnvironment: @unchecked Sendable {
             guard fieldDef.type.matches(value: value) else {
                 throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
             }
+            let previous = fields[member]
             fields[member] = value
-            return .objectInstance(type: typeName, fields: fields)
+            return (.objectInstance(type: typeName, fields: fields), previous)
 
         default:
             throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: targetValue.typeName)
@@ -1114,7 +1122,11 @@ public final class LilaInterpreter: Sendable {
                 guard let fieldDef = objectDef.fieldsByName[member] else {
                     throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
                 }
-                if fieldDef.visibility == .private && env.lookupSelfContext()?.objectDef.name != typeName {
+                if fieldDef.visibility == .isolated {
+                    guard case .selfRef = targetExpr, env.lookupSelfContext()?.objectDef.name == typeName else {
+                        throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                    }
+                } else if fieldDef.visibility == .private && env.lookupSelfContext()?.objectDef.name != typeName {
                     throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                 }
                 guard let memberVal = fields[member] else {
@@ -1538,14 +1550,24 @@ public final class LilaInterpreter: Sendable {
                     guard let fieldDef = objectDef.fieldsByName[member] else {
                         throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
                     }
-                    if fieldDef.visibility == .private && callerObjectType != typeName {
+                    if fieldDef.visibility == .isolated {
+                        guard case .selfRef = innerTarget, callerObjectType == typeName else {
+                            throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                        }
+                    } else if fieldDef.visibility == .private && callerObjectType != typeName {
                         throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
-                    }
-                    guard fieldDef.isMutable else {
-                        throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
                     }
                     guard let val = fields[member] else {
                         throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
+                    }
+                    if case .pointer(let ptrKind, let box) = val {
+                        guard ptrKind.isMutable else {
+                            throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
+                        }
+                        return (.pointerBox(box), [], box.value)
+                    }
+                    guard fieldDef.isMutable else {
+                        throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
                     }
                     memberVal = val
                 default:
@@ -1699,7 +1721,7 @@ public final class LilaInterpreter: Sendable {
             guard case .single = kind, !box.isCleanedUp else { return }
             box.isCleanedUp = true
             try cleanupBindingValue(box.value, in: env)
-        case .structInstance, .objectInstance:
+        case .structInstance, .objectInstance, .unionInstance, .buffer:
             try cleanupValue(value, in: env)
         default:
             break
@@ -1737,6 +1759,18 @@ public final class LilaInterpreter: Sendable {
             for field in objDef.fields.reversed() {
                 if let fVal = fields[field.name] {
                     try cleanupValue(fVal, in: env)
+                }
+            }
+
+        case .unionInstance(_, _, _, let fieldValues):
+            for fVal in fieldValues.reversed() {
+                try cleanupValue(fVal, in: env)
+            }
+
+        case .buffer(let elements, _):
+            for elem in elements.reversed() {
+                if let val = elem {
+                    try cleanupValue(val, in: env)
                 }
             }
 
@@ -2028,7 +2062,13 @@ public final class LilaInterpreter: Sendable {
         return .next
     }
 
-    private func assignMemberTarget(target: LilaExpr, member: String, value: LilaValue, in env: LilaEnvironment) throws {
+    private func assignMemberTarget(
+        target: LilaExpr,
+        member: String,
+        value: LilaValue,
+        in env: LilaEnvironment,
+        cleanupPrevious: Bool = true
+    ) throws {
         let callerObjectType = env.lookupSelfContext()?.objectDef.name
         switch target {
         case .selfRef:
@@ -2042,6 +2082,7 @@ public final class LilaInterpreter: Sendable {
             guard fieldDef.type.matches(value: value) else {
                 throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
             }
+            let previous = selfCtx.fields[member]
             switch selfCtx.mode {
             case .readOnly:
                 throw LilaRuntimeError.mutatingInNonMutatingMethod(member: member)
@@ -2059,9 +2100,15 @@ public final class LilaInterpreter: Sendable {
                 }
                 selfCtx.fields[member] = value
             }
+            if cleanupPrevious, let prev = previous {
+                try cleanupBindingValue(prev, in: env)
+            }
 
         case .variable(let name):
-            try env.assignMember(variable: name, member: member, value: value, callerObjectType: callerObjectType)
+            let previous = try env.assignMemberCheckingPrevious(variable: name, member: member, value: value, callerObjectType: callerObjectType)
+            if cleanupPrevious, let prev = previous {
+                try cleanupBindingValue(prev, in: env)
+            }
 
         case .memberAccess(let innerTarget, let innerMember):
             let rawCurrentVal = try evaluate(expr: target, in: env)
@@ -2069,6 +2116,7 @@ public final class LilaInterpreter: Sendable {
                 guard kind.isMutable else {
                     throw LilaRuntimeError.cannotAssignToImmutableField(type: rawCurrentVal.typeName, field: member)
                 }
+                let previous: LilaValue?
                 switch box.value {
                 case .structInstance(let typeName, var fields):
                     guard let structDef = env.lookupStruct(name: typeName) else {
@@ -2080,6 +2128,7 @@ public final class LilaInterpreter: Sendable {
                     guard fieldDef.type.matches(value: value) else {
                         throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
                     }
+                    previous = fields[member]
                     fields[member] = value
                     box.value = .structInstance(type: typeName, fields: fields)
                 case .objectInstance(let typeName, var fields):
@@ -2089,7 +2138,7 @@ public final class LilaInterpreter: Sendable {
                     guard let fieldDef = objectDef.fieldsByName[member] else {
                         throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
                     }
-                    if fieldDef.visibility == .private && callerObjectType != typeName {
+                    guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerObjectType == typeName) else {
                         throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                     }
                     guard fieldDef.isMutable else {
@@ -2098,15 +2147,20 @@ public final class LilaInterpreter: Sendable {
                     guard fieldDef.type.matches(value: value) else {
                         throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
                     }
+                    previous = fields[member]
                     fields[member] = value
                     box.value = .objectInstance(type: typeName, fields: fields)
                 default:
                     throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: box.value.typeName)
                 }
+                if cleanupPrevious, let prev = previous {
+                    try cleanupBindingValue(prev, in: env)
+                }
                 return
             }
             let currentVal = rawCurrentVal
             let updatedVal: LilaValue
+            let previous: LilaValue?
             switch currentVal {
             case .structInstance(let typeName, var fields):
                 guard let structDef = env.lookupStruct(name: typeName) else {
@@ -2118,6 +2172,7 @@ public final class LilaInterpreter: Sendable {
                 guard fieldDef.type.matches(value: value) else {
                     throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
                 }
+                previous = fields[member]
                 fields[member] = value
                 updatedVal = .structInstance(type: typeName, fields: fields)
 
@@ -2128,7 +2183,7 @@ public final class LilaInterpreter: Sendable {
                 guard let fieldDef = objectDef.fieldsByName[member] else {
                     throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
                 }
-                if fieldDef.visibility == .private && callerObjectType != typeName {
+                guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerObjectType == typeName) else {
                     throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                 }
                 guard fieldDef.isMutable else {
@@ -2137,13 +2192,17 @@ public final class LilaInterpreter: Sendable {
                 guard fieldDef.type.matches(value: value) else {
                     throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: value.typeName)
                 }
+                previous = fields[member]
                 fields[member] = value
                 updatedVal = .objectInstance(type: typeName, fields: fields)
 
             default:
                 throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: currentVal.typeName)
             }
-            try assignMemberTarget(target: innerTarget, member: innerMember, value: updatedVal, in: env)
+            try assignMemberTarget(target: innerTarget, member: innerMember, value: updatedVal, in: env, cleanupPrevious: false)
+            if cleanupPrevious, let prev = previous {
+                try cleanupBindingValue(prev, in: env)
+            }
 
         default:
             throw LilaRuntimeError.undefinedVariable("invalid assignment target")

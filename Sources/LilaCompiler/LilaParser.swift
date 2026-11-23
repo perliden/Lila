@@ -65,7 +65,7 @@ enum LilaLexicon {
     static let keywords: Set<String> = [
         "let", "var", "if", "else", "print", "println", "true", "false",
         "while", "for", "in", "break", "continue", "func", "return", "struct",
-        "object", "public", "private", "mutating", "self", "init",
+        "object", "public", "private", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
         "union", "match", "compileError", "import",
     ]
@@ -1189,9 +1189,12 @@ struct TypespecBodyParser: Parser {
             }
 
             if let (firstWord, rest) = LilaLexicon.peekWord(input),
-               firstWord == "public" || firstWord == "private" {
+               firstWord == "public" || firstWord == "private" || firstWord == "isolated" {
                 if firstWord == "private" {
                     throw LilaSyntaxError("typespec requirements cannot be marked 'private'", at: input)
+                }
+                if firstWord == "isolated" {
+                    throw LilaSyntaxError("typespec requirements cannot be marked 'isolated'", at: input)
                 }
                 input = rest
                 try Spaces().parse(&input)
@@ -2217,6 +2220,9 @@ struct StructDeclarationParser: Parser {
             guard let first = input.first, LilaLexicon.isIdentifierStart(first) else {
                 throw LilaSyntaxError("expected field declaration or '\(LilaLexicon.blockClose)'", at: input)
             }
+            if let (word, _) = LilaLexicon.peekWord(input), word == "isolated" {
+                throw LilaSyntaxError("'isolated' can only be used on object fields, not struct fields", at: fieldPos)
+            }
             let fName = try Name(role: "field name").parse(&input)
             guard !seenFields.contains(fName) else {
                 throw LilaSyntaxError("duplicate field name '\(fName)'", at: fieldPos)
@@ -2279,9 +2285,16 @@ struct ObjectDeclarationParser: Parser {
             }
 
             var explicitVisibility: LilaVisibility? = nil
+            var visPos = input
             if let (firstWord, rest) = LilaLexicon.peekWord(input),
-               firstWord == "public" || firstWord == "private" {
-                explicitVisibility = (firstWord == "public") ? .public : .private
+               firstWord == "public" || firstWord == "private" || firstWord == "isolated" {
+                visPos = input
+                switch firstWord {
+                case "public": explicitVisibility = .public
+                case "private": explicitVisibility = .private
+                case "isolated": explicitVisibility = .isolated
+                default: break
+                }
                 input = rest
                 try Spaces().parse(&input)
             }
@@ -2296,6 +2309,12 @@ struct ObjectDeclarationParser: Parser {
             let kw = try Word().parse(&kwProbe)
 
             switch kw {
+            case "public", "private", "isolated":
+                throw LilaSyntaxError(
+                    "'isolated', 'private', and 'public' are mutually exclusive visibility modifiers",
+                    at: input
+                )
+
             case "type":
                 if !memberAnnotations.isEmpty {
                     throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
@@ -2348,7 +2367,7 @@ struct ObjectDeclarationParser: Parser {
                 }
 
                 fields.append(LilaObjectField(
-                    visibility: explicitVisibility ?? .private,
+                    visibility: explicitVisibility ?? .isolated,
                     isMutable: isMutable,
                     name: fieldName,
                     type: fieldType,
@@ -2356,6 +2375,9 @@ struct ObjectDeclarationParser: Parser {
                 ))
 
             case "mutating", "func":
+                if explicitVisibility == .isolated {
+                    throw LilaSyntaxError("'isolated' can only be used on object fields, not methods or initializers", at: visPos)
+                }
                 var isMutating = false
                 if kw == "mutating" {
                     isMutating = true
@@ -2412,6 +2434,9 @@ struct ObjectDeclarationParser: Parser {
                 }
 
             case "operator":
+                if explicitVisibility == .isolated {
+                    throw LilaSyntaxError("'isolated' can only be used on object fields, not operators", at: visPos)
+                }
                 input = kwProbe
                 let opPos = input
                 let op = try OperatorSymbolParser().parse(&input)
@@ -2887,6 +2912,8 @@ struct StatementParser: Parser {
             case "print", "println": return try BuiltInCall().parse(&input)
             case "public", "private", "mutating":
                 throw LilaSyntaxError("'\(word)' can only be used inside a type or 'typespec' declaration", at: probe)
+            case "isolated":
+                throw LilaSyntaxError("'isolated' can only be used on fields inside an 'object' declaration", at: probe)
             case "implements":
                 throw LilaSyntaxError("'implements' can only be used in type declarations", at: probe)
             case "operator":

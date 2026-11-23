@@ -17,6 +17,7 @@ enum LilaComptimeEvaluator {
         let typeName: String
         let isMutable: Bool
         let isPublic: Bool
+        let isIsolated: Bool
     }
 
     private struct ReflectVariantInfo: Equatable {
@@ -1580,12 +1581,13 @@ enum LilaComptimeEvaluator {
                             name: $0.name,
                             typeName: LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t).descriptionName,
                             isMutable: true,
-                            isPublic: true
+                            isPublic: true,
+                            isIsolated: false
                         )
                     }
                 } else {
                     items = rawFields.map {
-                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, isMutable: true, isPublic: true)
+                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, isMutable: true, isPublic: true, isIsolated: false)
                     }
                 }
             } else if let obj = lookupObjectMeta(t) {
@@ -1596,12 +1598,13 @@ enum LilaComptimeEvaluator {
                             name: $0.name,
                             typeName: LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t).descriptionName,
                             isMutable: $0.isMutable,
-                            isPublic: $0.visibility == .public
+                            isPublic: $0.visibility == .public,
+                            isIsolated: $0.visibility == .isolated
                         )
                     }
                 } else {
                     items = obj.fields.map {
-                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, isMutable: $0.isMutable, isPublic: $0.visibility == .public)
+                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
                     }
                 }
             }
@@ -1748,6 +1751,7 @@ enum LilaComptimeEvaluator {
         case (.fieldInfo(let f), "typeName"): return .runtime(.string(f.typeName))
         case (.fieldInfo(let f), "isMutable"): return .runtime(.boolean(f.isMutable))
         case (.fieldInfo(let f), "isPublic"): return .runtime(.boolean(f.isPublic))
+        case (.fieldInfo(let f), "isIsolated"): return .runtime(.boolean(f.isIsolated))
 
         case (.variantInfo(let v), "name"): return .runtime(.string(v.name))
         case (.variantInfo(let v), "fieldCount"): return .runtime(.int64(Int64(v.fields.count)))
