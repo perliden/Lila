@@ -311,11 +311,11 @@ final class LilaIsolationTests: XCTestCase {
         object Worker {
             isolated var buf: single mut ptr Buffer := Buffer(size: 10)
 
-            public func init(buf: takes single mut ptr Buffer) {
+            public func init(takes buf: single mut ptr Buffer) {
                 self.buf := takes buf
             }
 
-            public mutating func replace(next: takes single mut ptr Buffer) {
+            public mutating func replace(takes next: single mut ptr Buffer) {
                 self.buf := takes next
             }
 
@@ -400,10 +400,10 @@ final class LilaIsolationTests: XCTestCase {
         """
         assertIsolationError(returnPtr, containing: "cannot be returned")
 
-        // Moving out of isolated field via takes
+        // Moving out of isolated field via takes -> LP010
         let takesField = """
         struct Data { v: Int }
-        func consume(p: takes single mut ptr Data) {}
+        func consume(takes p: single mut ptr Data) {}
         object Holder {
             isolated var data: single mut ptr Data
             public mutating func steal() {
@@ -412,7 +412,7 @@ final class LilaIsolationTests: XCTestCase {
         }
         func main() {}
         """
-        assertIsolationError(takesField, containing: "cannot move out of 'isolated' field 'data'")
+        assertPointerError(takesField, code: .LP010)
 
         // Assigning isolated single ptr to a public/private field of self
         let assignToPublicField = """
@@ -869,7 +869,7 @@ final class LilaIsolationTests: XCTestCase {
     }
 
     func testStructDeinitNonLeakAndRuntimeCleanupTraversal() throws {
-        // struct deinit cannot leak single ptr field to global
+        // struct deinit cannot move out of field via takes -> LP010
         let deinitLeak = """
         struct Data { v: Int }
         var escaped: single mut ptr Data := Data(v: 0)
@@ -881,7 +881,7 @@ final class LilaIsolationTests: XCTestCase {
         }
         func main() {}
         """
-        assertIsolationError(deinitLeak, containing: "cannot move out of field 'p' of 'Guard' in 'deinit'")
+        assertPointerError(deinitLeak, code: .LP010)
 
         // Deterministic cleanup traverses into object fields and union active variants
         let cleanupOrder = """
@@ -944,5 +944,203 @@ final class LilaIsolationTests: XCTestCase {
         }
         """
         XCTAssertEqual(try run(source), "ok\n")
+    }
+
+    // MARK: - Section 17: Nov 24 Pointers, Object Deinit, Freeze, and Loop Exclusivity
+
+    func testNov24PointersAndObjectDeinitWithIsolation() throws {
+        // Object with isolated resource fields + deinit: runs own deinit before reverse-order field cleanup
+        let objectDeinitOrder = """
+        struct Tag {
+            id: Int
+            deinit { println(id) }
+        }
+        @sideEffects(IO.Console)
+        object Box {
+            isolated let first: Tag
+            isolated var second: mut ptr Tag
+            deinit {
+                println(self.first.id * 10 + self.second.id)
+            }
+        }
+        func main() {
+            if true {
+                let b: ptr Box := Box(first: Tag(id: 1), second: Tag(id: 2))
+                println(0)
+            }
+            println(99)
+        }
+        """
+        XCTAssertEqual(try run(objectDeinitOrder), "0\n12\n2\n1\n99\n")
+
+        // `self` escape inside init or object deinit -> LP005 (even when holding isolated fields)
+        let selfEscapeInit = """
+        struct Data { v: Int }
+        func takeObj(takes g: single mut ptr Guard) {}
+        object Guard {
+            isolated var d: mut ptr Data
+            public func init(takes d: ptr Data) {
+                self.d := Data(v: 1)
+                takeObj(takes self)
+            }
+        }
+        func main() {}
+        """
+        assertPointerError(selfEscapeInit, code: .LP005)
+
+        let selfEscapeDeinit = """
+        struct Data { v: Int }
+        var leaked: single mut ptr Guard := Guard()
+        object Guard {
+            isolated var d: mut ptr Data
+            public func init() { self.d := Data(v: 1) }
+            deinit {
+                let leak: single mut ptr Guard := self
+            }
+        }
+        func main() {}
+        """
+        assertPointerError(selfEscapeDeinit, code: .LP005)
+
+        // `takes self.iso` in object deinit -> LP010
+        let takesFieldInObjDeinit = """
+        struct Data { v: Int }
+        func consume(takes d: single mut ptr Data) {}
+        object Guard {
+            isolated var d: mut ptr Data
+            deinit {
+                consume(takes self.d)
+            }
+        }
+        func main() {}
+        """
+        assertPointerError(takesFieldInObjDeinit, code: .LP010)
+
+        // Short-form `ptr` / `mut ptr` on isolated field + temporary passed without marker to init(takes ...)
+        let shortFormAndTempInit = """
+        struct Data { v: Int }
+        object Worker {
+            isolated var data: mut ptr Data
+            public func init(takes data: mut ptr Data) {
+                self.data := takes data
+            }
+            public func value() -> Int { return self.data.v }
+        }
+        func main() {
+            let w := Worker(Data(v: 55))
+            println(w.value())
+        }
+        """
+        XCTAssertEqual(try run(shortFormAndTempInit), "55\n")
+
+        // Freeze copyable object with isolated primitive field -> allowed; non-copyable / deinit -> LP013
+        let freezeCopyableIsolated = """
+        object Counter {
+            isolated var n: Int := 7
+            public func get() -> Int { return self.n }
+        }
+        func main() {
+            var s: single mut ptr Counter := Counter()
+            var m: multiple ptr Counter := takes s
+            println(m.get())
+        }
+        """
+        XCTAssertEqual(try run(freezeCopyableIsolated), "7\n")
+
+        let freezeDeinitObject = """
+        object Guard {
+            isolated let id: Int
+            deinit {}
+        }
+        func main() {
+            var g: single mut ptr Guard := Guard(id: 1)
+            var m: multiple ptr Guard := takes g
+        }
+        """
+        assertPointerError(freezeDeinitObject, code: .LP013)
+
+        let freezeIsolatedPtrObject = """
+        struct Data { v: Int }
+        object Holder {
+            isolated var d: single mut ptr Data
+        }
+        func main() {
+            var h: single mut ptr Holder := Holder(d: Data(v: 1))
+            var m: multiple ptr Holder := takes h
+        }
+        """
+        assertPointerError(freezeIsolatedPtrObject, code: .LP013)
+
+        // `var a := d` on `local multiple ptr` aliasing isolated borrow works read-only and cannot escape
+        let varLocalMultipleAlias = """
+        struct Data { v: Int }
+        func readTwo(d: local multiple ptr Data) -> Int {
+            var a := d
+            var b := d
+            return a.v + b.v
+        }
+        object Holder {
+            isolated var d: mut ptr Data
+            public func total() -> Int {
+                return readTwo(self.d)
+            }
+        }
+        func main() {
+            let h := Holder(d: Data(v: 21))
+            println(h.total())
+        }
+        """
+        XCTAssertEqual(try run(varLocalMultipleAlias), "42\n")
+
+        let varLocalMultipleEscape = """
+        struct Data { v: Int }
+        func badHelper(d: local multiple ptr Data) -> multiple ptr Data {
+            var a := d
+            return a
+        }
+        object Holder {
+            isolated var d: mut ptr Data
+            public func leak() -> multiple ptr Data {
+                return badHelper(self.d)
+            }
+        }
+        func main() {}
+        """
+        assertPointerError(varLocalMultipleEscape, code: .LP005)
+
+        // `for x in self.items` on isolated `single mut ptr Array<Int>` works read-only; mutation inside loop -> LP007
+        let forOverIsolatedPtrOk = """
+        import Collections.Array
+        object Bag {
+            isolated var items: mut ptr Array<Int>
+            public func sum() -> Int {
+                var total := 0
+                for x in self.items {
+                    total := total + x
+                }
+                return total
+            }
+        }
+        func main() {
+            let b := Bag(items: [10, 20, 12])
+            println(b.sum())
+        }
+        """
+        XCTAssertEqual(try run(forOverIsolatedPtrOk), "42\n")
+
+        let forOverIsolatedPtrMutate = """
+        import Collections.Array
+        func bumpArr(a: local mut ptr Array<Int>) { a.add(9) }
+        object Bag {
+            isolated var items: mut ptr Array<Int>
+            public mutating func bad() {
+                for x in self.items {
+                    bumpArr(mut self.items)
+                }
+            }
+        }
+        func main() {}
+        """
+        assertPointerError(forOverIsolatedPtrMutate, code: .LP007)
     }
 }

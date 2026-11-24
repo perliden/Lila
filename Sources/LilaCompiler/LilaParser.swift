@@ -774,7 +774,7 @@ struct AnnotationListParser: Parser {
 
 /// Parses concrete, generic, pointer, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
-    private static let pointerModifierWords: Set<String> = ["local", "single", "multiple", "mut", "ptr"]
+    static let pointerModifierWords: Set<String> = ["local", "single", "multiple", "mut", "ptr"]
 
     private static func parsePointerModifiers(
         _ modifiers: [(word: String, pos: Substring)]
@@ -793,18 +793,14 @@ struct TypeAnnotation: Parser {
             )
         }
         let prefix = modifiers.dropLast()
-        if prefix.isEmpty {
-            throw LilaSyntaxError(
-                "bare 'ptr' requires 'single', 'multiple', or 'local'; canonical order is: \(canonical)",
-                at: modifiers[0].pos
-            )
-        }
         let words = prefix.map(\.word)
         // Implementer's Addendum 3.2.5: accept non-canonical `local mut multiple ptr` so checker emits LP006.
         if words == ["local", "mut", "multiple"] {
             return .local(isMultiple: true, isMutable: true)
         }
         switch words {
+        case []: return .single(isMutable: false)
+        case ["mut"]: return .single(isMutable: true)
         case ["single"]: return .single(isMutable: false)
         case ["single", "mut"]: return .single(isMutable: true)
         case ["multiple"]: return .multiple(isMutable: false)
@@ -2119,6 +2115,18 @@ struct ParamListParser: Parser {
         if input.first != ")" {
             while true {
                 try Spaces(includesLineBreaks: true).parse(&input)
+                var isTakes = false
+                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
+                    var afterTakes = afterWord
+                    let beforeSpace = afterTakes.startIndex
+                    if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
+                       afterTakes.startIndex > beforeSpace,
+                       let nextCh = afterTakes.first,
+                       LilaLexicon.isIdentifierStart(nextCh) {
+                        isTakes = true
+                        input = afterTakes
+                    }
+                }
                 let pPos = input
                 let pName = try Name(role: "parameter name").parse(&input)
                 guard !seenParams.contains(pName) else {
@@ -2128,16 +2136,17 @@ struct ParamListParser: Parser {
                 try Spaces(includesLineBreaks: true).parse(&input)
                 try Symbol(":").parse(&input)
                 try Spaces(includesLineBreaks: true).parse(&input)
-                var isTakes = false
                 if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
                     var afterTakes = afterWord
                     let beforeSpace = afterTakes.startIndex
-                    if LilaLexicon.skipSpacesNonThrowing(&afterTakes),
+                    if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
                        afterTakes.startIndex > beforeSpace,
                        let nextCh = afterTakes.first,
                        LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
-                        isTakes = true
-                        input = afterTakes
+                        throw LilaSyntaxError(
+                            "'takes' must appear before the parameter name (use 'takes \(pName): <type>', form: takes name: type)",
+                            at: input
+                        )
                     }
                 }
                 let pType = try TypeAnnotation().parse(&input)
@@ -2228,14 +2237,23 @@ struct StructDeclarationParser: Parser {
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
             let fieldPos = input
+            if input.first == "@" {
+                throw LilaSyntaxError("annotations cannot be applied to struct fields or 'deinit'", at: fieldPos)
+            }
             if let (word, afterWord) = LilaLexicon.peekWord(input), word == "deinit" {
-                var braceProbe = afterWord
-                try Spaces().parse(&braceProbe)
-                if braceProbe.first == LilaLexicon.blockOpen {
+                var probe = afterWord
+                try Spaces().parse(&probe)
+                if probe.first == ":" && !probe.hasPrefix(":=") {
+                    // Field literally named `deinit`
+                } else if probe.first == "(" {
+                    throw LilaSyntaxError("'deinit' takes no parameters", at: probe)
+                } else if probe.hasPrefix("->") {
+                    throw LilaSyntaxError("'deinit' cannot specify a return type", at: probe)
+                } else if probe.first == LilaLexicon.blockOpen {
                     guard deinitBody == nil else {
                         throw LilaSyntaxError("duplicate 'deinit' block in struct '\(name)'", at: fieldPos)
                     }
-                    input = braceProbe
+                    input = probe
                     deinitBody = try BlockParser().parse(&input)
                     let separators = try StatementSeparators().parse(&input)
                     if isAtBlockClose(input) { break }
@@ -2243,13 +2261,29 @@ struct StructDeclarationParser: Parser {
                         throw LilaSyntaxError("expected ',', ';', or newline after 'deinit' block", at: input)
                     }
                     continue
+                } else {
+                    throw LilaSyntaxError("expected '{' after 'deinit'", at: probe)
                 }
             }
             guard let first = input.first, LilaLexicon.isIdentifierStart(first) else {
                 throw LilaSyntaxError("expected field declaration or '\(LilaLexicon.blockClose)'", at: input)
             }
-            if let (word, _) = LilaLexicon.peekWord(input), word == "isolated" {
-                throw LilaSyntaxError("'isolated' can only be used on object fields, not struct fields", at: fieldPos)
+            if let (word, afterWord) = LilaLexicon.peekWord(input) {
+                if word == "isolated" {
+                    var afterMod = afterWord
+                    try Spaces().parse(&afterMod)
+                    if LilaLexicon.peekWord(afterMod)?.word == "deinit" {
+                        throw LilaSyntaxError("'deinit' cannot have a visibility modifier ('isolated')", at: fieldPos)
+                    }
+                    throw LilaSyntaxError("'isolated' can only be used on object fields, not struct fields", at: fieldPos)
+                }
+                if word == "public" || word == "private" || word == "mutating" {
+                    var afterMod = afterWord
+                    try Spaces().parse(&afterMod)
+                    if LilaLexicon.peekWord(afterMod)?.word == "deinit" {
+                        throw LilaSyntaxError("'deinit' cannot be marked '\(word)'", at: fieldPos)
+                    }
+                }
             }
             let fName = try Name(role: "field name").parse(&input)
             guard !seenFields.contains(fName) else {
@@ -2297,6 +2331,7 @@ struct ObjectDeclarationParser: Parser {
         var associatedTypes: [LilaAssociatedTypeBinding] = []
         var fields: [LilaObjectField] = []
         var initializer: LilaObjectInit? = nil
+        var deinitDecl: LilaObjectDeinit? = nil
         var methods: [LilaObjectMethod] = []
         var operators: [LilaOperatorDecl] = []
         var seenMembers = Set<String>()
@@ -2414,12 +2449,18 @@ struct ObjectDeclarationParser: Parser {
                     if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
                         throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
                     }
+                    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+                        throw LilaSyntaxError("'deinit' cannot be marked 'mutating'", at: input)
+                    }
                     try Keyword("func").parse(&input)
                 } else {
                     input = kwProbe
                 }
                 try Spaces().parse(&input)
                 let memberPos = input
+                if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+                    throw LilaSyntaxError("'deinit' cannot be declared with 'func'; write 'deinit { ... }'", at: memberPos)
+                }
                 if let (nextWord, restAfterInit) = LilaLexicon.peekWord(input), nextWord == "init" {
                     if isMutating {
                         throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
@@ -2460,6 +2501,27 @@ struct ObjectDeclarationParser: Parser {
                         body: body
                     ))
                 }
+
+            case "deinit":
+                if explicitVisibility != nil {
+                    throw LilaSyntaxError("'deinit' cannot have a visibility modifier ('public', 'private', or 'isolated')", at: visPos)
+                }
+                if memberAnnotations.isPure {
+                    throw LilaSyntaxError("'deinit' cannot be marked '@pure'", at: input)
+                }
+                guard deinitDecl == nil else {
+                    throw LilaSyntaxError("duplicate 'deinit' block in object '\(name)'", at: input)
+                }
+                input = kwProbe
+                try Spaces().parse(&input)
+                if input.first == "(" {
+                    throw LilaSyntaxError("'deinit' takes no parameters", at: input)
+                }
+                if input.hasPrefix("->") {
+                    throw LilaSyntaxError("'deinit' cannot specify a return type", at: input)
+                }
+                let body = try BlockParser().parse(&input)
+                deinitDecl = LilaObjectDeinit(annotations: memberAnnotations, body: body)
 
             case "operator":
                 if explicitVisibility == .isolated {
@@ -2513,6 +2575,7 @@ struct ObjectDeclarationParser: Parser {
             associatedTypes: associatedTypes,
             fields: fields,
             initializer: initializer,
+            deinitDecl: deinitDecl,
             methods: methods,
             operators: operators
         )
@@ -2561,6 +2624,18 @@ struct AliasDeclarationParser: Parser {
         if input.first == "(" || input.first == "@" {
             let fnType = try TypeAnnotation().parse(&input)
             return .aliasTypeDecl(name: name, targetType: fnType)
+        }
+        if let (firstWord, afterWord) = LilaLexicon.peekWord(input),
+           TypeAnnotation.pointerModifierWords.contains(String(firstWord)) {
+            var afterMod = afterWord
+            let beforeSpace = afterMod.startIndex
+            if LilaLexicon.skipSpacesNonThrowing(&afterMod),
+               afterMod.startIndex > beforeSpace,
+               let nextCh = afterMod.first,
+               LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
+                let ptrType = try TypeAnnotation().parse(&input)
+                return .aliasTypeDecl(name: name, targetType: ptrType)
+            }
         }
         let target = try Name(role: "alias target").parse(&input)
         var afterTarget = input
@@ -2944,6 +3019,8 @@ struct StatementParser: Parser {
                 throw LilaSyntaxError("'isolated' can only be used on fields inside an 'object' declaration", at: probe)
             case "implements":
                 throw LilaSyntaxError("'implements' can only be used in type declarations", at: probe)
+            case "deinit":
+                throw LilaSyntaxError("'deinit' can only be used inside a 'struct' or 'object' declaration", at: probe)
             case "operator":
                 throw LilaSyntaxError("'operator' can only be used inside 'typespec' or 'object'", at: probe)
             case "else":

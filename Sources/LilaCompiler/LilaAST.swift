@@ -567,6 +567,19 @@ public struct LilaObjectInit: Equatable, Sendable {
     }
 }
 
+public struct LilaObjectDeinit: Equatable, Sendable {
+    public let annotations: LilaAnnotations
+    public let body: [LilaStmt]
+
+    public init(
+        annotations: LilaAnnotations = .empty,
+        body: [LilaStmt]
+    ) {
+        self.annotations = annotations
+        self.body = body
+    }
+}
+
 public struct LilaObjectMethod: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let visibility: LilaVisibility
@@ -791,6 +804,9 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case takes(LilaExpr)
     /// Lowered heap allocation of a newly constructed value into a persistent pointer.
     case allocPointer(kind: LilaPointerKind, value: LilaExpr)
+    /// Lowered pointer conversion (freeze `single -> multiple`, or drop `mut` on `single`),
+    /// re-tagging the runtime pointer kind on the same heap box without running cleanup.
+    case convertPointer(kind: LilaPointerKind, expr: LilaExpr)
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
@@ -839,6 +855,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
         associatedTypes: [LilaAssociatedTypeBinding],
         fields: [LilaObjectField],
         initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit?,
         methods: [LilaObjectMethod],
         operators: [LilaOperatorDecl]
     )
@@ -913,6 +930,7 @@ extension LilaStmt {
         associatedTypes: [LilaAssociatedTypeBinding],
         fields: [LilaObjectField],
         initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit? = nil,
         methods: [LilaObjectMethod],
         operators: [LilaOperatorDecl]
     ) -> LilaStmt {
@@ -924,6 +942,7 @@ extension LilaStmt {
             associatedTypes: associatedTypes,
             fields: fields,
             initializer: initializer,
+            deinitDecl: deinitDecl,
             methods: methods,
             operators: operators
         )
@@ -933,6 +952,7 @@ extension LilaStmt {
         name: String,
         fields: [LilaObjectField],
         initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit? = nil,
         methods: [LilaObjectMethod]
     ) -> LilaStmt {
         .objectDecl(
@@ -943,6 +963,7 @@ extension LilaStmt {
             associatedTypes: [],
             fields: fields,
             initializer: initializer,
+            deinitDecl: deinitDecl,
             methods: methods,
             operators: []
         )

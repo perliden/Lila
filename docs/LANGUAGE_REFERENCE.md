@@ -337,7 +337,7 @@ struct Pair<A, B> {
   - Directly or mutually recursive structs (without an intervening `union` or function type introducing indirection) are rejected at compile time.
 
 ### Objects, Methods, Associated Types & Operators (`object`)
-Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional generic parameters and `implements` conformances:
+Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, an optional `deinit`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional generic parameters and `implements` conformances:
 
 ```lila
 object Person {
@@ -373,9 +373,13 @@ object Person {
   - An object may declare at most one explicit initializer (`[public | private] func init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
   - Default field initializers are evaluated before the `init` body. Inside `init`, the compiler enforces **compile-time definite initialization** across all control-flow paths: an individual field `self.f` cannot be read or borrowed until definitely initialized, a `let` field (including one with a default initializer) can be assigned at most once along any path, `self` as a whole cannot be used or used to call `self.method(...)` until every field is definitely initialized (`self.init(...)` is not supported), and every field must be initialized before `init` returns.
   - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression (`LP011`). Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `func init` when internal fields should not be caller-supplied.
+- **Deinitializers (`deinit { ... }`)**:
+  - An object (or `struct`) may declare at most one `deinit { ... }` block (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; objects may annotate `@sideEffects(...)` within the object's effect bound; `deinit` cannot be marked `@pure`).
+  - Inside `init` and `deinit`, `self` has temporary local mutable access (`self` cannot escape via return, storage, or capture — `LP005`).
+  - Types declaring `deinit` are non-copyable (`LP011`), cannot be owned by `multiple [mut] ptr` (`LP013`), and clean up by running `deinit` first followed by fields in reverse declaration order.
 - **`self` & Methods**:
   - All member methods inside `object` require `func`.
-  - Inside methods and `init`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
+  - Inside methods, `init`, and `deinit`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
 - **Associated Type Bindings (`type AssocName = Type`)**:
   - Supply concrete or parameterized types for typespecs requiring associated types (e.g., `type Element = T`). Inside the object's signatures, `Element` or `Self.Element` resolves to the bound type.
 - **Custom Operators (`[public | private] operator <op>(...) -> Ret`)**:
@@ -383,8 +387,8 @@ object Person {
   - Overloadable unary operators: `-`, `!` (require 1 parameter of type `Self`, non-`Void` return type).
   - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (`LP011`).
 - **Mutating Methods & Value Semantics**:
-  - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or `deinit` struct), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
-  - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating func` on `p` is allowed.
+  - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or a `deinit` struct/object), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
+  - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating func` on `p` is allowed (except shallow mutability through a nested mutable pointer field).
   - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating func`. Calling a `mutating func` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time.
 
 #### Object Isolation (`isolated` fields)
@@ -394,9 +398,9 @@ object Person {
 - **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned. A `multiple ptr` or `multiple mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single [mut] ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error; declare such fields `private` or `public`.
 - **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving a `single [mut] ptr` via `takes`.
 - **Pointer-Free / Copyable Values (Rule 0)**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
-- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, or aliased via an inferred `let` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `func`, moved out via `takes`, or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, `for..in`, or custom `operator`s.
+- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, borrowed in-place by `for..in` (when elements are copyable and pointer-free, enforcing `LP007` exclusivity), or aliased via an inferred `let`/`var` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `func`, moved out of fields via `takes` (`LP010`), or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, or custom `operator`s.
 - **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a `local` receiver (mutating method calls also enforce receiver-aware Rule A `LP007` exclusivity against overlapping `self`-rooted arguments).
-- **Non-Copyable Buffers & `struct deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct deinit` blocks cannot leak references to non-copyable/pointer fields.
+- **Non-Copyable Buffers & `deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct` / `object` `deinit` blocks cannot leak references to `self` or non-copyable/pointer fields (`LP005`).
 
 ### Functions
 User-defined functions are declared with `func`, optionally with generic parameters:
@@ -1081,7 +1085,7 @@ func main() {
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Concurrency & Deferred Isolation Extensions**: `LiThread`s, synchronized objects, manual locking, moving out of `isolated` fields, `object deinit`, and borrowed views/slices/iterators are planned future features not yet implemented.
+2. **Concurrency & Deferred Isolation Extensions**: `LiThread`s, synchronized objects, manual locking, moving out of `isolated` fields, and borrowed views/slices/iterators are planned future features not yet implemented.
 3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.

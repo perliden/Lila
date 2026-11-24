@@ -334,7 +334,7 @@ enum LilaComptimeEvaluator {
                 state.rootEnv.structs[name] = fields
             case .unionDecl(let name, _, _, let variants):
                 state.rootEnv.unions[name] = variants
-            case .objectDecl(_, let name, _, _, _, let fields, let initializer, let methods, _):
+            case .objectDecl(_, let name, _, _, _, let fields, let initializer, _, let methods, _):
                 state.rootEnv.objects[name] = ComptimeObjectDef(
                     name: name,
                     fields: fields,
@@ -463,7 +463,7 @@ enum LilaComptimeEvaluator {
             let loweredBody = try lowerStatements(body, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
             return .funcDecl(annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody)
 
-        case .objectDecl(let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let methods, let ops):
+        case .objectDecl(let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
             let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                 methods.contains(where: {
                     LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -487,6 +487,12 @@ enum LilaComptimeEvaluator {
                     visibility: id.visibility,
                     params: id.params,
                     body: try lowerStatements(id.body, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
+                )
+            }
+            let loweredDeinit = try deinitDecl.map { dd in
+                LilaObjectDeinit(
+                    annotations: dd.annotations,
+                    body: try lowerStatements(dd.body, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
                 )
             }
             let loweredMethods = try methods.map { m in
@@ -518,9 +524,16 @@ enum LilaComptimeEvaluator {
                 associatedTypes: assoc,
                 fields: loweredFields,
                 initializer: loweredInit,
+                deinitDecl: loweredDeinit,
                 methods: loweredMethods,
                 operators: loweredOps
             )
+
+        case .structDecl(let name, let tp, let conf, let fields, let deinitBody):
+            let loweredDeinit = try deinitBody.map {
+                try lowerStatements($0, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
+            }
+            return .structDecl(name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
 
         case .expr(let expr):
             if case .comptimeExpr(let inner) = expr {
@@ -533,7 +546,7 @@ enum LilaComptimeEvaluator {
             }
             return .expr(try lowerExpr(expr, in: env, state: state))
 
-        case .breakStmt, .continueStmt, .structDecl, .unionDecl,
+        case .breakStmt, .continueStmt, .unionDecl,
              .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
              .importDecl, .subscriptAssignment, .forEachLoop:
             return stmt
@@ -574,13 +587,13 @@ enum LilaComptimeEvaluator {
             return .genericCall(
                 name: name,
                 typeArgs: ta,
-                args: try args.map { LilaCallArg(label: $0.label, expr: try lowerExpr($0.expr, in: env, state: state)) }
+                args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr, in: env, state: state)) }
             )
 
         case .callValue(let callee, let args):
             return .callValue(
                 callee: try lowerExpr(callee, in: env, state: state),
-                args: try args.map { LilaCallArg(label: $0.label, expr: try lowerExpr($0.expr, in: env, state: state)) }
+                args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr, in: env, state: state)) }
             )
 
         case .memberAccess(let target, let member):
@@ -590,7 +603,7 @@ enum LilaComptimeEvaluator {
             return .methodCall(
                 target: try lowerExpr(target, in: env, state: state),
                 method: method,
-                args: try args.map { LilaCallArg(label: $0.label, expr: try lowerExpr($0.expr, in: env, state: state)) }
+                args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr, in: env, state: state)) }
             )
 
         case .qualifiedVariant(let tn, let ta, let v, let args):
@@ -598,14 +611,14 @@ enum LilaComptimeEvaluator {
                 typeName: tn,
                 typeArgs: ta,
                 variant: v,
-                args: try args?.map { LilaCallArg(label: $0.label, expr: try lowerExpr($0.expr, in: env, state: state)) }
+                args: try args?.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr, in: env, state: state)) }
             )
 
         case .constructUnion(let tn, let v, let args):
             return .constructUnion(
                 typeName: tn,
                 variant: v,
-                args: try args.map { LilaCallArg(label: $0.label, expr: try lowerExpr($0.expr, in: env, state: state)) }
+                args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr, in: env, state: state)) }
             )
 
         case .arrayLiteral(let elems):
@@ -645,6 +658,15 @@ enum LilaComptimeEvaluator {
                 targetType: targetType,
                 args: try args.map { try lowerExpr($0, in: env, state: state) }
             )
+
+        case .takes(let inner):
+            return .takes(try lowerExpr(inner, in: env, state: state))
+
+        case .allocPointer(let kind, let value):
+            return .allocPointer(kind: kind, value: try lowerExpr(value, in: env, state: state))
+
+        case .convertPointer(let kind, let value):
+            return .convertPointer(kind: kind, expr: try lowerExpr(value, in: env, state: state))
 
         default:
             return expr
@@ -893,7 +915,7 @@ enum LilaComptimeEvaluator {
             env.unions[name] = variants
             return .next
 
-        case .objectDecl(_, let name, _, _, _, let fields, let initializer, let methods, _):
+        case .objectDecl(_, let name, _, _, _, let fields, let initializer, _, let methods, _):
             env.objects[name] = ComptimeObjectDef(name: name, fields: fields, initializer: initializer, methods: methods)
             return .next
 
@@ -1225,7 +1247,7 @@ enum LilaComptimeEvaluator {
         case .genericCall(let name, _, _), .qualifiedVariant(let name, _, _, _):
             throw LilaCompileError.comptimeUnsupportedOperation("unspecialized generic '\(name)' cannot evaluate at compile time")
 
-        case .takes, .allocPointer:
+        case .takes, .allocPointer, .convertPointer:
             throw LilaCompileError.comptimeUnsupportedOperation("pointers and 'takes' cannot be evaluated at compile time")
         }
     }
