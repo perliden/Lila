@@ -5,7 +5,7 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 1. Behavioral Typespecs & Explicit Conformance
 
-    func testBehavioralTypespecConformanceSuccessAndFailure() throws {
+    func testBehavioralTypespecConformanceSuccessAndFailure() async throws {
         let valid = """
         typespec CounterSpec = object {
             var count: Int32
@@ -36,7 +36,7 @@ final class LilaStep5Tests: XCTestCase {
             println(advance(c, 3))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: valid), "16\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: valid), "16\n")
 
         // Missing `implements` fails even when structurally identical (no structural duck typing)
         let missingImplements = """
@@ -51,7 +51,7 @@ final class LilaStep5Tests: XCTestCase {
             println(run(Greeter()))
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingImplements)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: missingImplements)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .constraintNotSatisfied(type: "Greeter", constraint: "Greetable", param: "T")
@@ -66,7 +66,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateMethod)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: privateMethod)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .conformanceViolation(type: "Impl", typespec: "Spec", reason: "method 'ping' must be 'public'")
@@ -81,7 +81,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: mutatingMismatch)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: mutatingMismatch)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .conformanceViolation(type: "Impl", typespec: "Spec", reason: "method 'read' cannot be 'mutating'")
@@ -96,7 +96,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: immutableField)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: immutableField)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .conformanceViolation(type: "Impl", typespec: "Spec", reason: "field 'value' must be mutable ('var')")
@@ -106,7 +106,7 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 2. Built-in Sealed Numeric Categories
 
-    func testBuiltInNumericCategories() throws {
+    func testBuiltInNumericCategories() async throws {
         let source = """
         func addTwo<T: Number>(a: T, b: T) -> T {
             return a + b
@@ -139,7 +139,7 @@ final class LilaStep5Tests: XCTestCase {
             println(halfFloat(Float32(9.0)))
         }
         """
-        let output = try LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "30\n150\n4.0\n10\n6\n-9\n-2.5\n4.5\n")
 
         // Unsigned int rejected by SignedInt
@@ -150,7 +150,7 @@ final class LilaStep5Tests: XCTestCase {
             println(f(u))
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: unsignedInSigned)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: unsignedInSigned)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .constraintNotSatisfied(type: "UInt32", constraint: "SignedInt", param: "T")
@@ -164,7 +164,7 @@ final class LilaStep5Tests: XCTestCase {
             println(f("nope"))
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: stringInNumber)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: stringInNumber)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .constraintNotSatisfied(type: "String", constraint: "Number", param: "T")
@@ -176,7 +176,7 @@ final class LilaStep5Tests: XCTestCase {
         typespec Number = String
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: redefineSpec)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: redefineSpec)) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInTypespec("Number"))
         }
 
@@ -184,7 +184,7 @@ final class LilaStep5Tests: XCTestCase {
         object MyNum implements SignedInt {}
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: implementBuiltin)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: implementBuiltin)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .cannotImplementSealedTypespec(typespec: "SignedInt", type: "MyNum")
@@ -194,7 +194,7 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 3. Hierarchical Composition (&, |) & Transitive Conformance
 
-    func testCompositionIntersectionUnionAndTransitivity() throws {
+    func testCompositionIntersectionUnionAndTransitivity() async throws {
         let source = """
         typespec HasSize = object {
             func size() -> Int
@@ -254,7 +254,7 @@ final class LilaStep5Tests: XCTestCase {
             println(acceptEither(42))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "64\npkt\nok\n10\nd\ntrue\ntrue\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "64\npkt\nok\n10\nd\ntrue\ntrue\n")
 
         // Union typespec cannot be implemented directly
         let directUnionImpl = """
@@ -266,14 +266,14 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: directUnionImpl)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: directUnionImpl)) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotImplementUnionTypespec(typespec: "AOrB"))
         }
     }
 
     // MARK: - 4. Generics, Inference, Recursion & Declaration-Time Checking
 
-    func testGenericsInferenceRecursionAndDeclarationErrors() throws {
+    func testGenericsInferenceRecursionAndDeclarationErrors() async throws {
         let source = """
         func id<T>(x: T) -> T {
             return x
@@ -336,7 +336,7 @@ final class LilaStep5Tests: XCTestCase {
             println(pair.second)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "42\n42\n7\n10\ntrue\n10\nnested\n10\nhello\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "42\n42\n7\n10\ntrue\n10\nnested\n10\nhello\n")
 
         // Uncalled invalid generic function fails at declaration time
         let uncalledInvalidGeneric = """
@@ -345,7 +345,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: uncalledInvalidGeneric)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: uncalledInvalidGeneric)) { err in
             XCTAssertEqual(err as? LilaCompileError, .typeMismatch(expected: "String", actual: "T"))
         }
 
@@ -362,7 +362,7 @@ final class LilaStep5Tests: XCTestCase {
             explode(1)
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: infiniteMono)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: infiniteMono)) { err in
             guard case .genericRecursionLimitExceeded = err as? LilaCompileError else {
                 XCTFail("Expected genericRecursionLimitExceeded, got \(err)")
                 return
@@ -373,14 +373,14 @@ final class LilaStep5Tests: XCTestCase {
         let genericMain = """
         func main<T>() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: genericMain)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: genericMain)) { err in
             XCTAssertEqual(err as? LilaCompileError, .invalidEntryPoint("entry point 'main' cannot be generic"))
         }
     }
 
     // MARK: - 5. Generic Typespecs & Associated Types
 
-    func testGenericTypespecsAndAssociatedTypes() throws {
+    func testGenericTypespecsAndAssociatedTypes() async throws {
         let source = """
         typespec Container<T> = object {
             func get(idx: Int) -> T
@@ -424,7 +424,7 @@ final class LilaStep5Tests: XCTestCase {
             println(sumTwo(nums))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "LILA\n42\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "LILA\n42\n")
 
         // Associated type constraint violation
         let badAssocConstraint = """
@@ -438,7 +438,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: badAssocConstraint)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: badAssocConstraint)) { err in
             guard case .conformanceViolation(let type, let spec, _) = err as? LilaCompileError else {
                 XCTFail("Expected conformanceViolation, got \(err)")
                 return
@@ -450,7 +450,7 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 6. Operator Requirements & Custom Operators
 
-    func testOperatorRequirementsAndCustomOperators() throws {
+    func testOperatorRequirementsAndCustomOperators() async throws {
         let source = """
         typespec Addable = object {
             operator +(a: Self, b: Self) -> Self
@@ -507,7 +507,7 @@ final class LilaStep5Tests: XCTestCase {
             println(m.value)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "-10\ntrue\ntrue\n15\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "-10\ntrue\ntrue\n15\n")
 
         // Object missing unary `-` fails Negatable conformance
         let missingNegOp = """
@@ -519,7 +519,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: missingNegOp)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: missingNegOp)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .conformanceViolation(type: "PositiveOnly", typespec: "Negatable", reason: "missing operator '-'")
@@ -533,7 +533,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: fnFieldEquatable)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: fnFieldEquatable)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .conformanceViolation(type: "CallbackBox", typespec: "Equatable", reason: "missing operator '=='")
@@ -543,7 +543,7 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 7. Marker Typespecs, Complete Declarations, Sealed Typespecs & Conflicts
 
-    func testMarkerTypespecsSealedTypespecsAndDuplicateRules() throws {
+    func testMarkerTypespecsSealedTypespecsAndDuplicateRules() async throws {
         // Marker typespecs are nominal and distinct
         let markerCheck = """
         typespec ThreadSafe
@@ -554,7 +554,7 @@ final class LilaStep5Tests: XCTestCase {
             requireSer(SafeObj())
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: markerCheck)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: markerCheck)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .constraintNotSatisfied(type: "SafeObj", constraint: "Serializable", param: "T")
@@ -572,7 +572,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: sealedSpecReject)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: sealedSpecReject)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .cannotImplementSealedTypespec(typespec: "Trusted", type: "BadType")
@@ -591,7 +591,7 @@ final class LilaStep5Tests: XCTestCase {
             println(same(Code(7), Code(7)))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: inlineStructAndNewtypeOk), "true\ntrue\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: inlineStructAndNewtypeOk), "true\ntrue\n")
 
         // Duplicate direct conformance within `implements`
         let directDuplicate = """
@@ -599,7 +599,7 @@ final class LilaStep5Tests: XCTestCase {
         object Dup implements Mark, Mark {}
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: directDuplicate)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: directDuplicate)) { err in
             XCTAssertEqual(err as? LilaCompileError, .duplicateConformance(type: "Dup", typespec: "Mark"))
         }
 
@@ -614,7 +614,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: transitiveDuplicate)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: transitiveDuplicate)) { err in
             XCTAssertEqual(err as? LilaCompileError, .duplicateConformance(type: "List", typespec: "Container"))
         }
 
@@ -628,14 +628,14 @@ final class LilaStep5Tests: XCTestCase {
             println(b.val)
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: privateAccessRejected)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: privateAccessRejected)) { err in
             XCTAssertEqual(err as? LilaCompileError, .inaccessibleMember(type: "SecretBox", member: "val"))
         }
     }
 
     // MARK: - 8. Compile-Time-Only Guarantees & REPL Persistence
 
-    func testCompileTimeErasureAndReplPersistence() throws {
+    func testCompileTimeErasureAndReplPersistence() async throws {
         // Using a typespec as a concrete variable type fails
         let concreteTypespecVar = """
         typespec Printable = object { func show() -> String }
@@ -643,7 +643,7 @@ final class LilaStep5Tests: XCTestCase {
             let x: Printable := 1
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: concreteTypespecVar)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: concreteTypespecVar)) { err in
             XCTAssertEqual(err as? LilaCompileError, .typespecUsedAsConcreteType("Printable"))
         }
 
@@ -675,23 +675,23 @@ final class LilaStep5Tests: XCTestCase {
                 break
             }
         }
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "5\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "5\n")
 
         // REPL persistence across lines
         let env = LilaEnvironment()
-        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "typespec Named = object { func name() -> String }",
             environment: env
         )
-        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "object NamedInt implements Named { public let v: Int32; public func name() -> String { return \"i32\" } }",
             environment: env
         )
-        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "func labelOf<T: Named>(x: T) -> String { return x.name() }",
             environment: env
         )
-        let (out, val) = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (out, val) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "labelOf(NamedInt(v: 9))",
             environment: env
         )
@@ -701,14 +701,14 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 9. Audit Fixes & Edge Cases
 
-    func testAuditFixesBareGenericsSelfCapabilitiesAndSealedSpecs() throws {
+    func testAuditFixesBareGenericsSelfCapabilitiesAndSealedSpecs() async throws {
         // 1. Bare unparameterized generics rejected (while `sealed typespec ... for Base` still works)
         let bareGeneric = """
         struct Box<T> { val: T }
         func take(b: Box) {}
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: bareGeneric)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: bareGeneric)) { err in
             XCTAssertEqual(err as? LilaCompileError, .genericArgumentCountMismatch(name: "Box", expected: 1, actual: 0))
         }
 
@@ -720,7 +720,7 @@ final class LilaStep5Tests: XCTestCase {
         }
         func main() { println(Box<Int>(val: 1).ok()) }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: sealedForGenericBase), "true\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: sealedForGenericBase), "true\n")
 
         // 2. Associated types inside `.function` types (conformance & generic monomorphization)
         let assocInFunctionType = """
@@ -750,7 +750,7 @@ final class LilaStep5Tests: XCTestCase {
             applyFirst(Pair<Int32>(a: 3, b: 4), show)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: assocInFunctionType), "3\n4\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: assocInFunctionType), "3\n4\n")
 
         // 3. `ensureTypeReady` validates generics nested inside function types
         let invalidNestedInFn = """
@@ -758,12 +758,12 @@ final class LilaStep5Tests: XCTestCase {
         func take(f: (NumBox<String>) -> Void) {}
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: invalidNestedInFn)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: invalidNestedInFn)) { err in
             XCTAssertEqual(err as? LilaCompileError, .constraintNotSatisfied(type: "String", constraint: "Number", param: "T"))
         }
 
         // 4. `Self` rejected outside type context and substituted inside `Box<Self>`
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: "func main() { let x: Self := 1 }")) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "func main() { let x: Self := 1 }")) { err in
             XCTAssertEqual(err as? LilaCompileError, .selfTypeOutsideTypeContext)
         }
 
@@ -780,7 +780,7 @@ final class LilaStep5Tests: XCTestCase {
             println(w.inner.id)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: selfInGenericCall), "77\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: selfInGenericCall), "77\n")
 
         // 5. `A & B` intersection preserves mutable fields, associated constraints, and non-mutating overloads
         let intersectionCaps = """
@@ -811,7 +811,7 @@ final class LilaStep5Tests: XCTestCase {
             println(tweak(Item()))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: intersectionCaps), "10\n19\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: intersectionCaps), "10\n19\n")
 
         // 6. `sealed typespec` without `for` rejects purely compositional direct `implements`
         let sealedNoFor = """
@@ -821,7 +821,7 @@ final class LilaStep5Tests: XCTestCase {
         object Impl implements Combo {}
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: sealedNoFor)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: sealedNoFor)) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotImplementSealedTypespec(typespec: "Combo", type: "Impl"))
         }
 
@@ -846,7 +846,7 @@ final class LilaStep5Tests: XCTestCase {
 
     // MARK: - 10. Complete Type Declarations & Built-In Value Capabilities
 
-    func testCompleteTypeDeclarationsAndBuiltInCapabilities() throws {
+    func testCompleteTypeDeclarationsAndBuiltInCapabilities() async throws {
         let builtInCapabilitiesSource = """
         func checkOrd<T: Comparable>(a: T, b: T) -> Int {
             return a.compare(b)
@@ -937,7 +937,7 @@ final class LilaStep5Tests: XCTestCase {
             "-1", "100",
             "-1", "true", "true",
         ].joined(separator: "\n") + "\n"
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: builtInCapabilitiesSource), expectedOutput)
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: builtInCapabilitiesSource), expectedOutput)
 
         // Comptime and runtime hashes match identically for built-in values
         let comptimeRuntimeHashSync = """
@@ -950,11 +950,11 @@ final class LilaStep5Tests: XCTestCase {
             println(ctStr == rtStr)
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: comptimeRuntimeHashSync), "true\ntrue\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: comptimeRuntimeHashSync), "true\ntrue\n")
 
         // Built-in typespecs Equatable, Comparable, Hashable cannot be redefined
         for specName in ["Equatable", "Comparable", "Hashable"] {
-            XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: """
             typespec \(specName)
             func main() {}
             """)) { err in
@@ -970,7 +970,7 @@ final class LilaStep5Tests: XCTestCase {
             println(cmp(Point(1, 2), Point(3, 4)))
         }
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: userMissingComparable)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: userMissingComparable)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .constraintNotSatisfied(type: "Point", constraint: "Comparable", param: "T")
@@ -982,7 +982,7 @@ final class LilaStep5Tests: XCTestCase {
         newtype Id = Int implements Comparable
         func main() {}
         """
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: newtypeNoInheritance)) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: newtypeNoInheritance)) { err in
             XCTAssertEqual(
                 err as? LilaCompileError,
                 .conformanceViolation(type: "Id", typespec: "Comparable", reason: "missing method 'compare'")
@@ -990,8 +990,8 @@ final class LilaStep5Tests: XCTestCase {
         }
     }
 
-    func testBuiltInShadowingRejectedInVariablesAndComptimeParamsExecute() throws {
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+    func testBuiltInShadowingRejectedInVariablesAndComptimeParamsExecute() async throws {
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: """
         func main() {
             let Int := 1
         }
@@ -999,7 +999,7 @@ final class LilaStep5Tests: XCTestCase {
             XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInType("Int"))
         }
 
-        XCTAssertThrowsError(try LilaInterpreter.runAndCaptureOutput(source: """
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: """
         func main() {
             var Number := 2
         }
@@ -1020,10 +1020,10 @@ final class LilaStep5Tests: XCTestCase {
             println(addScaled<7, doubleVal>(5))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: comptimeSource), "17\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: comptimeSource), "17\n")
     }
 
-    func testLocalNominalDeclarationsInsideGenericFunctionsMonomorphize() throws {
+    func testLocalNominalDeclarationsInsideGenericFunctionsMonomorphize() async throws {
         let source = """
         @sideEffects(IO.Console)
         func summarizeLocal<T>(item: T, label: String) -> String {
@@ -1054,6 +1054,6 @@ final class LilaStep5Tests: XCTestCase {
             println(summarizeLocal("hi", "str"))
         }
         """
-        XCTAssertEqual(try LilaInterpreter.runAndCaptureOutput(source: source), "42\nnum\nhi\nstr\n")
+        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "42\nnum\nhi\nstr\n")
     }
 }

@@ -17,6 +17,153 @@ public final class LilaHeapBox: @unchecked Sendable {
     }
 }
 
+/// Runtime box backing `Invocation<R>` — consumes at most once via `execute` or `LiThread.launch`.
+public final class LilaInvocationBox: @unchecked Sendable {
+    public let function: LilaFunction
+    public let args: [LilaValue]
+    private let lock = NSLock()
+    private var consumed: Bool = false
+
+    public var returnType: LilaType { function.returnType }
+    public var effects: LilaEffectSet { function.effects }
+    public var isPure: Bool { function.isPure }
+
+    public init(function: LilaFunction, args: [LilaValue]) {
+        self.function = function
+        self.args = args
+    }
+
+    public func consume() -> (LilaFunction, [LilaValue])? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !consumed else { return nil }
+        consumed = true
+        return (function, args)
+    }
+
+    public func takeUnconsumedArgsForCleanup() -> [LilaValue]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !consumed else { return nil }
+        consumed = true
+        return args
+    }
+}
+
+/// Runtime box backing `LiThreadHandle<R>` — manages Swift `Task` lifecycle, `join`, and detachment.
+public final class LilaThreadHandleBox: @unchecked Sendable {
+    public enum JoinAction {
+        case immediate(LilaValue)
+        case awaitTask(Task<LilaValue, Error>)
+    }
+
+    private enum State {
+        case running
+        case joining
+        case completed(LilaValue)
+        case failed(Error)
+        case joined
+        case detached
+    }
+
+    public let returnType: LilaType
+    public let threadName: String
+    private let lock = NSLock()
+    private var task: Task<LilaValue, Error>?
+    private var state: State = .running
+
+    public init(returnType: LilaType, threadName: String) {
+        self.returnType = returnType
+        self.threadName = threadName
+    }
+
+    public func attachTask(_ task: Task<LilaValue, Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .running = state {
+            self.task = task
+        }
+    }
+
+    /// Transitions when worker finishes normally. Returns `true` if handle was already detached (worker must clean up `value`).
+    public func finish(with value: LilaValue) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        switch state {
+        case .detached:
+            self.task = nil
+            return true
+        case .joining:
+            state = .joined
+            self.task = nil
+            return false
+        case .running:
+            state = .completed(value)
+            self.task = nil
+            return false
+        default:
+            return false
+        }
+    }
+
+    public func markFailed(with error: Error) {
+        lock.lock()
+        defer { lock.unlock() }
+        state = .failed(error)
+        self.task = nil
+    }
+
+    public func beginJoin() throws -> JoinAction {
+        lock.lock()
+        defer { lock.unlock() }
+        switch state {
+        case .completed(let value):
+            state = .joined
+            self.task = nil
+            return .immediate(value)
+        case .failed(let error):
+            state = .joined
+            self.task = nil
+            throw error
+        case .running:
+            guard let task else {
+                throw LilaRuntimeError.invalidControlFlow("thread handle has no backing task")
+            }
+            state = .joining
+            return .awaitTask(task)
+        default:
+            throw LilaRuntimeError.invalidControlFlow("thread handle already joined or detached")
+        }
+    }
+
+    public func endJoin() {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .joining = state {
+            state = .joined
+        }
+        self.task = nil
+    }
+
+    /// Detaches an unjoined handle on scope exit; returns an orphaned completed value if the thread already finished.
+    public func detach() -> LilaValue? {
+        lock.lock()
+        defer { lock.unlock() }
+        switch state {
+        case .completed(let value):
+            state = .detached
+            self.task = nil
+            return value
+        case .running:
+            state = .detached
+            self.task = nil
+            return nil
+        default:
+            return nil
+        }
+    }
+}
+
 /// Runtime value representation for LILA.
 public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case int16(Int16)
@@ -38,6 +185,10 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case function(LilaFunction)
     /// Pointer to a boxed value on the heap (or temporary local wrapper).
     case pointer(kind: LilaPointerKind, box: LilaHeapBox)
+    /// Deferred call invocation created via `invocation fn(args...)`.
+    case invocation(LilaInvocationBox)
+    /// Running or completed spawned thread handle from `LiThread.launch`.
+    case threadHandle(LilaThreadHandleBox)
 
     public static func == (lhs: LilaValue, rhs: LilaValue) -> Bool {
         switch (lhs, rhs) {
@@ -78,6 +229,10 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return a == b
         case (.pointer(let k1, let b1), .pointer(let k2, let b2)):
             return k1 == k2 && b1 === b2
+        case (.invocation(let a), .invocation(let b)):
+            return a === b
+        case (.threadHandle(let a), .threadHandle(let b)):
+            return a === b
         default:
             return false
         }
@@ -131,6 +286,11 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return "<function \(fn.name.split(separator: "#").first.map(String.init) ?? fn.name)>"
         case .pointer(_, let box):
             return box.value.description
+        case .invocation(let box):
+            let fnName = box.function.name.split(separator: "#").first.map(String.init) ?? box.function.name
+            return "<invocation \(fnName) -> \(box.returnType.descriptionName)>"
+        case .threadHandle(let box):
+            return "<thread \(box.threadName) -> \(box.returnType.descriptionName)>"
         }
     }
 
@@ -151,6 +311,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .buffer: return "__Buffer"
         case .function(let fn): return fn.functionType.descriptionName
         case .pointer(let kind, let box): return "\(kind.modifierDescription) \(box.value.typeName)"
+        case .invocation(let box): return LilaType.invocation(returnType: box.returnType, effects: box.effects, isPure: box.isPure).descriptionName
+        case .threadHandle(let box): return LilaType.threadHandle(returnType: box.returnType).descriptionName
         }
     }
 
@@ -171,6 +333,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .buffer: return .buffer(.void)
         case .function(let fn): return fn.functionType
         case .pointer(let kind, let box): return .pointer(kind, box.value.lilaType)
+        case .invocation(let box): return .invocation(returnType: box.returnType, effects: box.effects, isPure: box.isPure)
+        case .threadHandle(let box): return .threadHandle(returnType: box.returnType)
         }
     }
 
@@ -308,6 +472,7 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
     case unknownObjectField(objectName: String, fieldName: String)
     case duplicateArgumentLabel(type: String, label: String)
     case trap(String)
+    case threadError(thread: String, message: String)
 
     public var description: String {
         switch self {
@@ -367,6 +532,8 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
             return "runtime error: duplicate argument label '\(label)' in constructor for '\(type)'"
         case .trap(let msg):
             return "runtime error: \(msg)"
+        case .threadError(let thread, let msg):
+            return "runtime error in thread '\(thread)': \(msg)"
         }
     }
 }
@@ -409,6 +576,12 @@ extension LilaType {
                 && expRet == fn.returnType
                 && fn.effects.isSubset(of: expEffects)
                 && (!expPure || fn.isPure)
+        case (.invocation(let expRet, let expEffects, let expPure), .invocation(let box)):
+            return expRet == box.returnType
+                && box.effects.isSubset(of: expEffects)
+                && (!expPure || box.isPure)
+        case (.threadHandle(let expRet), .threadHandle(let box)):
+            return expRet == box.returnType
         case (.pointer(let expKind, let expPointee), .pointer(let actKind, let box)):
             switch expKind {
             case .local(_, let expMut):
@@ -579,6 +752,103 @@ extension LilaFunction: Equatable {
     public static func == (lhs: LilaFunction, rhs: LilaFunction) -> Bool { lhs === rhs }
 }
 
+// MARK: - Task-Local Concurrency & Execution Context
+
+/// Per-Swift-Task temporary frame stack and cooperative yield counter.
+final class LilaTempFrameStack: @unchecked Sendable {
+    private var frames: [[LilaValue]] = []
+    private var stepCounter: UInt64 = 0
+
+    func push() {
+        frames.append([])
+    }
+
+    func pop() -> [LilaValue] {
+        frames.popLast() ?? []
+    }
+
+    func record(_ value: LilaValue) {
+        guard !frames.isEmpty else { return }
+        frames[frames.count - 1].append(value)
+    }
+
+    func shouldYield() -> Bool {
+        stepCounter &+= 1
+        return (stepCounter & 0xFF) == 0
+    }
+}
+
+/// Shared coordinator for a single top-level program run: assigns thread names, tracks active worker tasks, and propagates fatal thread errors.
+final class LilaThreadCoordinator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextThreadId: Int = 0
+    private var activeTasks: [Int: Task<LilaValue, Error>] = [:]
+    private var fatalError: Error? = nil
+
+    func allocateThread() -> (id: Int, name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        nextThreadId += 1
+        let id = nextThreadId
+        return (id, "LiThread-\(id)")
+    }
+
+    func registerTask(id: Int, task: Task<LilaValue, Error>) {
+        lock.lock()
+        let shouldCancel = (fatalError != nil)
+        if !shouldCancel {
+            activeTasks[id] = task
+        }
+        lock.unlock()
+        if shouldCancel {
+            task.cancel()
+        }
+    }
+
+    func unregisterTask(id: Int) {
+        lock.lock()
+        activeTasks.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func recordFatalError(_ error: Error) {
+        lock.lock()
+        if fatalError == nil {
+            fatalError = error
+        }
+        let tasksToCancel = Array(activeTasks.values)
+        lock.unlock()
+        for task in tasksToCancel {
+            task.cancel()
+        }
+    }
+
+    func checkFatalError() throws {
+        lock.lock()
+        let err = fatalError
+        lock.unlock()
+        if let err {
+            throw err
+        }
+    }
+
+    func cancelAllRemaining() {
+        lock.lock()
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        lock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+}
+
+enum LilaTaskContext {
+    @TaskLocal static var tempFrames: LilaTempFrameStack?
+    @TaskLocal static var threadName: String = "main"
+    @TaskLocal static var coordinator: LilaThreadCoordinator?
+}
+
 /// Lexical scope environment chain.
 public final class LilaEnvironment: @unchecked Sendable {
     private var bindings: [String: LilaBinding] = [:]
@@ -597,14 +867,25 @@ public final class LilaEnvironment: @unchecked Sendable {
     }
 
     func pushTempFrame() {
+        if let taskFrames = LilaTaskContext.tempFrames {
+            taskFrames.push()
+            return
+        }
         rootEnv.statementTempFrames.append([])
     }
 
     func popTempFrame() -> [LilaValue] {
-        rootEnv.statementTempFrames.popLast() ?? []
+        if let taskFrames = LilaTaskContext.tempFrames {
+            return taskFrames.pop()
+        }
+        return rootEnv.statementTempFrames.popLast() ?? []
     }
 
     func recordTemporary(_ value: LilaValue) {
+        if let taskFrames = LilaTaskContext.tempFrames {
+            taskFrames.record(value)
+            return
+        }
         let root = rootEnv
         guard !root.statementTempFrames.isEmpty else { return }
         root.statementTempFrames[root.statementTempFrames.count - 1].append(value)
@@ -733,6 +1014,19 @@ public final class LilaEnvironment: @unchecked Sendable {
         binding.isMoved = true
         scope.bindings[name] = binding
         return val
+    }
+
+    /// Marks an already-evaluated variable binding as moved via `takes`.
+    func markMoved(name: String) throws {
+        guard let scope = resolveVariableScope(name: name),
+              var binding = scope.bindings[name] else {
+            throw LilaRuntimeError.undefinedVariable(name)
+        }
+        guard !binding.isMoved else {
+            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'takes'")
+        }
+        binding.isMoved = true
+        scope.bindings[name] = binding
     }
 
     /// Assigns a new value to an existing variable, returning any previous un-moved value that must be cleaned up.
@@ -930,7 +1224,7 @@ public final class LilaInterpreter: Sendable {
     }
 
     /// Evaluates an expression within a given environment.
-    public func evaluate(expr: LilaExpr, in env: LilaEnvironment) throws -> LilaValue {
+    public func evaluate(expr: LilaExpr, in env: LilaEnvironment) async throws -> LilaValue {
         switch expr {
         case .intLiteral(let raw):
             guard let v = Int64(raw) else {
@@ -954,7 +1248,7 @@ public final class LilaInterpreter: Sendable {
         case .float64(let v): return .float64(v)
 
         case .numericConvert(let target, let innerExpr):
-            let val = try evaluate(expr: innerExpr, in: env)
+            let val = try await evaluate(expr: innerExpr, in: env)
             return try convertNumeric(val, to: target)
 
         case .string(let s):
@@ -976,7 +1270,7 @@ public final class LilaInterpreter: Sendable {
             throw LilaRuntimeError.selfOutsideObject
 
         case .unary(let op, let operandExpr):
-            let val = try evaluate(expr: operandExpr, in: env)
+            let val = try await evaluate(expr: operandExpr, in: env)
             switch op {
             case .not:
                 guard case .boolean(let b) = val else {
@@ -1008,31 +1302,31 @@ public final class LilaInterpreter: Sendable {
 
         case .binary(let op, let lhsExpr, let rhsExpr):
             if op == .logicalAnd {
-                let lhs = try evaluate(expr: lhsExpr, in: env)
+                let lhs = try await evaluate(expr: lhsExpr, in: env)
                 guard case .boolean(let l) = lhs else {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: lhs.typeName)
                 }
                 if !l { return .boolean(false) }
-                let rhs = try evaluate(expr: rhsExpr, in: env)
+                let rhs = try await evaluate(expr: rhsExpr, in: env)
                 guard case .boolean(let r) = rhs else {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: rhs.typeName)
                 }
                 return .boolean(r)
             }
             if op == .logicalOr {
-                let lhs = try evaluate(expr: lhsExpr, in: env)
+                let lhs = try await evaluate(expr: lhsExpr, in: env)
                 guard case .boolean(let l) = lhs else {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: lhs.typeName)
                 }
                 if l { return .boolean(true) }
-                let rhs = try evaluate(expr: rhsExpr, in: env)
+                let rhs = try await evaluate(expr: rhsExpr, in: env)
                 guard case .boolean(let r) = rhs else {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: rhs.typeName)
                 }
                 return .boolean(r)
             }
-            let lhs = try evaluate(expr: lhsExpr, in: env)
-            let rhs = try evaluate(expr: rhsExpr, in: env)
+            let lhs = try await evaluate(expr: lhsExpr, in: env)
+            let rhs = try await evaluate(expr: rhsExpr, in: env)
             return try evaluateBinary(op: op, lhs: lhs, rhs: rhs)
 
         case .call(let name, let args):
@@ -1055,7 +1349,7 @@ public final class LilaInterpreter: Sendable {
                                 throw LilaRuntimeError.duplicateArgumentLabel(type: name, label: label)
                             }
                             seenLabels.insert(label)
-                            let val = try evaluate(expr: arg.expr, in: env)
+                            let val = try await evaluate(expr: arg.expr, in: env)
                             guard fieldDef.type.matches(value: val) else {
                                 throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
                             }
@@ -1071,7 +1365,7 @@ public final class LilaInterpreter: Sendable {
                             throw LilaRuntimeError.argumentCountMismatch(expected: def.fields.count, actual: args.count)
                         }
                         for (i, fieldDef) in def.fields.enumerated() {
-                            let val = try evaluate(expr: args[i].expr, in: env)
+                            let val = try await evaluate(expr: args[i].expr, in: env)
                             guard fieldDef.type.matches(value: val) else {
                                 throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
                             }
@@ -1081,10 +1375,10 @@ public final class LilaInterpreter: Sendable {
                     return .structInstance(type: name, fields: fieldsDict)
 
                 case .objectDef(let objectDef):
-                    return try instantiateObject(objectDef, args: args, callerEnv: env)
+                    return try await instantiateObject(objectDef, args: args, callerEnv: env)
 
                 case .function(let fn):
-                    return try invokeFunction(fn, args: args, callerEnv: env)
+                    return try await invokeFunction(fn, args: args, callerEnv: env)
                 }
             }
 
@@ -1093,7 +1387,7 @@ public final class LilaInterpreter: Sendable {
                 guard args.count == 1 else {
                     throw LilaRuntimeError.argumentCountMismatch(expected: 1, actual: args.count)
                 }
-                let val = try evaluate(expr: args[0].expr, in: env)
+                let val = try await evaluate(expr: args[0].expr, in: env)
                 if name == "print" {
                     outputHandler(val.description)
                 } else {
@@ -1114,11 +1408,11 @@ public final class LilaInterpreter: Sendable {
             return .function(fn)
 
         case .callValue(let calleeExpr, let args):
-            let calleeVal = try evaluate(expr: calleeExpr, in: env)
+            let calleeVal = try await evaluate(expr: calleeExpr, in: env)
             guard case .function(let fn) = calleeVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "function", actual: calleeVal.typeName)
             }
-            return try invokeFunction(fn, args: args, callerEnv: env)
+            return try await invokeFunction(fn, args: args, callerEnv: env)
 
         case .qualifiedVariant(let typeName, _, let variant, _):
             throw LilaRuntimeError.undefinedMember(type: typeName, member: variant)
@@ -1135,7 +1429,7 @@ public final class LilaInterpreter: Sendable {
             }
             var fieldValues: [LilaValue] = []
             for (i, fieldDef) in variantDef.fields.enumerated() {
-                let val = try evaluate(expr: args[i].expr, in: env)
+                let val = try await evaluate(expr: args[i].expr, in: env)
                 guard fieldDef.type.matches(value: val) else {
                     throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
                 }
@@ -1149,7 +1443,7 @@ public final class LilaInterpreter: Sendable {
             )
 
         case .memberAccess(let targetExpr, let member):
-            let rawTargetVal = try evaluate(expr: targetExpr, in: env)
+            let rawTargetVal = try await evaluate(expr: targetExpr, in: env)
             if !Self.isAddressableExpr(targetExpr) {
                 env.recordTemporary(rawTargetVal)
             }
@@ -1188,7 +1482,7 @@ public final class LilaInterpreter: Sendable {
             }
 
         case .methodCall(let targetExpr, let methodName, let args):
-            let rawTargetVal = try evaluate(expr: targetExpr, in: env)
+            let rawTargetVal = try await evaluate(expr: targetExpr, in: env)
             if !Self.isAddressableExpr(targetExpr) {
                 env.recordTemporary(rawTargetVal)
             }
@@ -1213,9 +1507,9 @@ public final class LilaInterpreter: Sendable {
                 }
                 var resolvedTarget: ResolvedMutableTarget? = nil
                 if method.isMutating {
-                    resolvedTarget = try resolveMutableTarget(targetExpr, methodName: methodName, in: env)
+                    resolvedTarget = try await resolveMutableTarget(targetExpr, methodName: methodName, in: env)
                 }
-                let (evaluatedArgs, writeBacks) = try evaluateCallArguments(args, params: method.params, callerEnv: env)
+                let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: method.params, callerEnv: env)
                 var activeFields = fields
                 if let resolvedTarget,
                    case .objectInstance(_, let freshFields) = try readResolvedTarget(resolvedTarget, in: env) {
@@ -1231,7 +1525,7 @@ public final class LilaInterpreter: Sendable {
                     let isLocal = param.type.pointerKind?.isLocal ?? false
                     try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
                 }
-                let returnVal = try executeCallableBody(method.body, returnType: method.returnType, in: callEnv)
+                let returnVal = try await executeCallableBody(method.body, returnType: method.returnType, in: callEnv)
                 for (wbTarget, wbBox) in writeBacks {
                     try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: env)
                 }
@@ -1244,7 +1538,11 @@ public final class LilaInterpreter: Sendable {
             }
 
         case .constructBuffer(let elemExprs, let capacity):
-            let evaluated = try elemExprs.map { Optional(try evaluate(expr: $0, in: env)) }
+            var evaluated: [LilaValue?] = []
+            evaluated.reserveCapacity(elemExprs.count)
+            for elemExpr in elemExprs {
+                evaluated.append(try await evaluate(expr: elemExpr, in: env))
+            }
             let finalCap = max(capacity, evaluated.count)
             let padded = evaluated + Array(repeating: nil, count: finalCap - evaluated.count)
             return .buffer(elements: padded, capacity: finalCap)
@@ -1252,12 +1550,12 @@ public final class LilaInterpreter: Sendable {
         case .constructObjectDirect(let typeName, let fieldInits):
             var dict: [String: LilaValue] = [:]
             for f in fieldInits {
-                dict[f.name] = try evaluate(expr: f.expr, in: env)
+                dict[f.name] = try await evaluate(expr: f.expr, in: env)
             }
             return .objectInstance(type: typeName, fields: dict)
 
         case .intrinsicCall(let name, _, let args):
-            return try evaluateIntrinsic(name: name, args: args, in: env)
+            return try await evaluateIntrinsic(name: name, args: args, in: env)
 
         case .takes(let inner):
             guard case .variable(let varName) = inner else {
@@ -1266,32 +1564,76 @@ public final class LilaInterpreter: Sendable {
             return try env.takeVariable(name: varName)
 
         case .allocPointer(let kind, let valueExpr):
-            let innerVal = try evaluate(expr: valueExpr, in: env)
+            let innerVal = try await evaluate(expr: valueExpr, in: env)
             return .pointer(kind: kind, box: LilaHeapBox(innerVal))
 
         case .convertPointer(let targetKind, let innerExpr):
-            let innerVal = try evaluate(expr: innerExpr, in: env)
+            let innerVal = try await evaluate(expr: innerExpr, in: env)
             guard case .pointer(_, let box) = innerVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: innerVal.typeName)
             }
             return .pointer(kind: targetKind, box: box)
 
-        case .arrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall:
+        case .createInvocation(let functionName, let argExprs, let movedVars):
+            guard let fn = env.lookupFunction(name: functionName) else {
+                throw LilaRuntimeError.undefinedFunction(functionName)
+            }
+            guard argExprs.count == fn.params.count else {
+                throw LilaRuntimeError.argumentCountMismatch(expected: fn.params.count, actual: argExprs.count)
+            }
+            let movedIndices = Set(movedVars.map(\.index))
+            var preparedArgs: [LilaValue] = []
+            preparedArgs.reserveCapacity(argExprs.count)
+            do {
+                for (i, param) in fn.params.enumerated() {
+                    let val = try await evaluate(expr: argExprs[i], in: env)
+                    if case .pointer(let paramKind, let expectedPointee) = param.type {
+                        if case .pointer(_, let existingBox) = val {
+                            guard expectedPointee.matches(value: existingBox.value) else {
+                                throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                            }
+                            preparedArgs.append(.pointer(kind: paramKind, box: existingBox))
+                        } else {
+                            guard expectedPointee.matches(value: val) else {
+                                throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                            }
+                            preparedArgs.append(.pointer(kind: paramKind, box: LilaHeapBox(val)))
+                        }
+                    } else {
+                        guard param.type.matches(value: val) else {
+                            throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                        }
+                        preparedArgs.append(val)
+                    }
+                }
+            } catch {
+                for idx in (0..<preparedArgs.count).reversed() where !movedIndices.contains(idx) {
+                    try? await cleanupBindingValue(preparedArgs[idx], in: env)
+                }
+                throw error
+            }
+            for moved in movedVars {
+                try env.markMoved(name: moved.varName)
+            }
+            let invBox = LilaInvocationBox(function: fn, args: preparedArgs)
+            return .pointer(kind: .single(isMutable: false), box: LilaHeapBox(.invocation(invBox)))
+
+        case .arrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall, .invocation:
             throw LilaRuntimeError.invalidControlFlow("unlowered expression cannot be evaluated at runtime")
         }
     }
 
-    private func evaluateIntrinsic(name: String, args: [LilaExpr], in env: LilaEnvironment) throws -> LilaValue {
+    private func evaluateIntrinsic(name: String, args: [LilaExpr], in env: LilaEnvironment) async throws -> LilaValue {
         switch name {
         case "__trap":
-            let msgVal = try evaluate(expr: args[0], in: env)
+            let msgVal = try await evaluate(expr: args[0], in: env)
             guard case .string(let msg) = msgVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "String", actual: msgVal.typeName)
             }
             throw LilaRuntimeError.trap(msg)
 
         case "__bufAlloc":
-            let capVal = try evaluate(expr: args[0], in: env)
+            let capVal = try await evaluate(expr: args[0], in: env)
             guard case .int64(let cap) = capVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: capVal.typeName)
             }
@@ -1301,8 +1643,8 @@ public final class LilaInterpreter: Sendable {
             return .buffer(elements: Array(repeating: nil, count: Int(cap)), capacity: Int(cap))
 
         case "__bufGet":
-            let bufVal = try evaluate(expr: args[0], in: env)
-            let idxVal = try evaluate(expr: args[1], in: env)
+            let bufVal = try await evaluate(expr: args[0], in: env)
+            let idxVal = try await evaluate(expr: args[1], in: env)
             guard case .buffer(let elems, _) = bufVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
             }
@@ -1318,9 +1660,9 @@ public final class LilaInterpreter: Sendable {
             return val
 
         case "__bufSet":
-            let bufVal = try evaluate(expr: args[0], in: env)
-            let idxVal = try evaluate(expr: args[1], in: env)
-            let newVal = try evaluate(expr: args[2], in: env)
+            let bufVal = try await evaluate(expr: args[0], in: env)
+            let idxVal = try await evaluate(expr: args[1], in: env)
+            let newVal = try await evaluate(expr: args[2], in: env)
             guard case .buffer(var elems, let cap) = bufVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
             }
@@ -1334,8 +1676,8 @@ public final class LilaInterpreter: Sendable {
             return .buffer(elements: elems, capacity: cap)
 
         case "__bufClear":
-            let bufVal = try evaluate(expr: args[0], in: env)
-            let idxVal = try evaluate(expr: args[1], in: env)
+            let bufVal = try await evaluate(expr: args[0], in: env)
+            let idxVal = try await evaluate(expr: args[1], in: env)
             guard case .buffer(var elems, let cap) = bufVal else {
                 throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
             }
@@ -1353,21 +1695,111 @@ public final class LilaInterpreter: Sendable {
                 if case .pointer(_, let box) = v { return box.value }
                 return v
             }
-            let lhs = unwrap(try evaluate(expr: args[0], in: env))
-            let rhs = unwrap(try evaluate(expr: args[1], in: env))
+            let lhs = unwrap(try await evaluate(expr: args[0], in: env))
+            let rhs = unwrap(try await evaluate(expr: args[1], in: env))
             guard let result = LilaValue.builtInCompare(lhs, rhs) else {
                 throw LilaRuntimeError.typeMismatch(expected: lhs.typeName, actual: rhs.typeName)
             }
             return .int64(result)
 
         case "__builtinHash":
-            let rawVal = try evaluate(expr: args[0], in: env)
+            let rawVal = try await evaluate(expr: args[0], in: env)
             let val: LilaValue
             if case .pointer(_, let box) = rawVal { val = box.value } else { val = rawVal }
             guard let hash = LilaValue.builtInHash(val) else {
                 throw LilaRuntimeError.typeMismatch(expected: "Hashable built-in value", actual: val.typeName)
             }
             return .uint64(hash)
+
+        case "__executeInvocation":
+            let rawInv = try await evaluate(expr: args[0], in: env)
+            guard case .pointer(_, let ptrBox) = rawInv,
+                  case .invocation(let invBox) = ptrBox.value else {
+                throw LilaRuntimeError.typeMismatch(expected: "single ptr Invocation", actual: rawInv.typeName)
+            }
+            ptrBox.isCleanedUp = true
+            guard let (fn, invArgs) = invBox.consume() else {
+                throw LilaRuntimeError.invalidControlFlow("invocation has already been consumed")
+            }
+            let callEnv = LilaEnvironment(parent: fn.closureEnv)
+            for (i, param) in fn.params.enumerated() {
+                let isLocal = param.type.pointerKind?.isLocal ?? false
+                try callEnv.define(name: param.name, value: invArgs[i], type: param.type, isMutable: !isLocal)
+            }
+            return try await executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
+
+        case "__spawnUnchecked":
+            let rawInv = try await evaluate(expr: args[0], in: env)
+            guard case .pointer(_, let ptrBox) = rawInv,
+                  case .invocation(let invBox) = ptrBox.value else {
+                throw LilaRuntimeError.typeMismatch(expected: "single ptr Invocation", actual: rawInv.typeName)
+            }
+            ptrBox.isCleanedUp = true
+            guard let (fn, invArgs) = invBox.consume() else {
+                throw LilaRuntimeError.invalidControlFlow("invocation has already been consumed")
+            }
+            let coordinator = LilaTaskContext.coordinator ?? LilaThreadCoordinator()
+            let (threadId, threadName) = coordinator.allocateThread()
+            let handleBox = LilaThreadHandleBox(returnType: fn.returnType, threadName: threadName)
+            let interpreter = self
+            let task = Task.detached(priority: nil) { () async throws -> LilaValue in
+                return try await LilaTaskContext.$coordinator.withValue(coordinator) {
+                    try await LilaTaskContext.$threadName.withValue(threadName) {
+                        try await LilaTaskContext.$tempFrames.withValue(LilaTempFrameStack()) {
+                            defer { coordinator.unregisterTask(id: threadId) }
+                            let callEnv = LilaEnvironment(parent: fn.closureEnv)
+                            do {
+                                for (i, param) in fn.params.enumerated() {
+                                    let isLocal = param.type.pointerKind?.isLocal ?? false
+                                    try callEnv.define(name: param.name, value: invArgs[i], type: param.type, isMutable: !isLocal)
+                                }
+                                let result = try await interpreter.executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
+                                if handleBox.finish(with: result) {
+                                    try? await interpreter.cleanupBindingValue(result, in: fn.closureEnv)
+                                }
+                                return result
+                            } catch is CancellationError {
+                                let err = CancellationError()
+                                handleBox.markFailed(with: err)
+                                throw err
+                            } catch {
+                                let wrapped: LilaRuntimeError
+                                if let existing = error as? LilaRuntimeError, case .threadError = existing {
+                                    wrapped = existing
+                                } else {
+                                    wrapped = .threadError(thread: threadName, message: String(describing: error))
+                                }
+                                handleBox.markFailed(with: wrapped)
+                                coordinator.recordFatalError(wrapped)
+                                throw wrapped
+                            }
+                        }
+                    }
+                }
+            }
+            handleBox.attachTask(task)
+            coordinator.registerTask(id: threadId, task: task)
+            return .pointer(kind: .single(isMutable: false), box: LilaHeapBox(.threadHandle(handleBox)))
+
+        case "__joinThread":
+            let rawHandle = try await evaluate(expr: args[0], in: env)
+            guard case .pointer(_, let ptrBox) = rawHandle,
+                  case .threadHandle(let handleBox) = ptrBox.value else {
+                throw LilaRuntimeError.typeMismatch(expected: "single ptr LiThreadHandle", actual: rawHandle.typeName)
+            }
+            ptrBox.isCleanedUp = true
+            switch try handleBox.beginJoin() {
+            case .immediate(let val):
+                return val
+            case .awaitTask(let task):
+                defer { handleBox.endJoin() }
+                do {
+                    return try await task.value
+                } catch {
+                    try LilaTaskContext.coordinator?.checkFatalError()
+                    throw error
+                }
+            }
 
         default:
             throw LilaRuntimeError.undefinedFunction(name)
@@ -1385,14 +1817,14 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
-    private func invokeFunction(_ fn: LilaFunction, args: [LilaCallArg], callerEnv env: LilaEnvironment) throws -> LilaValue {
-        let (evaluatedArgs, writeBacks) = try evaluateCallArguments(args, params: fn.params, callerEnv: env)
+    private func invokeFunction(_ fn: LilaFunction, args: [LilaCallArg], callerEnv env: LilaEnvironment) async throws -> LilaValue {
+        let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: fn.params, callerEnv: env)
         let callEnv = LilaEnvironment(parent: fn.closureEnv)
         for (i, param) in fn.params.enumerated() {
             let isLocal = param.type.pointerKind?.isLocal ?? false
             try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
         }
-        let result = try executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
+        let result = try await executeCallableBody(fn.body, returnType: fn.returnType, in: callEnv)
         for (wbTarget, wbBox) in writeBacks {
             try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: env)
         }
@@ -1403,7 +1835,7 @@ public final class LilaInterpreter: Sendable {
         _ args: [LilaCallArg],
         params: [LilaParam],
         callerEnv: LilaEnvironment
-    ) throws -> (values: [LilaValue], writeBacks: [(target: ResolvedMutableTarget, box: LilaHeapBox)]) {
+    ) async throws -> (values: [LilaValue], writeBacks: [(target: ResolvedMutableTarget, box: LilaHeapBox)]) {
         guard args.count == params.count else {
             throw LilaRuntimeError.argumentCountMismatch(expected: params.count, actual: args.count)
         }
@@ -1414,7 +1846,7 @@ public final class LilaInterpreter: Sendable {
             if let label = arg.label, label != param.name {
                 throw LilaRuntimeError.typeMismatch(expected: param.name, actual: label)
             }
-            let val = try evaluate(expr: arg.expr, in: callerEnv)
+            let val = try await evaluate(expr: arg.expr, in: callerEnv)
             if case .pointer(let paramKind, let expectedPointee) = param.type {
                 if case .pointer(_, let existingBox) = val {
                     guard expectedPointee.matches(value: existingBox.value) else {
@@ -1430,7 +1862,7 @@ public final class LilaInterpreter: Sendable {
                     }
                     let box = LilaHeapBox(val)
                     if arg.marker == .mut {
-                        let resolved = try resolveMutableTarget(arg.expr, methodName: param.name, in: callerEnv)
+                        let resolved = try await resolveMutableTarget(arg.expr, methodName: param.name, in: callerEnv)
                         writeBacks.append((target: resolved, box: box))
                     } else if !Self.isAddressableExpr(arg.expr) {
                         callerEnv.recordTemporary(val)
@@ -1447,9 +1879,9 @@ public final class LilaInterpreter: Sendable {
         return (evaluatedArgs, writeBacks)
     }
 
-    private func executeCallableBody(_ body: [LilaStmt], returnType: LilaType, in callEnv: LilaEnvironment) throws -> LilaValue {
-        let outcome = try executeStatements(body, in: callEnv)
-        try cleanupScope(callEnv)
+    private func executeCallableBody(_ body: [LilaStmt], returnType: LilaType, in callEnv: LilaEnvironment) async throws -> LilaValue {
+        let outcome = try await executeStatements(body, in: callEnv)
+        try await cleanupScope(callEnv)
         switch outcome {
         case .next:
             if returnType != .void {
@@ -1472,12 +1904,12 @@ public final class LilaInterpreter: Sendable {
         _ objectDef: LilaObjectDef,
         args: [LilaCallArg],
         callerEnv: LilaEnvironment
-    ) throws -> LilaValue {
+    ) async throws -> LilaValue {
         let name = objectDef.name
         var initialFields: [String: LilaValue] = [:]
         for field in objectDef.fields {
             if let defaultExpr = field.defaultValue {
-                let val = try evaluate(expr: defaultExpr, in: objectDef.closureEnv)
+                let val = try await evaluate(expr: defaultExpr, in: objectDef.closureEnv)
                 guard field.type.matches(value: val) else {
                     throw LilaRuntimeError.typeMismatch(expected: field.type.descriptionName, actual: val.typeName)
                 }
@@ -1489,14 +1921,14 @@ public final class LilaInterpreter: Sendable {
             if initDef.visibility == .private && callerEnv.lookupSelfContext()?.typeName != name {
                 throw LilaRuntimeError.inaccessibleMember(type: name, member: "init")
             }
-            let (evaluatedArgs, writeBacks) = try evaluateCallArguments(args, params: initDef.params, callerEnv: callerEnv)
+            let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: initDef.params, callerEnv: callerEnv)
             let initSelfCtx = LilaSelfContext(objectDef: objectDef, fields: initialFields, mode: .initializing)
             let initEnv = LilaEnvironment(parent: objectDef.closureEnv, selfContext: initSelfCtx)
             for (i, param) in initDef.params.enumerated() {
                 let isLocal = param.type.pointerKind?.isLocal ?? false
                 try initEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
             }
-            _ = try executeCallableBody(initDef.body, returnType: .void, in: initEnv)
+            _ = try await executeCallableBody(initDef.body, returnType: .void, in: initEnv)
             for (wbTarget, wbBox) in writeBacks {
                 try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: callerEnv)
             }
@@ -1522,7 +1954,7 @@ public final class LilaInterpreter: Sendable {
                         throw LilaRuntimeError.duplicateArgumentLabel(type: name, label: label)
                     }
                     seenLabels.insert(label)
-                    let val = try evaluate(expr: arg.expr, in: callerEnv)
+                    let val = try await evaluate(expr: arg.expr, in: callerEnv)
                     guard fieldDef.type.matches(value: val) else {
                         throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
                     }
@@ -1534,7 +1966,7 @@ public final class LilaInterpreter: Sendable {
                 }
                 for (i, arg) in args.enumerated() {
                     let fieldDef = objectDef.fields[i]
-                    let val = try evaluate(expr: arg.expr, in: callerEnv)
+                    let val = try await evaluate(expr: arg.expr, in: callerEnv)
                     guard fieldDef.type.matches(value: val) else {
                         throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
                     }
@@ -1565,9 +1997,9 @@ public final class LilaInterpreter: Sendable {
         _ target: LilaExpr,
         methodName: String,
         in env: LilaEnvironment
-    ) throws -> ResolvedMutableTarget {
+    ) async throws -> ResolvedMutableTarget {
         let callerObjectType = env.lookupSelfContext()?.typeName
-        func build(_ expr: LilaExpr) throws -> (MutableTargetRoot, [String], LilaValue) {
+        func build(_ expr: LilaExpr) async throws -> (MutableTargetRoot, [String], LilaValue) {
             switch expr {
             case .selfRef:
                 guard let selfCtx = env.lookupSelfContext() else {
@@ -1599,11 +2031,11 @@ public final class LilaInterpreter: Sendable {
                 let path: [String]
                 let parentVal: LilaValue
                 do {
-                    (root, path, parentVal) = try build(innerTarget)
+                    (root, path, parentVal) = try await build(innerTarget)
                 } catch let outerErr {
                     // Shallow mutability: a mutable pointer field inside a read-only container/pointer
                     // can still be mutated through that pointer field.
-                    let rawParent = try evaluate(expr: innerTarget, in: env)
+                    let rawParent = try await evaluate(expr: innerTarget, in: env)
                     let roParent: LilaValue
                     if case .pointer(_, let pBox) = rawParent {
                         roParent = pBox.value
@@ -1689,7 +2121,7 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.cannotMutateTemporary(method: methodName)
             }
         }
-        let (root, path, _) = try build(target)
+        let (root, path, _) = try await build(target)
         return ResolvedMutableTarget(root: root, memberPath: path)
     }
 
@@ -1790,8 +2222,8 @@ public final class LilaInterpreter: Sendable {
     }
 
     /// Executes a single top-level or standalone statement within a given environment.
-    public func execute(statement: LilaStmt, in env: LilaEnvironment) throws {
-        switch try executeStatement(statement, in: env) {
+    public func execute(statement: LilaStmt, in env: LilaEnvironment) async throws {
+        switch try await executeStatement(statement, in: env) {
         case .next:
             break
         case .breakLoop:
@@ -1803,9 +2235,16 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
-    private func executeStatements(_ statements: [LilaStmt], in env: LilaEnvironment) throws -> StmtOutcome {
+    private func executeStatements(_ statements: [LilaStmt], in env: LilaEnvironment) async throws -> StmtOutcome {
         for stmt in statements {
-            let outcome = try executeStatement(stmt, in: env)
+            try LilaTaskContext.coordinator?.checkFatalError()
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            if LilaTaskContext.tempFrames?.shouldYield() == true {
+                await Task.yield()
+            }
+            let outcome = try await executeStatement(stmt, in: env)
             if case .next = outcome {
                 continue
             }
@@ -1816,32 +2255,32 @@ public final class LilaInterpreter: Sendable {
 
     // MARK: - Deterministic Cleanup
 
-    private func cleanupScope(_ scopeEnv: LilaEnvironment) throws {
+    private func cleanupScope(_ scopeEnv: LilaEnvironment) async throws {
         for (_, binding) in scopeEnv.orderedBindingsForCleanup() {
             if binding.isMoved { continue }
-            try cleanupBindingValue(binding.value, in: scopeEnv)
+            try await cleanupBindingValue(binding.value, in: scopeEnv)
         }
     }
 
-    private func cleanupBindingValue(_ value: LilaValue, in env: LilaEnvironment) throws {
+    private func cleanupBindingValue(_ value: LilaValue, in env: LilaEnvironment) async throws {
         switch value {
         case .pointer(let kind, let box):
             guard case .single = kind, !box.isCleanedUp else { return }
             box.isCleanedUp = true
-            try cleanupBindingValue(box.value, in: env)
-        case .structInstance, .objectInstance, .unionInstance, .buffer:
-            try cleanupValue(value, in: env)
+            try await cleanupBindingValue(box.value, in: env)
+        case .structInstance, .objectInstance, .unionInstance, .buffer, .invocation, .threadHandle:
+            try await cleanupValue(value, in: env)
         default:
             break
         }
     }
 
-    private func cleanupValue(_ value: LilaValue, in env: LilaEnvironment) throws {
+    private func cleanupValue(_ value: LilaValue, in env: LilaEnvironment) async throws {
         switch value {
         case .pointer(let kind, let box):
             guard case .single = kind, !box.isCleanedUp else { return }
             box.isCleanedUp = true
-            try cleanupValue(box.value, in: env)
+            try await cleanupValue(box.value, in: env)
 
         case .structInstance(let typeName, let fields):
             guard let structDef = env.lookupStruct(name: typeName) else { return }
@@ -1849,13 +2288,13 @@ public final class LilaInterpreter: Sendable {
             if let deinitBody = structDef.deinitBody {
                 let deinitSelfCtx = LilaSelfContext(structDef: structDef, fields: fields, mode: .deinitializing)
                 let deinitEnv = LilaEnvironment(parent: env, selfContext: deinitSelfCtx)
-                _ = try executeStatements(deinitBody, in: deinitEnv)
-                try cleanupScope(deinitEnv)
+                _ = try await executeStatements(deinitBody, in: deinitEnv)
+                try await cleanupScope(deinitEnv)
                 finalFields = deinitSelfCtx.fields
             }
             for field in structDef.fields.reversed() {
                 if let fVal = finalFields[field.name] {
-                    try cleanupValue(fVal, in: env)
+                    try await cleanupValue(fVal, in: env)
                 }
             }
 
@@ -1865,26 +2304,38 @@ public final class LilaInterpreter: Sendable {
             if let deinitBody = objDef.deinitBody {
                 let deinitSelfCtx = LilaSelfContext(objectDef: objDef, fields: fields, mode: .deinitializing)
                 let deinitEnv = LilaEnvironment(parent: objDef.closureEnv, selfContext: deinitSelfCtx)
-                _ = try executeStatements(deinitBody, in: deinitEnv)
-                try cleanupScope(deinitEnv)
+                _ = try await executeStatements(deinitBody, in: deinitEnv)
+                try await cleanupScope(deinitEnv)
                 finalFields = deinitSelfCtx.fields
             }
             for field in objDef.fields.reversed() {
                 if let fVal = finalFields[field.name] {
-                    try cleanupValue(fVal, in: env)
+                    try await cleanupValue(fVal, in: env)
                 }
             }
 
         case .unionInstance(_, _, _, let fieldValues):
             for fVal in fieldValues.reversed() {
-                try cleanupValue(fVal, in: env)
+                try await cleanupValue(fVal, in: env)
             }
 
         case .buffer(let elements, _):
             for elem in elements.reversed() {
                 if let val = elem {
-                    try cleanupValue(val, in: env)
+                    try await cleanupValue(val, in: env)
                 }
+            }
+
+        case .invocation(let invBox):
+            if let unconsumedArgs = invBox.takeUnconsumedArgsForCleanup() {
+                for arg in unconsumedArgs.reversed() {
+                    try await cleanupBindingValue(arg, in: env)
+                }
+            }
+
+        case .threadHandle(let handleBox):
+            if let orphanedValue = handleBox.detach() {
+                try await cleanupBindingValue(orphanedValue, in: env)
             }
 
         default:
@@ -1892,53 +2343,53 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
-    private func flushTempFrame(_ temps: [LilaValue], in env: LilaEnvironment) throws {
+    private func flushTempFrame(_ temps: [LilaValue], in env: LilaEnvironment) async throws {
         for val in temps.reversed() {
-            try cleanupBindingValue(val, in: env)
+            try await cleanupBindingValue(val, in: env)
         }
     }
 
-    private func executeStatement(_ statement: LilaStmt, in env: LilaEnvironment) throws -> StmtOutcome {
+    private func executeStatement(_ statement: LilaStmt, in env: LilaEnvironment) async throws -> StmtOutcome {
         switch statement {
         case .letDecl(let name, let type, let valueExpr):
             env.pushTempFrame()
-            let value = try evaluate(expr: valueExpr, in: env)
+            let value = try await evaluate(expr: valueExpr, in: env)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             try env.define(name: name, value: value, type: type ?? value.lilaType, isMutable: false)
             return .next
 
         case .varDecl(let name, let type, let valueExpr):
             env.pushTempFrame()
-            let value = try evaluate(expr: valueExpr, in: env)
+            let value = try await evaluate(expr: valueExpr, in: env)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             try env.define(name: name, value: value, type: type ?? value.lilaType, isMutable: true)
             return .next
 
         case .assignment(let name, let valueExpr):
             env.pushTempFrame()
-            let value = try evaluate(expr: valueExpr, in: env)
+            let value = try await evaluate(expr: valueExpr, in: env)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             let (targetScope, targetType, previous) = try env.prepareAssignment(name: name, value: value)
             if let previous {
-                try cleanupBindingValue(previous, in: env)
+                try await cleanupBindingValue(previous, in: env)
             }
             targetScope.commitAssignment(name: name, value: value, type: targetType)
             return .next
 
         case .memberAssignment(let target, let member, let valueExpr):
             env.pushTempFrame()
-            let value = try evaluate(expr: valueExpr, in: env)
+            let value = try await evaluate(expr: valueExpr, in: env)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
-            try assignMemberTarget(target: target, member: member, value: value, in: env)
+            try await flushTempFrame(temps, in: env)
+            try await assignMemberTarget(target: target, member: member, value: value, in: env)
             return .next
 
         case .builtInCall(let name, let argExpr):
             env.pushTempFrame()
-            let value = try evaluate(expr: argExpr, in: env)
+            let value = try await evaluate(expr: argExpr, in: env)
             let temps = env.popTempFrame()
             switch name {
             case "print":
@@ -1948,26 +2399,26 @@ public final class LilaInterpreter: Sendable {
             default:
                 throw LilaRuntimeError.undefinedFunction(name)
             }
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             return .next
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
             env.pushTempFrame()
-            let condValue = try evaluate(expr: condExpr, in: env)
+            let condValue = try await evaluate(expr: condExpr, in: env)
             let condTemps = env.popTempFrame()
-            try flushTempFrame(condTemps, in: env)
+            try await flushTempFrame(condTemps, in: env)
             guard case .boolean(let conditionMet) = condValue else {
                 throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: condValue.typeName)
             }
             if conditionMet {
                 let childEnv = LilaEnvironment(parent: env)
-                let outcome = try executeStatements(thenBranch, in: childEnv)
-                try cleanupScope(childEnv)
+                let outcome = try await executeStatements(thenBranch, in: childEnv)
+                try await cleanupScope(childEnv)
                 return outcome
             } else if let elseBranch = elseBranch {
                 let childEnv = LilaEnvironment(parent: env)
-                let outcome = try executeStatements(elseBranch, in: childEnv)
-                try cleanupScope(childEnv)
+                let outcome = try await executeStatements(elseBranch, in: childEnv)
+                try await cleanupScope(childEnv)
                 return outcome
             }
             return .next
@@ -1976,9 +2427,9 @@ public final class LilaInterpreter: Sendable {
             var loopEnv = LilaEnvironment(parent: env)
             while true {
                 env.pushTempFrame()
-                let condVal = try evaluate(expr: condExpr, in: env)
+                let condVal = try await evaluate(expr: condExpr, in: env)
                 let condTemps = env.popTempFrame()
-                try flushTempFrame(condTemps, in: env)
+                try await flushTempFrame(condTemps, in: env)
                 guard case .boolean(let conditionMet) = condVal else {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: condVal.typeName)
                 }
@@ -1988,8 +2439,8 @@ public final class LilaInterpreter: Sendable {
                 } else {
                     loopEnv.resetLocalScope()
                 }
-                let outcome = try executeStatements(body, in: loopEnv)
-                try cleanupScope(loopEnv)
+                let outcome = try await executeStatements(body, in: loopEnv)
+                try await cleanupScope(loopEnv)
                 switch outcome {
                 case .next, .continueLoop:
                     continue
@@ -2003,23 +2454,23 @@ public final class LilaInterpreter: Sendable {
 
         case .forLoop(let varName, let startExpr, let endExpr, let body):
             env.pushTempFrame()
-            let startVal = try evaluate(expr: startExpr, in: env)
-            let endVal = try evaluate(expr: endExpr, in: env)
+            let startVal = try await evaluate(expr: startExpr, in: env)
+            let endVal = try await evaluate(expr: endExpr, in: env)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             switch (startVal, endVal) {
             case (.int16(let s), .int16(let e)):
-                return try executeForLoop(varName: varName, start: s, end: e, type: .int16, wrap: { .int16($0) }, body: body, in: env)
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .int16, wrap: { .int16($0) }, body: body, in: env)
             case (.int32(let s), .int32(let e)):
-                return try executeForLoop(varName: varName, start: s, end: e, type: .int32, wrap: { .int32($0) }, body: body, in: env)
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .int32, wrap: { .int32($0) }, body: body, in: env)
             case (.int64(let s), .int64(let e)):
-                return try executeForLoop(varName: varName, start: s, end: e, type: .int64, wrap: { .int64($0) }, body: body, in: env)
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .int64, wrap: { .int64($0) }, body: body, in: env)
             case (.uint16(let s), .uint16(let e)):
-                return try executeForLoop(varName: varName, start: s, end: e, type: .uint16, wrap: { .uint16($0) }, body: body, in: env)
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .uint16, wrap: { .uint16($0) }, body: body, in: env)
             case (.uint32(let s), .uint32(let e)):
-                return try executeForLoop(varName: varName, start: s, end: e, type: .uint32, wrap: { .uint32($0) }, body: body, in: env)
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .uint32, wrap: { .uint32($0) }, body: body, in: env)
             case (.uint64(let s), .uint64(let e)):
-                return try executeForLoop(varName: varName, start: s, end: e, type: .uint64, wrap: { .uint64($0) }, body: body, in: env)
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .uint64, wrap: { .uint64($0) }, body: body, in: env)
             default:
                 throw LilaRuntimeError.typeMismatch(expected: startVal.typeName, actual: endVal.typeName)
             }
@@ -2048,9 +2499,9 @@ public final class LilaInterpreter: Sendable {
             let val: LilaValue
             if let expr = expr {
                 env.pushTempFrame()
-                val = try evaluate(expr: expr, in: env)
+                val = try await evaluate(expr: expr, in: env)
                 let temps = env.popTempFrame()
-                try flushTempFrame(temps, in: env)
+                try await flushTempFrame(temps, in: env)
             } else {
                 val = .void
             }
@@ -2068,17 +2519,17 @@ public final class LilaInterpreter: Sendable {
 
         case .matchStmt(let subjectExpr, let arms):
             env.pushTempFrame()
-            let subjectVal = try evaluate(expr: subjectExpr, in: env)
+            let subjectVal = try await evaluate(expr: subjectExpr, in: env)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             for arm in arms {
                 if let bindings = matchPattern(arm.pattern, value: subjectVal) {
                     let armEnv = LilaEnvironment(parent: env)
                     for (bName, bVal) in bindings {
                         try armEnv.define(name: bName, value: bVal, type: bVal.lilaType, isMutable: false)
                     }
-                    let outcome = try executeStatements(arm.body, in: armEnv)
-                    try cleanupScope(armEnv)
+                    let outcome = try await executeStatements(arm.body, in: armEnv)
+                    try await cleanupScope(armEnv)
                     return outcome
                 }
             }
@@ -2107,10 +2558,10 @@ public final class LilaInterpreter: Sendable {
 
         case .expr(let expr):
             env.pushTempFrame()
-            let val = try evaluate(expr: expr, in: env)
+            let val = try await evaluate(expr: expr, in: env)
             env.recordTemporary(val)
             let temps = env.popTempFrame()
-            try flushTempFrame(temps, in: env)
+            try await flushTempFrame(temps, in: env)
             return .next
         }
     }
@@ -2150,7 +2601,7 @@ public final class LilaInterpreter: Sendable {
         wrap: (T) -> LilaValue,
         body: [LilaStmt],
         in env: LilaEnvironment
-    ) throws -> StmtOutcome {
+    ) async throws -> StmtOutcome {
         if start <= end {
             var current = start
             var loopEnv = LilaEnvironment(parent: env)
@@ -2161,8 +2612,8 @@ public final class LilaInterpreter: Sendable {
                     loopEnv.resetLocalScope()
                 }
                 try loopEnv.define(name: varName, value: wrap(current), type: type, isMutable: false)
-                let outcome = try executeStatements(body, in: loopEnv)
-                try cleanupScope(loopEnv)
+                let outcome = try await executeStatements(body, in: loopEnv)
+                try await cleanupScope(loopEnv)
                 switch outcome {
                 case .next, .continueLoop:
                     break
@@ -2184,7 +2635,7 @@ public final class LilaInterpreter: Sendable {
         value: LilaValue,
         in env: LilaEnvironment,
         cleanupPrevious: Bool = true
-    ) throws {
+    ) async throws {
         let callerObjectType = env.lookupSelfContext()?.typeName
         switch target {
         case .selfRef:
@@ -2231,17 +2682,17 @@ public final class LilaInterpreter: Sendable {
                 selfCtx.fields[member] = value
             }
             if cleanupPrevious, let prev = previous {
-                try cleanupBindingValue(prev, in: env)
+                try await cleanupBindingValue(prev, in: env)
             }
 
         case .variable(let name):
             let previous = try env.assignMemberCheckingPrevious(variable: name, member: member, value: value, callerObjectType: callerObjectType)
             if cleanupPrevious, let prev = previous {
-                try cleanupBindingValue(prev, in: env)
+                try await cleanupBindingValue(prev, in: env)
             }
 
         case .memberAccess(let innerTarget, let innerMember):
-            let rawCurrentVal = try evaluate(expr: target, in: env)
+            let rawCurrentVal = try await evaluate(expr: target, in: env)
             if case .pointer(let kind, let box) = rawCurrentVal {
                 guard kind.isMutable else {
                     throw LilaRuntimeError.cannotAssignToImmutableField(type: rawCurrentVal.typeName, field: member)
@@ -2284,7 +2735,7 @@ public final class LilaInterpreter: Sendable {
                     throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: box.value.typeName)
                 }
                 if cleanupPrevious, let prev = previous {
-                    try cleanupBindingValue(prev, in: env)
+                    try await cleanupBindingValue(prev, in: env)
                 }
                 return
             }
@@ -2329,9 +2780,9 @@ public final class LilaInterpreter: Sendable {
             default:
                 throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: currentVal.typeName)
             }
-            try assignMemberTarget(target: innerTarget, member: innerMember, value: updatedVal, in: env, cleanupPrevious: false)
+            try await assignMemberTarget(target: innerTarget, member: innerMember, value: updatedVal, in: env, cleanupPrevious: false)
             if cleanupPrevious, let prev = previous {
-                try cleanupBindingValue(prev, in: env)
+                try await cleanupBindingValue(prev, in: env)
             }
 
         default:
@@ -2342,64 +2793,85 @@ public final class LilaInterpreter: Sendable {
     /// Type-checks, lowers, and executes a program starting from global declarations, then invokes `main()`.
     /// - Returns: The integer exit code returned by `main()` (or 0 if `main()` returns `Void`).
     @discardableResult
-    public func run(statements: [LilaStmt], environment: LilaEnvironment = LilaEnvironment()) throws -> Int32 {
+    public func run(statements: [LilaStmt], environment: LilaEnvironment = LilaEnvironment()) async throws -> Int32 {
         // 1. Static type check, alias/newtype resolution, and AST lowering
         let checked = try LilaTypeChecker.checkProgram(statements)
 
-        // 2. Execute lowered top-level declarations in order
-        for stmt in checked.statements {
-            try execute(statement: stmt, in: environment)
-        }
+        let coordinator = LilaThreadCoordinator()
+        return try await LilaTaskContext.$coordinator.withValue(coordinator) {
+            try await LilaTaskContext.$threadName.withValue("main") {
+                try await LilaTaskContext.$tempFrames.withValue(LilaTempFrameStack()) {
+                    defer { coordinator.cancelAllRemaining() }
 
-        // 3. Invoke entry point ('main' or function aliased to 'main')
-        let mainCallResult = try evaluate(expr: .call(name: checked.mainName, args: []), in: environment)
+                    // 2. Execute lowered top-level declarations in order
+                    for stmt in checked.statements {
+                        try await execute(statement: stmt, in: environment)
+                    }
 
-        // 4. Return exit code
-        switch mainCallResult {
-        case .int32(let code):
-            return code
-        case .int64(let code):
-            guard let exitCode = Int32(exactly: code) else {
-                throw LilaRuntimeError.conversionOverflow(from: "Int64", to: "Int32")
+                    // 3. Invoke entry point ('main' or function aliased to 'main')
+                    let mainCallResult = try await evaluate(expr: .call(name: checked.mainName, args: []), in: environment)
+
+                    // Surface any uncaught error raised by a spawned thread before returning
+                    try coordinator.checkFatalError()
+
+                    // 4. Return exit code
+                    switch mainCallResult {
+                    case .int32(let code):
+                        return code
+                    case .int64(let code):
+                        guard let exitCode = Int32(exactly: code) else {
+                            throw LilaRuntimeError.conversionOverflow(from: "Int64", to: "Int32")
+                        }
+                        return exitCode
+                    default:
+                        return 0
+                    }
+                }
             }
-            return exitCode
-        default:
-            return 0
         }
     }
 
     /// Parses and executes a LILA program.
     @discardableResult
-    public func run(source: String, environment: LilaEnvironment = LilaEnvironment()) throws -> Int32 {
+    public func run(source: String, environment: LilaEnvironment = LilaEnvironment()) async throws -> Int32 {
         let statements = try parseLila(source: source)
-        return try run(statements: statements, environment: environment)
+        return try await run(statements: statements, environment: environment)
     }
 
     /// Interactive REPL execution: executes statements and expressions directly without requiring `func main()`.
     @discardableResult
-    public func runInteractive(source: String, environment: LilaEnvironment) throws -> LilaValue? {
+    public func runInteractive(source: String, environment: LilaEnvironment) async throws -> LilaValue? {
         let statements = try parseLila(source: source)
         let (checkedStmts, nextTypeEnv) = try LilaTypeChecker.checkInteractive(statements, in: environment.typeEnv)
         let snap = environment.snapshot()
-        var lastValue: LilaValue? = nil
-        do {
-            for stmt in checkedStmts {
-                if case .expr(let expr) = stmt {
-                    let val = try evaluate(expr: expr, in: environment)
-                    lastValue = val
-                    if val != .void {
-                        outputHandler(val.description + "\n")
+        let coordinator = LilaThreadCoordinator()
+        return try await LilaTaskContext.$coordinator.withValue(coordinator) {
+            try await LilaTaskContext.$threadName.withValue("main") {
+                try await LilaTaskContext.$tempFrames.withValue(LilaTempFrameStack()) {
+                    defer { coordinator.cancelAllRemaining() }
+                    var lastValue: LilaValue? = nil
+                    do {
+                        for stmt in checkedStmts {
+                            if case .expr(let expr) = stmt {
+                                let val = try await evaluate(expr: expr, in: environment)
+                                lastValue = val
+                                if val != .void {
+                                    outputHandler(val.description + "\n")
+                                }
+                            } else {
+                                try await execute(statement: stmt, in: environment)
+                            }
+                        }
+                        try coordinator.checkFatalError()
+                    } catch {
+                        environment.restore(snap)
+                        throw error
                     }
-                } else {
-                    try execute(statement: stmt, in: environment)
+                    environment.typeEnv = nextTypeEnv
+                    return lastValue
                 }
             }
-        } catch {
-            environment.restore(snap)
-            throw error
         }
-        environment.typeEnv = nextTypeEnv
-        return lastValue
     }
 
     private final class OutputCollector: @unchecked Sendable {
@@ -2414,22 +2886,22 @@ public final class LilaInterpreter: Sendable {
     }
 
     /// Convenience utility to run a program and capture its output as a string.
-    public static func runAndCaptureOutput(source: String, environment: LilaEnvironment = LilaEnvironment()) throws -> String {
+    public static func runAndCaptureOutput(source: String, environment: LilaEnvironment = LilaEnvironment()) async throws -> String {
         let collector = OutputCollector()
         let interpreter = LilaInterpreter { text in
             collector.append(text)
         }
-        _ = try interpreter.run(source: source, environment: environment)
+        _ = try await interpreter.run(source: source, environment: environment)
         return collector.buffer
     }
 
     /// Convenience utility to run code in interactive mode and capture output and result.
-    public static func runInteractiveAndCaptureOutput(source: String, environment: LilaEnvironment = LilaEnvironment()) throws -> (output: String, value: LilaValue?) {
+    public static func runInteractiveAndCaptureOutput(source: String, environment: LilaEnvironment = LilaEnvironment()) async throws -> (output: String, value: LilaValue?) {
         let collector = OutputCollector()
         let interpreter = LilaInterpreter { text in
             collector.append(text)
         }
-        let val = try interpreter.runInteractive(source: source, environment: environment)
+        let val = try await interpreter.runInteractive(source: source, environment: environment)
         return (collector.buffer, val)
     }
 

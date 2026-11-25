@@ -2,8 +2,8 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaComptimeTests: XCTestCase {
-    private func run(_ source: String) throws -> String {
-        try LilaInterpreter.runAndCaptureOutput(source: source)
+    private func run(_ source: String) async throws -> String {
+        try await LilaInterpreter.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -11,8 +11,8 @@ final class LilaComptimeTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line,
         check: (LilaCompileError) -> Void
-    ) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
                 return
@@ -23,7 +23,7 @@ final class LilaComptimeTests: XCTestCase {
 
     // MARK: - Basic Comptime Functions, Expressions & Blocks
 
-    func testComptimeFunctionsExpressionsAndBlocks() throws {
+    func testComptimeFunctionsExpressionsAndBlocks() async throws {
         let source = """
         comptime func fact(n: Int) -> Int {
             if n <= 1 {
@@ -76,10 +76,10 @@ final class LilaComptimeTests: XCTestCase {
             println(p.b)
         }
         """
-        XCTAssertEqual(try run(source), "120\n8\n11\n24\n")
+        try await assertEqualAsync(try await run(source), "120\n8\n11\n24\n")
     }
 
-    func testComptimeCanReturnUnionsObjectsAndEvaluateEffectsFreeHelpers() throws {
+    func testComptimeCanReturnUnionsObjectsAndEvaluateEffectsFreeHelpers() async throws {
         let source = """
         union Opt = | Empty | Value(n: Int)
         object Box {
@@ -111,12 +111,12 @@ final class LilaComptimeTests: XCTestCase {
             println(b.v)
         }
         """
-        XCTAssertEqual(try run(source), "25\n42\n")
+        try await assertEqualAsync(try await run(source), "25\n42\n")
     }
 
     // MARK: - String Comptime Generic Parameters
 
-    func testStringComptimeGenericParameters() throws {
+    func testStringComptimeGenericParameters() async throws {
         let source = """
         struct Tagged<T, comptime Label: String> {
             value: T
@@ -144,9 +144,9 @@ final class LilaComptimeTests: XCTestCase {
             println(tn)
         }
         """
-        XCTAssertEqual(try run(source), "10\nitem: 10\ncfg_checked\n")
+        try await assertEqualAsync(try await run(source), "10\nitem: 10\ncfg_checked\n")
 
-        assertCompileError("""
+        await assertCompileError("""
         func greet<comptime Tag: String>() -> String { return Tag }
         func main() {
             println(greet<123>())
@@ -161,7 +161,7 @@ final class LilaComptimeTests: XCTestCase {
 
     // MARK: - Reflection & Compile-Time Verification
 
-    func testTypeReflectionStructsObjectsUnionsNewtypesAndPrimitives() throws {
+    func testTypeReflectionStructsObjectsUnionsNewtypesAndPrimitives() async throws {
         let source = """
         struct Point {
             x: Int
@@ -240,10 +240,10 @@ final class LilaComptimeTests: XCTestCase {
             println(comptime describeStructFields())
         }
         """
-        XCTAssertEqual(try run(source), "x:Int64,y:Float64\n")
+        try await assertEqualAsync(try await run(source), "x:Int64,y:Float64\n")
     }
 
-    func testFunctionAnnotationAndEffectReflection() throws {
+    func testFunctionAnnotationAndEffectReflection() async throws {
         let source = """
         @pure
         func calc(a: Int, label: String) -> Bool {
@@ -268,7 +268,7 @@ final class LilaComptimeTests: XCTestCase {
             if ps.get(1).name() != "label" || ps.get(1).typeName() != "String" {
                 compileError("params 1 mismatch")
             }
-            if reflect.returnType(calc) != "Bool" {
+            if reflect.returnType(calc).name() != "Bool" {
                 compileError("returnType mismatch")
             }
             if !reflect.isPure(calc) || !reflect.hasAnnotation(calc, "pure") {
@@ -297,14 +297,14 @@ final class LilaComptimeTests: XCTestCase {
         }
 
         func main() {
-            println(comptime reflect.returnType(calc))
+            println(comptime reflect.returnType(calc).name())
             println(comptime reflect.isPure(calc))
         }
         """
-        XCTAssertEqual(try run(source), "Bool\ntrue\n")
+        try await assertEqualAsync(try await run(source), "Bool\ntrue\n")
     }
 
-    func testGenericsWithReflectionAfterMonomorphization() throws {
+    func testGenericsWithReflectionAfterMonomorphization() async throws {
         let source = """
         struct Vec2 { x: Float64, y: Float64 }
 
@@ -325,12 +325,12 @@ final class LilaComptimeTests: XCTestCase {
             println(countFields(42))
         }
         """
-        XCTAssertEqual(try run(source), "Vec2\nInt64\n2\n0\n")
+        try await assertEqualAsync(try await run(source), "Vec2\nInt64\n2\n0\n")
     }
 
     // MARK: - Compile Error, Limits & Restrictions
 
-    func testCompileErrorTriggersAndDeadBranchDoesNot() throws {
+    func testCompileErrorTriggersAndDeadBranchDoesNot() async throws {
         let safeDead = """
         comptime {
             if false {
@@ -339,9 +339,9 @@ final class LilaComptimeTests: XCTestCase {
         }
         func main() { println("ok") }
         """
-        XCTAssertEqual(try run(safeDead), "ok\n")
+        try await assertEqualAsync(try await run(safeDead), "ok\n")
 
-        assertCompileError("""
+        await assertCompileError("""
         comptime {
             compileError("custom diagnostic message")
         }
@@ -351,8 +351,8 @@ final class LilaComptimeTests: XCTestCase {
         }
     }
 
-    func testComptimeStepAndRecursionLimits() {
-        assertCompileError("""
+    func testComptimeStepAndRecursionLimits() async throws {
+        await assertCompileError("""
         comptime {
             var i := 0
             while i < 200000 {
@@ -367,7 +367,7 @@ final class LilaComptimeTests: XCTestCase {
             }
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         comptime func recurse(n: Int) -> Int {
             return recurse(n + 1)
         }
@@ -382,9 +382,9 @@ final class LilaComptimeTests: XCTestCase {
         }
     }
 
-    func testComptimeRestrictionsAndDescriptorEscapeErrors() {
+    func testComptimeRestrictionsAndDescriptorEscapeErrors() async throws {
         // print inside comptime is forbidden
-        assertCompileError("""
+        await assertCompileError("""
         comptime {
             println("no io")
         }
@@ -397,7 +397,7 @@ final class LilaComptimeTests: XCTestCase {
         }
 
         // reading mutable global inside comptime is forbidden
-        assertCompileError("""
+        await assertCompileError("""
         var mutableGlobal: Int := 5
         func main() {
             let x := comptime mutableGlobal
@@ -410,7 +410,7 @@ final class LilaComptimeTests: XCTestCase {
         }
 
         // calling comptime func at runtime is forbidden
-        assertCompileError("""
+        await assertCompileError("""
         comptime func ctOnly() -> Int { return 7 }
         func main() {
             println(ctOnly())
@@ -423,7 +423,7 @@ final class LilaComptimeTests: XCTestCase {
         }
 
         // reflect.* outside comptime is forbidden
-        assertCompileError("""
+        await assertCompileError("""
         func main() {
             let n := reflect.name(Int)
         }
@@ -435,7 +435,7 @@ final class LilaComptimeTests: XCTestCase {
         }
 
         // reflection descriptor cannot escape comptime expression to runtime
-        assertCompileError("""
+        await assertCompileError("""
         struct Pt { x: Int }
         func main() {
             let fs := comptime reflect.fields(Pt)

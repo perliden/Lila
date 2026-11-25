@@ -82,6 +82,11 @@ extension LilaTypeChecker {
         case .function(let params, let returnType, let effects, let isPure):
             let tag = isPure ? "@pure" : (effects == .none ? "" : "@\(effects.names.joined(separator: "+"))")
             return "Fn<(\(params.map(mangleType).joined(separator: ","))),\(mangleType(returnType))\(tag)>"
+        case .invocation(let returnType, let effects, let isPure):
+            let tag = isPure ? "@pure" : (effects == .none ? "" : "@\(effects.names.joined(separator: "+"))")
+            return "Invocation<\(mangleType(returnType))\(tag)>"
+        case .threadHandle(let returnType):
+            return "LiThreadHandle<\(mangleType(returnType))>"
         case .reflectDescriptor(let r):
             return r.descriptionName
         }
@@ -153,6 +158,10 @@ extension LilaTypeChecker {
             return isConcreteType(base, ctx: ctx)
         case .function(let params, let returnType, _, _):
             return params.allSatisfy { isConcreteType($0, ctx: ctx) } && isConcreteType(returnType, ctx: ctx)
+        case .invocation(let returnType, _, _):
+            return isConcreteType(returnType, ctx: ctx)
+        case .threadHandle(let returnType):
+            return isConcreteType(returnType, ctx: ctx)
         default:
             return true
         }
@@ -180,6 +189,8 @@ extension LilaTypeChecker {
         case .constant: return nil
         case .reflectDescriptor: return nil
         case .pointer: return nil
+        case .invocation: return "Invocation"
+        case .threadHandle: return "LiThreadHandle"
         }
     }
 
@@ -1206,6 +1217,14 @@ extension LilaTypeChecker {
                 effects: effects,
                 isPure: isPure
             )
+        case .invocation(let returnType, let effects, let isPure):
+            return .invocation(
+                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
+                effects: effects,
+                isPure: isPure
+            )
+        case .threadHandle(let returnType):
+            return .threadHandle(returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap))
         default:
             return type
         }
@@ -1457,6 +1476,16 @@ extension LilaTypeChecker {
             }
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .invocation(let pRet, _, _):
+            guard case .invocation(let cRet, _, _) = concrete else {
+                return false
+            }
+            return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
+
+        case .threadHandle(let pRet):
+            guard case .threadHandle(let cRet) = concrete else { return false }
+            return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
+
         default:
             return pattern == concrete
         }
@@ -1498,6 +1527,14 @@ extension LilaTypeChecker {
                 effects: effects,
                 isPure: isPure
             )
+        case .invocation(let returnType, let effects, let isPure):
+            return .invocation(
+                returnType: substituteTypeRaw(returnType, map: map, selfType: selfType),
+                effects: effects,
+                isPure: isPure
+            )
+        case .threadHandle(let returnType):
+            return .threadHandle(returnType: substituteTypeRaw(returnType, map: map, selfType: selfType))
         default:
             return type
         }
@@ -1593,6 +1630,16 @@ extension LilaTypeChecker {
                 effects: effects,
                 isPure: isPure
             )
+
+        case .invocation(let returnType, let effects, let isPure):
+            return .invocation(
+                returnType: try resolveAssociatedType(returnType, ctx: ctx),
+                effects: effects,
+                isPure: isPure
+            )
+
+        case .threadHandle(let returnType):
+            return .threadHandle(returnType: try resolveAssociatedType(returnType, ctx: ctx))
 
         default:
             return type
@@ -2050,6 +2097,16 @@ extension LilaTypeChecker {
 
         case .convertPointer(let kind, let value):
             return .convertPointer(kind: kind, expr: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
+
+        case .invocation(let inner):
+            return .invocation(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
+
+        case .createInvocation(let fnName, let args, let movedVars):
+            return .createInvocation(
+                functionName: fnName,
+                args: try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                movedVars: movedVars
+            )
         }
     }
 

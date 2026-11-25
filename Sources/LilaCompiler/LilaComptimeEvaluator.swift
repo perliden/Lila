@@ -15,6 +15,7 @@ enum LilaComptimeEvaluator {
     private struct ReflectFieldInfo: Equatable {
         let name: String
         let typeName: String
+        let fieldType: LilaType
         let isMutable: Bool
         let isPublic: Bool
         let isIsolated: Bool
@@ -22,18 +23,22 @@ enum LilaComptimeEvaluator {
 
     private struct ReflectVariantInfo: Equatable {
         let name: String
-        let fields: [(name: String, typeName: String)]
+        let fields: [(name: String, typeName: String, type: LilaType)]
 
         static func == (lhs: ReflectVariantInfo, rhs: ReflectVariantInfo) -> Bool {
             lhs.name == rhs.name &&
             lhs.fields.count == rhs.fields.count &&
-            zip(lhs.fields, rhs.fields).allSatisfy { $0.0.name == $0.1.name && $0.0.typeName == $0.1.typeName }
+            zip(lhs.fields, rhs.fields).allSatisfy { $0.0.name == $0.1.name && $0.0.typeName == $0.1.typeName && $0.0.type == $0.1.type }
         }
     }
 
     private struct ReflectParamInfo: Equatable {
         let name: String
         let typeName: String
+        let paramType: LilaType
+        let access: String
+        let isMutable: Bool
+        let isTransferred: Bool
     }
 
     private struct ComptimeFuncRef {
@@ -53,6 +58,8 @@ enum LilaComptimeEvaluator {
         case fieldInfo(ReflectFieldInfo)
         case variantInfo(ReflectVariantInfo)
         case paramInfo(ReflectParamInfo)
+        case typeInfo(LilaType)
+        case invocationInfo(InvocationDescriptor)
 
         var runtimeValue: LilaValue? {
             if case .runtime(let v) = self { return v }
@@ -68,6 +75,8 @@ enum LilaComptimeEvaluator {
             case .fieldInfo: return "ReflectFieldInfo"
             case .variantInfo: return "ReflectVariantInfo"
             case .paramInfo: return "ReflectParamInfo"
+            case .typeInfo: return "ReflectType"
+            case .invocationInfo(let desc): return "Invocation<\(desc.returnType.descriptionName)>"
             }
         }
     }
@@ -319,6 +328,7 @@ enum LilaComptimeEvaluator {
             }
         }
 
+        indexDeclarations(in: Array(typeEnv.cachedMonoDecls.values), into: state)
         indexDeclarations(in: statements, into: state)
 
         // Lower all top-level statements (including `let`/`var` globals, functions, objects, REPL stmts).
@@ -460,7 +470,22 @@ enum LilaComptimeEvaluator {
 
         case .funcDecl(let ann, let isCt, let name, let tp, let params, let ret, let body):
             if isCt { return nil }
-            let loweredBody = try lowerStatements(body, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
+            let bodyEnv: ComptimeEnv
+            if let specParams = state.typeEnv.specializedInvocationParams[name], !specParams.isEmpty {
+                let child = ComptimeEnv(parent: env)
+                for (pName, desc) in specParams {
+                    child.define(
+                        name: pName,
+                        value: .invocationInfo(desc),
+                        type: .pointer(.single(isMutable: false), .invocation(returnType: desc.returnType, effects: desc.effectiveEffects, isPure: desc.isPure)),
+                        isMutable: false
+                    )
+                }
+                bodyEnv = child
+            } else {
+                bodyEnv = env
+            }
+            let loweredBody = try lowerStatements(body, in: bodyEnv, state: state, executeComptimeBlocks: executeComptimeBlocks)
             return .funcDecl(annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody)
 
         case .objectDecl(let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
@@ -668,6 +693,16 @@ enum LilaComptimeEvaluator {
         case .convertPointer(let kind, let value):
             return .convertPointer(kind: kind, expr: try lowerExpr(value, in: env, state: state))
 
+        case .invocation(let inner):
+            return .invocation(try lowerExpr(inner, in: env, state: state))
+
+        case .createInvocation(let fnName, let args, let movedVars):
+            return .createInvocation(
+                functionName: fnName,
+                args: try args.map { try lowerExpr($0, in: env, state: state) },
+                movedVars: movedVars
+            )
+
         default:
             return expr
         }
@@ -686,7 +721,7 @@ enum LilaComptimeEvaluator {
             }
             return .functionRef(fn.canonicalName)
 
-        case .fieldInfo, .variantInfo, .paramInfo, .buffer, .comptimeObject:
+        case .fieldInfo, .variantInfo, .paramInfo, .typeInfo, .invocationInfo, .buffer, .comptimeObject:
             throw LilaCompileError.comptimeOnlyTypeUsedAtRuntime(
                 "compile-time reflection descriptor '\(value.typeName)' cannot escape 'comptime' expression"
             )
@@ -766,8 +801,8 @@ enum LilaComptimeEvaluator {
             }
             return .constructUnion(typeName: typeName, variant: variant, args: args)
 
-        case .pointer:
-            throw LilaCompileError.comptimeUnsupportedOperation("pointer value cannot escape compile time")
+        case .pointer, .invocation, .threadHandle:
+            throw LilaCompileError.comptimeUnsupportedOperation("pointer or handle value cannot escape compile time")
         }
     }
 
@@ -1111,6 +1146,18 @@ enum LilaComptimeEvaluator {
                 }
                 return .runtime(.boolean(r))
             }
+            if op == .equal || op == .notEqual {
+                let lhsVal = try evaluate(expr: lhsExpr, in: env, state: state)
+                let rhsVal = try evaluate(expr: rhsExpr, in: env, state: state)
+                if case .typeInfo(let lt) = lhsVal, case .typeInfo(let rt) = rhsVal {
+                    let eq = reflectTypesEqual(lt, rt)
+                    return .runtime(.boolean(op == .equal ? eq : !eq))
+                }
+                guard let l = lhsVal.runtimeValue, let r = rhsVal.runtimeValue else {
+                    throw LilaCompileError.comptimeError("binary operation on non-runtime value")
+                }
+                return .runtime(try evaluateBinary(op: op, lhs: l, rhs: r))
+            }
             guard let l = try evaluate(expr: lhsExpr, in: env, state: state).runtimeValue,
                   let r = try evaluate(expr: rhsExpr, in: env, state: state).runtimeValue else {
                 throw LilaCompileError.comptimeError("binary operation on non-runtime value")
@@ -1196,7 +1243,7 @@ enum LilaComptimeEvaluator {
         case .methodCall(let targetExpr, let methodName, let args):
             let targetVal = try evaluate(expr: targetExpr, in: env, state: state)
             switch targetVal {
-            case .fieldInfo, .variantInfo, .paramInfo:
+            case .fieldInfo, .variantInfo, .paramInfo, .typeInfo:
                 return try evaluateDescriptorMethod(targetVal, method: methodName, args: args, in: env, state: state)
 
             case .runtime(.objectInstance(let typeName, let fields)):
@@ -1247,8 +1294,8 @@ enum LilaComptimeEvaluator {
         case .genericCall(let name, _, _), .qualifiedVariant(let name, _, _, _):
             throw LilaCompileError.comptimeUnsupportedOperation("unspecialized generic '\(name)' cannot evaluate at compile time")
 
-        case .takes, .allocPointer, .convertPointer:
-            throw LilaCompileError.comptimeUnsupportedOperation("pointers and 'takes' cannot be evaluated at compile time")
+        case .takes, .allocPointer, .convertPointer, .invocation, .createInvocation:
+            throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
         }
     }
 
@@ -1501,6 +1548,11 @@ enum LilaComptimeEvaluator {
         ])
     }
 
+    private static func reflectTypesEqual(_ a: LilaType, _ b: LilaType) -> Bool {
+        if a == b { return true }
+        return LilaTypeChecker.mangleType(a) == LilaTypeChecker.mangleType(b)
+    }
+
     private static func evaluateReflectCall(
         method: String,
         targetType: LilaType?,
@@ -1537,28 +1589,141 @@ enum LilaComptimeEvaluator {
             }
         }
 
-        func resolveFunctionMetadata(_ expr: LilaExpr) throws -> (params: [LilaParam], returnType: LilaType, annotations: LilaAnnotations, effectiveEffects: LilaEffectSet) {
+        func resolveReflectTypeValue() throws -> LilaType {
+            if let t = targetType { return t }
+            guard let first = args.first else {
+                throw LilaCompileError.comptimeError("reflect.\(method) requires a type argument")
+            }
+            let val = try evaluate(expr: first, in: env, state: state)
+            guard case .typeInfo(let t) = val else {
+                throw LilaCompileError.typeMismatch(expected: "ReflectType", actual: val.typeName)
+            }
+            return t
+        }
+
+        func isArrayLikeType(_ type: LilaType) -> Bool {
+            switch type {
+            case .buffer: return true
+            case .generic(let base, _): return base == "Array" || base == "FixedArray"
+            case .custom(let n): return n.hasPrefix("Array__mono<") || n.hasPrefix("FixedArray__mono<")
+            default: return false
+            }
+        }
+
+        func arrayElementType(_ type: LilaType) -> LilaType? {
+            switch type {
+            case .buffer(let elem):
+                return elem
+            case .generic(let base, let typeArgs) where (base == "Array" || base == "FixedArray") && !typeArgs.isEmpty:
+                return typeArgs[0]
+            case .custom(let n) where n.hasPrefix("Array__mono<") || n.hasPrefix("FixedArray__mono<"):
+                if let obj = state.typeEnv.lookupObject(n),
+                   let storageField = obj.fields.first(where: { $0.name == "storage" }),
+                   case .buffer(let elem) = storageField.type {
+                    return elem
+                }
+                return nil
+            default:
+                return nil
+            }
+        }
+
+        func isConcreteReflectType(_ type: LilaType) -> Bool {
+            switch type {
+            case .selfType, .associated:
+                return false
+            case .custom(let n):
+                if state.typeEnv.lookupStruct(n) != nil || state.typeEnv.lookupObject(n) != nil ||
+                   state.typeEnv.lookupUnion(n) != nil || state.typeEnv.lookupNewtype(n) != nil {
+                    return true
+                }
+                return false
+            case .generic(_, let args):
+                return args.allSatisfy { arg in
+                    if case .constant = arg { return true }
+                    return isConcreteReflectType(arg)
+                }
+            case .buffer(let elem):
+                return isConcreteReflectType(elem)
+            case .pointer(_, let pointee):
+                return isConcreteReflectType(pointee)
+            case .function(let params, let ret, _, _):
+                return params.allSatisfy(isConcreteReflectType) && isConcreteReflectType(ret)
+            case .invocation(let ret, _, _), .threadHandle(let ret):
+                return isConcreteReflectType(ret)
+            default:
+                return true
+            }
+        }
+
+        func makeParamInfo(from p: LilaParam) -> ReflectParamInfo {
+            let accessStr: String
+            switch p.type.pointerKind {
+            case .single?: accessStr = "single"
+            case .multiple?: accessStr = "multiple"
+            case .local?: accessStr = "local"
+            case nil: accessStr = "value"
+            }
+            return ReflectParamInfo(
+                name: p.name,
+                typeName: p.type.descriptionName,
+                paramType: p.type,
+                access: accessStr,
+                isMutable: p.type.pointerKind?.isMutable ?? false,
+                isTransferred: p.isTakes
+            )
+        }
+
+        func resolveCallableOrInvocationMetadata(_ expr: LilaExpr) throws -> (params: [ReflectParamInfo], returnType: LilaType, annotations: LilaAnnotations, effectiveEffects: LilaEffectSet) {
+            if case .variable(let varName) = expr,
+               let desc = state.typeEnv.comptimeInvocationLiterals[varName] {
+                let items = desc.args.map {
+                    ReflectParamInfo(
+                        name: $0.name,
+                        typeName: $0.type.descriptionName,
+                        paramType: $0.type,
+                        access: $0.access,
+                        isMutable: $0.isMutable,
+                        isTransferred: $0.isTransferred
+                    )
+                }
+                return (items, desc.returnType, desc.annotations, desc.effectiveEffects)
+            }
             let val = try evaluate(expr: expr, in: env, state: state)
-            guard case .function(let fn) = val else {
-                throw LilaCompileError.typeMismatch(expected: "function", actual: val.typeName)
+            switch val {
+            case .function(let fn):
+                if let sig = fn.sig {
+                    return (sig.params.map(makeParamInfo), sig.returnType, sig.annotations, LilaTypeChecker.effectiveEffects(for: sig))
+                }
+                return (fn.params.map(makeParamInfo), fn.returnType, .empty, .none)
+            case .invocationInfo(let desc):
+                let items = desc.args.map {
+                    ReflectParamInfo(
+                        name: $0.name,
+                        typeName: $0.type.descriptionName,
+                        paramType: $0.type,
+                        access: $0.access,
+                        isMutable: $0.isMutable,
+                        isTransferred: $0.isTransferred
+                    )
+                }
+                return (items, desc.returnType, desc.annotations, desc.effectiveEffects)
+            default:
+                throw LilaCompileError.typeMismatch(expected: "function or Invocation", actual: val.typeName)
             }
-            if let sig = fn.sig {
-                return (sig.params, sig.returnType, sig.annotations, LilaTypeChecker.effectiveEffects(for: sig))
-            }
-            return (fn.params, fn.returnType, .empty, .none)
         }
 
         switch method {
+        case "typeOf":
+            let t = try resolveReflectTypeValue()
+            return .typeInfo(t)
+
         case "name":
-            guard let t = targetType else {
-                throw LilaCompileError.comptimeError("reflect.name requires a type argument")
-            }
+            let t = try resolveReflectTypeValue()
             return .runtime(.string(t.descriptionName))
 
         case "kind":
-            guard let t = targetType else {
-                throw LilaCompileError.comptimeError("reflect.kind requires a type argument")
-            }
+            let t = try resolveReflectTypeValue()
             if case .custom(let n) = t {
                 if state.typeEnv.lookupNewtype(n) != nil { return .runtime(.string("newtype")) }
                 if state.typeEnv.lookupStruct(n) != nil { return .runtime(.string("struct")) }
@@ -1571,37 +1736,113 @@ enum LilaComptimeEvaluator {
                 if state.typeEnv.lookupUnion(base) != nil { return .runtime(.string("union")) }
             }
             if case .function = t { return .runtime(.string("function")) }
+            if case .pointer = t { return .runtime(.string("pointer")) }
+            if case .invocation = t { return .runtime(.string("invocation")) }
+            if case .threadHandle = t { return .runtime(.string("threadHandle")) }
+            if case .void = t { return .runtime(.string("void")) }
             return .runtime(.string("primitive"))
 
         case "isStruct":
-            guard let t = targetType else { return .runtime(.boolean(false)) }
+            let t = try resolveReflectTypeValue()
             return .runtime(.boolean(lookupStructMeta(t) != nil))
 
         case "isObject":
-            guard let t = targetType else { return .runtime(.boolean(false)) }
+            let t = try resolveReflectTypeValue()
             return .runtime(.boolean(lookupObjectMeta(t) != nil))
 
         case "isUnion":
-            guard let t = targetType else { return .runtime(.boolean(false)) }
+            let t = try resolveReflectTypeValue()
             return .runtime(.boolean(lookupUnionMeta(t) != nil))
 
         case "isNewtype":
-            guard let t = targetType, case .custom(let n) = t else { return .runtime(.boolean(false)) }
+            let t = try resolveReflectTypeValue()
+            guard case .custom(let n) = t else { return .runtime(.boolean(false)) }
             return .runtime(.boolean(state.typeEnv.lookupNewtype(n) != nil))
 
-        case "fields":
-            guard let t = targetType else {
-                return makeComptimeArrayValue([], elemType: .reflectDescriptor(.fieldInfo))
+        case "isFunction":
+            let t = try resolveReflectTypeValue()
+            if case .function = t { return .runtime(.boolean(true)) }
+            return .runtime(.boolean(false))
+
+        case "isPointer":
+            let t = try resolveReflectTypeValue()
+            if case .pointer = t { return .runtime(.boolean(true)) }
+            return .runtime(.boolean(false))
+
+        case "isArray":
+            let t = try resolveReflectTypeValue()
+            return .runtime(.boolean(isArrayLikeType(t)))
+
+        case "isInvocation":
+            let t = try resolveReflectTypeValue()
+            if case .invocation = t { return .runtime(.boolean(true)) }
+            return .runtime(.boolean(false))
+
+        case "isThreadHandle":
+            let t = try resolveReflectTypeValue()
+            if case .threadHandle = t { return .runtime(.boolean(true)) }
+            return .runtime(.boolean(false))
+
+        case "isVoid":
+            let t = try resolveReflectTypeValue()
+            return .runtime(.boolean(t == .void))
+
+        case "isConcrete":
+            let t = try resolveReflectTypeValue()
+            return .runtime(.boolean(isConcreteReflectType(t)))
+
+        case "pointee":
+            let t = try resolveReflectTypeValue()
+            guard case .pointer(_, let pointee) = t else {
+                throw LilaCompileError.comptimeError("reflect.pointee requires a pointer type, found '\(t.descriptionName)'")
             }
+            return .typeInfo(pointee)
+
+        case "pointerAccess":
+            let t = try resolveReflectTypeValue()
+            guard case .pointer(let kind, _) = t else {
+                throw LilaCompileError.comptimeError("reflect.pointerAccess requires a pointer type, found '\(t.descriptionName)'")
+            }
+            switch kind {
+            case .single: return .runtime(.string("single"))
+            case .multiple: return .runtime(.string("multiple"))
+            case .local: return .runtime(.string("local"))
+            }
+
+        case "isPointerMutable":
+            let t = try resolveReflectTypeValue()
+            guard case .pointer(let kind, _) = t else {
+                throw LilaCompileError.comptimeError("reflect.isPointerMutable requires a pointer type, found '\(t.descriptionName)'")
+            }
+            return .runtime(.boolean(kind.isMutable))
+
+        case "elementType":
+            let t = try resolveReflectTypeValue()
+            guard let elem = arrayElementType(t) else {
+                throw LilaCompileError.comptimeError("reflect.elementType requires an Array, FixedArray, or __Buffer type, found '\(t.descriptionName)'")
+            }
+            return .typeInfo(elem)
+
+        case "underlyingType":
+            let t = try resolveReflectTypeValue()
+            guard case .custom(let n) = t, let nt = state.typeEnv.lookupNewtype(n) else {
+                throw LilaCompileError.comptimeError("reflect.underlyingType requires a newtype, found '\(t.descriptionName)'")
+            }
+            return .typeInfo(nt.immediateUnderlying)
+
+        case "fields":
+            let t = try resolveReflectTypeValue()
             var items: [ReflectFieldInfo] = []
             if let st = lookupStructMeta(t) {
                 let rawFields = st.fields
                 if case .generic(_, let typeArgs) = t, state.typeEnv.lookupStruct(LilaTypeChecker.mangleType(t)) == nil {
                     let subMap = Dictionary(zip(st.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
                     items = rawFields.map {
-                        ReflectFieldInfo(
+                        let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)
+                        return ReflectFieldInfo(
                             name: $0.name,
-                            typeName: LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t).descriptionName,
+                            typeName: ft.descriptionName,
+                            fieldType: ft,
                             isMutable: true,
                             isPublic: true,
                             isIsolated: false
@@ -1609,16 +1850,18 @@ enum LilaComptimeEvaluator {
                     }
                 } else {
                     items = rawFields.map {
-                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, isMutable: true, isPublic: true, isIsolated: false)
+                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, fieldType: $0.type, isMutable: true, isPublic: true, isIsolated: false)
                     }
                 }
             } else if let obj = lookupObjectMeta(t) {
                 if case .generic(_, let typeArgs) = t, state.typeEnv.lookupObject(LilaTypeChecker.mangleType(t)) == nil {
                     let subMap = Dictionary(zip(obj.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
                     items = obj.fields.map {
-                        ReflectFieldInfo(
+                        let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)
+                        return ReflectFieldInfo(
                             name: $0.name,
-                            typeName: LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t).descriptionName,
+                            typeName: ft.descriptionName,
+                            fieldType: ft,
                             isMutable: $0.isMutable,
                             isPublic: $0.visibility == .public,
                             isIsolated: $0.visibility == .isolated
@@ -1626,16 +1869,14 @@ enum LilaComptimeEvaluator {
                     }
                 } else {
                     items = obj.fields.map {
-                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
+                        ReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, fieldType: $0.type, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
                     }
                 }
             }
             return makeComptimeArrayValue(items.map { .fieldInfo($0) }, elemType: .reflectDescriptor(.fieldInfo))
 
         case "variants":
-            guard let t = targetType else {
-                return makeComptimeArrayValue([], elemType: .reflectDescriptor(.variantInfo))
-            }
+            let t = try resolveReflectTypeValue()
             var items: [ReflectVariantInfo] = []
             if let u = lookupUnionMeta(t) {
                 if case .generic(_, let typeArgs) = t, state.typeEnv.lookupUnion(LilaTypeChecker.mangleType(t)) == nil {
@@ -1644,13 +1885,14 @@ enum LilaComptimeEvaluator {
                         ReflectVariantInfo(
                             name: v.name,
                             fields: v.fields.map {
-                                ($0.name, LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t).descriptionName)
+                                let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)
+                                return ($0.name, ft.descriptionName, ft)
                             }
                         )
                     }
                 } else {
                     items = u.variants.map { v in
-                        ReflectVariantInfo(name: v.name, fields: v.fields.map { ($0.name, $0.type.descriptionName) })
+                        ReflectVariantInfo(name: v.name, fields: v.fields.map { ($0.name, $0.type.descriptionName, $0.type) })
                     }
                 }
             }
@@ -1658,28 +1900,28 @@ enum LilaComptimeEvaluator {
 
         case "params", "args":
             guard let argExpr = args.first else {
-                throw LilaCompileError.comptimeError("reflect.\(method) requires a function argument")
+                throw LilaCompileError.comptimeError("reflect.\(method) requires a function or invocation argument")
             }
-            let meta = try resolveFunctionMetadata(argExpr)
-            let items = meta.params.map { ReflectParamInfo(name: $0.name, typeName: $0.type.descriptionName) }
-            return makeComptimeArrayValue(items.map { .paramInfo($0) }, elemType: .reflectDescriptor(.paramInfo))
+            let meta = try resolveCallableOrInvocationMetadata(argExpr)
+            return makeComptimeArrayValue(meta.params.map { .paramInfo($0) }, elemType: .reflectDescriptor(.paramInfo))
 
         case "returnType":
             guard let argExpr = args.first else {
-                throw LilaCompileError.comptimeError("reflect.returnType requires a function argument")
+                throw LilaCompileError.comptimeError("reflect.returnType requires a function or invocation argument")
             }
-            let meta = try resolveFunctionMetadata(argExpr)
-            return .runtime(.string(meta.returnType.descriptionName))
+            let meta = try resolveCallableOrInvocationMetadata(argExpr)
+            return .typeInfo(meta.returnType)
 
         case "getFuncSideEffects":
             guard let argExpr = args.first else {
-                throw LilaCompileError.comptimeError("reflect.getFuncSideEffects requires a function argument")
+                throw LilaCompileError.comptimeError("reflect.getFuncSideEffects requires a function or invocation argument")
             }
-            let meta = try resolveFunctionMetadata(argExpr)
+            let meta = try resolveCallableOrInvocationMetadata(argExpr)
             return makeStringArrayValue(meta.effectiveEffects.names)
 
         case "getObjSideEffects":
-            guard let t = targetType, let obj = lookupObjectMeta(t) else {
+            let t = try resolveReflectTypeValue()
+            guard let obj = lookupObjectMeta(t) else {
                 return makeStringArrayValue([])
             }
             return makeStringArrayValue(obj.annotations.effectiveEffects(default: .none).names)
@@ -1690,32 +1932,48 @@ enum LilaComptimeEvaluator {
             let pure: Bool
             var extraStrExpr: LilaExpr? = (method == "hasAnnotation" || method == "hasSideEffect") ? args.last : nil
 
-            if let t = targetType {
+            func metaForType(_ t: LilaType) -> (LilaAnnotations, LilaEffectSet, Bool) {
                 if case .function(_, _, let fnEff, let fnPure) = t {
                     var names: [String] = []
                     if fnPure { names.append("pure") }
                     if fnEff != .none { names.append("sideEffects") }
-                    ann = LilaAnnotations(sideEffects: fnEff, isPure: fnPure, rawNames: names)
-                    eff = fnEff
-                    pure = fnPure
+                    return (LilaAnnotations(sideEffects: fnEff, isPure: fnPure, rawNames: names), fnEff, fnPure)
+                } else if case .invocation(_, let invEff, let invPure) = t {
+                    var names: [String] = []
+                    if invPure { names.append("pure") }
+                    if invEff != .none { names.append("sideEffects") }
+                    return (LilaAnnotations(sideEffects: invEff, isPure: invPure, rawNames: names), invEff, invPure)
                 } else if let obj = lookupObjectMeta(t) {
-                    ann = obj.annotations
-                    eff = obj.annotations.effectiveEffects(default: .none)
-                    pure = obj.annotations.isPure
+                    return (obj.annotations, obj.annotations.effectiveEffects(default: .none), obj.annotations.isPure)
                 } else {
-                    ann = .empty
-                    eff = .none
-                    pure = false
+                    return (.empty, .none, false)
                 }
+            }
+
+            if let t = targetType {
+                (ann, eff, pure) = metaForType(t)
                 extraStrExpr = args.first
             } else {
-                guard let fnExpr = args.first else {
+                guard let firstExpr = args.first else {
                     throw LilaCompileError.comptimeError("reflect.\(method) requires a target")
                 }
-                let meta = try resolveFunctionMetadata(fnExpr)
-                ann = meta.annotations
-                eff = meta.effectiveEffects
-                pure = meta.annotations.isPure
+                if case .variable(let varName) = firstExpr,
+                   state.typeEnv.comptimeInvocationLiterals[varName] != nil {
+                    let meta = try resolveCallableOrInvocationMetadata(firstExpr)
+                    ann = meta.annotations
+                    eff = meta.effectiveEffects
+                    pure = meta.annotations.isPure
+                } else {
+                    let firstVal = try evaluate(expr: firstExpr, in: env, state: state)
+                    if case .typeInfo(let t) = firstVal {
+                        (ann, eff, pure) = metaForType(t)
+                    } else {
+                        let meta = try resolveCallableOrInvocationMetadata(firstExpr)
+                        ann = meta.annotations
+                        eff = meta.effectiveEffects
+                        pure = meta.annotations.isPure
+                    }
+                }
                 if args.count > 1 { extraStrExpr = args[1] }
             }
 
@@ -1769,8 +2027,11 @@ enum LilaComptimeEvaluator {
         }
 
         switch (target, method) {
+        case (.typeInfo(let t), "name"): return .runtime(.string(t.descriptionName))
+
         case (.fieldInfo(let f), "name"): return .runtime(.string(f.name))
         case (.fieldInfo(let f), "typeName"): return .runtime(.string(f.typeName))
+        case (.fieldInfo(let f), "type"): return .typeInfo(f.fieldType)
         case (.fieldInfo(let f), "isMutable"): return .runtime(.boolean(f.isMutable))
         case (.fieldInfo(let f), "isPublic"): return .runtime(.boolean(f.isPublic))
         case (.fieldInfo(let f), "isIsolated"): return .runtime(.boolean(f.isIsolated))
@@ -1779,9 +2040,14 @@ enum LilaComptimeEvaluator {
         case (.variantInfo(let v), "fieldCount"): return .runtime(.int64(Int64(v.fields.count)))
         case (.variantInfo(let v), "fieldName"): return .runtime(.string(v.fields[try evalIndex(v.fields.count)].name))
         case (.variantInfo(let v), "fieldType"): return .runtime(.string(v.fields[try evalIndex(v.fields.count)].typeName))
+        case (.variantInfo(let v), "fieldTypeHandle"): return .typeInfo(v.fields[try evalIndex(v.fields.count)].type)
 
         case (.paramInfo(let p), "name"): return .runtime(.string(p.name))
         case (.paramInfo(let p), "typeName"): return .runtime(.string(p.typeName))
+        case (.paramInfo(let p), "type"): return .typeInfo(p.paramType)
+        case (.paramInfo(let p), "access"): return .runtime(.string(p.access))
+        case (.paramInfo(let p), "isMutable"): return .runtime(.boolean(p.isMutable))
+        case (.paramInfo(let p), "isTransferred"): return .runtime(.boolean(p.isTransferred))
 
         default:
             throw LilaCompileError.undefinedMember(type: target.typeName, member: method)

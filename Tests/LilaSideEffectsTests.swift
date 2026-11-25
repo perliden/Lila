@@ -2,8 +2,8 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaSideEffectsTests: XCTestCase {
-    private func run(_ source: String) throws -> String {
-        try LilaInterpreter.runAndCaptureOutput(source: source)
+    private func run(_ source: String) async throws -> String {
+        try await LilaInterpreter.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -11,8 +11,8 @@ final class LilaSideEffectsTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line,
         check: (LilaCompileError) -> Void
-    ) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
                 return
@@ -23,7 +23,7 @@ final class LilaSideEffectsTests: XCTestCase {
 
     // MARK: - Default Effects, Hierarchy & Transitivity
 
-    func testDefaultEffectsAndMainUnrestricted() throws {
+    func testDefaultEffectsAndMainUnrestricted() async throws {
         // Ordinary unannotated helper cannot perform IO.Console, while unannotated main can.
         let mainOk = """
         @sideEffects(none)
@@ -37,7 +37,7 @@ final class LilaSideEffectsTests: XCTestCase {
             println(add(2, mul(3, 4)))
         }
         """
-        XCTAssertEqual(try run(mainOk), "14\n")
+        try await assertEqualAsync(try await run(mainOk), "14\n")
 
         let helperPrints = """
         func badHelper() {
@@ -47,7 +47,7 @@ final class LilaSideEffectsTests: XCTestCase {
             badHelper()
         }
         """
-        assertCompileError(helperPrints) { err in
+        await assertCompileError(helperPrints) { err in
             guard case .sideEffectNotPermitted = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
@@ -55,7 +55,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
     }
 
-    func testEffectHierarchyAndCombinedCategories() throws {
+    func testEffectHierarchyAndCombinedCategories() async throws {
         // IO subsumes IO.Console, IO.FileSystem, IO.Network
         let ioSubsumes = """
         @sideEffects(IO.Console)
@@ -85,7 +85,7 @@ final class LilaSideEffectsTests: XCTestCase {
             println(orchestrate())
         }
         """
-        XCTAssertEqual(try run(ioSubsumes), "io-ok\n45\n")
+        try await assertEqualAsync(try await run(ioSubsumes), "io-ok\n45\n")
 
         // IO.Console does NOT permit IO.FileSystem
         let siblingRejected = """
@@ -101,7 +101,7 @@ final class LilaSideEffectsTests: XCTestCase {
             println(consoleOnly())
         }
         """
-        assertCompileError(siblingRejected) { err in
+        await assertCompileError(siblingRejected) { err in
             guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
@@ -118,7 +118,7 @@ final class LilaSideEffectsTests: XCTestCase {
         func badCaller() -> Int { return nowStub() }
         func main() {}
         """
-        assertCompileError(crossCategoryRejected) { err in
+        await assertCompileError(crossCategoryRejected) { err in
             guard case .sideEffectNotPermitted = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
@@ -126,7 +126,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
     }
 
-    func testMutableGlobalsRequireStateWhileImmutableGlobalsAreFree() throws {
+    func testMutableGlobalsRequireStateWhileImmutableGlobalsAreFree() async throws {
         let validGlobals = """
         let constantVal: Int := 10
         var counter: Int := 0
@@ -148,7 +148,7 @@ final class LilaSideEffectsTests: XCTestCase {
             println(bump())
         }
         """
-        XCTAssertEqual(try run(validGlobals), "20\n1\n2\n")
+        try await assertEqualAsync(try await run(validGlobals), "20\n1\n2\n")
 
         let readMutableWithoutState = """
         var counter: Int := 0
@@ -157,7 +157,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         func main() {}
         """
-        assertCompileError(readMutableWithoutState) { err in
+        await assertCompileError(readMutableWithoutState) { err in
             guard case .sideEffectNotPermitted = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
@@ -171,7 +171,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         func main() {}
         """
-        assertCompileError(writeMutableWithoutState) { err in
+        await assertCompileError(writeMutableWithoutState) { err in
             guard case .sideEffectNotPermitted = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
@@ -179,19 +179,19 @@ final class LilaSideEffectsTests: XCTestCase {
         }
     }
 
-    func testREPLUnrestrictedDefaultAndExplicitErrors() throws {
+    func testREPLUnrestrictedDefaultAndExplicitErrors() async throws {
         let env = LilaEnvironment()
-        let (out1, _) = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (out1, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "println(\"repl-ok\")",
             environment: env
         )
         XCTAssertEqual(out1, "repl-ok\n")
 
-        let (_, _) = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (_, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "@sideEffects(IO.Console) func sayHi() { println(\"hi\") }",
             environment: env
         )
-        let (out2, _) = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (out2, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "sayHi()",
             environment: env
         )
@@ -200,7 +200,7 @@ final class LilaSideEffectsTests: XCTestCase {
 
     // MARK: - Purity (@pure)
 
-    func testPureRulesAndViolations() throws {
+    func testPureRulesAndViolations() async throws {
         // Valid @pure: reads immutable global, mutates local var, calls another @pure function, uses @pure init
         let validPure = """
         let baseFactor: Int := 3
@@ -235,10 +235,10 @@ final class LilaSideEffectsTests: XCTestCase {
             println(total(4))
         }
         """
-        XCTAssertEqual(try run(validPure), "22\n")
+        try await assertEqualAsync(try await run(validPure), "22\n")
 
         // @pure cannot call unannotated (non-@pure) function even with @sideEffects(none)
-        assertCompileError("""
+        await assertCompileError("""
         func ordinary() -> Int { return 1 }
         @pure
         func p() -> Int { return ordinary() }
@@ -251,7 +251,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // @pure cannot read or mutate mutable global
-        assertCompileError("""
+        await assertCompileError("""
         var g: Int := 1
         @pure
         func p() -> Int { return g }
@@ -264,7 +264,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // @pure cannot mutate parameter
-        assertCompileError("""
+        await assertCompileError("""
         @pure
         func p(x: Int) -> Int {
             x := x + 1
@@ -279,7 +279,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // @pure cannot mutate struct parameter fields
-        assertCompileError("""
+        await assertCompileError("""
         struct Pt { x: Int }
         @pure
         func p(pt: Pt) -> Int {
@@ -295,7 +295,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // mutating method cannot be @pure
-        assertCompileError("""
+        await assertCompileError("""
         object Counter {
             public var count: Int := 0
             @pure
@@ -312,7 +312,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // @pure + @sideEffects(IO.Console) is invalid at parse or compile time
-        XCTAssertThrowsError(try run("""
+        await assertThrowsAsync(try await run("""
         @pure @sideEffects(IO.Console)
         func bad() {}
         func main() {}
@@ -321,7 +321,7 @@ final class LilaSideEffectsTests: XCTestCase {
 
     // MARK: - Objects & Operators
 
-    func testObjectBoundsInheritanceNarrowingAndOperators() throws {
+    func testObjectBoundsInheritanceNarrowingAndOperators() async throws {
         let validObj = """
         var logCount: Int := 0
 
@@ -387,7 +387,7 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         // wait: note in Service operator +, Service(a.id + b.id) calls Service.init which needs State!
         // That SHOULD fail because operator + narrowed to IO.Console only!
-        assertCompileError(validObj) { err in
+        await assertCompileError(validObj) { err in
             guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
@@ -442,10 +442,10 @@ final class LilaSideEffectsTests: XCTestCase {
             println(s.work())
         }
         """
-        XCTAssertEqual(try run(validFixed), "hello\nadding\n7\nwork\n1\n")
+        try await assertEqualAsync(try await run(validFixed), "hello\nadding\n7\nwork\n1\n")
 
         // Method exceeding object bound is rejected
-        assertCompileError("""
+        await assertCompileError("""
         @sideEffects(IO.Console)
         object ConsoleOnly {
             @sideEffects(IO.FileSystem)
@@ -462,7 +462,7 @@ final class LilaSideEffectsTests: XCTestCase {
 
     // MARK: - First-Class Function Types & Typespecs
 
-    func testAnnotatedFunctionTypesAndSubtyping() throws {
+    func testAnnotatedFunctionTypesAndSubtyping() async throws {
         let source = """
         @pure
         func dbl(x: Int) -> Int { return x * 2 }
@@ -496,10 +496,10 @@ final class LilaSideEffectsTests: XCTestCase {
             runLogger(ioFn, 99)
         }
         """
-        XCTAssertEqual(try run(source), "10\n12\n14\n99\n")
+        try await assertEqualAsync(try await run(source), "10\n12\n14\n99\n")
 
         // Passing unannotated non-pure function to @pure parameter fails
-        assertCompileError("""
+        await assertCompileError("""
         func ordinary(x: Int) -> Int { return x + 1 }
         func needPure(f: @pure (Int) -> Int) -> Int { return f(1) }
         func main() { needPure(ordinary) }
@@ -511,7 +511,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // Assigning @sideEffects(IO.Console) fn to @sideEffects(none) variable fails
-        assertCompileError("""
+        await assertCompileError("""
         @sideEffects(IO.Console)
         func noisy(x: Int) -> Int {
             println(x)
@@ -528,7 +528,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // Calling @sideEffects(IO.Console) function variable inside @sideEffects(none) function fails
-        assertCompileError("""
+        await assertCompileError("""
         func invoke(f: @sideEffects(IO.Console) (Int) -> Void, x: Int) {
             f(x)
         }
@@ -541,7 +541,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
     }
 
-    func testTypespecEffectAndPurityConformance() throws {
+    func testTypespecEffectAndPurityConformance() async throws {
         let validConformance = """
         typespec PureDigest = object {
             @pure
@@ -570,10 +570,10 @@ final class LilaSideEffectsTests: XCTestCase {
             println(getDigest(k))
         }
         """
-        XCTAssertEqual(try run(validConformance), "123\n")
+        try await assertEqualAsync(try await run(validConformance), "123\n")
 
         // Non-pure method cannot satisfy @pure typespec requirement
-        assertCompileError("""
+        await assertCompileError("""
         typespec PureDigest = object {
             @pure
             func digest() -> Int
@@ -591,7 +591,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         // Method with IO.Console cannot satisfy unannotated (@sideEffects(none)) typespec requirement
-        assertCompileError("""
+        await assertCompileError("""
         typespec Describable = object {
             func describe() -> String
         }

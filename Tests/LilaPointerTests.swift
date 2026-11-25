@@ -11,8 +11,8 @@ final class LilaPointerTests: XCTestCase {
     }
     """ + "\n"
 
-    private func run(_ source: String) throws -> String {
-        try LilaInterpreter.runAndCaptureOutput(source: source)
+    private func run(_ source: String) async throws -> String {
+        try await LilaInterpreter.runAndCaptureOutput(source: source)
     }
 
     private final class FlagBox: @unchecked Sendable {
@@ -24,10 +24,10 @@ final class LilaPointerTests: XCTestCase {
         expectedCode: LilaPointerDiagnosticCode,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) {
+    ) async {
         let didExecute = FlagBox()
         let interpreter = LilaInterpreter(output: { _ in didExecute.flag = true })
-        XCTAssertThrowsError(try interpreter.run(source: source), file: file, line: line) { error in
+        await assertThrowsAsync(try await interpreter.run(source: source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("expected LilaCompileError[\(expectedCode.rawValue)], got \(error)", file: file, line: line)
                 return
@@ -46,8 +46,8 @@ final class LilaPointerTests: XCTestCase {
         containing substring: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let parseError = error as? LilaParseError else {
                 XCTFail("expected LilaParseError, got \(error)", file: file, line: line)
                 return
@@ -65,7 +65,7 @@ final class LilaPointerTests: XCTestCase {
 
     // MARK: - Section 11.1 Accepted Conformance Examples (A1–A19)
 
-    func testA1TemporaryReadOnlyAccessToOrdinaryVariable() throws {
+    func testA1TemporaryReadOnlyAccessToOrdinaryVariable() async throws {
         let src = commonDecls + """
         @sideEffects(IO.Console)
         func inspect(d: local ptr Data) { println(d.value) }
@@ -75,10 +75,10 @@ final class LilaPointerTests: XCTestCase {
             inspect(x)
         }
         """
-        XCTAssertEqual(try run(src), "1\n")
+        try await assertEqualAsync(try await run(src), "1\n")
     }
 
-    func testA2TemporaryMutableAccessWithMarker() throws {
+    func testA2TemporaryMutableAccessWithMarker() async throws {
         let src = commonDecls + """
         func setTo(d: local mut ptr Data, v: Int) { d.value := v }
 
@@ -88,10 +88,10 @@ final class LilaPointerTests: XCTestCase {
             println(x.value)
         }
         """
-        XCTAssertEqual(try run(src), "5\n")
+        try await assertEqualAsync(try await run(src), "5\n")
     }
 
-    func testA3SinglePtrTransferAndReceiverCleanup() throws {
+    func testA3SinglePtrTransferAndReceiverCleanup() async throws {
         let src = commonDecls + """
         @sideEffects(IO.Console)
         func consume(takes r: single ptr Resource) { println(100) }
@@ -102,10 +102,10 @@ final class LilaPointerTests: XCTestCase {
             println(200)
         }
         """
-        XCTAssertEqual(try run(src), "100\n1\n200\n")
+        try await assertEqualAsync(try await run(src), "100\n1\n200\n")
     }
 
-    func testA4MultiplePtrAliasingAndSharedMutation() throws {
+    func testA4MultiplePtrAliasingAndSharedMutation() async throws {
         let src = commonDecls + """
         func main() {
             var a: multiple mut ptr Data := Data(value: 1)
@@ -114,10 +114,10 @@ final class LilaPointerTests: XCTestCase {
             println(a.value)
         }
         """
-        XCTAssertEqual(try run(src), "2\n")
+        try await assertEqualAsync(try await run(src), "2\n")
     }
 
-    func testA5LocalMultiplePtrInferredImmutableAliases() throws {
+    func testA5LocalMultiplePtrInferredImmutableAliases() async throws {
         let src = commonDecls + """
         @sideEffects(IO.Console)
         func show(d: local multiple ptr Data) {
@@ -132,10 +132,10 @@ final class LilaPointerTests: XCTestCase {
             show(x)
         }
         """
-        XCTAssertEqual(try run(src), "3\n3\n")
+        try await assertEqualAsync(try await run(src), "3\n3\n")
     }
 
-    func testA6PassingLocalAccessOnward() throws {
+    func testA6PassingLocalAccessOnward() async throws {
         let src = commonDecls + """
         func inner(d: local mut ptr Data) { d.value := 9 }
         func outer(d: local mut ptr Data) { inner(mut d) }
@@ -146,10 +146,10 @@ final class LilaPointerTests: XCTestCase {
             println(x.value)
         }
         """
-        XCTAssertEqual(try run(src), "9\n")
+        try await assertEqualAsync(try await run(src), "9\n")
     }
 
-    func testA7SameSourceTwiceReadOnly() throws {
+    func testA7SameSourceTwiceReadOnly() async throws {
         let src = commonDecls + """
         @sideEffects(IO.Console)
         func compare(a: local ptr Data, b: local ptr Data) { println(a.value) }
@@ -159,10 +159,10 @@ final class LilaPointerTests: XCTestCase {
             compare(x, x)
         }
         """
-        XCTAssertEqual(try run(src), "4\n")
+        try await assertEqualAsync(try await run(src), "4\n")
     }
 
-    func testA8ReassigningAfterTakesWithCleanupOrder() throws {
+    func testA8ReassigningAfterTakesWithCleanupOrder() async throws {
         let src = commonDecls + """
         func eat(takes r: single ptr Resource) { }
 
@@ -173,10 +173,10 @@ final class LilaPointerTests: XCTestCase {
             println(300)
         }
         """
-        XCTAssertEqual(try run(src), "1\n300\n2\n")
+        try await assertEqualAsync(try await run(src), "1\n300\n2\n")
     }
 
-    func testA9ReverseOrderCleanupAtScopeEnd() throws {
+    func testA9ReverseOrderCleanupAtScopeEnd() async throws {
         let src = commonDecls + """
         func main() {
             var a: single ptr Resource := Resource(id: 1)
@@ -184,10 +184,10 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(src), "0\n2\n1\n")
+        try await assertEqualAsync(try await run(src), "0\n2\n1\n")
     }
 
-    func testA10ReassignmentCleansOldObjectAtAssignment() throws {
+    func testA10ReassignmentCleansOldObjectAtAssignment() async throws {
         let src = commonDecls + """
         func main() {
             var r: single mut ptr Resource := Resource(id: 1)
@@ -195,10 +195,10 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(src), "1\n0\n2\n")
+        try await assertEqualAsync(try await run(src), "1\n0\n2\n")
     }
 
-    func testA11MutableSharedPointerPassedAsLocalReadOnlyView() throws {
+    func testA11MutableSharedPointerPassedAsLocalReadOnlyView() async throws {
         let src = commonDecls + """
         @sideEffects(IO.Console)
         func readIt(d: local multiple ptr Data) { println(d.value) }
@@ -208,10 +208,10 @@ final class LilaPointerTests: XCTestCase {
             readIt(m)
         }
         """
-        XCTAssertEqual(try run(src), "6\n")
+        try await assertEqualAsync(try await run(src), "6\n")
     }
 
-    func testA12ReturningSinglePtrTransfersResponsibility() throws {
+    func testA12ReturningSinglePtrTransfersResponsibility() async throws {
         let src = commonDecls + """
         func make() -> single ptr Resource {
             var r: single ptr Resource := Resource(id: 7)
@@ -223,10 +223,10 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(src), "0\n7\n")
+        try await assertEqualAsync(try await run(src), "0\n7\n")
     }
 
-    func testA13FreezeConversionSingleMutToMultipleReadOnly() throws {
+    func testA13FreezeConversionSingleMutToMultipleReadOnly() async throws {
         let src = commonDecls + """
         func main() {
             var p: single mut ptr Data := Data(value: 1)
@@ -235,10 +235,10 @@ final class LilaPointerTests: XCTestCase {
             println(m.value)
         }
         """
-        XCTAssertEqual(try run(src), "2\n")
+        try await assertEqualAsync(try await run(src), "2\n")
     }
 
-    func testA14DroppingMutabilityOnSinglePointer() throws {
+    func testA14DroppingMutabilityOnSinglePointer() async throws {
         let src = commonDecls + """
         func main() {
             var p: single mut ptr Data := Data(value: 1)
@@ -247,10 +247,10 @@ final class LilaPointerTests: XCTestCase {
             println(q.value)
         }
         """
-        XCTAssertEqual(try run(src), "5\n")
+        try await assertEqualAsync(try await run(src), "5\n")
     }
 
-    func testA15OmittedKindMeansSingle() throws {
+    func testA15OmittedKindMeansSingle() async throws {
         let src = commonDecls + """
         @sideEffects(IO.Console)
         func show(d: local ptr Data) { println(d.value) }
@@ -267,10 +267,10 @@ final class LilaPointerTests: XCTestCase {
             println(takeSingle(takes r))
         }
         """
-        XCTAssertEqual(try run(src), "9\n4\n")
+        try await assertEqualAsync(try await run(src), "9\n4\n")
     }
 
-    func testA16TemporaryPassedToTakesParameterWithoutMarker() throws {
+    func testA16TemporaryPassedToTakesParameterWithoutMarker() async throws {
         let src = commonDecls + """
         func eat(takes r: single ptr Resource) { }
 
@@ -279,10 +279,10 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(src), "1\n0\n")
+        try await assertEqualAsync(try await run(src), "1\n0\n")
     }
 
-    func testA17SingleMutConvertedToMultipleMutThenShared() throws {
+    func testA17SingleMutConvertedToMultipleMutThenShared() async throws {
         let src = commonDecls + """
         func main() {
             var p: single mut ptr Data := Data(value: 1)
@@ -292,10 +292,10 @@ final class LilaPointerTests: XCTestCase {
             println(m.value)
         }
         """
-        XCTAssertEqual(try run(src), "3\n")
+        try await assertEqualAsync(try await run(src), "3\n")
     }
 
-    func testA18DeinitOnAnObject() throws {
+    func testA18DeinitOnAnObject() async throws {
         let src = """
         @sideEffects(IO.Console)
         object Guard {
@@ -308,10 +308,10 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(src), "0\n1\n")
+        try await assertEqualAsync(try await run(src), "0\n1\n")
     }
 
-    func testA19CleanupOrderOwnDeinitFirstThenFieldsReverseOrder() throws {
+    func testA19CleanupOrderOwnDeinitFirstThenFieldsReverseOrder() async throws {
         let src = """
         @sideEffects(IO.Console)
         object Guard {
@@ -329,12 +329,12 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(src), "0\n2\n1\n")
+        try await assertEqualAsync(try await run(src), "0\n2\n1\n")
     }
 
     // MARK: - Section 11.2 Rejected Conformance Examples (R1–R32)
 
-    func testR1UseAfterTakes() {
+    func testR1UseAfterTakes() async throws {
         let src = commonDecls + """
         func eat(takes r: single ptr Resource) { }
         func main() {
@@ -343,27 +343,27 @@ final class LilaPointerTests: XCTestCase {
             println(r.id)
         }
         """
-        assertPointerError(src, expectedCode: .LP001)
+        await assertPointerError(src, expectedCode: .LP001)
     }
 
-    func testR2CopyingSinglePtr() {
+    func testR2CopyingSinglePtr() async throws {
         let src = commonDecls + """
         func main() {
             var p: single ptr Data := Data(value: 1)
             var q := p
         }
         """
-        assertPointerError(src, expectedCode: .LP002)
+        await assertPointerError(src, expectedCode: .LP002)
     }
 
-    func testR3WriteThroughReadOnlyAccess() {
+    func testR3WriteThroughReadOnlyAccess() async throws {
         let src = commonDecls + """
         func f(d: local ptr Data) { d.value := 1 }
         """
-        assertPointerError(src, expectedCode: .LP003)
+        await assertPointerError(src, expectedCode: .LP003)
     }
 
-    func testR4MutableAccessFromReadOnlySource() {
+    func testR4MutableAccessFromReadOnlySource() async throws {
         let src = commonDecls + """
         func setTo(d: local mut ptr Data) { d.value := 1 }
         func main() {
@@ -371,33 +371,33 @@ final class LilaPointerTests: XCTestCase {
             setTo(mut x)
         }
         """
-        assertPointerError(src, expectedCode: .LP004)
+        await assertPointerError(src, expectedCode: .LP004)
     }
 
-    func testR5LocalAccessEscapingThroughPersistentResult() {
+    func testR5LocalAccessEscapingThroughPersistentResult() async throws {
         let src = commonDecls + """
         func f(d: local ptr Data) -> multiple ptr Data { return d }
         """
-        assertPointerError(src, expectedCode: .LP005)
+        await assertPointerError(src, expectedCode: .LP005)
     }
 
-    func testR6LocalAccessStoredPersistently() {
+    func testR6LocalAccessStoredPersistently() async throws {
         let src = commonDecls + """
         func f(d: local ptr Data) {
             var g: multiple ptr Data := d
         }
         """
-        assertPointerError(src, expectedCode: .LP005)
+        await assertPointerError(src, expectedCode: .LP005)
     }
 
-    func testR7LocalMutableMultipleAccess() {
+    func testR7LocalMutableMultipleAccess() async throws {
         let src = commonDecls + """
         func f(d: local multiple mut ptr Data) { }
         """
-        assertPointerError(src, expectedCode: .LP006)
+        await assertPointerError(src, expectedCode: .LP006)
     }
 
-    func testR8ConflictingArguments() {
+    func testR8ConflictingArguments() async throws {
         let src1 = commonDecls + """
         func two(a: local ptr Data, b: local mut ptr Data) { }
         func main() {
@@ -405,7 +405,7 @@ final class LilaPointerTests: XCTestCase {
             two(x, mut x)
         }
         """
-        assertPointerError(src1, expectedCode: .LP007)
+        await assertPointerError(src1, expectedCode: .LP007)
 
         let src2 = commonDecls + """
         func swap(a: local mut ptr Data, b: local mut ptr Data) { }
@@ -414,31 +414,31 @@ final class LilaPointerTests: XCTestCase {
             swap(mut x, mut x)
         }
         """
-        assertPointerError(src2, expectedCode: .LP007)
+        await assertPointerError(src2, expectedCode: .LP007)
     }
 
-    func testR9LocalTypeUsedAsVariableType() {
+    func testR9LocalTypeUsedAsVariableType() async throws {
         let src = commonDecls + """
         func f(d: local multiple ptr Data) {
             var a: local multiple ptr Data := d
         }
         """
-        assertPointerError(src, expectedCode: .LP008)
+        await assertPointerError(src, expectedCode: .LP008)
     }
 
-    func testR10LocalAccessInResultType() {
+    func testR10LocalAccessInResultType() async throws {
         let src = commonDecls + """
         func f(d: local ptr Data) -> local ptr Data { return d }
         """
-        assertPointerError(src, expectedCode: .LP008)
+        await assertPointerError(src, expectedCode: .LP008)
     }
 
-    func testR11SinglePtrParameterWithoutTakes() {
-        assertPointerError(commonDecls + "func f(p: single ptr Data) { }", expectedCode: .LP012)
-        assertPointerError(commonDecls + "func g(p: ptr Data) { }", expectedCode: .LP012)
+    func testR11SinglePtrParameterWithoutTakes() async throws {
+        await assertPointerError(commonDecls + "func f(p: single ptr Data) { }", expectedCode: .LP012)
+        await assertPointerError(commonDecls + "func g(p: ptr Data) { }", expectedCode: .LP012)
     }
 
-    func testR12TakesOnOrdinaryValue() {
+    func testR12TakesOnOrdinaryValue() async throws {
         let src = commonDecls + """
         func eat(takes r: single ptr Data) { }
         func main() {
@@ -446,30 +446,30 @@ final class LilaPointerTests: XCTestCase {
             eat(takes x)
         }
         """
-        assertPointerError(src, expectedCode: .LP010)
+        await assertPointerError(src, expectedCode: .LP010)
     }
 
-    func testR13CopyingNonCopyableValue() {
+    func testR13CopyingNonCopyableValue() async throws {
         let src = commonDecls + """
         func main() {
             var r := Resource(id: 1)
             var r2 := r
         }
         """
-        assertPointerError(src, expectedCode: .LP011)
+        await assertPointerError(src, expectedCode: .LP011)
     }
 
-    func testR14PersistentPointerFromExistingVariable() {
+    func testR14PersistentPointerFromExistingVariable() async throws {
         let src = commonDecls + """
         func main() {
             var x := Data(value: 1)
             var p: multiple ptr Data := x
         }
         """
-        assertPointerError(src, expectedCode: .LP014)
+        await assertPointerError(src, expectedCode: .LP014)
     }
 
-    func testR15CallSiteMarkerMismatch() {
+    func testR15CallSiteMarkerMismatch() async throws {
         let src1 = commonDecls + """
         func modify(d: local mut ptr Data) { }
         func main() {
@@ -477,7 +477,7 @@ final class LilaPointerTests: XCTestCase {
             modify(x)
         }
         """
-        assertPointerError(src1, expectedCode: .LP015)
+        await assertPointerError(src1, expectedCode: .LP015)
 
         let src2 = commonDecls + """
         func inspect(d: local ptr Data) { }
@@ -486,29 +486,29 @@ final class LilaPointerTests: XCTestCase {
             inspect(mut x)
         }
         """
-        assertPointerError(src2, expectedCode: .LP015)
+        await assertPointerError(src2, expectedCode: .LP015)
     }
 
-    func testR16SingleToMultipleWithoutTakes() {
+    func testR16SingleToMultipleWithoutTakes() async throws {
         let src = commonDecls + """
         func main() {
             var p: single ptr Data := Data(value: 1)
             var m: multiple ptr Data := p
         }
         """
-        assertPointerError(src, expectedCode: .LP002)
+        await assertPointerError(src, expectedCode: .LP002)
     }
 
-    func testR17ResourceTypeBehindMultiplePtr() {
+    func testR17ResourceTypeBehindMultiplePtr() async throws {
         let src = commonDecls + """
         func main() {
             var m: multiple ptr Resource := Resource(id: 1)
         }
         """
-        assertPointerError(src, expectedCode: .LP013)
+        await assertPointerError(src, expectedCode: .LP013)
     }
 
-    func testR18TakesInLoopWithoutReassignment() {
+    func testR18TakesInLoopWithoutReassignment() async throws {
         let src = commonDecls + """
         func eat(takes r: single ptr Resource) { }
         func main() {
@@ -520,17 +520,17 @@ final class LilaPointerTests: XCTestCase {
             }
         }
         """
-        assertPointerError(src, expectedCode: .LP001)
+        await assertPointerError(src, expectedCode: .LP001)
     }
 
-    func testR19ModifierOrderSyntaxError() {
+    func testR19ModifierOrderSyntaxError() async throws {
         let src = commonDecls + """
         func f(d: mut local ptr Data) { }
         """
-        assertSyntaxError(src, containing: "local, single|multiple, mut, ptr")
+        await assertSyntaxError(src, containing: "local, single|multiple, mut, ptr")
     }
 
-    func testR20MutationOfIteratedPathRuleB() throws {
+    func testR20MutationOfIteratedPathRuleB() async throws {
         // Mutating argument while iterating over `local mut ptr Array<Int>` -> LP007
         let src1 = """
         import Collections.Array
@@ -542,7 +542,7 @@ final class LilaPointerTests: XCTestCase {
         }
         func main() {}
         """
-        assertPointerError(src1, expectedCode: .LP007)
+        await assertPointerError(src1, expectedCode: .LP007)
 
         // Mutating method call directly on iterated collection -> LP007
         let src2 = """
@@ -554,7 +554,7 @@ final class LilaPointerTests: XCTestCase {
         }
         func main() {}
         """
-        assertPointerError(src2, expectedCode: .LP007)
+        await assertPointerError(src2, expectedCode: .LP007)
 
         // Read-only iteration over local, single, and multiple pointers to Array<Int> succeeds
         let srcReadOnly = """
@@ -576,86 +576,86 @@ final class LilaPointerTests: XCTestCase {
             println(ms)
         }
         """
-        XCTAssertEqual(try run(srcReadOnly), "6\n6\n6\n")
+        try await assertEqualAsync(try await run(srcReadOnly), "6\n6\n6\n")
     }
 
-    func testR21WeakeningSharedMutablePointer() {
+    func testR21WeakeningSharedMutablePointer() async throws {
         let src = commonDecls + """
         func main() {
             var m: multiple mut ptr Data := Data(value: 1)
             var r: multiple ptr Data := m
         }
         """
-        assertPointerError(src, expectedCode: .LP016)
+        await assertPointerError(src, expectedCode: .LP016)
     }
 
-    func testR22ConversionAddingMutability() {
+    func testR22ConversionAddingMutability() async throws {
         let src = commonDecls + """
         func main() {
             var p: single ptr Data := Data(value: 1)
             var m: multiple mut ptr Data := takes p
         }
         """
-        assertPointerError(src, expectedCode: .LP004)
+        await assertPointerError(src, expectedCode: .LP004)
     }
 
-    func testR23MultipleToSingle() {
+    func testR23MultipleToSingle() async throws {
         let src = commonDecls + """
         func main() {
             var m: multiple ptr Data := Data(value: 1)
             var s: single ptr Data := m
         }
         """
-        assertPointerError(src, expectedCode: .LP009)
+        await assertPointerError(src, expectedCode: .LP009)
     }
 
-    func testR24FreezingResourceType() {
+    func testR24FreezingResourceType() async throws {
         let src = commonDecls + """
         func main() {
             var p: single ptr Resource := Resource(id: 1)
             var m: multiple ptr Resource := takes p
         }
         """
-        assertPointerError(src, expectedCode: .LP013)
+        await assertPointerError(src, expectedCode: .LP013)
     }
 
-    func testR25TakesOfAField() {
+    func testR25TakesOfAField() async throws {
         let src = commonDecls + """
         struct Holder { d: single ptr Data }
         func eat(takes d: single ptr Data) { }
         func f(h: local mut ptr Holder) { eat(takes h.d) }
         """
-        assertPointerError(src, expectedCode: .LP010)
+        await assertPointerError(src, expectedCode: .LP010)
     }
 
-    func testR26TakesMarkerOnTemporary() {
+    func testR26TakesMarkerOnTemporary() async throws {
         let src = commonDecls + """
         func eat(takes r: single ptr Resource) { }
         func main() {
             eat(takes Resource(id: 1))
         }
         """
-        assertPointerError(src, expectedCode: .LP010)
+        await assertPointerError(src, expectedCode: .LP010)
     }
 
-    func testR27OldTakesPositionInParameter() {
+    func testR27OldTakesPositionInParameter() async throws {
         let src = commonDecls + """
         func eat(r: takes single ptr Resource) { }
         """
-        assertSyntaxError(src, containing: "takes name: type")
+        await assertSyntaxError(src, containing: "takes name: type")
     }
 
-    func testR28ThawingReadOnlySinglePointer() {
+    func testR28ThawingReadOnlySinglePointer() async throws {
         let src = commonDecls + """
         func main() {
             var p: single ptr Data := Data(value: 1)
             var q: single mut ptr Data := takes p
         }
         """
-        assertPointerError(src, expectedCode: .LP004)
+        await assertPointerError(src, expectedCode: .LP004)
     }
 
-    func testR29CopyingObjectWithDeinit() {
+    func testR29CopyingObjectWithDeinit() async throws {
         let src = """
         @sideEffects(IO.Console)
         object Guard {
@@ -668,10 +668,10 @@ final class LilaPointerTests: XCTestCase {
             var h := g
         }
         """
-        assertPointerError(src, expectedCode: .LP011)
+        await assertPointerError(src, expectedCode: .LP011)
     }
 
-    func testR30ObjectWithDeinitBehindMultiplePtr() {
+    func testR30ObjectWithDeinitBehindMultiplePtr() async throws {
         let src = """
         @sideEffects(IO.Console)
         object Guard {
@@ -683,10 +683,10 @@ final class LilaPointerTests: XCTestCase {
             var m: multiple ptr Guard := Guard(id: 1)
         }
         """
-        assertPointerError(src, expectedCode: .LP013)
+        await assertPointerError(src, expectedCode: .LP013)
     }
 
-    func testR31StructContainingObjectWithDeinitBehindMultiplePtr() {
+    func testR31StructContainingObjectWithDeinitBehindMultiplePtr() async throws {
         let src = """
         @sideEffects(IO.Console)
         object Guard {
@@ -700,17 +700,17 @@ final class LilaPointerTests: XCTestCase {
             var m: multiple ptr Holder := Holder(g: Guard(id: 1))
         }
         """
-        assertPointerError(src, expectedCode: .LP013)
+        await assertPointerError(src, expectedCode: .LP013)
     }
 
-    func testR32DeinitWithParameterSyntaxError() {
+    func testR32DeinitWithParameterSyntaxError() async throws {
         let structSrc = """
         struct Bad {
             id: Int
             deinit(x: Int) { println(x) }
         }
         """
-        assertSyntaxError(structSrc, containing: "takes no parameters")
+        await assertSyntaxError(structSrc, containing: "takes no parameters")
 
         let objectSrc = """
         object Bad {
@@ -718,26 +718,26 @@ final class LilaPointerTests: XCTestCase {
             deinit(x: Int) { println(x) }
         }
         """
-        assertSyntaxError(objectSrc, containing: "takes no parameters")
+        await assertSyntaxError(objectSrc, containing: "takes no parameters")
     }
 
     // MARK: - Section 3.2 & Section 1.2 Syntax and Deferred Rejections
 
-    func testParserRulesAndDeferredRejections() throws {
+    func testParserRulesAndDeferredRejections() async throws {
         // Non-canonical spelling `local mut multiple ptr` parses and reports LP006
-        assertPointerError(commonDecls + "func f(d: local mut multiple ptr Data) { }", expectedCode: .LP006)
+        await assertPointerError(commonDecls + "func f(d: local mut multiple ptr Data) { }", expectedCode: .LP006)
         // `takes multiple ptr` -> LP012
-        assertPointerError(commonDecls + "func f(takes d: multiple ptr Data) { }", expectedCode: .LP012)
+        await assertPointerError(commonDecls + "func f(takes d: multiple ptr Data) { }", expectedCode: .LP012)
         // `takes local ptr` -> LP012
-        assertPointerError(commonDecls + "func f(takes d: local ptr Data) { }", expectedCode: .LP012)
+        await assertPointerError(commonDecls + "func f(takes d: local ptr Data) { }", expectedCode: .LP012)
         // `takes` on non-pointer -> LP012
-        assertPointerError(commonDecls + "func f(takes d: Data) { }", expectedCode: .LP012)
+        await assertPointerError(commonDecls + "func f(takes d: Data) { }", expectedCode: .LP012)
         // Local field -> LP008
-        assertPointerError(commonDecls + "struct Bad { p: local ptr Data }\nfunc main() {}", expectedCode: .LP008)
+        await assertPointerError(commonDecls + "struct Bad { p: local ptr Data }\nfunc main() {}", expectedCode: .LP008)
         // Pointer-to-pointer -> LP009
-        assertPointerError(commonDecls + "func main() { var p: single ptr multiple ptr Data := Data(value: 1) }", expectedCode: .LP009)
+        await assertPointerError(commonDecls + "func main() { var p: single ptr multiple ptr Data := Data(value: 1) }", expectedCode: .LP009)
         // Partial move (`takes` on a field) -> LP010
-        assertPointerError(commonDecls + """
+        await assertPointerError(commonDecls + """
         struct Box { p: single ptr Data }
         func eat(takes p: single ptr Data) {}
         func main() {
@@ -746,7 +746,7 @@ final class LilaPointerTests: XCTestCase {
         }
         """, expectedCode: .LP010)
         // `mut` on by-value type -> syntax error
-        assertSyntaxError(commonDecls + "func f(d: mut Data) {}", containing: "canonical order")
+        await assertSyntaxError(commonDecls + "func f(d: mut Data) {}", containing: "canonical order")
 
         // Type aliases to pointer types (including short-form `ptr Data`)
         let aliasPtrs = commonDecls + """
@@ -759,27 +759,27 @@ final class LilaPointerTests: XCTestCase {
             println(readAlias(takes o) + m.value)
         }
         """
-        XCTAssertEqual(try run(aliasPtrs), "42\n")
+        try await assertEqualAsync(try await run(aliasPtrs), "42\n")
 
         // Invalid deinit modifiers / forms
-        assertSyntaxError("object B { public deinit {} }")
-        assertSyntaxError("object B { private deinit {} }")
-        assertSyntaxError("object B { isolated deinit {} }")
-        assertSyntaxError("object B { mutating deinit {} }")
-        assertSyntaxError("object B { @pure deinit {} }")
-        assertSyntaxError("object B { func deinit() {} }")
-        assertSyntaxError("object B { deinit -> Int { return 0 } }")
-        assertSyntaxError("object B { deinit {} deinit {} }")
-        assertSyntaxError("struct S { mutating deinit {} }")
-        assertSyntaxError("struct S { public deinit {} }")
-        assertSyntaxError("struct S { @pure deinit {} }")
-        assertSyntaxError("struct S { deinit -> Int { return 0 } }")
-        assertSyntaxError("func main() { deinit {} }")
+        await assertSyntaxError("object B { public deinit {} }")
+        await assertSyntaxError("object B { private deinit {} }")
+        await assertSyntaxError("object B { isolated deinit {} }")
+        await assertSyntaxError("object B { mutating deinit {} }")
+        await assertSyntaxError("object B { @pure deinit {} }")
+        await assertSyntaxError("object B { func deinit() {} }")
+        await assertSyntaxError("object B { deinit -> Int { return 0 } }")
+        await assertSyntaxError("object B { deinit {} deinit {} }")
+        await assertSyntaxError("struct S { mutating deinit {} }")
+        await assertSyntaxError("struct S { public deinit {} }")
+        await assertSyntaxError("struct S { @pure deinit {} }")
+        await assertSyntaxError("struct S { deinit -> Int { return 0 } }")
+        await assertSyntaxError("func main() { deinit {} }")
     }
 
     // MARK: - Full 9x8 Conversion Matrix (Section 7.1)
 
-    func testFullConversionMatrix() throws {
+    func testFullConversionMatrix() async throws {
         struct CallerSource {
             let name: String
             let setup: String
@@ -888,30 +888,30 @@ final class LilaPointerTests: XCTestCase {
                 """
                 let expectedOutcome = expected[src.name]![tgt.name]!
                 if let code = expectedOutcome {
-                    assertPointerError(program, expectedCode: code)
+                    await assertPointerError(program, expectedCode: code)
                 } else {
-                    _ = try run(program)
+                    _ = try await run(program)
                 }
             }
         }
 
         // Temporary (rvalue) expressions in Section 7.1 & Section 5.2
-        _ = try run(commonDecls + "func f(p: local ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
-        _ = try run(commonDecls + "func f(p: local multiple ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
-        _ = try run(commonDecls + "func f(p: multiple ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
-        _ = try run(commonDecls + "func f(p: multiple mut ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
-        _ = try run(commonDecls + "func f(takes p: single ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
-        _ = try run(commonDecls + "func f(takes p: single mut ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
-        assertPointerError(commonDecls + "func f(p: local mut ptr Data) {}\nfunc main() { f(mut Data(value: 1)) }", expectedCode: .LP004)
-        assertPointerError(commonDecls + "func f(p: multiple mut ptr Data) {}\nfunc main() { f(mut Data(value: 1)) }", expectedCode: .LP004)
-        assertPointerError(commonDecls + "func f(takes p: single ptr Data) {}\nfunc main() { f(takes Data(value: 1)) }", expectedCode: .LP010)
-        assertPointerError(commonDecls + "func f(p: multiple ptr Resource) {}\nfunc main() { f(Resource(id: 1)) }", expectedCode: .LP013)
-        assertPointerError(commonDecls + "func f(p: multiple ptr Data) {}\nfunc makeM() -> multiple mut ptr Data { return Data(value: 1) }\nfunc main() { f(makeM()) }", expectedCode: .LP016)
+        _ = try await run(commonDecls + "func f(p: local ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
+        _ = try await run(commonDecls + "func f(p: local multiple ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
+        _ = try await run(commonDecls + "func f(p: multiple ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
+        _ = try await run(commonDecls + "func f(p: multiple mut ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
+        _ = try await run(commonDecls + "func f(takes p: single ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
+        _ = try await run(commonDecls + "func f(takes p: single mut ptr Data) {}\nfunc main() { f(Data(value: 1)) }")
+        await assertPointerError(commonDecls + "func f(p: local mut ptr Data) {}\nfunc main() { f(mut Data(value: 1)) }", expectedCode: .LP004)
+        await assertPointerError(commonDecls + "func f(p: multiple mut ptr Data) {}\nfunc main() { f(mut Data(value: 1)) }", expectedCode: .LP004)
+        await assertPointerError(commonDecls + "func f(takes p: single ptr Data) {}\nfunc main() { f(takes Data(value: 1)) }", expectedCode: .LP010)
+        await assertPointerError(commonDecls + "func f(p: multiple ptr Resource) {}\nfunc main() { f(Resource(id: 1)) }", expectedCode: .LP013)
+        await assertPointerError(commonDecls + "func f(p: multiple ptr Data) {}\nfunc makeM() -> multiple mut ptr Data { return Data(value: 1) }\nfunc main() { f(makeM()) }", expectedCode: .LP016)
     }
 
     // MARK: - Full 6x4 Matrix (Section 7.2 Declarations, Assignments & Returns)
 
-    func testTable72DeclarationsAssignmentsReturns() throws {
+    func testTable72DeclarationsAssignmentsReturns() async throws {
         struct SourceSpec {
             let name: String
             let setup: String
@@ -966,9 +966,9 @@ final class LilaPointerTests: XCTestCase {
                 }
                 for prog in [declProg, assignProg, retProg] {
                     if let code = outcome {
-                        assertPointerError(prog, expectedCode: code)
+                        await assertPointerError(prog, expectedCode: code)
                     } else {
-                        _ = try run(prog)
+                        _ = try await run(prog)
                     }
                 }
             }
@@ -982,7 +982,7 @@ final class LilaPointerTests: XCTestCase {
             q.value := 2
         }
         """
-        assertPointerError(dropMutAndWrite, expectedCode: .LP003)
+        await assertPointerError(dropMutAndWrite, expectedCode: .LP003)
 
         let implicitReturnFreeze = commonDecls + """
         func freezeIt(takes p: single mut ptr Data) -> multiple ptr Data {
@@ -994,12 +994,12 @@ final class LilaPointerTests: XCTestCase {
             println(m.value)
         }
         """
-        XCTAssertEqual(try run(implicitReturnFreeze), "14\n")
+        try await assertEqualAsync(try await run(implicitReturnFreeze), "14\n")
     }
 
     // MARK: - Control Flow, Exclusivity, Cleanup, and Resource Boundaries
 
-    func testControlFlowMoves() throws {
+    func testControlFlowMoves() async throws {
         // Move on one branch -> moved after join (LP001)
         let oneBranchMove = commonDecls + """
         func eat(takes r: single ptr Resource) {}
@@ -1011,7 +1011,7 @@ final class LilaPointerTests: XCTestCase {
             println(r.id)
         }
         """
-        assertPointerError(oneBranchMove, expectedCode: .LP001)
+        await assertPointerError(oneBranchMove, expectedCode: .LP001)
 
         // Move on one branch + reassignment on both paths -> OK
         let bothReassigned = commonDecls + """
@@ -1028,7 +1028,7 @@ final class LilaPointerTests: XCTestCase {
             println(r.id)
         }
         """
-        XCTAssertEqual(try run(bothReassigned), "1\n2\n2\n")
+        try await assertEqualAsync(try await run(bothReassigned), "1\n2\n2\n")
 
         // Move inside early-return branch -> still alive after `if`!
         let earlyReturnMove = commonDecls + """
@@ -1044,7 +1044,7 @@ final class LilaPointerTests: XCTestCase {
         }
         func main() { test(false) }
         """
-        XCTAssertEqual(try run(earlyReturnMove), "10\n10\n")
+        try await assertEqualAsync(try await run(earlyReturnMove), "10\n10\n")
 
         // Loop move WITH reassignment before end of loop body -> OK!
         let loopReassigned = commonDecls + """
@@ -1060,7 +1060,7 @@ final class LilaPointerTests: XCTestCase {
             println(99)
         }
         """
-        XCTAssertEqual(try run(loopReassigned), "1\n2\n99\n3\n")
+        try await assertEqualAsync(try await run(loopReassigned), "1\n2\n99\n3\n")
 
         // Loop move before `continue` without reassignment -> LP001
         let loopContinueMoved = commonDecls + """
@@ -1076,10 +1076,10 @@ final class LilaPointerTests: XCTestCase {
             }
         }
         """
-        assertPointerError(loopContinueMoved, expectedCode: .LP001)
+        await assertPointerError(loopContinueMoved, expectedCode: .LP001)
     }
 
-    func testArgumentExclusivityAndAliases() throws {
+    func testArgumentExclusivityAndAliases() async throws {
         // Distinct fields do not overlap (allowed!)
         let disjointFields = commonDecls + """
         struct Pair { a: Data, b: Data }
@@ -1094,7 +1094,7 @@ final class LilaPointerTests: XCTestCase {
             println(p.b.value)
         }
         """
-        XCTAssertEqual(try run(disjointFields), "10\n20\n")
+        try await assertEqualAsync(try await run(disjointFields), "10\n20\n")
 
         // Overlapping prefix `p` and `p.a` with mut -> LP007
         let prefixOverlap = commonDecls + """
@@ -1105,7 +1105,7 @@ final class LilaPointerTests: XCTestCase {
             check(p, mut p.a)
         }
         """
-        assertPointerError(prefixOverlap, expectedCode: .LP007)
+        await assertPointerError(prefixOverlap, expectedCode: .LP007)
 
         // Inferred local alias shares origin -> read-only overlap is allowed
         let inferredAliasOverlap = commonDecls + """
@@ -1115,7 +1115,7 @@ final class LilaPointerTests: XCTestCase {
             useTwo(a, d)
         }
         """
-        _ = try run(inferredAliasOverlap + "\nfunc main() { var x := Data(value: 1); f(x) }")
+        _ = try await run(inferredAliasOverlap + "\nfunc main() { var x := Data(value: 1); f(x) }")
 
         // `takes` overlapping with read-only use of same variable -> LP007
         let takesOverlap = commonDecls + """
@@ -1125,7 +1125,7 @@ final class LilaPointerTests: XCTestCase {
             both(takes p, p)
         }
         """
-        assertPointerError(takesOverlap, expectedCode: .LP007)
+        await assertPointerError(takesOverlap, expectedCode: .LP007)
 
         // Distinct persistent pointers can both be `mut` (no alias analysis across separate vars)
         let distinctPersistentMut = commonDecls + """
@@ -1140,10 +1140,10 @@ final class LilaPointerTests: XCTestCase {
             println(a.value)
         }
         """
-        XCTAssertEqual(try run(distinctPersistentMut), "3\n")
+        try await assertEqualAsync(try await run(distinctPersistentMut), "3\n")
     }
 
-    func testCleanupNestingTemporariesAndResourceBoundaries() throws {
+    func testCleanupNestingTemporariesAndResourceBoundaries() async throws {
         // Nested struct deinit runs BEFORE its fields, and fields clean in reverse declaration order
         let nestedDeinit = """
         struct Inner {
@@ -1160,7 +1160,7 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(nestedDeinit), "0\n999\n2\n1\n")
+        try await assertEqualAsync(try await run(nestedDeinit), "0\n999\n2\n1\n")
 
         // Temporary cleaned at end of enclosing statement (Section 9.2 Rule 7)
         let tempCleanup = commonDecls + """
@@ -1170,7 +1170,7 @@ final class LilaPointerTests: XCTestCase {
             println(99)
         }
         """
-        XCTAssertEqual(try run(tempCleanup), "88\n99\n")
+        try await assertEqualAsync(try await run(tempCleanup), "88\n99\n")
 
         // Transitive deinit struct inside wrapper struct behind multiple ptr -> LP013
         let transitiveDeinit = commonDecls + """
@@ -1179,7 +1179,7 @@ final class LilaPointerTests: XCTestCase {
             var w: multiple ptr Wrapper := Wrapper(r: Resource(id: 1))
         }
         """
-        assertPointerError(transitiveDeinit, expectedCode: .LP013)
+        await assertPointerError(transitiveDeinit, expectedCode: .LP013)
 
         // Struct containing `single ptr` field behind multiple ptr -> LP013
         let singleFieldBehindMultiple = commonDecls + """
@@ -1188,7 +1188,7 @@ final class LilaPointerTests: XCTestCase {
             var m: multiple ptr Holder := Holder(p: Data(value: 1))
         }
         """
-        assertPointerError(singleFieldBehindMultiple, expectedCode: .LP013)
+        await assertPointerError(singleFieldBehindMultiple, expectedCode: .LP013)
 
         // Built-in `String` is exempt from LP013
         let stringBehindMultiple = """
@@ -1197,7 +1197,7 @@ final class LilaPointerTests: XCTestCase {
             println(s)
         }
         """
-        XCTAssertEqual(try run(stringBehindMultiple), "hi\n")
+        try await assertEqualAsync(try await run(stringBehindMultiple), "hi\n")
 
         // `let` mutable pointer variable allows field mutation, rejects rebinding
         let letMutPtrFieldMutation = commonDecls + """
@@ -1207,7 +1207,7 @@ final class LilaPointerTests: XCTestCase {
             println(p.value)
         }
         """
-        XCTAssertEqual(try run(letMutPtrFieldMutation), "42\n")
+        try await assertEqualAsync(try await run(letMutPtrFieldMutation), "42\n")
 
         let letMutPtrRebind = commonDecls + """
         func main() {
@@ -1215,7 +1215,7 @@ final class LilaPointerTests: XCTestCase {
             p := Data(value: 20)
         }
         """
-        XCTAssertThrowsError(try run(letMutPtrRebind)) { err in
+        await assertThrowsAsync(try await run(letMutPtrRebind)) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotAssignToImmutableVariable("p"))
         }
 
@@ -1226,7 +1226,7 @@ final class LilaPointerTests: XCTestCase {
             p.value := 20
         }
         """
-        assertPointerError(varReadOnlyPtrMutation, expectedCode: .LP003)
+        await assertPointerError(varReadOnlyPtrMutation, expectedCode: .LP003)
 
         // Non-copyable wrapper struct copied by value -> LP011
         let transitiveNonCopyable = commonDecls + """
@@ -1236,12 +1236,12 @@ final class LilaPointerTests: XCTestCase {
             var b2 := b
         }
         """
-        assertPointerError(transitiveNonCopyable, expectedCode: .LP011)
+        await assertPointerError(transitiveNonCopyable, expectedCode: .LP011)
     }
 
     // MARK: - Section 4.2.6, 4.4.6, 4.5.8, 4.6, 9.1, and Edge Case Regressions
 
-    func testNov24SemanticsAndRegressions() throws {
+    func testNov24SemanticsAndRegressions() async throws {
         // 1. `self` in init / object deinit / struct deinit: allowed as local[mut]ptr, LP005 on escape
         let selfLocalAllowed = """
         func bump(c: local mut ptr Counter) { c.n := c.n + 1 }
@@ -1263,9 +1263,9 @@ final class LilaPointerTests: XCTestCase {
             var c := Counter(n: 10)
         }
         """
-        XCTAssertEqual(try run(selfLocalAllowed), "12\n")
+        try await assertEqualAsync(try await run(selfLocalAllowed), "12\n")
 
-        assertPointerError("""
+        await assertPointerError("""
         object BadInit {
             public let x: Int
             public func init(x: Int) {
@@ -1276,7 +1276,7 @@ final class LilaPointerTests: XCTestCase {
         func main() {}
         """, expectedCode: .LP005)
 
-        assertPointerError("""
+        await assertPointerError("""
         var slot: single ptr BadDeinit := BadDeinit(x: 0)
         @sideEffects(State)
         object BadDeinit {
@@ -1288,7 +1288,7 @@ final class LilaPointerTests: XCTestCase {
         func main() {}
         """, expectedCode: .LP005)
 
-        assertPointerError("""
+        await assertPointerError("""
         func eat(takes g: single ptr BadSelfDeinitCall) {}
         object BadSelfDeinitCall {
             public let x: Int
@@ -1299,7 +1299,7 @@ final class LilaPointerTests: XCTestCase {
         func main() {}
         """, expectedCode: .LP005)
 
-        assertPointerError("""
+        await assertPointerError("""
         object BadSelfReturn {
             public let x: Int
             deinit {
@@ -1311,7 +1311,7 @@ final class LilaPointerTests: XCTestCase {
         func main() {}
         """, expectedCode: .LP005)
 
-        assertPointerError("""
+        await assertPointerError("""
         struct S {
             x: Int
             deinit {
@@ -1331,7 +1331,7 @@ final class LilaPointerTests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try run(badDeinitEffect))
+        await assertThrowsAsync(try await run(badDeinitEffect))
 
         let badExplicitDeinitEffect = """
         object Bounded {
@@ -1341,7 +1341,7 @@ final class LilaPointerTests: XCTestCase {
         }
         func main() {}
         """
-        XCTAssertThrowsError(try run(badExplicitDeinitEffect))
+        await assertThrowsAsync(try await run(badExplicitDeinitEffect))
 
         let validExplicitDeinitEffect = """
         @sideEffects(IO.Console)
@@ -1354,7 +1354,7 @@ final class LilaPointerTests: XCTestCase {
             let l := Loud(id: 7)
         }
         """
-        XCTAssertEqual(try run(validExplicitDeinitEffect), "7\n")
+        try await assertEqualAsync(try await run(validExplicitDeinitEffect), "7\n")
 
         // 3. Generic struct & generic object with deinit
         let genericDeinitOk = """
@@ -1378,7 +1378,7 @@ final class LilaPointerTests: XCTestCase {
             println(0)
         }
         """
-        XCTAssertEqual(try run(genericDeinitOk), "0\n600\n2\n500\n1\n")
+        try await assertEqualAsync(try await run(genericDeinitOk), "0\n600\n2\n500\n1\n")
 
         let genericObjectDeinitBehindMultiple = """
         object GenObj<T> {
@@ -1389,7 +1389,7 @@ final class LilaPointerTests: XCTestCase {
             var m: multiple ptr GenObj<Int> := GenObj<Int>(val: 1)
         }
         """
-        assertPointerError(genericObjectDeinitBehindMultiple, expectedCode: .LP013)
+        await assertPointerError(genericObjectDeinitBehindMultiple, expectedCode: .LP013)
 
         // 4. Generic `mut` invariance (§4.5.8)
         let genericMutInvariance = commonDecls + """
@@ -1403,7 +1403,7 @@ final class LilaPointerTests: XCTestCase {
             takeRO(box)
         }
         """
-        XCTAssertThrowsError(try run(genericMutInvariance)) { err in
+        await assertThrowsAsync(try await run(genericMutInvariance)) { err in
             guard case .typeMismatch = err as? LilaCompileError else {
                 XCTFail("expected typeMismatch for generic mut invariance, got \(err)")
                 return
@@ -1424,7 +1424,7 @@ final class LilaPointerTests: XCTestCase {
             println(h.c.count)
         }
         """
-        XCTAssertEqual(try run(shallowMutability), "21\n")
+        try await assertEqualAsync(try await run(shallowMutability), "21\n")
 
         // 6. Local access to field paths (§4.4.6)
         let fieldPathBorrows = commonDecls + """
@@ -1437,7 +1437,7 @@ final class LilaPointerTests: XCTestCase {
             println(h.inner.v)
         }
         """
-        XCTAssertEqual(try run(fieldPathBorrows), "77\n")
+        try await assertEqualAsync(try await run(fieldPathBorrows), "77\n")
 
         let readOnlyFieldPathMut = commonDecls + """
         struct Inner { v: Int }
@@ -1448,7 +1448,7 @@ final class LilaPointerTests: XCTestCase {
             bumpInner(mut h.inner)
         }
         """
-        assertPointerError(readOnlyFieldPathMut, expectedCode: .LP004)
+        await assertPointerError(readOnlyFieldPathMut, expectedCode: .LP004)
 
         // 7. Method call with `mut` marker write-back (with comptime block lowering)
         let methodMutWriteBack = commonDecls + """
@@ -1466,7 +1466,7 @@ final class LilaPointerTests: XCTestCase {
             println(d.value)
         }
         """
-        XCTAssertEqual(try run(methodMutWriteBack), "42\n")
+        try await assertEqualAsync(try await run(methodMutWriteBack), "42\n")
 
         // 8. Temporary object deinit on method call
         let tempMethodDeinit = """
@@ -1481,7 +1481,7 @@ final class LilaPointerTests: XCTestCase {
             println(99)
         }
         """
-        XCTAssertEqual(try run(tempMethodDeinit), "40\n4\n99\n")
+        try await assertEqualAsync(try await run(tempMethodDeinit), "40\n4\n99\n")
 
         // 9. `let` single ptr can be moved via `takes`, cannot use afterward (LP001)
         let letSingleTakesOk = commonDecls + """
@@ -1492,7 +1492,7 @@ final class LilaPointerTests: XCTestCase {
             println(9)
         }
         """
-        XCTAssertEqual(try run(letSingleTakesOk), "5\n9\n")
+        try await assertEqualAsync(try await run(letSingleTakesOk), "5\n9\n")
 
         let letSingleUseAfterTakes = commonDecls + """
         func eat(takes r: single ptr Resource) {}
@@ -1502,7 +1502,7 @@ final class LilaPointerTests: XCTestCase {
             println(r.id)
         }
         """
-        assertPointerError(letSingleUseAfterTakes, expectedCode: .LP001)
+        await assertPointerError(letSingleUseAfterTakes, expectedCode: .LP001)
 
         // 10. Reassignment cleanup ordering (Section 9.2.4: RHS evaluated BEFORE old value's deinit)
         let reassignOrder = """
@@ -1521,6 +1521,6 @@ final class LilaPointerTests: XCTestCase {
             println(999)
         }
         """
-        XCTAssertEqual(try run(reassignOrder), "100\n200\n1\n999\n2\n")
+        try await assertEqualAsync(try await run(reassignOrder), "100\n200\n1\n999\n2\n")
     }
 }

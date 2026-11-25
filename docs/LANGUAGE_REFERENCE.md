@@ -844,6 +844,7 @@ LILA executes compile-time code in **Pass 5**, after static type checking and ge
 
 ### `comptime` Constructs
 - **`comptime func`**: Functions marked `comptime func` execute only at compile time, cannot declare runtime side effects or be called/referenced at runtime, and are stripped from the lowered runtime AST.
+- **`takes comptime` Parameters**: A runtime function or generic function may declare a `takes comptime` parameter of type `single ptr Invocation<R>` (e.g. `func run<R>(takes comptime job: single ptr Invocation<R>) -> R`). Each call site with a statically unique invocation is specialized at compile time, allowing `comptime { ... }` blocks and `comptime <expr>` inside the function body to inspect the concrete invocation via `reflect.*`. Calling `reflect.invocation` requires the passed `Invocation<R>` variable to have a statically unique origin along the control-flow path.
 - **`comptime <expr>`**: Prefix unary expression that evaluates `<expr>` at compile time (returning primitives, `struct`s, `object`s without a custom `func init`, `union`s, or non-`comptime` function references) and folds the result directly into a constant expression.
 - **`comptime { ... }`**: Compile-time block (at top level or inside functions/objects) that executes statements at compile time (e.g., to validate invariants with `compileError`) and is removed before runtime execution.
 - **`compileError(msg)`**: Valid only in `comptime` contexts; halts compilation with a user-defined `String` error message if executed.
@@ -851,20 +852,23 @@ LILA executes compile-time code in **Pass 5**, after static type checking and ge
 ### Restrictions & Resource Bounds
 - Runtime I/O (`print`/`println`) and reading/writing mutable `var` globals are rejected inside `comptime` contexts (immutable `let` globals and ordinary effect-free functions may be evaluated at compile time).
 - Compile-time evaluation enforces a step limit (`100,000` steps) and call recursion depth limit (`128`).
-- Reflection descriptor values cannot escape a `comptime` context to runtime variables, fields, parameters, or return values.
+- Reflection descriptor values (`ReflectType`, `ReflectFieldInfo`, `ReflectVariantInfo`, `ReflectParamInfo`) cannot escape a `comptime` context to runtime variables, fields, parameters, or return values.
 
 ### Read-Only Reflection (`reflect.*`)
-Inside `comptime` contexts (and abstractly inside generic functions, where they evaluate after monomorphization specializes concrete types), `reflect.*` provides read-only inspection:
+Inside `comptime` contexts (and abstractly inside generic functions or `takes comptime` functions, where they evaluate after specialization), `reflect.*` provides read-only inspection. Type handles use the built-in compile-time type `ReflectType` (supporting `==`, `!=`, and `.name() -> String`):
 
 | Call | Return Type / Value |
 |---|---|
 | `reflect.name(T)` | `String` canonical display name of type `T` |
-| `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, or `"primitive"`) |
+| `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, `"invocation"`, `"threadHandle"`, or `"primitive"`) |
 | `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
-| `reflect.fields(T)` | `Array<ReflectFieldInfo>` (each `ReflectFieldInfo`: `.name()`, `.typeName()`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
-| `reflect.variants(T)` | `Array<ReflectVariantInfo>` (each `ReflectVariantInfo`: `.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`) |
-| `reflect.params(fn)` / `reflect.args(fn)` | `Array<ReflectParamInfo>` (each `ReflectParamInfo`: `.name()`, `.typeName()`) |
-| `reflect.returnType(fn)` | `String` return type name of `fn` |
+| `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` |
+| `reflect.pointerAccess(T)` | `String` (`"single"`, `"multiple"`, `"local"`, or `""`) |
+| `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner/element/underlying type handle |
+| `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
+| `reflect.variants(T)` | `Array<ReflectVariantInfo>` (`.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`, `.fieldTypeHandle(i) -> ReflectType`) |
+| `reflect.params(fn)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.access()`, `.isMutable()`, `.isTransferred()`) |
+| `reflect.returnType(target)` | `ReflectType` return type handle of function or `Invocation` |
 | `reflect.annotations(target)` | `Array<String>` annotation names |
 | `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(fn)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
@@ -1081,11 +1085,54 @@ func main() {
 
 ---
 
-## 13. What is NOT Yet Implemented
+## 13. Invocations & Concurrency (`invocation`, `LiThread.launch`)
+
+LILA provides built-in deferred call invocations and OS/task-backed structured concurrency without external imports:
+
+### Invocations (`invocation`, `Invocation<R>`, `execute`)
+- **`invocation f(args...)`**: Evaluates `args...` eagerly left-to-right (before any `takes` ownership transfer commits) and packages `f` with its bound arguments into a single-use `single ptr Invocation<R>` value.
+  - Passing `isolated` fields or isolated object state into an `invocation` is rejected at compile time.
+  - Capturing `local ptr` arguments taints the invocation so it cannot escape the local scope (`LP005`).
+  - If an `Invocation<R>` is dropped without being consumed by `execute` or `LiThread.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
+- **Effect Annotations on `Invocation<R>`**: Effect annotations attach directly to `Invocation<R>` (never to pointer modifiers):
+  - `single ptr @pure Invocation<Int>`
+  - `single ptr @sideEffects(IO.Console) Invocation<Void>`
+  - Subtyping permits passing a narrower-effect or `@pure` invocation where a wider `@sideEffects(...)` invocation is expected.
+  - `multiple ptr Invocation<R>` is rejected (`LP013`), and `Invocation<R>` cannot be compared with `==` or printed.
+- **`execute(takes inv)`**: Consumes a `single ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
+
+### Launching & Joining Threads (`LiThread.launch`, `LiThreadHandle<R>`, `join`)
+- **`LiThread.launch(takes inv) -> single ptr LiThreadHandle<R>`**: Consumes a `single ptr Invocation<R>` and runs it concurrently, returning a unique `single ptr LiThreadHandle<R>`.
+  - **Transferability**: Compile-time `comptime` reflection checks reject `@sideEffects(State)` invocations, `local ptr` arguments, un-transferred `single ptr` arguments, mutable `multiple mut ptr` arguments, `Invocation` / `LiThreadHandle` values crossing threads, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members.
+  - **Effects**: Callers must be permitted the invocation's side effects (and `@pure` callers cannot call `LiThread.launch`).
+- **`join(takes handle) -> R`**: Consumes a `single ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
+- **Detachment & Thread Errors**: Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is cleaned up automatically when the thread completes. An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker thread (`LiThread-N`).
+
+```lila
+struct WorkItem {
+    value: Int
+    deinit { println("cleaned") }
+}
+
+@pure func process(takes item: single ptr WorkItem) -> Int {
+    return item.value * 2
+}
+
+func main() {
+    let item: single ptr WorkItem := WorkItem(value: 21)
+    let handle := LiThread.launch(invocation process(takes item))
+    let result := join(takes handle)
+    println(result) // Prints 42
+}
+```
+
+---
+
+## 14. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Concurrency & Deferred Isolation Extensions**: `LiThread`s, synchronized objects, manual locking, moving out of `isolated` fields, and borrowed views/slices/iterators are planned future features not yet implemented.
+2. **Additional Concurrency & Isolation Extensions**: Synchronized objects, channels/message passing, manual locking, moving out of `isolated` fields, and borrowed views/slices/iterators are planned future features not yet implemented (Phase 1 `invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, and `join` are implemented).
 3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.

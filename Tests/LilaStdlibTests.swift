@@ -2,8 +2,8 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaStdlibTests: XCTestCase {
-    private func run(_ source: String) throws -> String {
-        try LilaInterpreter.runAndCaptureOutput(source: source)
+    private func run(_ source: String) async throws -> String {
+        try await LilaInterpreter.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -11,8 +11,8 @@ final class LilaStdlibTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line,
         check: (LilaCompileError) -> Void
-    ) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
                 return
@@ -26,8 +26,8 @@ final class LilaStdlibTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line,
         check: (LilaRuntimeError) -> Void
-    ) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let runtimeError = error as? LilaRuntimeError else {
                 XCTFail("expected LilaRuntimeError, got \(error)", file: file, line: line)
                 return
@@ -38,7 +38,7 @@ final class LilaStdlibTests: XCTestCase {
 
     // MARK: - Module & Import System
 
-    func testModuleImportsAndDeduplication() throws {
+    func testModuleImportsAndDeduplication() async throws {
         let source = """
         import Collections
         import Collections.Array
@@ -51,10 +51,10 @@ final class LilaStdlibTests: XCTestCase {
             println(f.count())
         }
         """
-        XCTAssertEqual(try run(source), "3\n2\n")
+        try await assertEqualAsync(try await run(source), "3\n2\n")
     }
 
-    func testSubmoduleImportOnlyLoadsSubmodule() throws {
+    func testSubmoduleImportOnlyLoadsSubmodule() async throws {
         let onlyArray = """
         import Collections.Array
         func main() {
@@ -62,9 +62,9 @@ final class LilaStdlibTests: XCTestCase {
             println(a[1])
         }
         """
-        XCTAssertEqual(try run(onlyArray), "20\n")
+        try await assertEqualAsync(try await run(onlyArray), "20\n")
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections.Array
         func main() {
             let f: FixedArray<Int, 2> := [1, 2]
@@ -74,8 +74,8 @@ final class LilaStdlibTests: XCTestCase {
         }
     }
 
-    func testCollectionsRequireExplicitImport() {
-        assertCompileError("""
+    func testCollectionsRequireExplicitImport() async throws {
+        await assertCompileError("""
         func main() {
             var a: Array<Int> := [1, 2]
         }
@@ -83,7 +83,7 @@ final class LilaStdlibTests: XCTestCase {
             XCTAssertEqual(err, .undefinedType("Array"))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         func main() {
             var a := [1, 2]
         }
@@ -91,7 +91,7 @@ final class LilaStdlibTests: XCTestCase {
             XCTAssertEqual(err, .undefinedType("Array"))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         func main() {
             var f: FixedArray<Int, 2> := [1, 2]
         }
@@ -100,15 +100,15 @@ final class LilaStdlibTests: XCTestCase {
         }
     }
 
-    func testMissingModuleAndNestedImportErrors() {
-        assertCompileError("""
+    func testMissingModuleAndNestedImportErrors() async throws {
+        await assertCompileError("""
         import NonExistentModule
         func main() {}
         """) { err in
             XCTAssertEqual(err, .moduleNotFound("NonExistentModule"))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         func main() {
             import Collections
         }
@@ -120,31 +120,31 @@ final class LilaStdlibTests: XCTestCase {
         }
     }
 
-    func testInteractiveREPLWithImportsAndImplicitReflectionArray() throws {
+    func testInteractiveREPLWithImportsAndImplicitReflectionArray() async throws {
         let env = LilaEnvironment()
-        let r1 = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r1 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "struct Pt { x: Int, y: Int }",
             environment: env
         )
         XCTAssertEqual(r1.output, "")
 
         // Reflection works before importing Collections, while user `Array` still requires import.
-        let r2 = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "comptime reflect.fields(Pt).count()",
             environment: env
         )
         XCTAssertEqual(r2.output, "2\n")
 
-        XCTAssertThrowsError(try LilaInterpreter.runInteractiveAndCaptureOutput(
+        await assertThrowsAsync(try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "var bad: Array<Int> := []",
             environment: env
         ))
 
-        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "import Collections",
             environment: env
         )
-        let r3 = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r3 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "var nums: Array<Int> := [10, 20]; nums.add(30); nums",
             environment: env
         )
@@ -153,7 +153,7 @@ final class LilaStdlibTests: XCTestCase {
 
     // MARK: - FixedArray<T, N>
 
-    func testFixedArrayBasicsIndexingIterationAndValueSemantics() throws {
+    func testFixedArrayBasicsIndexingIterationAndValueSemantics() async throws {
         let source = """
         import Collections
 
@@ -198,14 +198,14 @@ final class LilaStdlibTests: XCTestCase {
             println(numbers != same)
         }
         """
-        XCTAssertEqual(
-            try run(source),
+        try await assertEqualAsync(
+            try await run(source),
             "4\nfalse\n10\n[10, 25, 30, 40]\n105\n1\n100\n999\n1\n0\ntrue\n4\ntrue\nfalse\n"
         )
     }
 
-    func testFixedArrayErrorsAndBounds() {
-        assertCompileError("""
+    func testFixedArrayErrorsAndBounds() async throws {
+        await assertCompileError("""
         import Collections
         func main() {
             let bad: FixedArray<Int, 3> := [1, 2]
@@ -217,7 +217,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         func main() {
             let bad: FixedArray<Int, -1> := []
@@ -229,7 +229,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         func takeNeg(x: FixedArray<Int, -2>) {}
         func main() {}
@@ -240,7 +240,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         func main() {
             let f: FixedArray<Int, 2> := [1, 2]
@@ -250,7 +250,7 @@ final class LilaStdlibTests: XCTestCase {
             XCTAssertEqual(err, .cannotAssignToImmutableVariable("f"))
         }
 
-        assertRuntimeError("""
+        await assertRuntimeError("""
         import Collections
         func main() {
             let f: FixedArray<Int, 2> := [1, 2]
@@ -266,7 +266,7 @@ final class LilaStdlibTests: XCTestCase {
 
     // MARK: - Array<T>
 
-    func testArrayAPILabeledArgsGrowthAndValueSemantics() throws {
+    func testArrayAPILabeledArgsGrowthAndValueSemantics() async throws {
         let source = """
         import Collections
 
@@ -309,13 +309,13 @@ final class LilaStdlibTests: XCTestCase {
             println(grown.count())
         }
         """
-        XCTAssertEqual(
-            try run(source),
+        try await assertEqualAsync(
+            try await run(source),
             "4\n10\n40\n20\n[10, 30, 40]\n35\n0\ntrue\n6\ntrue\n[10, 20, 30, 40, 50, 60]\n10\n999\n7\n6\n"
         )
     }
 
-    func testArrayIterationBreakContinueAndComplexElementTypes() throws {
+    func testArrayIterationBreakContinueAndComplexElementTypes() async throws {
         let source = """
         import Collections
 
@@ -377,14 +377,14 @@ final class LilaStdlibTests: XCTestCase {
             println(lit.capacity() == built.capacity())
         }
         """
-        XCTAssertEqual(
-            try run(source),
+        try await assertEqualAsync(
+            try await run(source),
             "8\na\nb\n20\n7\n3\n11\n20\ntrue\nfalse\n"
         )
     }
 
-    func testArrayErrorsAndBounds() {
-        assertCompileError("""
+    func testArrayErrorsAndBounds() async throws {
+        await assertCompileError("""
         import Collections
         func main() {
             let bad := []
@@ -396,7 +396,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         func main() {
             let a := [1, 2]
@@ -406,7 +406,7 @@ final class LilaStdlibTests: XCTestCase {
             XCTAssertEqual(err, .cannotAssignToImmutableVariable("a"))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         func main() {
             var a := [1, 2]
@@ -416,7 +416,7 @@ final class LilaStdlibTests: XCTestCase {
             XCTAssertEqual(err, .typeMismatch(expected: "at", actual: "wrongLabel"))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         func id(x: Int) -> Int { return x }
         func main() {
@@ -431,7 +431,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        assertRuntimeError("""
+        await assertRuntimeError("""
         import Collections
         func main() {
             var a := [10]
@@ -447,7 +447,7 @@ final class LilaStdlibTests: XCTestCase {
 
     // MARK: - Comptime Arrays & Reflection Integration
 
-    func testComptimeArraysAndReflectionReturningArrays() throws {
+    func testComptimeArraysAndReflectionReturningArrays() async throws {
         let source = """
         import Collections
 
@@ -509,14 +509,14 @@ final class LilaStdlibTests: XCTestCase {
             println(squares)
         }
         """
-        XCTAssertEqual(
-            try run(source),
+        try await assertEqualAsync(
+            try await run(source),
             "[id, name, active]\n[0, 1, 1, 2, 3, 5]\n[1, 4, 9, 16]\n"
         )
     }
 
-    func testComptimeArrayErrors() {
-        assertCompileError("""
+    func testComptimeArrayErrors() async throws {
+        await assertCompileError("""
         import Collections
         func main() {
             let x := comptime [1, 2][5]
@@ -528,7 +528,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         import Collections
         struct S { a: Int }
         func main() {
@@ -542,7 +542,7 @@ final class LilaStdlibTests: XCTestCase {
         }
     }
 
-    func testGenericArrayFunctionsImplicitReflectionAndNestedComptimeMutation() throws {
+    func testGenericArrayFunctionsImplicitReflectionAndNestedComptimeMutation() async throws {
         let genericSource = """
         import Collections
 
@@ -582,7 +582,7 @@ final class LilaStdlibTests: XCTestCase {
             println(comptime buildBagItems())
         }
         """
-        XCTAssertEqual(try run(genericSource), "3\n[z, b]\n[10, 2, 3]\n")
+        try await assertEqualAsync(try await run(genericSource), "3\n[z, b]\n[10, 2, 3]\n")
 
         // Reflection lists work via Array<...> indexing & iteration even without `import Collections`.
         let implicitReflectSource = """
@@ -615,6 +615,6 @@ final class LilaStdlibTests: XCTestCase {
             println("ok")
         }
         """
-        XCTAssertEqual(try run(implicitReflectSource), "ok\n")
+        try await assertEqualAsync(try await run(implicitReflectSource), "ok\n")
     }
 }

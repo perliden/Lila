@@ -67,7 +67,7 @@ enum LilaLexicon {
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
-        "union", "match", "compileError", "import",
+        "union", "match", "compileError", "import", "invocation",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -821,10 +821,29 @@ struct TypeAnnotation: Parser {
         if input.first == "@" {
             let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
             try Spaces(includesLineBreaks: false).parse(&input)
-            guard input.first == "(" else {
-                throw LilaSyntaxError("annotations in types can only be applied to function types '(...) -> R'", at: input)
+            if input.first == "(" {
+                return try parseFunctionType(&input, annotations: annotations)
             }
-            return try parseFunctionType(&input, annotations: annotations)
+            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Invocation" {
+                let invPos = input
+                input = afterWord
+                var probe = input
+                try Spaces(includesLineBreaks: false).parse(&probe)
+                guard probe.first == "<" else {
+                    throw LilaSyntaxError("'Invocation' requires a type argument, e.g. 'Invocation<R>'", at: invPos)
+                }
+                let args = try TypeArgListParser().parse(&probe)
+                guard args.count == 1 else {
+                    throw LilaSyntaxError("'Invocation' expects exactly 1 type argument, found \(args.count)", at: invPos)
+                }
+                input = probe
+                return .invocation(
+                    returnType: args[0],
+                    effects: annotations.effectiveEffects(default: .none),
+                    isPure: annotations.isPure
+                )
+            }
+            throw LilaSyntaxError("annotations in types can only be applied to function types '(...) -> R' or 'Invocation<R>'", at: input)
         }
         if input.first == "(" {
             return try parseFunctionType(&input, annotations: .empty)
@@ -861,7 +880,19 @@ struct TypeAnnotation: Parser {
 
         var probe = input
         try Spaces(includesLineBreaks: false).parse(&probe)
-        if probe.first == "<" {
+        if baseName == "Invocation" || baseName == "LiThreadHandle" {
+            guard probe.first == "<" else {
+                throw LilaSyntaxError("'\(baseName)' requires a type argument, e.g. '\(baseName)<R>'", at: basePos)
+            }
+            let args = try TypeArgListParser().parse(&probe)
+            guard args.count == 1 else {
+                throw LilaSyntaxError("'\(baseName)' expects exactly 1 type argument, found \(args.count)", at: basePos)
+            }
+            input = probe
+            current = (baseName == "Invocation")
+                ? .invocation(returnType: args[0], effects: .none, isPure: false)
+                : .threadHandle(returnType: args[0])
+        } else if probe.first == "<" {
             if baseName == "Self" {
                 throw LilaSyntaxError("'Self' cannot take generic type arguments", at: basePos)
             }
@@ -1672,6 +1703,9 @@ struct PostfixParser: Parser {
 
     private static let reflectTypeArgMethods: Set<String> = [
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
+        "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
+        "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
+        "isInvocation", "isThreadHandle", "typeOf",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",
@@ -1826,6 +1860,17 @@ struct UnaryParser: Parser {
             let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
             input = comptimeCursor
             return .comptimeExpr(operand)
+        }
+        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "invocation" {
+            var invCursor = afterWord
+            let beforeSpace = invCursor.startIndex
+            guard LilaLexicon.skipSpacesNonThrowing(&invCursor),
+                  invCursor.startIndex > beforeSpace else {
+                throw LilaSyntaxError("expected function call after 'invocation'", at: probe)
+            }
+            let operand = try UnaryParser(multiline: multiline).parse(&invCursor)
+            input = invCursor
+            return .invocation(operand)
         }
         if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "takes" {
             var takesCursor = afterWord
@@ -2127,6 +2172,24 @@ struct ParamListParser: Parser {
                         input = afterTakes
                     }
                 }
+                var isComptime = false
+                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "comptime" {
+                    var afterComptime = afterWord
+                    let beforeSpace = afterComptime.startIndex
+                    if LilaLexicon.skipSpacesNonThrowing(&afterComptime, includesLineBreaks: true),
+                       afterComptime.startIndex > beforeSpace,
+                       let nextCh = afterComptime.first,
+                       LilaLexicon.isIdentifierStart(nextCh) {
+                        if !isTakes, let (nextWord, _) = LilaLexicon.peekWord(afterComptime), nextWord == "takes" {
+                            throw LilaSyntaxError(
+                                "'comptime' must appear after 'takes' (use 'takes comptime <name>: <type>')",
+                                at: input
+                            )
+                        }
+                        isComptime = true
+                        input = afterComptime
+                    }
+                }
                 let pPos = input
                 let pName = try Name(role: "parameter name").parse(&input)
                 guard !seenParams.contains(pName) else {
@@ -2150,7 +2213,7 @@ struct ParamListParser: Parser {
                     }
                 }
                 let pType = try TypeAnnotation().parse(&input)
-                params.append(LilaParam(name: pName, type: pType, isTakes: isTakes))
+                params.append(LilaParam(name: pName, type: pType, isTakes: isTakes, isComptime: isComptime))
                 try Spaces(includesLineBreaks: true).parse(&input)
                 if input.first == "," {
                     input = input.dropFirst()

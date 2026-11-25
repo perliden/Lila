@@ -93,12 +93,14 @@ public enum LilaReflectType: Equatable, Hashable, Sendable {
     case fieldInfo
     case variantInfo
     case paramInfo
+    case typeInfo
 
     public var descriptionName: String {
         switch self {
         case .fieldInfo: return "ReflectFieldInfo"
         case .variantInfo: return "ReflectVariantInfo"
         case .paramInfo: return "ReflectParamInfo"
+        case .typeInfo: return "ReflectType"
         }
     }
 }
@@ -166,6 +168,10 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case associated(base: LilaType, member: String)
     /// First-class function type: `(P1, P2) -> R` with declared effect permissions and purity.
     case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
+    /// Deferred invocation type: `[@pure | @sideEffects(...)] Invocation<R>`.
+    case invocation(returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
+    /// Launched thread handle type: `LiThreadHandle<R>`.
+    case threadHandle(returnType: LilaType)
     /// Compile-time (non-type) generic argument, e.g. the `16` in `Array<Int, 16>`
     /// or the `ascending` in `sort<Int, ascending>`. Participates in type identity.
     case constant(LilaConstValue)
@@ -174,6 +180,10 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
 
     public static func function(params: [LilaType], returnType: LilaType) -> LilaType {
         .function(params: params, returnType: returnType, effects: .none, isPure: false)
+    }
+
+    public static func invocation(returnType: LilaType) -> LilaType {
+        .invocation(returnType: returnType, effects: .none, isPure: false)
     }
 }
 
@@ -193,6 +203,7 @@ extension LilaType {
         "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
+        "Invocation", "LiThreadHandle", "LiThread", "ReflectType",
     ]
 
     /// Built-in sealed numeric and value-capability typespec names that cannot be redefined.
@@ -217,6 +228,7 @@ extension LilaType {
         case "Bool": self = .bool
         case "Void": self = .void
         case "Self": self = .selfType
+        case "ReflectType": self = .reflectDescriptor(.typeInfo)
         default: self = .custom(name)
         }
     }
@@ -254,6 +266,17 @@ extension LilaType {
                 return "@sideEffects(\(effects.description)) \(sig)"
             }
             return sig
+        case .invocation(let returnType, let effects, let isPure):
+            let base = "Invocation<\(returnType.descriptionName)>"
+            if isPure {
+                return "@pure \(base)"
+            }
+            if !effects.isEmpty {
+                return "@sideEffects(\(effects.description)) \(base)"
+            }
+            return base
+        case .threadHandle(let returnType):
+            return "LiThreadHandle<\(returnType.descriptionName)>"
         case .constant(let value):
             switch value {
             case .int(let v): return String(v)
@@ -475,11 +498,23 @@ public struct LilaParam: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
     public let isTakes: Bool
+    public let isComptime: Bool
 
-    public init(name: String, type: LilaType, isTakes: Bool = false) {
+    public init(name: String, type: LilaType, isTakes: Bool = false, isComptime: Bool = false) {
         self.name = name
         self.type = type
         self.isTakes = isTakes
+        self.isComptime = isComptime
+    }
+}
+
+public struct LilaMovedArgInfo: Equatable, Hashable, Sendable {
+    public let index: Int
+    public let varName: String
+
+    public init(index: Int, varName: String) {
+        self.index = index
+        self.varName = varName
     }
 }
 
@@ -807,6 +842,10 @@ public indirect enum LilaExpr: Equatable, Sendable {
     /// Lowered pointer conversion (freeze `single -> multiple`, or drop `mut` on `single`),
     /// re-tagging the runtime pointer kind on the same heap box without running cleanup.
     case convertPointer(kind: LilaPointerKind, expr: LilaExpr)
+    /// `invocation f(args...)` — parsed deferred invocation expression.
+    case invocation(LilaExpr)
+    /// Lowered invocation creation: evaluates `args` left-to-right before committing `movedVars`.
+    case createInvocation(functionName: String, args: [LilaExpr], movedVars: [LilaMovedArgInfo])
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {

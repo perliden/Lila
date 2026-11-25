@@ -135,8 +135,18 @@ extension LilaTypeChecker {
         _ type: LilaType,
         position: PointerTypePosition,
         isTakes: Bool,
+        isComptime: Bool = false,
         ctx: CheckContext
     ) throws {
+        if isComptime {
+            guard isTakes,
+                  case .pointer(.single(isMutable: false), .invocation) = type else {
+                throw LilaCompileError.pointerError(
+                    code: .LP012,
+                    message: "'comptime' parameter modifier requires 'takes' and 'single ptr Invocation<R>', found '\(type.descriptionName)'"
+                )
+            }
+        }
         if isTakes {
             guard case .pointer(let kind, let pointee) = type else {
                 throw LilaCompileError.pointerError(
@@ -222,6 +232,12 @@ extension LilaTypeChecker {
             }
             try validatePointerType(ret, position: .other(context: "function return type"), isTakes: false, ctx: ctx)
 
+        case .invocation(let ret, _, _):
+            try validatePointerType(ret, position: .other(context: "invocation return type"), isTakes: false, ctx: ctx)
+
+        case .threadHandle(let ret):
+            try validatePointerType(ret, position: .other(context: "thread handle return type"), isTakes: false, ctx: ctx)
+
         case .associated(let base, _):
             try validatePointerType(base, position: .other(context: "associated base"), isTakes: false, ctx: ctx)
 
@@ -252,6 +268,10 @@ extension LilaTypeChecker {
         switch type {
         case .string, .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .constant, .reflectDescriptor:
             return nil
+        case .invocation:
+            return "contains non-copyable 'Invocation' type"
+        case .threadHandle:
+            return "contains non-copyable 'LiThreadHandle' type"
         case .buffer(let elem):
             return findResourceViolationForMultiplePtr(elem, ctx: ctx, visited: &visited)
         case .pointer(let kind, let inner):
@@ -350,6 +370,8 @@ extension LilaTypeChecker {
         var worklist: [LilaType] = [type]
         while let current = worklist.popLast() {
             switch current {
+            case .invocation, .threadHandle:
+                return true
             case .pointer(let kind, _):
                 if kind.isSingle { return true }
             case .buffer(let elem):
@@ -437,6 +459,8 @@ extension LilaTypeChecker {
             return nil
         case .buffer(let elem):
             return containsMultiplePtr(elem, ctx: ctx, visited: &visited)
+        case .invocation(let ret, _, _), .threadHandle(let ret):
+            return containsMultiplePtr(ret, ctx: ctx, visited: &visited)
         case .custom(let name):
             if ctx.activeTypeParams[name] != nil { return nil }
             if visited.contains(type) { return nil }
@@ -528,7 +552,7 @@ extension LilaTypeChecker {
         visited: inout Set<LilaType>
     ) -> Bool {
         switch type {
-        case .pointer:
+        case .pointer, .invocation, .threadHandle:
             return false
         case .buffer(let elem):
             return isPointerFree(elem, ctx: ctx, visited: &visited)

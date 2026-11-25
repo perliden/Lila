@@ -2,18 +2,18 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaStep6Tests: XCTestCase {
-    private func run(_ body: String) throws -> String {
-        try LilaInterpreter.runAndCaptureOutput(source: body)
+    private func run(_ body: String) async throws -> String {
+        try await LilaInterpreter.runAndCaptureOutput(source: body)
     }
 
-    private func assertCompileError(_ source: String, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    private func assertCompileError(_ source: String, file: StaticString = #filePath, line: UInt = #line) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             XCTAssertTrue(error is LilaCompileError, "expected compile error, got \(error)", file: file, line: line)
         }
     }
 
-    func testFunctionAssignment() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionAssignment() async throws {
+        try await assertEqualAsync(try await run("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func main() {
             var operation: (Int, Int) -> Int := add
@@ -22,16 +22,16 @@ final class LilaStep6Tests: XCTestCase {
         """), "30\n")
     }
 
-    func testFunctionArgument() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionArgument() async throws {
+        try await assertEqualAsync(try await run("""
         func apply(operation: (Int, Int) -> Int) -> Int { return operation(5, 10) }
         func multiply(a: Int, b: Int) -> Int { return a * b }
         func main() { println(apply(multiply)) }
         """), "50\n")
     }
 
-    func testFunctionReturnAndChainedCall() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionReturnAndChainedCall() async throws {
+        try await assertEqualAsync(try await run("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func getOperation() -> (Int, Int) -> Int { return add }
         func main() {
@@ -42,15 +42,15 @@ final class LilaStep6Tests: XCTestCase {
         """), "7\n11\n")
     }
 
-    func testFunctionTypeMismatch() {
-        assertCompileError("""
+    func testFunctionTypeMismatch() async throws {
+        await assertCompileError("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func main() { var operation: (String) -> String := add }
         """)
     }
 
-    func testFunctionTypeAlias() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionTypeAlias() async throws {
+        try await assertEqualAsync(try await run("""
         alias Operation = (Int, Int) -> Int
         func add(a: Int, b: Int) -> Int { return a + b }
         func calculate(operation: Operation) -> Int { return operation(10, 20) }
@@ -61,8 +61,8 @@ final class LilaStep6Tests: XCTestCase {
         """), "30\n")
     }
 
-    func testParameterNamesNotPartOfType() throws {
-        XCTAssertEqual(try run("""
+    func testParameterNamesNotPartOfType() async throws {
+        try await assertEqualAsync(try await run("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func multiply(x: Int, y: Int) -> Int { return x * y }
         func main() {
@@ -74,8 +74,8 @@ final class LilaStep6Tests: XCTestCase {
         """), "5\n6\n")
     }
 
-    func testNoArgAndVoidFunctionTypes() throws {
-        XCTAssertEqual(try run("""
+    func testNoArgAndVoidFunctionTypes() async throws {
+        try await assertEqualAsync(try await run("""
         func answer() -> Int { return 42 }
         @sideEffects(IO.Console)
         func hello(n: Int) { println(n) }
@@ -87,8 +87,8 @@ final class LilaStep6Tests: XCTestCase {
         """), "42\n")
     }
 
-    func testFunctionReturningFunctionType() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionReturningFunctionType() async throws {
+        try await assertEqualAsync(try await run("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func make() -> () -> (Int, Int) -> Int { return getAdd }
         func getAdd() -> (Int, Int) -> Int { return add }
@@ -96,8 +96,8 @@ final class LilaStep6Tests: XCTestCase {
         """), "3\n")
     }
 
-    func testFunctionInStructAndObject() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionInStructAndObject() async throws {
+        try await assertEqualAsync(try await run("""
         func double(v: Int) -> Int { return v * 2 }
         struct Handler { name: String, run: (Int) -> Int }
         object Worker {
@@ -114,8 +114,8 @@ final class LilaStep6Tests: XCTestCase {
         """), "42\n9\n10\n")
     }
 
-    func testFunctionInGenericStruct() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionInGenericStruct() async throws {
+        try await assertEqualAsync(try await run("""
         func inc(v: Int) -> Int { return v + 1 }
         struct Box<T> { value: T }
         func main() {
@@ -125,16 +125,16 @@ final class LilaStep6Tests: XCTestCase {
         """), "2\n")
     }
 
-    func testGenericFunctionTakingFunction() throws {
-        XCTAssertEqual(try run("""
+    func testGenericFunctionTakingFunction() async throws {
+        try await assertEqualAsync(try await run("""
         func inc(v: Int) -> Int { return v + 1 }
         func twice<T>(f: (T) -> T, v: T) -> T { return f(f(v)) }
         func main() { println(twice(inc, 5)) }
         """), "7\n")
     }
 
-    func testFunctionParameterShadowsAndRecursion() throws {
-        XCTAssertEqual(try run("""
+    func testFunctionParameterShadowsAndRecursion() async throws {
+        try await assertEqualAsync(try await run("""
         func fact(n: Int) -> Int {
             if n <= 1 { return 1 }
             return n * fact(n - 1)
@@ -144,38 +144,38 @@ final class LilaStep6Tests: XCTestCase {
         """), "120\n")
     }
 
-    func testArgumentCountAndTypeErrors() {
-        assertCompileError("""
+    func testArgumentCountAndTypeErrors() async throws {
+        await assertCompileError("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func main() { var f := add; println(f(1)) }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func main() { var f := add; println(f("x", 2)) }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func add(a: Int, b: Int) -> Int { return a + b }
         func main() { var f := add; println(f(a: 1, b: 2)) }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func main() { var n := 5; println(n(1)) }
         """)
     }
 
-    func testFunctionEqualityAndPrintingRejected() {
-        assertCompileError("""
+    func testFunctionEqualityAndPrintingRejected() async throws {
+        await assertCompileError("""
         func a() -> Int { return 1 }
         func main() { println(a == a) }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func a() -> Int { return 1 }
         func main() { println(a) }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func a() -> Int { return 1 }
         func main() { print(a) }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func a() -> Int { return 1 }
         struct Holder { fn: () -> Int }
         func main() {
@@ -184,7 +184,7 @@ final class LilaStep6Tests: XCTestCase {
             println(h1 == h2)
         }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func a() -> Int { return 1 }
         object Worker { public let fn: () -> Int }
         func main() {
@@ -193,7 +193,7 @@ final class LilaStep6Tests: XCTestCase {
             println(w1 != w2)
         }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func a() -> Int { return 1 }
         union Action =
             | Run(fn: () -> Int)
@@ -204,7 +204,7 @@ final class LilaStep6Tests: XCTestCase {
             println(x == y)
         }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         func a() -> Int { return 1 }
         newtype Thunk = () -> Int
         func main() {
@@ -215,8 +215,8 @@ final class LilaStep6Tests: XCTestCase {
         """)
     }
 
-    func testCustomEqualityAllowedOnObjectWithFunctionField() throws {
-        XCTAssertEqual(try run("""
+    func testCustomEqualityAllowedOnObjectWithFunctionField() async throws {
+        try await assertEqualAsync(try await run("""
         func inc(v: Int) -> Int { return v + 1 }
         func dec(v: Int) -> Int { return v - 1 }
         object NamedOp {
@@ -237,21 +237,21 @@ final class LilaStep6Tests: XCTestCase {
         """), "true\nfalse\n")
     }
 
-    func testGenericFunctionAsValueRejected() {
-        assertCompileError("""
+    func testGenericFunctionAsValueRejected() async throws {
+        await assertCompileError("""
         func id<T>(v: T) -> T { return v }
         func main() { var f := id }
         """)
     }
 
-    func testAnonymousFunctionNotSupported() {
-        XCTAssertThrowsError(try run("""
+    func testAnonymousFunctionNotSupported() async throws {
+        await assertThrowsAsync(try await run("""
         func main() { var f := func(a: Int) -> Int { return a } }
         """))
     }
 
-    func testNestedFunctionAsValue() throws {
-        XCTAssertEqual(try run("""
+    func testNestedFunctionAsValue() async throws {
+        try await assertEqualAsync(try await run("""
         func make() -> (Int) -> Int {
             func local(v: Int) -> Int { return v * 3 }
             return local
@@ -260,8 +260,8 @@ final class LilaStep6Tests: XCTestCase {
         """), "12\n")
     }
 
-    func testNewtypeFunctionPrintingAndVoidNewtypeRejected() {
-        assertCompileError("""
+    func testNewtypeFunctionPrintingAndVoidNewtypeRejected() async throws {
+        await assertCompileError("""
         func a() -> Int { return 1 }
         newtype Thunk = () -> Int
         func main() {
@@ -269,7 +269,7 @@ final class LilaStep6Tests: XCTestCase {
             println(t)
         }
         """)
-        assertCompileError("""
+        await assertCompileError("""
         newtype Nothing = Void
         func main() {}
         """)

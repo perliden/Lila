@@ -7,7 +7,7 @@ func printError(_ message: String) {
     }
 }
 
-func runFile(path: String) {
+func runFile(path: String) async {
     let fileURL = URL(fileURLWithPath: path)
     guard let data = try? Data(contentsOf: fileURL),
           let source = String(data: data, encoding: .utf8) else {
@@ -17,7 +17,7 @@ func runFile(path: String) {
 
     let interpreter = LilaInterpreter()
     do {
-        let exitCode = try interpreter.run(source: source)
+        let exitCode = try await interpreter.run(source: source)
         if exitCode != 0 {
             exit(exitCode)
         }
@@ -127,15 +127,15 @@ func needsMoreREPLInput(_ source: String) -> Bool {
     return braceDepth > 0 || parenDepth > 0 || blockCommentDepth > 0 || inString
 }
 
-func runREPL() {
+func runREPL() async {
     print("LILA Interactive Interpreter (type 'exit' to quit, ':cancel' to abort multi-line input)")
     let interpreter = LilaInterpreter()
     let environment = LilaEnvironment()
     var buffer = ""
 
-    func executeBuffer(_ code: String) {
+    func executeBuffer(_ code: String) async {
         do {
-            try interpreter.runInteractive(source: code, environment: environment)
+            try await interpreter.runInteractive(source: code, environment: environment)
         } catch let error as LilaParseError {
             printError("Parse \(error.description)")
         } catch let error as LilaCompileError {
@@ -152,7 +152,7 @@ func runREPL() {
         FileHandle.standardOutput.write(Data(prompt.utf8))
         guard let line = readLine() else {
             if !buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                executeBuffer(buffer)
+                await executeBuffer(buffer)
             }
             break
         }
@@ -180,7 +180,7 @@ func runREPL() {
 
         let code = buffer
         buffer = ""
-        executeBuffer(code)
+        await executeBuffer(code)
     }
 }
 
@@ -202,7 +202,7 @@ if arguments.count > 1 {
 }
 
 if let filePath = arguments.first {
-    runFile(path: filePath)
+    await runFile(path: filePath)
 } else {
-    runREPL()
+    await runREPL()
 }

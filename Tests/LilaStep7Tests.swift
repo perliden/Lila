@@ -2,8 +2,8 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaStep7Tests: XCTestCase {
-    private func run(_ source: String) throws -> String {
-        try LilaInterpreter.runAndCaptureOutput(source: source)
+    private func run(_ source: String) async throws -> String {
+        try await LilaInterpreter.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -11,8 +11,8 @@ final class LilaStep7Tests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line,
         check: ((LilaCompileError) -> Void)? = nil
-    ) {
-        XCTAssertThrowsError(try run(source), file: file, line: line) { error in
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
                 return
@@ -23,7 +23,7 @@ final class LilaStep7Tests: XCTestCase {
 
     // MARK: - 1. Basic Union Declarations & Construction
 
-    func testBasicUnionWithoutAndWithAssociatedValues() throws {
+    func testBasicUnionWithoutAndWithAssociatedValues() async throws {
         let source = """
         union ParseError =
             | UnexpectedToken(token: String, line: Int32)
@@ -74,10 +74,10 @@ final class LilaStep7Tests: XCTestCase {
         UnexpectedToken(token: }, line: 7)
 
         """
-        XCTAssertEqual(try run(source), expected)
+        try await assertEqualAsync(try await run(source), expected)
     }
 
-    func testSingleLineUnionSyntax() throws {
+    func testSingleLineUnionSyntax() async throws {
         let source = """
         union Switch = Off | On(level: Int32)
 
@@ -94,12 +94,12 @@ final class LilaStep7Tests: XCTestCase {
             }
         }
         """
-        XCTAssertEqual(try run(source), "off\n5\n")
+        try await assertEqualAsync(try await run(source), "off\n5\n")
     }
 
     // MARK: - 2. Generic Unions & Inference
 
-    func testGenericUnionAndQualification() throws {
+    func testGenericUnionAndQualification() async throws {
         let source = """
         union Result<T, E> =
             | Ok(value: T)
@@ -143,11 +143,11 @@ final class LilaStep7Tests: XCTestCase {
         false
 
         """
-        XCTAssertEqual(try run(source), expected)
+        try await assertEqualAsync(try await run(source), expected)
     }
 
-    func testGenericUnionUnconstrainedTypeParamError() {
-        assertCompileError("""
+    func testGenericUnionUnconstrainedTypeParamError() async throws {
+        await assertCompileError("""
         union Result<T, E> =
             | Ok(value: T)
             | Err(error: E)
@@ -160,8 +160,8 @@ final class LilaStep7Tests: XCTestCase {
         }
     }
 
-    func testAmbiguousVariantAndDisambiguation() throws {
-        assertCompileError("""
+    func testAmbiguousVariantAndDisambiguation() async throws {
+        await assertCompileError("""
         union A = | Empty | Val(x: Int)
         union B = | Empty | Other(s: String)
 
@@ -189,12 +189,12 @@ final class LilaStep7Tests: XCTestCase {
             }
         }
         """
-        XCTAssertEqual(try run(disambiguated), "a empty\nb empty\n")
+        try await assertEqualAsync(try await run(disambiguated), "a empty\nb empty\n")
     }
 
     // MARK: - 3. Recursive Unions
 
-    func testNonGenericRecursiveUnion() throws {
+    func testNonGenericRecursiveUnion() async throws {
         let source = """
         union Expr =
             | Num(value: Int)
@@ -214,10 +214,10 @@ final class LilaStep7Tests: XCTestCase {
             println(eval(expr))
         }
         """
-        XCTAssertEqual(try run(source), "7\n")
+        try await assertEqualAsync(try await run(source), "7\n")
     }
 
-    func testGenericRecursiveUnion() throws {
+    func testGenericRecursiveUnion() async throws {
         let source = """
         union List<T> =
             | Empty
@@ -246,12 +246,12 @@ final class LilaStep7Tests: XCTestCase {
             println(ys == Node(Int32(1), Node(Int32(2), Empty)))
         }
         """
-        XCTAssertEqual(try run(source), "42\n3\n2\ntrue\n")
+        try await assertEqualAsync(try await run(source), "42\n3\n2\ntrue\n")
     }
 
     // MARK: - 4. Pattern Matching, Scoping, Wildcards & Nested Patterns
 
-    func testWildcardAndNestedPatterns() throws {
+    func testWildcardAndNestedPatterns() async throws {
         let source = """
         union Result<T, E> =
             | Ok(value: T)
@@ -294,10 +294,10 @@ final class LilaStep7Tests: XCTestCase {
             }
         }
         """
-        XCTAssertEqual(try run(source), "42\nfallback\nnone\n3\n")
+        try await assertEqualAsync(try await run(source), "42\nfallback\nnone\n3\n")
     }
 
-    func testMatchBranchScopeAndControlFlow() throws {
+    func testMatchBranchScopeAndControlFlow() async throws {
         let source = """
         union Step = | Skip | Add(n: Int) | Stop
 
@@ -317,10 +317,10 @@ final class LilaStep7Tests: XCTestCase {
             println(total)
         }
         """
-        XCTAssertEqual(try run(source), "30\n")
+        try await assertEqualAsync(try await run(source), "30\n")
 
         // Bound variable is not visible outside arm
-        assertCompileError("""
+        await assertCompileError("""
         union Opt = | None | Some(v: Int)
         func main() {
             let x := Some(5)
@@ -335,7 +335,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Bound variable is immutable
-        assertCompileError("""
+        await assertCompileError("""
         union Opt = | None | Some(v: Int)
         func main() {
             let x := Some(5)
@@ -351,8 +351,8 @@ final class LilaStep7Tests: XCTestCase {
 
     // MARK: - 5. Exhaustiveness & Unreachability Checking
 
-    func testNonExhaustiveMatchDiagnostics() {
-        assertCompileError("""
+    func testNonExhaustiveMatchDiagnostics() async throws {
+        await assertCompileError("""
         union Result<T, E> =
             | Ok(value: T)
             | Err(error: E)
@@ -367,7 +367,7 @@ final class LilaStep7Tests: XCTestCase {
             XCTAssertEqual(err, .nonExhaustiveMatch(union: "Result<Int64, String>", missing: ["Err"]))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         union Result<T, E> = | Ok(v: T) | Err(e: E)
         union Option<T> = | None | Some(v: T)
 
@@ -383,9 +383,9 @@ final class LilaStep7Tests: XCTestCase {
         }
     }
 
-    func testUnreachableAndDuplicateArms() {
+    func testUnreachableAndDuplicateArms() async throws {
         // After wildcard
-        assertCompileError("""
+        await assertCompileError("""
         union Result<T, E> = | Ok(value: T) | Err(error: E)
         func main() {
             let r: Result<Int, String> := Ok(1)
@@ -399,7 +399,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Duplicate variant
-        assertCompileError("""
+        await assertCompileError("""
         union Result<T, E> = | Ok(value: T) | Err(error: E)
         func main() {
             let r: Result<Int, String> := Ok(1)
@@ -414,7 +414,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Nested subsumption
-        assertCompileError("""
+        await assertCompileError("""
         union Result<T, E> = | Ok(v: T) | Err(e: E)
         union Option<T> = | None | Some(v: T)
 
@@ -433,9 +433,9 @@ final class LilaStep7Tests: XCTestCase {
 
     // MARK: - 6. Type Checking Errors, Sealed, Typespecs, REPL
 
-    func testMatchTypeAndPatternErrors() {
+    func testMatchTypeAndPatternErrors() async throws {
         // Non-union match target
-        assertCompileError("""
+        await assertCompileError("""
         func main() {
             let x := 42
             match x {
@@ -447,7 +447,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Invalid variant in pattern
-        assertCompileError("""
+        await assertCompileError("""
         union Color = | Red | Blue
         func main() {
             let c := Red
@@ -461,7 +461,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Wrong number of fields in pattern
-        assertCompileError("""
+        await assertCompileError("""
         union Pair = | Two(a: Int, b: Int)
         func main() {
             let p := Two(1, 2)
@@ -474,7 +474,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Duplicate binding name in same pattern
-        assertCompileError("""
+        await assertCompileError("""
         union Pair = | Two(a: Int, b: Int)
         func main() {
             let p := Two(1, 2)
@@ -487,7 +487,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Wrong argument count or unknown/missing field label in construction
-        assertCompileError("""
+        await assertCompileError("""
         union Boxed = | Item(x: Int, y: String)
         func main() {
             let b := Item(1)
@@ -496,7 +496,7 @@ final class LilaStep7Tests: XCTestCase {
             XCTAssertEqual(err, .argumentCountMismatch(expected: 2, actual: 1))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         union Boxed = | Item(x: Int, y: String)
         func main() {
             let b := Item(x: 1, z: "hi")
@@ -505,7 +505,7 @@ final class LilaStep7Tests: XCTestCase {
             XCTAssertEqual(err, .unknownVariantField(union: "Boxed", variant: "Item", field: "z"))
         }
 
-        assertCompileError("""
+        await assertCompileError("""
         union Boxed = | Item(x: Int, y: String)
         func main() {
             let b := Item(x: 1)
@@ -515,7 +515,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Top-level match disallowed
-        assertCompileError("""
+        await assertCompileError("""
         union Flag = | A | B
         match A {
             A => {}
@@ -527,12 +527,12 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // `pub` keyword is not part of LILA syntax
-        XCTAssertThrowsError(try run("pub union Err = | E\nfunc main() {}")) { err in
+        await assertThrowsAsync(try await run("pub union Err = | E\nfunc main() {}")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
     }
 
-    func testUnionInlineImplementsAndCompleteDeclaration() throws {
+    func testUnionInlineImplementsAndCompleteDeclaration() async throws {
         let valid = """
         typespec Marker
 
@@ -552,7 +552,7 @@ final class LilaStep7Tests: XCTestCase {
             sameStatus(s1, s2)
         }
         """
-        XCTAssertEqual(try run(valid), "true\nfalse\n")
+        try await assertEqualAsync(try await run(valid), "true\nfalse\n")
 
         // External `extend` and `sealed union` are rejected at parse time
         XCTAssertThrowsError(try parseLila(source: """
@@ -570,24 +570,24 @@ final class LilaStep7Tests: XCTestCase {
         }
     }
 
-    func testInteractiveREPLWithUnions() throws {
+    func testInteractiveREPLWithUnions() async throws {
         let env = LilaEnvironment()
-        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "union Opt<T> = | None | Some(val: T)",
             environment: env
         )
-        _ = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "let x := Some(123)",
             environment: env
         )
-        let res = try LilaInterpreter.runInteractiveAndCaptureOutput(
+        let res = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "match x { None => { println(0) }\n Some(v) => { println(v) } }",
             environment: env
         )
         XCTAssertEqual(res.output, "123\n")
     }
 
-    func testMutuallyRecursiveAndStructWrappedUnionsAndPatternQualifierErrors() throws {
+    func testMutuallyRecursiveAndStructWrappedUnionsAndPatternQualifierErrors() async throws {
         let mutual = """
         union Even =
             | Zero
@@ -622,9 +622,9 @@ final class LilaStep7Tests: XCTestCase {
             println(countChain(ch))
         }
         """
-        XCTAssertEqual(try run(mutual), "4\n2\n")
+        try await assertEqualAsync(try await run(mutual), "4\n2\n")
 
-        assertCompileError("""
+        await assertCompileError("""
         struct Point { x: Int }
         union Flag = | A | B
         func main() {
@@ -639,9 +639,9 @@ final class LilaStep7Tests: XCTestCase {
         }
     }
 
-    func testRecursiveNonUnionValueTypesRejectedAndNestedVariantNameArityError() throws {
+    func testRecursiveNonUnionValueTypesRejectedAndNestedVariantNameArityError() async throws {
         // Direct struct cycle
-        assertCompileError("""
+        await assertCompileError("""
         struct Loop { next: Loop }
         func main() {}
         """) { err in
@@ -649,7 +649,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Direct object cycle via Self
-        assertCompileError("""
+        await assertCompileError("""
         object SelfNode { public let next: Self }
         func main() {}
         """) { err in
@@ -657,7 +657,7 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Mutual struct <-> object cycle
-        assertCompileError("""
+        await assertCompileError("""
         struct A { b: B }
         object B { public let a: A }
         func main() {}
@@ -666,21 +666,21 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         // Cycle through newtype and generic wrapper struct
-        assertCompileError("""
+        await assertCompileError("""
         struct Holder<T> { val: T }
         struct Bad { h: Holder<Bad> }
         func main() {}
         """) { err in
             XCTAssertEqual(err, .recursiveValueType("Bad"))
         }
-        assertCompileError("""
+        await assertCompileError("""
         struct Box<T> { val: T }
         struct Inf<T> { next: Inf<Box<T>> }
         func main() {}
         """) { err in
             XCTAssertEqual(err, .recursiveValueType("Inf"))
         }
-        assertCompileError("""
+        await assertCompileError("""
         struct S { w: Wrap }
         newtype Wrap = S
         func main() {}
@@ -701,10 +701,10 @@ final class LilaStep7Tests: XCTestCase {
             println(ok.nested.val.val)
         }
         """
-        XCTAssertEqual(try run(validSource), "42\n")
+        try await assertEqualAsync(try await run(validSource), "42\n")
 
         // Nested bare identifier matching a field-bearing variant of the expected union reports arity mismatch
-        assertCompileError("""
+        await assertCompileError("""
         union List = | Empty | Node(head: Int, tail: List)
         union Opt = | None | Some(list: List)
         func main() {
