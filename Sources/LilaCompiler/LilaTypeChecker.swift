@@ -97,10 +97,23 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case comptimeOnlyTypeUsedAtRuntime(String)
     case invalidAnnotation(String)
 
-    // Standard Library & Collections
+    // Modules, Standard Library & Collections
     case moduleNotFound(String)
-    case circularImport([String])
-    case invalidImport(String)
+    case multipleEntryFiles([String])
+    case noEntryFile
+    case privateFileLevelModule(String)
+    case duplicateTopLevelModule(String)
+    case nameShadowsModule(name: String, module: String)
+    case invalidOpenPath(String)
+    case inaccessibleModule(String)
+    case inaccessibleDeclaration(String)
+    case publicSignatureExposesLessVisibleType(declaration: String, type: String)
+    case ambiguousName(name: String, candidates: [String])
+    case circularConstant([String])
+    case moduleLevelVarNotSupported(String)
+    case moduleInsideFunction(String)
+    case moduleUsedAsValue(String)
+    case moduleUsedAsType(String)
     case invalidArrayLiteral(String)
     case invalidSubscript(String)
 
@@ -274,10 +287,36 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: invalid annotation: \(msg)"
         case .moduleNotFound(let name):
             return "compile error: module '\(name)' not found"
-        case .circularImport(let cycle):
-            return "compile error: circular import detected: \(cycle.joined(separator: " -> "))"
-        case .invalidImport(let msg):
-            return "compile error: invalid import: \(msg)"
+        case .multipleEntryFiles(let files):
+            return "compile error: only the entry file may omit the module header; found multiple files without a header: \(files.joined(separator: ", "))"
+        case .noEntryFile:
+            return "compile error: no entry file (every file has a module header)"
+        case .privateFileLevelModule(let name):
+            return "compile error: file-level module '\(name)' cannot be declared 'private'"
+        case .duplicateTopLevelModule(let name):
+            return "compile error: top-level module '\(name)' is declared in multiple files"
+        case .nameShadowsModule(let name, let module):
+            return "compile error: declaration or binding '\(name)' cannot share the name of visible module '\(module)'"
+        case .invalidOpenPath(let path):
+            return "compile error: cannot resolve 'open \(path)' through the lexical module hierarchy"
+        case .inaccessibleModule(let name):
+            return "compile error: module '\(name)' is private and not accessible from this scope"
+        case .inaccessibleDeclaration(let name):
+            return "compile error: declaration '\(name)' is private and not accessible from this scope"
+        case .publicSignatureExposesLessVisibleType(let decl, let type):
+            return "compile error: public declaration '\(decl)' exposes type '\(type)' with narrower effective visibility"
+        case .ambiguousName(let name, let candidates):
+            return "compile error: ambiguous reference to '\(name)'; candidates: \(candidates.joined(separator: ", "))"
+        case .circularConstant(let cycle):
+            return "compile error: circular dependency between module-level constants: \(cycle.joined(separator: " -> "))"
+        case .moduleLevelVarNotSupported(let name):
+            return "compile error: mutable 'var' declaration '\(name)' is not allowed at module level"
+        case .moduleInsideFunction(let name):
+            return "compile error: module '\(name)' cannot be declared inside a function or block"
+        case .moduleUsedAsValue(let name):
+            return "compile error: module '\(name)' cannot be used as a value"
+        case .moduleUsedAsType(let name):
+            return "compile error: module '\(name)' cannot be used as a type"
         case .invalidArrayLiteral(let msg):
             return "compile error: \(msg)"
         case .invalidSubscript(let msg):
@@ -746,8 +785,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:]
     /// Static invocation descriptors referenced directly in `reflect.*` calls inside `comptime` blocks.
     public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
-    public var loadedModules: Set<String> = []
-    public var isImplicitReflectionArray: Bool = false
+    public var moduleTree: LilaModuleTree? = nil
+    public var cachedComptimeDecls: [LilaStmt] = []
     public var hasLoadedConcurrencyPrelude: Bool = false
 
     public init() {
@@ -916,8 +955,12 @@ public struct LilaTypeEnv: Equatable, Sendable {
     func lookupVariants(named variantName: String) -> [(union: CheckedUnionDef, variant: LilaUnionVariant)] {
         var results: [(union: CheckedUnionDef, variant: LilaUnionVariant)] = []
         var shadowed = Set<String>()
-        for scope in scopes.reversed() {
+        for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
+            let scope = scopes[idx]
             for uName in scope.unions.keys.sorted() where !shadowed.contains(uName) {
+                if idx == 0 && moduleTree != nil && uName.contains(".") {
+                    continue
+                }
                 if let uDef = scope.unions[uName],
                    let v = uDef.variants.first(where: { $0.name == variantName }) {
                     results.append((uDef, v))
@@ -1015,9 +1058,6 @@ public struct LilaTypeEnv: Equatable, Sendable {
         case .pointer(let kind, let pointee):
             return .pointer(kind, try resolveType(pointee, activeTypeParams: activeTypeParams, allowImplicitArray: allowImplicitArray))
         case .custom(let name):
-            if name == "Array" && isImplicitReflectionArray && !allowImplicitArray {
-                throw LilaCompileError.undefinedType(name)
-            }
             if activeTypeParams.keys.contains(name) {
                 return .custom(name)
             }
@@ -1061,9 +1101,6 @@ public struct LilaTypeEnv: Equatable, Sendable {
             }
             throw LilaCompileError.undefinedType(name)
         case .generic(let name, let args):
-            if name == "Array" && isImplicitReflectionArray && !allowImplicitArray {
-                throw LilaCompileError.undefinedType(name)
-            }
             let resolvedArgs = try args.map {
                 try resolveGenericArg($0, activeTypeParams: activeTypeParams, allowImplicitArray: allowImplicitArray)
             }
@@ -1292,7 +1329,7 @@ public enum LilaTypeChecker {
         let currentParamNames: Set<String>
         let currentParamScopeDepth: Int?
         let isInComptimeContext: Bool
-        let allowImplicitReflectionArray: Bool
+        let currentMatchVisibleModuleNames: Set<String>
         let movedVariables: Set<VarKey>
         let activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)?
         let initState: InitDefiniteState?
@@ -1326,7 +1363,7 @@ public enum LilaTypeChecker {
         var currentParamNames: Set<String> = []
         var currentParamScopeDepth: Int? = nil
         var isInComptimeContext: Bool = false
-        var allowImplicitReflectionArray: Bool = false
+        var currentMatchVisibleModuleNames: Set<String> = []
         var movedVariables: Set<VarKey> = []
         var activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)? = nil
         var initState: InitDefiniteState? = nil
@@ -1373,7 +1410,7 @@ public enum LilaTypeChecker {
                 currentParamNames: currentParamNames,
                 currentParamScopeDepth: currentParamScopeDepth,
                 isInComptimeContext: isInComptimeContext,
-                allowImplicitReflectionArray: allowImplicitReflectionArray,
+                currentMatchVisibleModuleNames: currentMatchVisibleModuleNames,
                 movedVariables: movedVariables,
                 activeLoopMovedCheck: activeLoopMovedCheck,
                 initState: initState,
@@ -1407,7 +1444,7 @@ public enum LilaTypeChecker {
             currentParamNames = state.currentParamNames
             currentParamScopeDepth = state.currentParamScopeDepth
             isInComptimeContext = state.isInComptimeContext
-            allowImplicitReflectionArray = state.allowImplicitReflectionArray
+            currentMatchVisibleModuleNames = state.currentMatchVisibleModuleNames
             movedVariables = state.movedVariables
             activeLoopMovedCheck = state.activeLoopMovedCheck
             initState = state.initState
@@ -1457,7 +1494,7 @@ public enum LilaTypeChecker {
             neg := true
             v := -v
         }
-        var digits: Array<String> := ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        var digits: Collections.Array<String> := ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
         var out := ""
         while v > 0 {
             let q := v / 10
@@ -1469,7 +1506,7 @@ public enum LilaTypeChecker {
         return out
     }
 
-    comptime func __liThread_isTransferableType(t: ReflectType, visited: Array<ReflectType>) -> Bool {
+    comptime func __liThread_isTransferableType(t: ReflectType, visited: Collections.Array<ReflectType>) -> Bool {
         if reflect.isVoid(t) { return true }
         if !reflect.isConcrete(t) { return false }
         if reflect.isInvocation(t) || reflect.isThreadHandle(t) { return false }
@@ -1518,7 +1555,7 @@ public enum LilaTypeChecker {
         if access == "local" { return false }
         if access == "multiple" && isMutable { return false }
         if access == "single" && !isTransferred { return false }
-        let empty: Array<ReflectType> := []
+        let empty: Collections.Array<ReflectType> := []
         return __liThread_isTransferableType(t, empty)
     }
 
@@ -1539,7 +1576,7 @@ public enum LilaTypeChecker {
                 idx := idx + 1
             }
             let retType := reflect.returnType(function)
-            let empty: Array<ReflectType> := []
+            let empty: Collections.Array<ReflectType> := []
             if !__liThread_isTransferableType(retType, empty) {
                 compileError("the result type '" ++ retType.name() ++ "' cannot cross threads")
             }
@@ -1558,80 +1595,86 @@ public enum LilaTypeChecker {
 
     // MARK: Public Entry Points
 
-    /// Type-checks and lowers a complete LILA program, validating top-level declarations and `main()`.
+    /// Type-checks and lowers a complete single-file LILA program, validating top-level declarations and `main()`.
     public static func checkProgram(
         _ statements: [LilaStmt],
         stdlibPath: String? = nil
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType) {
-        for stmt in statements {
-            switch stmt {
-            case .importDecl, .letDecl, .varDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .comptimeBlock:
-                continue
-            case .ifElse:
-                throw LilaCompileError.invalidTopLevelStatement("if")
-            case .matchStmt:
-                throw LilaCompileError.invalidTopLevelStatement("match")
-            case .whileLoop:
-                throw LilaCompileError.invalidTopLevelStatement("while")
-            case .forLoop, .forEachLoop:
-                throw LilaCompileError.invalidTopLevelStatement("for")
-            case .breakStmt:
-                throw LilaCompileError.invalidTopLevelStatement("break")
-            case .continueStmt:
-                throw LilaCompileError.invalidTopLevelStatement("continue")
-            case .returnStmt:
-                throw LilaCompileError.invalidTopLevelStatement("return")
-            case .assignment(let name, _):
-                throw LilaCompileError.invalidTopLevelStatement("assignment to '\(name)'")
-            case .memberAssignment:
-                throw LilaCompileError.invalidTopLevelStatement("member assignment")
-            case .subscriptAssignment:
-                throw LilaCompileError.invalidTopLevelStatement("subscript assignment")
-            case .builtInCall(let name, _):
-                throw LilaCompileError.invalidTopLevelStatement("call to '\(name)'")
-            case .expr:
-                throw LilaCompileError.invalidTopLevelStatement("expression statement")
-            }
+        let checked = try checkProgram(
+            files: [LilaParsedFile(name: "main.lila", statements: statements)],
+            requireEntryFile: true,
+            stdlibPath: stdlibPath
+        )
+        guard let mainName = checked.mainName else {
+            throw LilaCompileError.missingEntryPoint("main")
         }
+        return (checked.statements, mainName, checked.mainReturnType)
+    }
 
-        var env = LilaTypeEnv()
-        let expandedStatements = try LilaModuleLoader.resolveImports(
-            in: statements,
-            loadedModules: &env.loadedModules,
+    /// Type-checks and lowers a multi-file LILA program, validating modules, visibility, and optionally `main()`.
+    public static func checkProgram(
+        files: [LilaParsedFile],
+        requireEntryFile: Bool = true,
+        stdlibPath: String? = nil
+    ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType) {
+        let resolved = try LilaModuleSystem.compileFiles(
+            files,
+            requireEntryFile: requireEntryFile,
             stdlibPath: stdlibPath
         )
 
+        var env = LilaTypeEnv()
+        env.moduleTree = resolved.moduleTree
+        env.hasLoadedConcurrencyPrelude = true
         var ctx = CheckContext(env: env)
-        if !ctx.env.loadedModules.contains("Collections.Array") {
-            try ensureReflectionArrayLoaded(stdlibPath: stdlibPath, ctx: &ctx)
-        }
-        ctx.env.hasLoadedConcurrencyPrelude = true
+
+        let allInputDecls = concurrencyPreludeStmts + resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
         var lowered = try checkStatementList(
-            concurrencyPreludeStmts + expandedStatements,
+            allInputDecls,
             isTopLevelProgram: true,
             ctx: &ctx
         )
 
-        guard let mainSig = ctx.env.lookupFunctionOrAlias("main") else {
-            throw LilaCompileError.missingEntryPoint("main")
-        }
-        guard !mainSig.isComptime else {
-            throw LilaCompileError.invalidEntryPoint("entry point 'main' cannot be 'comptime'")
-        }
-        guard mainSig.typeParams.isEmpty else {
-            throw LilaCompileError.invalidEntryPoint("entry point 'main' cannot be generic")
-        }
-        guard mainSig.params.isEmpty else {
-            throw LilaCompileError.invalidEntryPoint("entry point 'main' must take no parameters")
-        }
-        guard mainSig.returnType == .void || mainSig.returnType == .int32 || mainSig.returnType == .int64 else {
-            throw LilaCompileError.invalidEntryPoint(
-                "entry point 'main' must return 'Void', 'Int32', or 'Int', found '\(mainSig.returnType.descriptionName)'"
-            )
+        try verifyPublicSignatures(
+            tree: resolved.moduleTree,
+            env: ctx.env,
+            canonicalAliasTargets: resolved.canonicalAliasTargets
+        )
+
+        var mainName: String? = nil
+        var mainReturnType: LilaType = .void
+        if requireEntryFile {
+            guard let mainSig = ctx.env.scopes[0].functions["main"] else {
+                if let entryID = resolved.moduleTree.entryModuleID,
+                   let decl = resolved.moduleTree.nodes[entryID].declarations["main"],
+                   decl.kind != .funcDecl {
+                    throw LilaCompileError.invalidEntryPoint("'main' must be a 'func' declared directly at the top level of the entry file")
+                }
+                if ctx.env.scopes[0].functionAliases["main"] != nil {
+                    throw LilaCompileError.invalidEntryPoint("'main' must be a 'func' declared directly at the top level of the entry file")
+                }
+                throw LilaCompileError.missingEntryPoint("main")
+            }
+            guard !mainSig.isComptime else {
+                throw LilaCompileError.invalidEntryPoint("entry point 'main' cannot be 'comptime'")
+            }
+            guard mainSig.typeParams.isEmpty else {
+                throw LilaCompileError.invalidEntryPoint("entry point 'main' cannot be generic")
+            }
+            guard mainSig.params.isEmpty else {
+                throw LilaCompileError.invalidEntryPoint("entry point 'main' must take no parameters")
+            }
+            guard mainSig.returnType == .void || mainSig.returnType == .int32 || mainSig.returnType == .int64 else {
+                throw LilaCompileError.invalidEntryPoint(
+                    "entry point 'main' must return 'Void', 'Int32', or 'Int', found '\(mainSig.returnType.descriptionName)'"
+                )
+            }
+            mainName = mainSig.canonicalName
+            mainReturnType = mainSig.returnType
         }
 
         lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
-        return (lowered, mainSig.canonicalName, mainSig.returnType)
+        return (lowered, mainName, mainReturnType)
     }
 
     /// Type-checks and lowers interactive REPL statements against an existing `LilaTypeEnv`.
@@ -1640,36 +1683,198 @@ public enum LilaTypeChecker {
         in typeEnv: LilaTypeEnv,
         stdlibPath: String? = nil
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv) {
-        var nextEnv = typeEnv
-        for stmt in statements {
-            if case .importDecl(let path) = stmt {
-                if path == ["Collections"] || path == ["Collections", "Array"] {
-                    nextEnv.isImplicitReflectionArray = false
-                }
-            }
-        }
-        let expanded = try LilaModuleLoader.resolveImports(
-            in: statements,
-            loadedModules: &nextEnv.loadedModules,
+        let (preludeProg, turnProg) = try LilaModuleSystem.compileInteractiveTurn(
+            statements,
+            into: typeEnv.moduleTree,
             stdlibPath: stdlibPath
         )
-        var ctx = CheckContext(env: nextEnv)
+
+        var ctx = CheckContext(env: typeEnv)
         var preludeLowered: [LilaStmt] = []
-        if !ctx.env.hasLoadedConcurrencyPrelude {
-            if !ctx.env.loadedModules.contains("Collections.Array") && ctx.env.lookupObject("Array") == nil {
-                try ensureReflectionArrayLoaded(stdlibPath: stdlibPath, ctx: &ctx)
-            }
+        if let preludeProg, !ctx.env.hasLoadedConcurrencyPrelude {
+            ctx.env.moduleTree = preludeProg.moduleTree
             ctx.env.hasLoadedConcurrencyPrelude = true
+            let preludeAll = concurrencyPreludeStmts + preludeProg.moduleConstStmts + preludeProg.entryGlobalStmts + preludeProg.otherDeclStmts
             preludeLowered = try checkStatementList(
-                concurrencyPreludeStmts,
+                preludeAll,
                 isInteractiveRoot: true,
                 ctx: &ctx
             )
+            try verifyPublicSignatures(
+                tree: preludeProg.moduleTree,
+                env: ctx.env,
+                canonicalAliasTargets: preludeProg.canonicalAliasTargets
+            )
         }
-        var lowered = try checkStatementList(expanded, isInteractiveRoot: true, ctx: &ctx)
+
+        ctx.env.moduleTree = turnProg.moduleTree
+        let turnAll = turnProg.moduleConstStmts + turnProg.entryGlobalStmts + turnProg.otherDeclStmts
+        var lowered = try checkStatementList(turnAll, isInteractiveRoot: true, ctx: &ctx)
+        try verifyPublicSignatures(
+            tree: turnProg.moduleTree,
+            env: ctx.env,
+            canonicalAliasTargets: turnProg.canonicalAliasTargets
+        )
         lowered = preludeLowered + lowered
         lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        for stmt in lowered {
+            switch stmt {
+            case .letDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl:
+                ctx.env.cachedComptimeDecls.append(stmt)
+            default:
+                break
+            }
+        }
         return (lowered, ctx.env)
+    }
+
+    // MARK: §3.1 Public Signature Effective-Visibility Verification
+
+    private static func verifyPublicSignatures(
+        tree: LilaModuleTree,
+        env: LilaTypeEnv,
+        canonicalAliasTargets: [String: String]
+    ) throws {
+        let topScope = env.scopes[0]
+
+        func checkType(_ type: LilaType, inDecl declName: String, required: EffectiveVisibility) throws {
+            switch type {
+            case .int16, .int32, .int64, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor:
+                return
+            case .buffer(let elem):
+                try checkType(elem, inDecl: declName, required: required)
+            case .pointer(_, let pointee):
+                try checkType(pointee, inDecl: declName, required: required)
+            case .associated(let base, _):
+                try checkType(base, inDecl: declName, required: required)
+            case .function(let params, let ret, _, _):
+                for p in params { try checkType(p, inDecl: declName, required: required) }
+                try checkType(ret, inDecl: declName, required: required)
+            case .invocation(let ret, _, _), .threadHandle(let ret):
+                try checkType(ret, inDecl: declName, required: required)
+            case .custom(let typeName):
+                if let info = tree.declVisibilityMap[typeName] {
+                    let typeEff = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility)
+                    if !tree.isEffectiveVisibility(typeEff, atLeastAsWideAs: required) {
+                        throw LilaCompileError.publicSignatureExposesLessVisibleType(declaration: declName, type: typeName)
+                    }
+                }
+            case .generic(let baseName, let args):
+                try checkType(.custom(baseName), inDecl: declName, required: required)
+                for a in args {
+                    try checkType(a, inDecl: declName, required: required)
+                }
+            }
+        }
+
+        func checkTypespecRef(_ ref: LilaTypespecRef, inDecl declName: String, required: EffectiveVisibility) throws {
+            try checkType(.custom(ref.name), inDecl: declName, required: required)
+            for a in ref.typeArgs {
+                try checkType(a, inDecl: declName, required: required)
+            }
+        }
+
+        func checkTypespecExpr(_ expr: LilaTypespecExpr, inDecl declName: String, required: EffectiveVisibility) throws {
+            switch expr {
+            case .named(let name, let args):
+                try checkType(.custom(name), inDecl: declName, required: required)
+                for a in args {
+                    try checkType(a, inDecl: declName, required: required)
+                }
+            case .behavioral(let members):
+                for m in members {
+                    switch m {
+                    case .associatedType(_, let c):
+                        if let c { try checkTypespecExpr(c, inDecl: declName, required: required) }
+                    case .field(_, _, let t):
+                        try checkType(t, inDecl: declName, required: required)
+                    case .method(_, _, _, let params, let ret):
+                        for p in params { try checkType(p.type, inDecl: declName, required: required) }
+                        try checkType(ret, inDecl: declName, required: required)
+                    case .operatorReq(_, _, let params, let ret):
+                        for p in params { try checkType(p.type, inDecl: declName, required: required) }
+                        try checkType(ret, inDecl: declName, required: required)
+                    }
+                }
+            case .intersection(let l, let r), .union(let l, let r):
+                try checkTypespecExpr(l, inDecl: declName, required: required)
+                try checkTypespecExpr(r, inDecl: declName, required: required)
+            }
+        }
+
+        func checkTypeParams(_ params: [LilaTypeParam], inDecl declName: String, required: EffectiveVisibility) throws {
+            for tp in params {
+                if let c = tp.constraint {
+                    try checkTypespecExpr(c, inDecl: declName, required: required)
+                }
+                if let ct = tp.comptimeType {
+                    try checkType(ct, inDecl: declName, required: required)
+                }
+            }
+        }
+
+        for (canon, info) in tree.declVisibilityMap where info.visibility == .public {
+            let req = tree.effectiveVisibility(owner: info.ownerModule, visibility: .public)
+
+            if let fn = topScope.functions[canon] {
+                try checkTypeParams(fn.typeParams, inDecl: canon, required: req)
+                for p in fn.params { try checkType(p.type, inDecl: canon, required: req) }
+                try checkType(fn.returnType, inDecl: canon, required: req)
+            } else if let binding = topScope.variables[canon] {
+                try checkType(binding.type, inDecl: canon, required: req)
+            } else if let st = topScope.structs[canon] {
+                try checkTypeParams(st.typeParams, inDecl: canon, required: req)
+                for c in st.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
+                for f in st.fields { try checkType(f.type, inDecl: canon, required: req) }
+            } else if let u = topScope.unions[canon] {
+                try checkTypeParams(u.typeParams, inDecl: canon, required: req)
+                for c in u.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
+                for v in u.variants {
+                    for f in v.fields { try checkType(f.type, inDecl: canon, required: req) }
+                }
+            } else if let obj = topScope.objects[canon] {
+                try checkTypeParams(obj.typeParams, inDecl: canon, required: req)
+                for c in obj.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
+                for (_, assocT) in obj.associatedTypes {
+                    try checkType(assocT, inDecl: canon, required: req)
+                }
+                for f in obj.fields where f.visibility == .public {
+                    try checkType(f.type, inDecl: canon, required: req)
+                }
+                if let initDef = obj.initializer, initDef.visibility == .public {
+                    for p in initDef.params { try checkType(p.type, inDecl: canon, required: req) }
+                }
+                for m in obj.rawMethods where m.visibility == .public {
+                    for p in m.params { try checkType(p.type, inDecl: canon, required: req) }
+                    try checkType(m.returnType, inDecl: canon, required: req)
+                }
+                for op in obj.rawOperators where op.visibility == .public {
+                    for p in op.params { try checkType(p.type, inDecl: canon, required: req) }
+                    try checkType(op.returnType, inDecl: canon, required: req)
+                }
+            } else if let nt = topScope.newtypes[canon] {
+                try checkType(nt.immediateUnderlying, inDecl: canon, required: req)
+                for c in nt.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
+            } else if let ts = topScope.typespecs[canon] {
+                try checkTypeParams(ts.typeParams, inDecl: canon, required: req)
+                if let permitted = ts.permittedTypes {
+                    for pName in permitted { try checkType(.custom(pName), inDecl: canon, required: req) }
+                }
+                if let body = ts.body {
+                    try checkTypespecExpr(body, inDecl: canon, required: req)
+                }
+            } else if let aliasType = topScope.typeAliases[canon] {
+                try checkType(aliasType, inDecl: canon, required: req)
+            } else if let ga = topScope.genericAliases[canon] {
+                try checkTypeParams(ga.typeParams, inDecl: canon, required: req)
+                try checkType(ga.target, inDecl: canon, required: req)
+            } else if let tsTarget = topScope.typespecAliases[canon] {
+                try checkType(.custom(tsTarget), inDecl: canon, required: req)
+            } else if topScope.functionAliases[canon] != nil, let targetCanon = canonicalAliasTargets[canon] {
+                try checkType(.custom(targetCanon), inDecl: canon, required: req)
+            }
+        }
     }
 
     // MARK: Side-Effect, Purity & Type Assignability Helpers
@@ -1928,7 +2133,7 @@ public enum LilaTypeChecker {
 
         for stmt in statements {
             switch stmt {
-            case .typespecDecl(let name, let isSealed, let typeParams, let permittedTypes, let body):
+            case .typespecDecl(_, let name, let isSealed, let typeParams, let permittedTypes, let body):
                 try registerSymbol(name)
                 raw.typespecs[name] = RawTypespecDecl(
                     name: name,
@@ -1939,7 +2144,7 @@ public enum LilaTypeChecker {
                 )
                 raw.typespecOrder.append(name)
 
-            case .structDecl(let name, let typeParams, let conformances, let fields, let deinitBody):
+            case .structDecl(_, let name, let typeParams, let conformances, let fields, let deinitBody):
                 try registerSymbol(name)
                 raw.structs[name] = RawStructDecl(
                     typeParams: typeParams,
@@ -1949,7 +2154,7 @@ public enum LilaTypeChecker {
                 )
                 raw.structOrder.append(name)
 
-            case .unionDecl(let name, let typeParams, let conformances, let variants):
+            case .unionDecl(_, let name, let typeParams, let conformances, let variants):
                 try registerSymbol(name)
                 raw.unions[name] = RawUnionDecl(
                     typeParams: typeParams,
@@ -1958,7 +2163,7 @@ public enum LilaTypeChecker {
                 )
                 raw.unionOrder.append(name)
 
-            case .objectDecl(let annotations, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+            case .objectDecl(_, let annotations, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
                 try registerSymbol(name)
                 raw.objects[name] = RawObjectDecl(
                     annotations: annotations,
@@ -1973,7 +2178,7 @@ public enum LilaTypeChecker {
                 )
                 raw.objectOrder.append(name)
 
-            case .funcDecl(let annotations, let isComptime, let name, let typeParams, let params, let returnType, let body):
+            case .funcDecl(_, let annotations, let isComptime, let name, let typeParams, let params, let returnType, let body):
                 try registerSymbol(name)
                 raw.funcs[name] = RawFuncDecl(
                     annotations: annotations,
@@ -1985,27 +2190,27 @@ public enum LilaTypeChecker {
                 )
                 raw.funcOrder.append(name)
 
-            case .newtypeDecl(let name, let underlyingType, let conformances):
+            case .newtypeDecl(_, let name, let underlyingType, let conformances):
                 try registerSymbol(name)
                 raw.newtypes[name] = RawNewtypeDecl(underlyingType: underlyingType, conformances: conformances)
                 raw.newtypeOrder.append(name)
 
-            case .aliasDecl(let name, let target):
+            case .aliasDecl(_, let name, let target):
                 try registerSymbol(name)
                 raw.aliases[name] = target
                 raw.aliasOrder.append(name)
 
-            case .aliasTypeDecl(let name, let targetType):
+            case .aliasTypeDecl(_, let name, let targetType):
                 try registerSymbol(name)
                 raw.aliasTypes[name] = targetType
                 raw.aliasTypeOrder.append(name)
 
-            case .genericAliasDecl(let name, let typeParams, let targetType):
+            case .genericAliasDecl(_, let name, let typeParams, let targetType):
                 try registerSymbol(name)
                 raw.genericAliases[name] = (typeParams, targetType)
                 raw.genericAliasOrder.append(name)
 
-            case .letDecl(let name, _, _), .varDecl(let name, _, _):
+            case .letDecl(_, let name, _, _), .varDecl(let name, _, _):
                 if declaredSymbols.contains(name) || currentScope.hasDeclarationNamed(name) {
                     throw LilaCompileError.duplicateDeclaration(name)
                 }
@@ -2058,9 +2263,6 @@ public enum LilaTypeChecker {
                 ))
 
             case .custom(let targetName):
-                if targetName == "Array" && ctx.env.isImplicitReflectionArray && !ctx.allowImplicitReflectionArray {
-                    throw LilaCompileError.undefinedType(targetName)
-                }
                 if typeParamNames.contains(targetName) || ctx.activeTypeParams.keys.contains(targetName) {
                     return .custom(targetName)
                 }
@@ -2087,9 +2289,6 @@ public enum LilaTypeChecker {
                 return type
 
             case .generic(let baseName, let args):
-                if baseName == "Array" && ctx.env.isImplicitReflectionArray && !ctx.allowImplicitReflectionArray {
-                    throw LilaCompileError.undefinedType(baseName)
-                }
                 let resolvedArgs = try args.map {
                     try resolveGenericArgInRaw($0, typeParamNames: typeParamNames, assocNames: assocNames, allowSelf: allowSelf)
                 }
@@ -3240,13 +3439,9 @@ public enum LilaTypeChecker {
             let rawFn = raw.funcs[funcName]!
             try validateAnnotations(rawFn.annotations, context: "func '\(funcName)'", isComptime: rawFn.isComptime)
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawFn.typeParams)
-            let isPreludeFn = Self.concurrencyPreludeFunctionNames.contains(funcName)
             let (resolvedParams, resolvedRet) = try {
                 let savedState = ctx.saveState()
                 defer { ctx.restoreState(savedState) }
-                if isPreludeFn {
-                    ctx.allowImplicitReflectionArray = true
-                }
                 for tp in resolvedTypeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
 
                 var seenParams = Set(resolvedTypeParams.filter(\.isComptime).map(\.name))
@@ -3356,22 +3551,42 @@ public enum LilaTypeChecker {
 
         // Pass 4: Type-check and lower statements.
         if isTopLevelProgram {
-            var loweredGlobals: [LilaStmt] = []
+            var loweredModuleConsts: [LilaStmt] = []
+            var loweredEntryGlobals: [LilaStmt] = []
             for stmt in statements {
                 switch stmt {
-                case .letDecl, .varDecl:
+                case .letDecl(_, let name, _, _):
+                    let isModuleConst: Bool
+                    if let tree = ctx.env.moduleTree, let info = tree.declVisibilityMap[name] {
+                        isModuleConst = (info.ownerModule != tree.entryModuleID)
+                    } else {
+                        isModuleConst = false
+                    }
                     if let lowered = try checkStatement(stmt, ctx: &ctx) {
-                        loweredGlobals.append(lowered)
+                        if isModuleConst {
+                            loweredModuleConsts.append(lowered)
+                        } else {
+                            loweredEntryGlobals.append(lowered)
+                        }
+                    }
+                case .varDecl:
+                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                        loweredEntryGlobals.append(lowered)
                     }
                 default:
                     break
                 }
             }
             var loweredDecls: [LilaStmt] = []
+            var loweredComptimeBlocks: [LilaStmt] = []
             for stmt in statements {
                 switch stmt {
                 case .letDecl, .varDecl:
                     continue
+                case .comptimeBlock:
+                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                        loweredComptimeBlocks.append(lowered)
+                    }
                 default:
                     if let lowered = try checkStatement(stmt, ctx: &ctx) {
                         loweredDecls.append(lowered)
@@ -3379,7 +3594,7 @@ public enum LilaTypeChecker {
                 }
             }
             let topMonos = ctx.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx) ?? []
-            return loweredDecls + topMonos + loweredGlobals
+            return loweredDecls + topMonos + loweredModuleConsts + loweredComptimeBlocks + loweredEntryGlobals
         }
 
         var loweredStatements: [LilaStmt] = []
@@ -3558,10 +3773,14 @@ public enum LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaStmt? {
         switch stmt {
-        case .importDecl:
-            throw LilaCompileError.invalidImport("'import' declarations are only allowed at the top level")
+        case .moduleHeader:
+            throw LilaCompileError.invalidTopLevelStatement("module header")
+        case .moduleDecl(_, let path, _):
+            throw LilaCompileError.moduleInsideFunction(path.joined(separator: "."))
+        case .openDecl:
+            throw LilaCompileError.invalidTopLevelStatement("open")
 
-        case .letDecl(let name, let rawType, let valueExpr):
+        case .letDecl(_, let name, let rawType, let valueExpr):
             return try checkVarBinding(name: name, rawType: rawType, valueExpr: valueExpr, isMutable: false, ctx: &ctx)
 
         case .varDecl(let name, let rawType, let valueExpr):
@@ -4049,7 +4268,7 @@ public enum LilaTypeChecker {
                 return .returnStmt(nil)
             }
 
-        case .funcDecl(let annotations, let isComptime, let name, _, _, _, let body):
+        case .funcDecl(let vis, let annotations, let isComptime, let name, _, _, _, let body):
             let scopeIdx = ctx.env.scopes.count - 1
             guard let sig = ctx.env.scopes[scopeIdx].functions[name] else {
                 throw LilaCompileError.undefinedFunction(name)
@@ -4075,7 +4294,6 @@ public enum LilaTypeChecker {
                 ctx.currentAllowedEffects = isComptime ? .none : annotations.effectiveEffects(default: defaultEffects)
                 ctx.currentIsPure = annotations.isPure
                 if Self.concurrencyPreludeFunctionNames.contains(sig.canonicalName) {
-                    ctx.allowImplicitReflectionArray = true
                     ctx.isInsideConcurrencyPrelude = true
                 }
 
@@ -4148,6 +4366,7 @@ public enum LilaTypeChecker {
                 let erasedParams = sig.params.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes) }
                 let erasedRet = ctx.env.eraseToRuntimeType(sig.returnType)
                 return .funcDecl(
+                    visibility: vis,
                     annotations: annotations,
                     isComptime: false,
                     name: sig.canonicalName,
@@ -4158,7 +4377,7 @@ public enum LilaTypeChecker {
                 )
             }
 
-        case .structDecl(let name, _, _, _, _):
+        case .structDecl(let vis, let name, _, _, _, _):
             let scopeIdx = ctx.env.scopes.count - 1
             guard let def = ctx.env.scopes[scopeIdx].structs[name] else {
                 throw LilaCompileError.undefinedType(name)
@@ -4207,9 +4426,9 @@ public enum LilaTypeChecker {
                 }
             }
             let erasedFields = def.fields.map { LilaStructField(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
-            return .structDecl(name: name, typeParams: [], conformances: [], fields: erasedFields, deinitBody: loweredDeinit)
+            return .structDecl(visibility: vis, name: name, typeParams: [], conformances: [], fields: erasedFields, deinitBody: loweredDeinit)
 
-        case .unionDecl(let name, _, _, _):
+        case .unionDecl(let vis, let name, _, _, _):
             let scopeIdx = ctx.env.scopes.count - 1
             guard let def = ctx.env.scopes[scopeIdx].unions[name] else {
                 throw LilaCompileError.undefinedType(name)
@@ -4223,12 +4442,12 @@ public enum LilaTypeChecker {
                     fields: variant.fields.map { LilaStructField(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
                 )
             }
-            return .unionDecl(name: name, typeParams: [], conformances: [], variants: erasedVariants)
+            return .unionDecl(visibility: vis, name: name, typeParams: [], conformances: [], variants: erasedVariants)
 
         case .matchStmt(let subjectExpr, let arms):
             return try checkMatchStatement(subjectExpr: subjectExpr, arms: arms, ctx: &ctx)
 
-        case .objectDecl(let annotations, let name, _, _, _, _, _, _, let originalMethods, let originalOperators):
+        case .objectDecl(let vis, let annotations, let name, _, _, _, _, _, _, let originalMethods, let originalOperators):
             let scopeIdx = ctx.env.scopes.count - 1
             guard let def = ctx.env.scopes[scopeIdx].objects[name] else {
                 throw LilaCompileError.undefinedType(name)
@@ -4432,6 +4651,7 @@ public enum LilaTypeChecker {
                     return nil
                 }
                 return .objectDecl(
+                    visibility: vis,
                     annotations: annotations,
                     name: name,
                     typeParams: [],
@@ -4743,7 +4963,7 @@ public enum LilaTypeChecker {
             throw LilaCompileError.duplicateVariable(name)
         }
         let resolvedAnnotation: LilaType? = try rawType.map { rawT in
-            let r = try ctx.env.resolveType(rawT, activeTypeParams: ctx.activeTypeParams, allowImplicitArray: ctx.allowImplicitReflectionArray)
+            let r = try ctx.env.resolveType(rawT, activeTypeParams: ctx.activeTypeParams)
             let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
             let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
             return try substituteType(assocResolved, map: [:], selfType: ctx.currentSelfType, ctx: ctx)
@@ -5827,11 +6047,40 @@ public enum LilaTypeChecker {
             )
             return (e, t, nil)
 
+        case .variantCandidates(let unionNames, let variantName, let rawArgs):
+            if let exp = expectedType {
+                let baseUnionName: String?
+                switch exp {
+                case .custom(let uName): baseUnionName = uName
+                case .generic(let uName, _): baseUnionName = uName
+                default: baseUnionName = nil
+                }
+                if let uName = baseUnionName,
+                   unionNames.contains(uName),
+                   let uDef = ctx.env.lookupUnion(uName),
+                   let variant = uDef.variants.first(where: { $0.name == variantName }) {
+                    let (e, t) = try checkUnionVariantConstruction(
+                        unionDef: uDef,
+                        variant: variant,
+                        explicitTypeArgs: nil,
+                        args: rawArgs ?? [],
+                        expectedType: expectedType,
+                        ctx: &ctx
+                    )
+                    return (e, t, nil)
+                }
+            }
+            throw LilaCompileError.ambiguousVariant(variant: variantName, unions: unionNames.sorted())
+
         case .constructUnion(let typeName, _, _):
             return (expr, .custom(typeName), nil)
 
         case .arrayLiteral(let elements):
-            let (e, t) = try checkArrayLiteral(elements, expectedType: expectedType, ctx: &ctx)
+            let (e, t) = try checkArrayLiteral(elements, arrayInScope: true, expectedType: expectedType, ctx: &ctx)
+            return (e, t, nil)
+
+        case .unopenedArrayLiteral(let elements):
+            let (e, t) = try checkArrayLiteral(elements, arrayInScope: false, expectedType: expectedType, ctx: &ctx)
             return (e, t, nil)
 
         case .subscriptAccess(let targetExpr, let indexExpr):
@@ -6034,55 +6283,17 @@ public enum LilaTypeChecker {
         return (ann.effectiveEffects(default: objDefault), false)
     }
 
-    private static func ensureReflectionArrayLoaded(stdlibPath: String? = nil, ctx: inout CheckContext) throws {
-        if ctx.env.lookupObject("Array") != nil {
-            return
-        }
-        var tempLoaded = ctx.env.loadedModules
-        var loadingStack: [String] = []
-        let arrayStmts = try LilaModuleLoader.loadModule(
-            path: ["Collections", "Array"],
-            loadedModules: &tempLoaded,
-            loadingStack: &loadingStack,
-            stdlibPath: stdlibPath
-        )
-        let savedTail = Array(ctx.env.scopes.dropFirst())
-        ctx.env.scopes = [ctx.env.scopes[0]]
-        defer {
-            ctx.env.scopes.append(contentsOf: savedTail)
-        }
-        _ = try ctx.withSavedState { ctx -> [LilaStmt] in
-            ctx.activeTypeParams = [:]
-            ctx.currentReturnType = nil
-            ctx.currentObjectType = nil
-            ctx.currentSelfType = nil
-            ctx.selfMode = nil
-            ctx.loopDepth = 0
-            ctx.currentAssociatedTypes = [:]
-            ctx.isInComptimeContext = false
-            ctx.allowImplicitReflectionArray = true
-            return try checkStatementListWithDeclarations(
-                arrayStmts,
-                isTopLevelProgram: false,
-                isInteractiveRoot: false,
-                ctx: &ctx
-            )
-        }
-        ctx.env.loadedModules = tempLoaded
-        ctx.env.isImplicitReflectionArray = true
-    }
-
     private static func checkArrayLiteral(
         _ elements: [LilaExpr],
+        arrayInScope: Bool,
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        let arrayVisible = ctx.env.lookupObject("Array") != nil &&
-            (!ctx.env.isImplicitReflectionArray || ctx.allowImplicitReflectionArray)
+        let arrayVisible = arrayInScope && ctx.env.lookupObject("Collections.Array") != nil
 
         if let exp = expectedType, case .generic(let baseName, let typeArgs) = exp {
-            if baseName == "FixedArray" {
-                guard ctx.env.lookupObject("FixedArray") != nil else {
+            if baseName == "Collections.FixedArray" {
+                guard ctx.env.lookupObject("Collections.FixedArray") != nil else {
                     throw LilaCompileError.undefinedType("FixedArray")
                 }
                 guard typeArgs.count == 2,
@@ -6142,8 +6353,8 @@ public enum LilaTypeChecker {
                 )
             }
 
-            if baseName == "Array" {
-                guard arrayVisible else {
+            if baseName == "Collections.Array" {
+                guard ctx.env.lookupObject("Collections.Array") != nil else {
                     throw LilaCompileError.undefinedType("Array")
                 }
                 guard typeArgs.count == 1 else {
@@ -6242,7 +6453,7 @@ public enum LilaTypeChecker {
             loweredElems.append(finalEl)
         }
 
-        let arrType = LilaType.generic(name: "Array", args: [elemType])
+        let arrType = LilaType.generic(name: "Collections.Array", args: [elemType])
         try ensureTypeReady(arrType, ctx: &ctx)
         let mangled = mangleType(arrType)
         return (
@@ -6267,19 +6478,15 @@ public enum LilaTypeChecker {
         guard ctx.isInComptimeContext else {
             throw LilaCompileError.comptimeUnsupportedOperation("'reflect.\(method)' can only be used in a 'comptime' context")
         }
-        try ensureReflectionArrayLoaded(ctx: &ctx)
 
         func makeReflectArrayType(_ elemType: LilaType) throws -> LilaType {
-            let arrType = LilaType.generic(name: "Array", args: [elemType])
-            try ctx.withSavedState { ctx in
-                ctx.allowImplicitReflectionArray = true
-                try ensureTypeReady(arrType, ctx: &ctx)
-            }
+            let arrType = LilaType.generic(name: "Collections.Array", args: [elemType])
+            try ensureTypeReady(arrType, ctx: &ctx)
             return arrType
         }
 
         func resolveTargetType(_ t: LilaType) throws -> LilaType {
-            let r = try ctx.env.resolveType(t, activeTypeParams: ctx.activeTypeParams, allowImplicitArray: ctx.allowImplicitReflectionArray)
+            let r = try ctx.env.resolveType(t, activeTypeParams: ctx.activeTypeParams)
             let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
             return try resolveAssociatedType(selfResolved, ctx: ctx)
         }
@@ -7062,7 +7269,6 @@ public enum LilaTypeChecker {
             let objDefault = objDef.annotations.effectiveEffects(default: .none)
             let objIsPure = objDef.annotations.isPure
             let isComptimeOnlyMono = containsComptimeOnlyType(type)
-            let allowImplicitArr = (baseName == "Array" && ctx.env.isImplicitReflectionArray)
             let loweredFields: [LilaObjectField]
             let loweredInit: LilaObjectInit?
             let loweredDeinit: LilaObjectDeinit?
@@ -7074,7 +7280,6 @@ public enum LilaTypeChecker {
                     ctx.activeTypeParams = [:]
                     ctx.currentAssociatedTypes = subAssoc
                     ctx.isInComptimeContext = isComptimeOnlyMono
-                    ctx.allowImplicitReflectionArray = allowImplicitArr
                     ctx.enclosingLocalSelfContext = false
                     ctx.structDeinitFields = []
                     ctx.structDeinitFieldScopeDepth = nil
@@ -7940,10 +8145,6 @@ public enum LilaTypeChecker {
             throw LilaCompileError.undefinedFunction(name)
         }
 
-        if name == "Array" && ctx.env.isImplicitReflectionArray && !ctx.allowImplicitReflectionArray {
-            throw LilaCompileError.undefinedFunction(name)
-        }
-
         if name == "__bufAlloc" || name == "__bufGet" || name == "__bufSet" || name == "__bufClear" || name == "__trap" {
             return try checkIntrinsicCall(name: name, explicitTypeArgs: explicitTypeArgs, args: args, ctx: &ctx)
         }
@@ -8589,7 +8790,6 @@ public enum LilaTypeChecker {
                 ctx.currentAllowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .none)
                 ctx.isCheckingAbstractComptimeFunction = false
                 if Self.concurrencyPreludeFunctionNames.contains(sig.canonicalName) {
-                    ctx.allowImplicitReflectionArray = true
                     ctx.isInsideConcurrencyPrelude = true
                 }
 
@@ -9965,6 +10165,7 @@ public enum LilaTypeChecker {
 
         for arm in arms {
             var seenBindings = Set<String>()
+            ctx.currentMatchVisibleModuleNames = arm.visibleModuleNames
             let (loweredPattern, bindings) = try checkPattern(
                 arm.pattern,
                 expectedType: subjectType,
@@ -9972,6 +10173,7 @@ public enum LilaTypeChecker {
                 seenBindings: &seenBindings,
                 ctx: &ctx
             )
+            ctx.currentMatchVisibleModuleNames = []
 
             if try !isPatternUseful(row: [loweredPattern], against: matrix, types: [subjectType], ctx: &ctx) {
                 throw LilaCompileError.unreachableMatchArm(pattern: patternDescription(arm.pattern))
@@ -10096,6 +10298,9 @@ public enum LilaTypeChecker {
                 }
                 if seenBindings.contains(name) {
                     throw LilaCompileError.duplicateVariable(name)
+                }
+                if ctx.currentMatchVisibleModuleNames.contains(name) {
+                    throw LilaCompileError.nameShadowsModule(name: name, module: name)
                 }
                 seenBindings.insert(name)
                 return (.binding(name), [(name, expectedType)])

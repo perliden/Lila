@@ -501,7 +501,7 @@ extension LilaTypeChecker {
         case .generic(let baseName, let args):
             if visited.contains(type) { return nil }
             visited.insert(type)
-            if (baseName == "Array" || baseName == "FixedArray"), let elem = args.first {
+            if (baseName == "Collections.Array" || baseName == "Collections.FixedArray"), let elem = args.first {
                 if let hit = containsMultiplePtr(elem, ctx: ctx, visited: &visited) {
                     return hit
                 }
@@ -581,7 +581,7 @@ extension LilaTypeChecker {
         case .generic(let baseName, let args):
             if visited.contains(type) { return true }
             visited.insert(type)
-            if (baseName == "Array" || baseName == "FixedArray"), let elem = args.first {
+            if (baseName == "Collections.Array" || baseName == "Collections.FixedArray"), let elem = args.first {
                 if !isPointerFree(elem, ctx: ctx, visited: &visited) {
                     return false
                 }

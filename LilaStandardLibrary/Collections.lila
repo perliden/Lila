@@ -1,8 +1,10 @@
-// Array.lila
+// Collections.lila
 //
-// Standard library dynamically-sized contiguous array collection.
+// Standard library collection types.
 
-object Array<T> {
+module Collections
+
+public object Array<T> {
     private var storage: __Buffer<T> := __bufAlloc<T>(0)
     private var len: Int := 0
     private var cap: Int := 0
@@ -80,5 +82,40 @@ object Array<T> {
             i := i + 1
         }
         self.len := 0
+    }
+}
+
+public object FixedArray<T, comptime N: Int> {
+    private var storage: __Buffer<T>
+
+    private func init(storage: __Buffer<T>) {
+        self.storage := storage
+    }
+
+    public func count() -> Int {
+        comptime {
+            if N < 0 {
+                compileError("FixedArray size N must be non-negative")
+            }
+        }
+        return N
+    }
+
+    public func isEmpty() -> Bool {
+        return N == 0
+    }
+
+    public func get(index: Int) -> T {
+        if index < 0 || index >= N {
+            __trap("FixedArray index out of bounds")
+        }
+        return __bufGet<T>(self.storage, index)
+    }
+
+    public mutating func set(index: Int, value: T) {
+        if index < 0 || index >= N {
+            __trap("FixedArray index out of bounds")
+        }
+        self.storage := __bufSet<T>(self.storage, index, value)
     }
 }

@@ -67,7 +67,7 @@ enum LilaLexicon {
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
-        "union", "match", "compileError", "import", "invocation",
+        "union", "match", "compileError", "module", "open", "invocation",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -507,6 +507,14 @@ struct BlockParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaStmt] {
         try BlockOpen().parse(&input)
         let statements = try StatementList(statement: StatementParser(), closer: BlockClose()).parse(&input)
+        for stmt in statements {
+            if case .moduleHeader(_, let nestedPath) = stmt {
+                throw LilaSyntaxError(
+                    "braceless module '\(nestedPath.joined(separator: "."))' is only allowed as the first declaration in a file",
+                    at: input
+                )
+            }
+        }
         try BlockClose().parse(&input)
         return statements
     }
@@ -878,6 +886,7 @@ struct TypeAnnotation: Parser {
         let baseName = try Name(role: "type name").parse(&input)
         var current = LilaType(name: baseName)
 
+        var hasSeenGenericArgs = false
         var probe = input
         try Spaces(includesLineBreaks: false).parse(&probe)
         if baseName == "Invocation" || baseName == "LiThreadHandle" {
@@ -892,6 +901,7 @@ struct TypeAnnotation: Parser {
             current = (baseName == "Invocation")
                 ? .invocation(returnType: args[0], effects: .none, isPure: false)
                 : .threadHandle(returnType: args[0])
+            hasSeenGenericArgs = true
         } else if probe.first == "<" {
             if baseName == "Self" {
                 throw LilaSyntaxError("'Self' cannot take generic type arguments", at: basePos)
@@ -899,6 +909,19 @@ struct TypeAnnotation: Parser {
             let args = try TypeArgListParser().parse(&probe)
             input = probe
             current = .generic(name: baseName, args: args)
+            hasSeenGenericArgs = true
+        }
+
+        func dottedCustomChain(_ type: LilaType) -> [String]? {
+            switch type {
+            case .custom(let n):
+                return [n]
+            case .associated(let base, let member):
+                guard let prefix = dottedCustomChain(base) else { return nil }
+                return prefix + [member]
+            default:
+                return nil
+            }
         }
 
         while true {
@@ -910,6 +933,17 @@ struct TypeAnnotation: Parser {
             dotProbe = dotProbe.dropFirst()
             try Spaces(includesLineBreaks: false).parse(&dotProbe)
             let member = try Name(role: "associated type name").parse(&dotProbe)
+            if !hasSeenGenericArgs, let chain = dottedCustomChain(current) {
+                var angleProbe = dotProbe
+                try Spaces(includesLineBreaks: false).parse(&angleProbe)
+                if angleProbe.first == "<" {
+                    let args = try TypeArgListParser().parse(&angleProbe)
+                    input = angleProbe
+                    current = .generic(name: (chain + [member]).joined(separator: "."), args: args)
+                    hasSeenGenericArgs = true
+                    continue
+                }
+            }
             input = dotProbe
             current = .associated(base: current, member: member)
         }
@@ -1089,11 +1123,24 @@ struct StringLiteral: Parser {
 
 // MARK: - Typespecs & Generics Parsers
 
-/// `Name [<TypeArgs>]`
+/// `[Module.]Name [<TypeArgs>]`
 struct TypespecRefParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaTypespecRef {
         try Spaces().parse(&input)
-        let name = try Name(role: "typespec name").parse(&input)
+        var segments = [try Name(role: "typespec name").parse(&input)]
+        while true {
+            var dotProbe = input
+            try Spaces(includesLineBreaks: false).parse(&dotProbe)
+            if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
+                dotProbe = dotProbe.dropFirst()
+                try Spaces(includesLineBreaks: false).parse(&dotProbe)
+                segments.append(try Name(role: "typespec name").parse(&dotProbe))
+                input = dotProbe
+            } else {
+                break
+            }
+        }
+        let name = segments.joined(separator: ".")
         var typeArgs: [LilaType] = []
         var probe = input
         try Spaces(includesLineBreaks: false).parse(&probe)
@@ -1751,6 +1798,18 @@ struct PostfixParser: Parser {
         return (nil, regularArgs.map(\.expr))
     }
 
+    private static func extractDottedPath(_ expr: LilaExpr) -> [String]? {
+        switch expr {
+        case .variable(let name):
+            return [name]
+        case .memberAccess(let target, let member):
+            guard let prefix = extractDottedPath(target) else { return nil }
+            return prefix + [member]
+        default:
+            return nil
+        }
+    }
+
     func parse(_ input: inout Substring) throws -> LilaExpr {
         var expr = try AtomicParser(multiline: multiline).parse(&input)
         while true {
@@ -1790,7 +1849,8 @@ struct PostfixParser: Parser {
                 expr = .subscriptAccess(target: expr, index: indexExpr)
                 continue
             } else if lookahead.first == "<" && !lookahead.hasPrefix("<=") {
-                if case .variable(let name) = expr, Self.looksLikePostfixGenericArgs(lookahead) {
+                if let pathSegments = Self.extractDottedPath(expr), Self.looksLikePostfixGenericArgs(lookahead) {
+                    let name = pathSegments.joined(separator: ".")
                     var genericProbe = lookahead
                     if let typeArgs = try? TypeArgListParser().parse(&genericProbe),
                        LilaLexicon.skipSpacesNonThrowing(&genericProbe) {
@@ -1997,13 +2057,15 @@ struct BindingClause: Parser {
 }
 
 struct LetDeclaration: Parser {
+    var visibility: LilaVisibility = .private
+
     var body: some Parser<Substring, LilaStmt> {
         Parse(input: Substring.self) {
             Spaces()
             Keyword("let")
             BindingClause()
         }
-        .map { LilaStmt.letDecl(name: $0.0, type: $0.1, value: $0.2) }
+        .map { LilaStmt.letDecl(visibility: visibility, name: $0.0, type: $0.1, value: $0.2) }
     }
 }
 
@@ -2107,27 +2169,73 @@ struct ForStatementParser: Parser {
     }
 }
 
-/// `import Module[.Submodule...]`
-struct ImportDeclarationParser: Parser {
+/// Parses a dotted module path `Seg1[.Seg2...]`.
+private func parseDottedModulePath(_ input: inout Substring, role: String = "module name") throws -> [String] {
+    var segments: [String] = []
+    segments.append(try Name(role: role).parse(&input))
+    while true {
+        var probe = input
+        try Spaces(includesLineBreaks: false).parse(&probe)
+        if probe.first == "." && !probe.hasPrefix("..") {
+            probe = probe.dropFirst()
+            try Spaces(includesLineBreaks: false).parse(&probe)
+            segments.append(try Name(role: "submodule name").parse(&probe))
+            input = probe
+        } else {
+            break
+        }
+    }
+    return segments
+}
+
+/// `open Module[.Submodule...]`
+struct OpenDeclarationParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
-        try Keyword("import").parse(&input)
+        try Keyword("open").parse(&input)
+        try Spaces(includesLineBreaks: false).parse(&input)
+        let segments = try parseDottedModulePath(&input)
+        return .openDecl(path: segments)
+    }
+}
+
+/// `[public|private] module Name[.Sub] [{ ... }]`
+struct ModuleDeclarationParser: Parser {
+    var visibility: LilaVisibility? = nil
+
+    func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
-        var segments: [String] = []
-        segments.append(try Name(role: "module name").parse(&input))
-        while true {
-            var probe = input
-            try Spaces(includesLineBreaks: false).parse(&probe)
-            if probe.first == "." && !probe.hasPrefix("..") {
-                probe = probe.dropFirst()
-                try Spaces(includesLineBreaks: false).parse(&probe)
-                segments.append(try Name(role: "submodule name").parse(&probe))
-                input = probe
-            } else {
-                break
+        try Keyword("module").parse(&input)
+        try Spaces(includesLineBreaks: false).parse(&input)
+        let segments = try parseDottedModulePath(&input)
+
+        var sameLineProbe = input
+        try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
+        if sameLineProbe.first == LilaLexicon.blockOpen {
+            input = sameLineProbe
+            let body = try BlockParser().parse(&input)
+            for stmt in body {
+                if case .moduleHeader(_, let nestedPath) = stmt {
+                    throw LilaSyntaxError(
+                        "braceless module '\(nestedPath.joined(separator: "."))' is only allowed at the start of a file",
+                        at: input
+                    )
+                }
             }
+            return .moduleDecl(visibility: visibility ?? .private, path: segments, body: body)
         }
-        return .importDecl(path: segments)
+
+        var nextLineProbe = sameLineProbe
+        try Spaces(includesLineBreaks: true).parse(&nextLineProbe)
+        if nextLineProbe.first == LilaLexicon.blockOpen {
+            throw LilaSyntaxError(
+                "opening '{' of module '\(segments.joined(separator: "."))' must be on the same line as 'module'",
+                at: nextLineProbe
+            )
+        }
+
+        input = sameLineProbe
+        return .moduleHeader(visibility: visibility, path: segments)
     }
 }
 
@@ -2236,8 +2344,9 @@ struct ParamListParser: Parser {
     }
 }
 
-/// `[comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr)`
+/// `[public|private] [comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr)`
 struct FuncDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
     var isComptime = false
 
@@ -2255,6 +2364,7 @@ struct FuncDeclarationParser: Parser {
         let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
         let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
         return .funcDecl(
+            visibility: visibility,
             annotations: annotations,
             isComptime: isComptime,
             name: name,
@@ -2282,8 +2392,10 @@ struct ReturnStatementParser: Parser {
     }
 }
 
-/// `struct Name [<T, ...>] [implements ...] { field1: Type1, field2: Type2 }`
+/// `[public|private] struct Name [<T, ...>] [implements ...] { field1: Type1, field2: Type2 }`
 struct StructDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("struct").parse(&input)
@@ -2373,12 +2485,13 @@ struct StructDeclarationParser: Parser {
             }
         }
         try BlockClose().parse(&input)
-        return .structDecl(name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
+        return .structDecl(visibility: visibility, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
     }
 }
 
-/// `object Name [<T, ...>] [implements ...] { members }`
+/// `[public|private] object Name [<T, ...>] [implements ...] { members }`
 struct ObjectDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -2631,6 +2744,7 @@ struct ObjectDeclarationParser: Parser {
 
         try BlockClose().parse(&input)
         return .objectDecl(
+            visibility: visibility,
             annotations: annotations,
             name: name,
             typeParams: typeParams,
@@ -2645,8 +2759,10 @@ struct ObjectDeclarationParser: Parser {
     }
 }
 
-/// `newtype NewTypeName = ExistingType [implements ...]`
+/// `[public|private] newtype NewTypeName = ExistingType [implements ...]`
 struct NewtypeDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("newtype").parse(&input)
@@ -2661,12 +2777,14 @@ struct NewtypeDeclarationParser: Parser {
         let underlying = try TypeAnnotation().parse(&input)
         let conformances = try parseOptionalConformances(&input)
 
-        return .newtypeDecl(name: name, underlyingType: underlying, conformances: conformances)
+        return .newtypeDecl(visibility: visibility, name: name, underlyingType: underlying, conformances: conformances)
     }
 }
 
-/// `alias AliasName = ExistingName | GenericType<...>`
+/// `[public|private] alias AliasName = ExistingName | GenericType<...>`
 struct AliasDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("alias").parse(&input)
@@ -2681,12 +2799,12 @@ struct AliasDeclarationParser: Parser {
         try Spaces().parse(&input)
         if !aliasParams.isEmpty {
             let target = try TypeAnnotation().parse(&input)
-            return .genericAliasDecl(name: name, typeParams: aliasParams, targetType: target)
+            return .genericAliasDecl(visibility: visibility, name: name, typeParams: aliasParams, targetType: target)
         }
         var typeProbe = input
         if input.first == "(" || input.first == "@" {
             let fnType = try TypeAnnotation().parse(&input)
-            return .aliasTypeDecl(name: name, targetType: fnType)
+            return .aliasTypeDecl(visibility: visibility, name: name, targetType: fnType)
         }
         if let (firstWord, afterWord) = LilaLexicon.peekWord(input),
            TypeAnnotation.pointerModifierWords.contains(String(firstWord)) {
@@ -2697,23 +2815,41 @@ struct AliasDeclarationParser: Parser {
                let nextCh = afterMod.first,
                LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
                 let ptrType = try TypeAnnotation().parse(&input)
-                return .aliasTypeDecl(name: name, targetType: ptrType)
+                return .aliasTypeDecl(visibility: visibility, name: name, targetType: ptrType)
             }
         }
         let target = try Name(role: "alias target").parse(&input)
         var afterTarget = input
         try Spaces(includesLineBreaks: false).parse(&afterTarget)
-        if afterTarget.first == "<" || (afterTarget.first == "." && !afterTarget.hasPrefix("..")) {
+        if afterTarget.first == "<" {
             let fullType = try TypeAnnotation().parse(&typeProbe)
             input = typeProbe
-            return .aliasTypeDecl(name: name, targetType: fullType)
+            return .aliasTypeDecl(visibility: visibility, name: name, targetType: fullType)
         }
-        return .aliasDecl(name: name, target: target)
+        if afterTarget.first == "." && !afterTarget.hasPrefix("..") {
+            var pathProbe = afterTarget
+            var segments = [target]
+            while pathProbe.first == "." && !pathProbe.hasPrefix("..") {
+                pathProbe = pathProbe.dropFirst()
+                try Spaces(includesLineBreaks: false).parse(&pathProbe)
+                segments.append(try Name(role: "alias target").parse(&pathProbe))
+                try Spaces(includesLineBreaks: false).parse(&pathProbe)
+            }
+            if pathProbe.first == "<" {
+                let fullType = try TypeAnnotation().parse(&typeProbe)
+                input = typeProbe
+                return .aliasTypeDecl(visibility: visibility, name: name, targetType: fullType)
+            }
+            input = pathProbe
+            return .aliasDecl(visibility: visibility, name: name, target: segments.joined(separator: "."))
+        }
+        return .aliasDecl(visibility: visibility, name: name, target: target)
     }
 }
 
-/// `[sealed] typespec Name [<T, ...>] [for TypeA, TypeB] [= TypespecExpr]`
+/// `[public|private] [sealed] typespec Name [<T, ...>] [for TypeA, TypeB] [= TypespecExpr]`
 struct TypespecDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
     var isSealed = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -2738,7 +2874,7 @@ struct TypespecDeclarationParser: Parser {
             while true {
                 try Spaces(includesLineBreaks: false).parse(&forProbe)
                 let pos = forProbe
-                let tName = try Name(role: "permitted type name").parse(&forProbe)
+                let tName = try parseDottedModulePath(&forProbe, role: "permitted type name").joined(separator: ".")
                 if seen.contains(tName) {
                     throw LilaSyntaxError("duplicate type '\(tName)' in 'for' list", at: pos)
                 }
@@ -2770,6 +2906,7 @@ struct TypespecDeclarationParser: Parser {
         }
 
         return .typespecDecl(
+            visibility: visibility,
             name: name,
             isSealed: isSealed,
             typeParams: typeParams,
@@ -2779,8 +2916,9 @@ struct TypespecDeclarationParser: Parser {
     }
 }
 
-/// `union Name [<T, ...>] [implements ...] = [|] Variant1(...) | Variant2`
+/// `[public|private] union Name [<T, ...>] [implements ...] = [|] Variant1(...) | Variant2`
 struct UnionDeclarationParser: Parser {
+    var visibility: LilaVisibility = .private
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("union").parse(&input)
@@ -2837,6 +2975,7 @@ struct UnionDeclarationParser: Parser {
         }
 
         return .unionDecl(
+            visibility: visibility,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -2885,7 +3024,7 @@ struct UnionDeclarationParser: Parser {
     }
 }
 
-/// Parses a match arm pattern: `_`, `Name`, `Variant(p1, p2)`, or `Union.Variant(p1, p2)`.
+/// Parses a match arm pattern: `_`, `Name`, `Variant(p1, p2)`, or `[Mod.]Union.Variant(p1, p2)`.
 struct PatternParser: Parser {
     var multiline = false
 
@@ -2901,30 +3040,35 @@ struct PatternParser: Parser {
             return .wildcard
         }
 
-        let name = try Name(role: "pattern").parse(&input)
+        var segments = [try Name(role: "pattern").parse(&input)]
         var probe = input
         try Spaces(includesLineBreaks: false).parse(&probe)
 
-        if probe.first == "." && !probe.hasPrefix("..") {
+        while probe.first == "." && !probe.hasPrefix("..") {
             probe = probe.dropFirst()
             try Spaces(includesLineBreaks: false).parse(&probe)
-            let variantName = try Name(role: "variant name").parse(&probe)
-            var parenProbe = probe
-            try Spaces(includesLineBreaks: false).parse(&parenProbe)
-            var subpatterns: [LilaPattern] = []
-            if parenProbe.first == "(" {
-                subpatterns = try parseSubpatterns(&parenProbe)
-                probe = parenProbe
-            }
+            let seg = try Name(role: "variant name").parse(&probe)
+            segments.append(seg)
             input = probe
-            return .variant(typeName: name, name: variantName, subpatterns: subpatterns)
+            try Spaces(includesLineBreaks: false).parse(&probe)
+        }
+
+        if segments.count >= 2 {
+            let typeName = segments.dropLast().joined(separator: ".")
+            let variantName = segments.last!
+            var subpatterns: [LilaPattern] = []
+            if probe.first == "(" {
+                subpatterns = try parseSubpatterns(&probe)
+                input = probe
+            }
+            return .variant(typeName: typeName, name: variantName, subpatterns: subpatterns)
         } else if probe.first == "(" {
             let subpatterns = try parseSubpatterns(&probe)
             input = probe
-            return .variant(typeName: nil, name: name, subpatterns: subpatterns)
+            return .variant(typeName: nil, name: segments[0], subpatterns: subpatterns)
         }
 
-        return .identifier(name)
+        return .identifier(segments[0])
     }
 
     private func parseSubpatterns(_ input: inout Substring) throws -> [LilaPattern] {
@@ -3005,22 +3149,29 @@ struct StatementParser: Parser {
         if first == "@" {
             let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
             input = probe
+            var visibility: LilaVisibility = .private
+            if let (visWord, afterVis) = LilaLexicon.peekWord(input),
+               visWord == "public" || visWord == "private" {
+                visibility = (visWord == "public") ? .public : .private
+                input = afterVis
+                try Spaces().parse(&input)
+            }
             guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
                   let (targetWord, rest) = LilaLexicon.peekWord(input) else {
                 throw LilaSyntaxError("expected 'func', 'comptime func', or 'object' after annotation", at: input)
             }
             switch targetWord {
             case "func":
-                return try FuncDeclarationParser(annotations: annotations, isComptime: false).parse(&input)
+                return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: false).parse(&input)
             case "comptime":
                 var afterComptime = rest
                 try Spaces().parse(&afterComptime)
                 guard LilaLexicon.peekWord(afterComptime)?.word == "func" else {
                     throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
                 }
-                return try FuncDeclarationParser(annotations: annotations, isComptime: true).parse(&input)
+                return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
             case "object":
-                return try ObjectDeclarationParser(annotations: annotations).parse(&input)
+                return try ObjectDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
             default:
                 throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
             }
@@ -3029,6 +3180,63 @@ struct StatementParser: Parser {
         if LilaLexicon.isIdentifierStart(first) {
             var wordProbe = probe
             let word = try Word().parse(&wordProbe)
+
+            if word == "public" || word == "private" {
+                let visibility: LilaVisibility = (word == "public") ? .public : .private
+                input = wordProbe
+                try Spaces().parse(&input)
+                if input.first == "@" {
+                    throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@pure \(word) func ...')", at: input)
+                }
+                guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) else {
+                    throw LilaSyntaxError("expected declaration after '\(word)'", at: input)
+                }
+                var targetProbe = input
+                let targetWord = try Word().parse(&targetProbe)
+                switch targetWord {
+                case "public", "private", "isolated":
+                    throw LilaSyntaxError("duplicate or conflicting visibility modifier '\(targetWord)'", at: input)
+                case "let":
+                    return try LetDeclaration(visibility: visibility).parse(&input)
+                case "func":
+                    return try FuncDeclarationParser(visibility: visibility).parse(&input)
+                case "comptime":
+                    var afterComptime = targetProbe
+                    try Spaces().parse(&afterComptime)
+                    if LilaLexicon.peekWord(afterComptime)?.word == "func" {
+                        return try FuncDeclarationParser(visibility: visibility, annotations: .empty, isComptime: true).parse(&input)
+                    }
+                    throw LilaSyntaxError("'\(word)' cannot modify 'comptime' block; only 'comptime func' may have a visibility modifier", at: input)
+                case "struct":
+                    return try StructDeclarationParser(visibility: visibility).parse(&input)
+                case "union":
+                    return try UnionDeclarationParser(visibility: visibility).parse(&input)
+                case "object":
+                    return try ObjectDeclarationParser(visibility: visibility).parse(&input)
+                case "newtype":
+                    return try NewtypeDeclarationParser(visibility: visibility).parse(&input)
+                case "alias":
+                    return try AliasDeclarationParser(visibility: visibility).parse(&input)
+                case "typespec":
+                    return try TypespecDeclarationParser(visibility: visibility, isSealed: false).parse(&input)
+                case "sealed":
+                    try Spaces().parse(&targetProbe)
+                    guard let sealedNext = targetProbe.first, LilaLexicon.isIdentifierStart(sealedNext) else {
+                        throw LilaSyntaxError("'sealed' must precede 'typespec'", at: targetProbe)
+                    }
+                    var nextProbe = targetProbe
+                    let sealedTarget = try Word().parse(&nextProbe)
+                    guard sealedTarget == "typespec" else {
+                        throw LilaSyntaxError("'sealed' can only modify 'typespec'", at: targetProbe)
+                    }
+                    input = targetProbe
+                    return try TypespecDeclarationParser(visibility: visibility, isSealed: true).parse(&input)
+                case "module":
+                    return try ModuleDeclarationParser(visibility: visibility).parse(&input)
+                default:
+                    throw LilaSyntaxError("'\(word)' cannot modify '\(targetWord)'", at: input)
+                }
+            }
 
             switch word {
             case "let": return try LetDeclaration().parse(&input)
@@ -3060,7 +3268,8 @@ struct StatementParser: Parser {
             case "newtype": return try NewtypeDeclarationParser().parse(&input)
             case "alias": return try AliasDeclarationParser().parse(&input)
             case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)
-            case "import": return try ImportDeclarationParser().parse(&input)
+            case "module": return try ModuleDeclarationParser(visibility: nil).parse(&input)
+            case "open": return try OpenDeclarationParser().parse(&input)
             case "sealed":
                 try Spaces().parse(&wordProbe)
                 guard let nextFirst = wordProbe.first, LilaLexicon.isIdentifierStart(nextFirst) else {
@@ -3076,8 +3285,8 @@ struct StatementParser: Parser {
                     throw LilaSyntaxError("'sealed' can only modify 'typespec'", at: wordProbe)
                 }
             case "print", "println": return try BuiltInCall().parse(&input)
-            case "public", "private", "mutating":
-                throw LilaSyntaxError("'\(word)' can only be used inside a type or 'typespec' declaration", at: probe)
+            case "mutating":
+                throw LilaSyntaxError("'mutating' can only be used inside a type or 'typespec' declaration", at: probe)
             case "isolated":
                 throw LilaSyntaxError("'isolated' can only be used on fields inside an 'object' declaration", at: probe)
             case "implements":
@@ -3121,11 +3330,39 @@ struct StatementParser: Parser {
 
 // MARK: - Entry point
 
+private func validateModuleHeaderPlacement(
+    in statements: [LilaStmt],
+    allowLeadingHeader: Bool,
+    source: String,
+    at position: String.Index
+) throws {
+    for (idx, stmt) in statements.enumerated() {
+        switch stmt {
+        case .moduleHeader(_, let path):
+            guard allowLeadingHeader && idx == 0 else {
+                throw LilaParseError(
+                    message: "braceless module '\(path.joined(separator: "."))' is only allowed as the first declaration in a file",
+                    source: source,
+                    at: position
+                )
+            }
+        case .moduleDecl(_, _, let body):
+            try validateModuleHeaderPlacement(in: body, allowLeadingHeader: false, source: source, at: position)
+        default:
+            break
+        }
+    }
+}
+
 /// Parses a LILA program into a list of top-level statements.
 public func parseLila(source: String) throws -> [LilaStmt] {
     var input = source[...]
     do {
-        return try StatementList(statement: StatementParser(), closer: EndOfInput()).parse(&input)
+        let statements = try StatementList(statement: StatementParser(), closer: EndOfInput()).parse(&input)
+        try validateModuleHeaderPlacement(in: statements, allowLeadingHeader: true, source: source, at: input.startIndex)
+        return statements
+    } catch let error as LilaParseError {
+        throw error
     } catch let error as LilaSyntaxError {
         throw LilaParseError(message: error.message, source: source, at: error.position)
     } catch {

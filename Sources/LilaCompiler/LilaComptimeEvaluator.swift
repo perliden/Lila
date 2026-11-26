@@ -329,6 +329,7 @@ enum LilaComptimeEvaluator {
         }
 
         indexDeclarations(in: Array(typeEnv.cachedMonoDecls.values), into: state)
+        indexDeclarations(in: typeEnv.cachedComptimeDecls, into: state)
         indexDeclarations(in: statements, into: state)
 
         // Lower all top-level statements (including `let`/`var` globals, functions, objects, REPL stmts).
@@ -340,18 +341,18 @@ enum LilaComptimeEvaluator {
     private static func indexDeclarations(in stmts: [LilaStmt], into state: EvaluatorState) {
         for stmt in stmts {
             switch stmt {
-            case .structDecl(let name, _, _, let fields, _):
+            case .structDecl(_, let name, _, _, let fields, _):
                 state.rootEnv.structs[name] = fields
-            case .unionDecl(let name, _, _, let variants):
+            case .unionDecl(_, let name, _, _, let variants):
                 state.rootEnv.unions[name] = variants
-            case .objectDecl(_, let name, _, _, _, let fields, let initializer, _, let methods, _):
+            case .objectDecl(_, _, let name, _, _, _, let fields, let initializer, _, let methods, _):
                 state.rootEnv.objects[name] = ComptimeObjectDef(
                     name: name,
                     fields: fields,
                     initializer: initializer,
                     methods: methods
                 )
-            case .funcDecl(_, _, let name, _, let params, let returnType, let body):
+            case .funcDecl(_, _, _, let name, _, let params, let returnType, let body):
                 let sig = state.typeEnv.lookupFunctionByCanonical(name)
                 state.rootEnv.functions[name] = ComptimeFuncRef(
                     canonicalName: name,
@@ -361,7 +362,7 @@ enum LilaComptimeEvaluator {
                     closureEnv: nil,
                     sig: sig
                 )
-            case .letDecl(let name, let type, let valueExpr):
+            case .letDecl(_, let name, let type, let valueExpr):
                 state.immutableGlobalInitializers[name] = (type, valueExpr)
             case .varDecl(let name, _, _):
                 state.mutableGlobalNames.insert(name)
@@ -409,12 +410,12 @@ enum LilaComptimeEvaluator {
             }
             return nil
 
-        case .letDecl(let name, let type, let value):
+        case .letDecl(let vis, let name, let type, let value):
             let loweredVal = try lowerExpr(value, in: env, state: state)
             if state.immutableGlobalInitializers[name] != nil {
                 state.immutableGlobalInitializers[name] = (type, loweredVal)
             }
-            return .letDecl(name: name, type: type, value: loweredVal)
+            return .letDecl(visibility: vis, name: name, type: type, value: loweredVal)
 
         case .varDecl(let name, let type, let value):
             return .varDecl(name: name, type: type, value: try lowerExpr(value, in: env, state: state))
@@ -468,7 +469,7 @@ enum LilaComptimeEvaluator {
             }
             return .matchStmt(subject: loweredSub, arms: loweredArms)
 
-        case .funcDecl(let ann, let isCt, let name, let tp, let params, let ret, let body):
+        case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body):
             if isCt { return nil }
             let bodyEnv: ComptimeEnv
             if let specParams = state.typeEnv.specializedInvocationParams[name], !specParams.isEmpty {
@@ -486,9 +487,9 @@ enum LilaComptimeEvaluator {
                 bodyEnv = env
             }
             let loweredBody = try lowerStatements(body, in: bodyEnv, state: state, executeComptimeBlocks: executeComptimeBlocks)
-            return .funcDecl(annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody)
+            return .funcDecl(visibility: vis, annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody)
 
-        case .objectDecl(let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
+        case .objectDecl(let vis, let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
             let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                 methods.contains(where: {
                     LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -542,6 +543,7 @@ enum LilaComptimeEvaluator {
                 )
             }
             return .objectDecl(
+                visibility: vis,
                 annotations: ann,
                 name: name,
                 typeParams: tp,
@@ -554,11 +556,11 @@ enum LilaComptimeEvaluator {
                 operators: loweredOps
             )
 
-        case .structDecl(let name, let tp, let conf, let fields, let deinitBody):
+        case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
             let loweredDeinit = try deinitBody.map {
                 try lowerStatements($0, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
             }
-            return .structDecl(name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
+            return .structDecl(visibility: vis, name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
 
         case .expr(let expr):
             if case .comptimeExpr(let inner) = expr {
@@ -573,7 +575,7 @@ enum LilaComptimeEvaluator {
 
         case .breakStmt, .continueStmt, .unionDecl,
              .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-             .importDecl, .subscriptAssignment, .forEachLoop:
+             .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
             return stmt
         }
     }
@@ -648,6 +650,9 @@ enum LilaComptimeEvaluator {
 
         case .arrayLiteral(let elems):
             return .arrayLiteral(try elems.map { try lowerExpr($0, in: env, state: state) })
+
+        case .unopenedArrayLiteral(let elems):
+            return .unopenedArrayLiteral(try elems.map { try lowerExpr($0, in: env, state: state) })
 
         case .subscriptAccess(let target, let index):
             return .subscriptAccess(
@@ -833,7 +838,7 @@ enum LilaComptimeEvaluator {
         try state.tick()
 
         switch statement {
-        case .letDecl(let name, let type, let valueExpr):
+        case .letDecl(_, let name, let type, let valueExpr):
             let val = try evaluate(expr: valueExpr, in: env, state: state)
             env.define(name: name, value: val, type: type ?? .custom(val.typeName), isMutable: false)
             return .next
@@ -858,7 +863,7 @@ enum LilaComptimeEvaluator {
             try assignMemberTarget(target: target, member: member, value: val, in: env, state: state)
             return .next
 
-        case .importDecl, .subscriptAssignment, .forEachLoop:
+        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
             throw LilaCompileError.comptimeUnsupportedOperation("unlowered statement at compile time")
 
         case .builtInCall(let name, _):
@@ -930,7 +935,7 @@ enum LilaComptimeEvaluator {
             }
             return .returnValue(.runtime(.void))
 
-        case .funcDecl(_, _, let name, _, let params, let returnType, let body):
+        case .funcDecl(_, _, _, let name, _, let params, let returnType, let body):
             let sig = state.typeEnv.lookupFunctionByCanonical(name)
             env.functions[name] = ComptimeFuncRef(
                 canonicalName: name,
@@ -942,15 +947,15 @@ enum LilaComptimeEvaluator {
             )
             return .next
 
-        case .structDecl(let name, _, _, let fields, _):
+        case .structDecl(_, let name, _, _, let fields, _):
             env.structs[name] = fields
             return .next
 
-        case .unionDecl(let name, _, _, let variants):
+        case .unionDecl(_, let name, _, _, let variants):
             env.unions[name] = variants
             return .next
 
-        case .objectDecl(_, let name, _, _, _, let fields, let initializer, _, let methods, _):
+        case .objectDecl(_, _, let name, _, _, _, let fields, let initializer, _, let methods, _):
             env.objects[name] = ComptimeObjectDef(name: name, fields: fields, initializer: initializer, methods: methods)
             return .next
 
@@ -1288,7 +1293,7 @@ enum LilaComptimeEvaluator {
         case .intrinsicCall(let name, _, let args):
             return try evaluateIntrinsic(name: name, args: args, in: env, state: state)
 
-        case .arrayLiteral, .subscriptAccess:
+        case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .variantCandidates:
             throw LilaCompileError.comptimeUnsupportedOperation("unlowered expression at compile time")
 
         case .genericCall(let name, _, _), .qualifiedVariant(let name, _, _, _):
@@ -1530,7 +1535,7 @@ enum LilaComptimeEvaluator {
     // MARK: - Reflection Evaluation
 
     private static func makeStringArrayValue(_ items: [String]) -> ComptimeValue {
-        let typeName = LilaTypeChecker.mangleType(.generic(name: "Array", args: [.string]))
+        let typeName = LilaTypeChecker.mangleType(.generic(name: "Collections.Array", args: [.string]))
         let buf = LilaValue.buffer(elements: items.map { .string($0) }, capacity: items.count)
         return .runtime(.objectInstance(type: typeName, fields: [
             "storage": buf,
@@ -1540,7 +1545,7 @@ enum LilaComptimeEvaluator {
     }
 
     private static func makeComptimeArrayValue(_ items: [ComptimeValue], elemType: LilaType) -> ComptimeValue {
-        let typeName = LilaTypeChecker.mangleType(.generic(name: "Array", args: [elemType]))
+        let typeName = LilaTypeChecker.mangleType(.generic(name: "Collections.Array", args: [elemType]))
         return .comptimeObject(type: typeName, fields: [
             "storage": .buffer(elements: items.map { Optional($0) }, capacity: items.count),
             "len": .runtime(.int64(Int64(items.count))),
@@ -1604,8 +1609,8 @@ enum LilaComptimeEvaluator {
         func isArrayLikeType(_ type: LilaType) -> Bool {
             switch type {
             case .buffer: return true
-            case .generic(let base, _): return base == "Array" || base == "FixedArray"
-            case .custom(let n): return n.hasPrefix("Array__mono<") || n.hasPrefix("FixedArray__mono<")
+            case .generic(let base, _): return base == "Collections.Array" || base == "Collections.FixedArray"
+            case .custom(let n): return n.hasPrefix("Collections.Array__mono<") || n.hasPrefix("Collections.FixedArray__mono<")
             default: return false
             }
         }
@@ -1614,9 +1619,9 @@ enum LilaComptimeEvaluator {
             switch type {
             case .buffer(let elem):
                 return elem
-            case .generic(let base, let typeArgs) where (base == "Array" || base == "FixedArray") && !typeArgs.isEmpty:
+            case .generic(let base, let typeArgs) where (base == "Collections.Array" || base == "Collections.FixedArray") && !typeArgs.isEmpty:
                 return typeArgs[0]
-            case .custom(let n) where n.hasPrefix("Array__mono<") || n.hasPrefix("FixedArray__mono<"):
+            case .custom(let n) where n.hasPrefix("Collections.Array__mono<") || n.hasPrefix("Collections.FixedArray__mono<"):
                 if let obj = state.typeEnv.lookupObject(n),
                    let storageField = obj.fields.first(where: { $0.name == "storage" }),
                    case .buffer(let elem) = storageField.type {

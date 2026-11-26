@@ -658,8 +658,8 @@ final class LilaParserTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "object P { mutating var age: Int32 }"))
         XCTAssertThrowsError(try parseLila(source: "object P { var a: Int32 var b: Int32 }"))
         XCTAssertThrowsError(try parseLila(source: "object P { mutating func f() { self := p } }"))
-        XCTAssertThrowsError(try parseLila(source: "public let x: Int32 := 1"))
-        XCTAssertThrowsError(try parseLila(source: "private func foo() {}"))
+        XCTAssertThrowsError(try parseLila(source: "public var x: Int32 := 1"))
+        XCTAssertThrowsError(try parseLila(source: "isolated func foo() {}"))
         XCTAssertThrowsError(try parseLila(source: "mutating func foo() {}"))
         XCTAssertThrowsError(try parseLila(source: "p.init()"))
     }
@@ -853,20 +853,20 @@ final class LilaParserTests: XCTestCase {
         """
         let parsed = try parseLila(source: source)
         XCTAssertEqual(parsed.count, 5)
-        if case .structDecl(let name, let tp, let conf, _, _) = parsed[0] {
+        if case .structDecl(_, let name, let tp, let conf, _, _) = parsed[0] {
             XCTAssertEqual(name, "Pair")
             XCTAssertEqual(tp.count, 2)
             XCTAssertEqual(conf, [LilaTypespecRef(name: "Equatable")])
         } else {
             XCTFail("expected structDecl")
         }
-        if case .aliasTypeDecl(let name, let targetType) = parsed[3] {
+        if case .aliasTypeDecl(_, let name, let targetType) = parsed[3] {
             XCTAssertEqual(name, "IntPair")
             XCTAssertEqual(targetType, .generic(name: "Pair", args: [.int64, .string]))
         } else {
             XCTFail("expected aliasTypeDecl")
         }
-        if case .funcDecl(_, _, let name, let tp, let params, _, let body) = parsed[4] {
+        if case .funcDecl(_, _, _, let name, let tp, let params, _, let body) = parsed[4] {
             XCTAssertEqual(name, "id")
             XCTAssertEqual(tp.count, 1)
             XCTAssertEqual(params[0].type, .generic(name: "Box", args: [.generic(name: "Pair", args: [.custom("T"), .string])]))
@@ -951,7 +951,7 @@ final class LilaParserTests: XCTestCase {
 
         // 3. CRLF after `comptime` and valid comptime generic params
         let crlfComptime = try parseLila(source: "func f<T, comptime\r\nN: Int, comptime cmp: (T, T) -> Bool>() {}")
-        if case .funcDecl(_, _, _, let tp, _, _, _) = crlfComptime.first {
+        if case .funcDecl(_, _, _, _, let tp, _, _, _) = crlfComptime.first {
             XCTAssertEqual(tp, [
                 LilaTypeParam(name: "T"),
                 .comptime(name: "N", type: .int64),

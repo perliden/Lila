@@ -7,17 +7,25 @@ func printError(_ message: String) {
     }
 }
 
-func runFile(path: String) async {
-    let fileURL = URL(fileURLWithPath: path)
-    guard let data = try? Data(contentsOf: fileURL),
-          let source = String(data: data, encoding: .utf8) else {
-        printError("Error: Could not read file at '\(path)'")
-        exit(1)
+func loadSourceFiles(paths: [String]) -> [LilaSourceFile] {
+    var files: [LilaSourceFile] = []
+    for path in paths {
+        let fileURL = URL(fileURLWithPath: path)
+        guard let data = try? Data(contentsOf: fileURL),
+              let source = String(data: data, encoding: .utf8) else {
+            printError("Error: Could not read file at '\(path)'")
+            exit(1)
+        }
+        files.append(LilaSourceFile(name: path, source: source))
     }
+    return files
+}
 
+func runFiles(paths: [String]) async {
+    let files = loadSourceFiles(paths: paths)
     let interpreter = LilaInterpreter()
     do {
-        let exitCode = try await interpreter.run(source: source)
+        let exitCode = try await interpreter.run(files: files)
         if exitCode != 0 {
             exit(exitCode)
         }
@@ -36,14 +44,32 @@ func runFile(path: String) async {
     }
 }
 
+func checkFiles(paths: [String]) {
+    let files = loadSourceFiles(paths: paths)
+    do {
+        try LilaInterpreter.checkOnly(files: files)
+    } catch let error as LilaParseError {
+        printError("Parse \(error.description)")
+        exit(1)
+    } catch let error as LilaCompileError {
+        printError(error.description)
+        exit(1)
+    } catch {
+        printError("Error: \(error)")
+        exit(1)
+    }
+}
+
 func printUsage() {
     let usage = """
-    Usage: lila [options] [file]
+    Usage:
+      lila                      Start the interactive REPL
+      lila run <files...>       Compile and run a program from one or more source files
+      lila check <files...>     Type-check source files without running (entry file optional)
+      lila <files...>           Shorthand for 'lila run <files...>'
 
     Options:
-      -h, --help    Show this help message and exit
-
-    With no file argument, starts the interactive REPL (type 'exit' or 'quit' to leave, ':cancel' to clear a multi-line buffer).
+      -h, --help                Show this help message and exit
     """
     print(usage)
 }
@@ -196,13 +222,22 @@ if let badFlag = arguments.first(where: { $0.hasPrefix("-") }) {
     exit(1)
 }
 
-if arguments.count > 1 {
-    printError("Error: expected at most one input file, found \(arguments.count)")
-    exit(1)
-}
-
-if let filePath = arguments.first {
-    await runFile(path: filePath)
-} else {
+if arguments.isEmpty {
     await runREPL()
+} else if arguments[0] == "run" {
+    let paths = Array(arguments.dropFirst())
+    guard !paths.isEmpty else {
+        printError("Error: 'lila run' requires at least one source file")
+        exit(1)
+    }
+    await runFiles(paths: paths)
+} else if arguments[0] == "check" {
+    let paths = Array(arguments.dropFirst())
+    guard !paths.isEmpty else {
+        printError("Error: 'lila check' requires at least one source file")
+        exit(1)
+    }
+    checkFiles(paths: paths)
+} else {
+    await runFiles(paths: arguments)
 }

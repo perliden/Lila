@@ -533,7 +533,7 @@ final class LilaPointerTests: XCTestCase {
     func testR20MutationOfIteratedPathRuleB() async throws {
         // Mutating argument while iterating over `local mut ptr Array<Int>` -> LP007
         let src1 = """
-        import Collections.Array
+        open Collections
         func mutate(a: local mut ptr Array<Int>) { a.add(9) }
         func f(items: local mut ptr Array<Int>) {
             for x in items {
@@ -546,7 +546,7 @@ final class LilaPointerTests: XCTestCase {
 
         // Mutating method call directly on iterated collection -> LP007
         let src2 = """
-        import Collections.Array
+        open Collections
         func f(items: local mut ptr Array<Int>) {
             for x in items {
                 items.add(9)
@@ -558,7 +558,7 @@ final class LilaPointerTests: XCTestCase {
 
         // Read-only iteration over local, single, and multiple pointers to Array<Int> succeeds
         let srcReadOnly = """
-        import Collections.Array
+        open Collections
         func sumLocal(items: local ptr Array<Int>) -> Int {
             var total := 0
             for x in items { total := total + x }

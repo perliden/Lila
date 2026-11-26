@@ -659,7 +659,9 @@ final class LilaStep4Tests: XCTestCase {
             return 0
         }
 
-        alias main = start
+        func main() -> Int {
+            return start()
+        }
         """
         let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "42\nok\n300\n5\n10\n1245\n42\n20\n")

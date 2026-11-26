@@ -548,10 +548,16 @@ public indirect enum LilaPattern: Equatable, Sendable {
 public struct LilaMatchArm: Equatable, Sendable {
     public let pattern: LilaPattern
     public let body: [LilaStmt]
+    public let visibleModuleNames: Set<String>
 
-    public init(pattern: LilaPattern, body: [LilaStmt]) {
+    public init(pattern: LilaPattern, body: [LilaStmt], visibleModuleNames: Set<String> = []) {
         self.pattern = pattern
         self.body = body
+        self.visibleModuleNames = visibleModuleNames
+    }
+
+    public static func == (lhs: LilaMatchArm, rhs: LilaMatchArm) -> Bool {
+        lhs.pattern == rhs.pattern && lhs.body == rhs.body
     }
 }
 
@@ -817,10 +823,14 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case functionRef(String)
     /// Explicitly qualified generic union variant syntax, e.g. `Result<Int, String>.Ok(42)` or `List<Int>.Empty`.
     case qualifiedVariant(typeName: String, typeArgs: [LilaType], variant: String, args: [LilaCallArg]?)
+    /// Module-resolved candidate unions for an unqualified variant expression/call.
+    case variantCandidates(unionNames: [String], variant: String, args: [LilaCallArg]?)
     /// Lowered union value construction (produced by the type checker).
     case constructUnion(typeName: String, variant: String, args: [LilaCallArg])
     /// Array literal `[e1, e2, ...]`.
     case arrayLiteral([LilaExpr])
+    /// Array literal `[e1, e2, ...]` parsed where `Collections.Array` was not opened in scope (valid only with an explicit expected array type).
+    case unopenedArrayLiteral([LilaExpr])
     /// Subscript access `target[index]`.
     case subscriptAccess(target: LilaExpr, index: LilaExpr)
     /// Lowered runtime/compiler intrinsic call (e.g. `__bufAlloc`, `__bufGet`, `__bufSet`, `__bufClear`, `__trap`).
@@ -848,9 +858,33 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case createInvocation(functionName: String, args: [LilaExpr], movedVars: [LilaMovedArgInfo])
 }
 
+/// A named LILA source file passed to the compiler or interpreter.
+public struct LilaSourceFile: Equatable, Sendable {
+    public let name: String
+    public let source: String
+
+    public init(name: String, source: String) {
+        self.name = name
+        self.source = source
+    }
+}
+
+/// A parsed LILA source file.
+public struct LilaParsedFile: Equatable, Sendable {
+    public let name: String
+    public let statements: [LilaStmt]
+
+    public init(name: String, statements: [LilaStmt]) {
+        self.name = name
+        self.statements = statements
+    }
+}
+
 public indirect enum LilaStmt: Equatable, Sendable {
-    case importDecl(path: [String])
-    case letDecl(name: String, type: LilaType?, value: LilaExpr)
+    case moduleHeader(visibility: LilaVisibility?, path: [String])
+    case moduleDecl(visibility: LilaVisibility, path: [String], body: [LilaStmt])
+    case openDecl(path: [String])
+    case letDecl(visibility: LilaVisibility, name: String, type: LilaType?, value: LilaExpr)
     case varDecl(name: String, type: LilaType?, value: LilaExpr)
     case assignment(name: String, value: LilaExpr)
     case memberAssignment(target: LilaExpr, member: String, value: LilaExpr)
@@ -863,6 +897,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case breakStmt
     case continueStmt
     case funcDecl(
+        visibility: LilaVisibility,
         annotations: LilaAnnotations,
         isComptime: Bool,
         name: String,
@@ -873,6 +908,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case returnStmt(LilaExpr?)
     case structDecl(
+        visibility: LilaVisibility,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -880,6 +916,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
         deinitBody: [LilaStmt]?
     )
     case unionDecl(
+        visibility: LilaVisibility,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -887,6 +924,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case matchStmt(subject: LilaExpr, arms: [LilaMatchArm])
     case objectDecl(
+        visibility: LilaVisibility,
         annotations: LilaAnnotations,
         name: String,
         typeParams: [LilaTypeParam],
@@ -899,15 +937,17 @@ public indirect enum LilaStmt: Equatable, Sendable {
         operators: [LilaOperatorDecl]
     )
     case newtypeDecl(
+        visibility: LilaVisibility,
         name: String,
         underlyingType: LilaType,
         conformances: [LilaTypespecRef]
     )
-    case aliasDecl(name: String, target: String)
-    case aliasTypeDecl(name: String, targetType: LilaType)
+    case aliasDecl(visibility: LilaVisibility, name: String, target: String)
+    case aliasTypeDecl(visibility: LilaVisibility, name: String, targetType: LilaType)
     /// `alias PairOf<T> = Pair<T, T>` — an alias with type and/or compile-time parameters.
-    case genericAliasDecl(name: String, typeParams: [LilaTypeParam], targetType: LilaType)
+    case genericAliasDecl(visibility: LilaVisibility, name: String, typeParams: [LilaTypeParam], targetType: LilaType)
     case typespecDecl(
+        visibility: LilaVisibility,
         name: String,
         isSealed: Bool,
         typeParams: [LilaTypeParam],
@@ -919,6 +959,31 @@ public indirect enum LilaStmt: Equatable, Sendable {
 }
 
 extension LilaStmt {
+    public static func letDecl(name: String, type: LilaType?, value: LilaExpr) -> LilaStmt {
+        .letDecl(visibility: .private, name: name, type: type, value: value)
+    }
+
+    public static func funcDecl(
+        annotations: LilaAnnotations,
+        isComptime: Bool,
+        name: String,
+        typeParams: [LilaTypeParam],
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    ) -> LilaStmt {
+        .funcDecl(
+            visibility: .private,
+            annotations: annotations,
+            isComptime: isComptime,
+            name: name,
+            typeParams: typeParams,
+            params: params,
+            returnType: returnType,
+            body: body
+        )
+    }
+
     public static func funcDecl(
         name: String,
         typeParams: [LilaTypeParam],
@@ -927,6 +992,7 @@ extension LilaStmt {
         body: [LilaStmt]
     ) -> LilaStmt {
         .funcDecl(
+            visibility: .private,
             annotations: .empty,
             isComptime: false,
             name: name,
@@ -944,6 +1010,7 @@ extension LilaStmt {
         body: [LilaStmt]
     ) -> LilaStmt {
         .funcDecl(
+            visibility: .private,
             annotations: .empty,
             isComptime: false,
             name: name,
@@ -956,10 +1023,47 @@ extension LilaStmt {
 
     public static func structDecl(
         name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
+        .structDecl(visibility: .private, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
+    }
+
+    public static func structDecl(
+        name: String,
+        fields: [LilaStructField],
+        deinitBody: [LilaStmt]? = nil
+    ) -> LilaStmt {
+        .structDecl(visibility: .private, name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
+    }
+
+    public static func objectDecl(
+        annotations: LilaAnnotations,
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit? = nil,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    ) -> LilaStmt {
+        .objectDecl(
+            visibility: .private,
+            annotations: annotations,
+            name: name,
+            typeParams: typeParams,
+            conformances: conformances,
+            associatedTypes: associatedTypes,
+            fields: fields,
+            initializer: initializer,
+            deinitDecl: deinitDecl,
+            methods: methods,
+            operators: operators
+        )
     }
 
     public static func objectDecl(
@@ -974,6 +1078,7 @@ extension LilaStmt {
         operators: [LilaOperatorDecl]
     ) -> LilaStmt {
         .objectDecl(
+            visibility: .private,
             annotations: .empty,
             name: name,
             typeParams: typeParams,
@@ -995,6 +1100,7 @@ extension LilaStmt {
         methods: [LilaObjectMethod]
     ) -> LilaStmt {
         .objectDecl(
+            visibility: .private,
             annotations: .empty,
             name: name,
             typeParams: [],
@@ -1010,15 +1116,54 @@ extension LilaStmt {
 
     public static func newtypeDecl(
         name: String,
+        underlyingType: LilaType,
+        conformances: [LilaTypespecRef]
+    ) -> LilaStmt {
+        .newtypeDecl(visibility: .private, name: name, underlyingType: underlyingType, conformances: conformances)
+    }
+
+    public static func newtypeDecl(
+        name: String,
         underlyingType: LilaType
     ) -> LilaStmt {
-        .newtypeDecl(name: name, underlyingType: underlyingType, conformances: [])
+        .newtypeDecl(visibility: .private, name: name, underlyingType: underlyingType, conformances: [])
+    }
+
+    public static func unionDecl(
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        variants: [LilaUnionVariant]
+    ) -> LilaStmt {
+        .unionDecl(visibility: .private, name: name, typeParams: typeParams, conformances: conformances, variants: variants)
     }
 
     public static func unionDecl(
         name: String,
         variants: [LilaUnionVariant]
     ) -> LilaStmt {
-        .unionDecl(name: name, typeParams: [], conformances: [], variants: variants)
+        .unionDecl(visibility: .private, name: name, typeParams: [], conformances: [], variants: variants)
+    }
+
+    public static func aliasDecl(name: String, target: String) -> LilaStmt {
+        .aliasDecl(visibility: .private, name: name, target: target)
+    }
+
+    public static func aliasTypeDecl(name: String, targetType: LilaType) -> LilaStmt {
+        .aliasTypeDecl(visibility: .private, name: name, targetType: targetType)
+    }
+
+    public static func genericAliasDecl(name: String, typeParams: [LilaTypeParam], targetType: LilaType) -> LilaStmt {
+        .genericAliasDecl(visibility: .private, name: name, typeParams: typeParams, targetType: targetType)
+    }
+
+    public static func typespecDecl(
+        name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        permittedTypes: [String]?,
+        body: LilaTypespecExpr?
+    ) -> LilaStmt {
+        .typespecDecl(visibility: .private, name: name, isSealed: isSealed, typeParams: typeParams, permittedTypes: permittedTypes, body: body)
     }
 }

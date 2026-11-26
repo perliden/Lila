@@ -207,7 +207,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return t1 == t2 && f1 == f2
         case (.objectInstance(let t1, let f1), .objectInstance(let t2, let f2)):
             guard t1 == t2 else { return false }
-            if t1.hasPrefix("Array__mono<"),
+            if t1.hasPrefix("Collections.Array__mono<"),
                case .int64(let len1)? = f1["len"],
                case .int64(let len2)? = f2["len"],
                case .buffer(let e1, _)? = f1["storage"],
@@ -259,14 +259,14 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
             return "\(type)(\(fieldStrs.joined(separator: ", ")))"
         case .objectInstance(let type, let fields):
-            if type.hasPrefix("Array__mono<"),
+            if type.hasPrefix("Collections.Array__mono<"),
                case .int64(let len)? = fields["len"],
                case .buffer(let elems, _)? = fields["storage"] {
                 let count = max(0, min(Int(len), elems.count))
                 let parts = (0..<count).map { elems[$0]?.description ?? "<uninit>" }
                 return "[\(parts.joined(separator: ", "))]"
             }
-            if type.hasPrefix("FixedArray__mono<"),
+            if type.hasPrefix("Collections.FixedArray__mono<"),
                case .buffer(let elems, _)? = fields["storage"] {
                 let parts = elems.map { $0?.description ?? "<uninit>" }
                 return "[\(parts.joined(separator: ", "))]"
@@ -1618,7 +1618,7 @@ public final class LilaInterpreter: Sendable {
             let invBox = LilaInvocationBox(function: fn, args: preparedArgs)
             return .pointer(kind: .single(isMutable: false), box: LilaHeapBox(.invocation(invBox)))
 
-        case .arrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall, .invocation:
+        case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall, .invocation, .variantCandidates:
             throw LilaRuntimeError.invalidControlFlow("unlowered expression cannot be evaluated at runtime")
         }
     }
@@ -2351,7 +2351,7 @@ public final class LilaInterpreter: Sendable {
 
     private func executeStatement(_ statement: LilaStmt, in env: LilaEnvironment) async throws -> StmtOutcome {
         switch statement {
-        case .letDecl(let name, let type, let valueExpr):
+        case .letDecl(_, let name, let type, let valueExpr):
             env.pushTempFrame()
             let value = try await evaluate(expr: valueExpr, in: env)
             let temps = env.popTempFrame()
@@ -2481,7 +2481,7 @@ public final class LilaInterpreter: Sendable {
         case .continueStmt:
             return .continueLoop
 
-        case .funcDecl(let annotations, _, let name, _, let params, let returnType, let body):
+        case .funcDecl(_, let annotations, _, let name, _, let params, let returnType, let body):
             let defaultEffects: LilaEffectSet = (name == "main") ? .all : .none
             let fn = LilaFunction(
                 name: name,
@@ -2507,12 +2507,12 @@ public final class LilaInterpreter: Sendable {
             }
             return .returnValue(val)
 
-        case .structDecl(let name, _, _, let fields, let deinitBody):
+        case .structDecl(_, let name, _, _, let fields, let deinitBody):
             let def = LilaStructDef(name: name, fields: fields, deinitBody: deinitBody)
             env.defineStruct(def)
             return .next
 
-        case .unionDecl(let name, _, _, let variants):
+        case .unionDecl(_, let name, _, _, let variants):
             let def = LilaUnionDef(name: name, variants: variants)
             env.defineUnion(def)
             return .next
@@ -2535,7 +2535,7 @@ public final class LilaInterpreter: Sendable {
             }
             throw LilaRuntimeError.invalidControlFlow("non-exhaustive match at runtime")
 
-        case .objectDecl(_, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _):
+        case .objectDecl(_, _, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _):
             let def = LilaObjectDef(
                 name: name,
                 fields: fields,
@@ -2553,7 +2553,7 @@ public final class LilaInterpreter: Sendable {
         case .comptimeBlock:
             throw LilaRuntimeError.invalidTopLevelStatement("comptime")
 
-        case .importDecl, .subscriptAssignment, .forEachLoop:
+        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
             throw LilaRuntimeError.invalidControlFlow("unlowered statement cannot be evaluated at runtime")
 
         case .expr(let expr):
@@ -2794,9 +2794,36 @@ public final class LilaInterpreter: Sendable {
     /// - Returns: The integer exit code returned by `main()` (or 0 if `main()` returns `Void`).
     @discardableResult
     public func run(statements: [LilaStmt], environment: LilaEnvironment = LilaEnvironment()) async throws -> Int32 {
-        // 1. Static type check, alias/newtype resolution, and AST lowering
         let checked = try LilaTypeChecker.checkProgram(statements)
+        return try await executeCheckedProgram(statements: checked.statements, mainName: checked.mainName, in: environment)
+    }
 
+    /// Parses, type-checks, lowers, and executes a multi-file LILA program.
+    @discardableResult
+    public func run(
+        files: [LilaSourceFile],
+        environment: LilaEnvironment = LilaEnvironment(),
+        stdlibPath: String? = nil
+    ) async throws -> Int32 {
+        let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
+        let checked = try LilaTypeChecker.checkProgram(files: parsedFiles, requireEntryFile: true, stdlibPath: stdlibPath)
+        guard let mainName = checked.mainName else {
+            throw LilaCompileError.missingEntryPoint("main")
+        }
+        return try await executeCheckedProgram(statements: checked.statements, mainName: mainName, in: environment)
+    }
+
+    /// Parses and type-checks a set of LILA files without executing `main()` (entry file optional for library checks).
+    public static func checkOnly(files: [LilaSourceFile], stdlibPath: String? = nil) throws {
+        let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
+        _ = try LilaTypeChecker.checkProgram(files: parsedFiles, requireEntryFile: false, stdlibPath: stdlibPath)
+    }
+
+    private func executeCheckedProgram(
+        statements: [LilaStmt],
+        mainName: String,
+        in environment: LilaEnvironment
+    ) async throws -> Int32 {
         let coordinator = LilaThreadCoordinator()
         return try await LilaTaskContext.$coordinator.withValue(coordinator) {
             try await LilaTaskContext.$threadName.withValue("main") {
@@ -2804,12 +2831,12 @@ public final class LilaInterpreter: Sendable {
                     defer { coordinator.cancelAllRemaining() }
 
                     // 2. Execute lowered top-level declarations in order
-                    for stmt in checked.statements {
+                    for stmt in statements {
                         try await execute(statement: stmt, in: environment)
                     }
 
-                    // 3. Invoke entry point ('main' or function aliased to 'main')
-                    let mainCallResult = try await evaluate(expr: .call(name: checked.mainName, args: []), in: environment)
+                    // 3. Invoke entry point ('main')
+                    let mainCallResult = try await evaluate(expr: .call(name: mainName, args: []), in: environment)
 
                     // Surface any uncaught error raised by a spawned thread before returning
                     try coordinator.checkFatalError()
@@ -2836,6 +2863,20 @@ public final class LilaInterpreter: Sendable {
     public func run(source: String, environment: LilaEnvironment = LilaEnvironment()) async throws -> Int32 {
         let statements = try parseLila(source: source)
         return try await run(statements: statements, environment: environment)
+    }
+
+    /// Convenience utility to run a multi-file program and capture its output as a string.
+    public static func runAndCaptureOutput(
+        files: [LilaSourceFile],
+        environment: LilaEnvironment = LilaEnvironment(),
+        stdlibPath: String? = nil
+    ) async throws -> String {
+        let collector = OutputCollector()
+        let interpreter = LilaInterpreter { text in
+            collector.append(text)
+        }
+        _ = try await interpreter.run(files: files, environment: environment, stdlibPath: stdlibPath)
+        return collector.buffer
     }
 
     /// Interactive REPL execution: executes statements and expressions directly without requiring `func main()`.

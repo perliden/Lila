@@ -141,7 +141,7 @@ final class LilaIsolationTests: XCTestCase {
 
         // Hidden inside Array<multiple ptr Node>
         let viaArray = """
-        import Collections.Array
+        open Collections
         struct Node { v: Int }
         object Holder {
             isolated var nodes: Array<multiple ptr Node>
@@ -591,7 +591,7 @@ final class LilaIsolationTests: XCTestCase {
     func testBuffersAndMatchNonCopyableChecks() async throws {
         // Array<Int> in isolated field works (Rule 0)
         let isolatedIntArray = """
-        import Collections.Array
+        open Collections
         object Bag {
             isolated var items: Array<Int>
             public func sum() -> Int {
@@ -611,7 +611,7 @@ final class LilaIsolationTests: XCTestCase {
 
         // Array<single ptr Data> rejected at monomorphization (__bufGet LP002)
         let arrayOfSinglePtr = """
-        import Collections.Array
+        open Collections
         struct Data { v: Int }
         func main() {
             var a: Array<single mut ptr Data> := [Data(v: 1)]
@@ -1110,7 +1110,7 @@ final class LilaIsolationTests: XCTestCase {
 
         // `for x in self.items` on isolated `single mut ptr Array<Int>` works read-only; mutation inside loop -> LP007
         let forOverIsolatedPtrOk = """
-        import Collections.Array
+        open Collections
         object Bag {
             isolated var items: mut ptr Array<Int>
             public func sum() -> Int {
@@ -1129,7 +1129,7 @@ final class LilaIsolationTests: XCTestCase {
         try await assertEqualAsync(try await run(forOverIsolatedPtrOk), "42\n")
 
         let forOverIsolatedPtrMutate = """
-        import Collections.Array
+        open Collections
         func bumpArr(a: local mut ptr Array<Int>) { a.add(9) }
         object Bag {
             isolated var items: mut ptr Array<Int>
