@@ -1326,7 +1326,10 @@ public enum LilaModuleSystem {
                     throw LilaCompileError.moduleUsedAsValue(name)
                 case .declaration(let decl):
                     return .variable(decl.canonicalName)
-                case .unionVariants(let unionNames):
+                case .unionVariants(var unionNames):
+                    if (name == "Ok" || name == "Err") && !unionNames.contains("Result") {
+                        unionNames.append("Result")
+                    }
                     if unionNames.count == 1 {
                         return .memberAccess(target: .variable(unionNames[0]), member: name)
                     }
@@ -1359,7 +1362,10 @@ public enum LilaModuleSystem {
                     throw LilaCompileError.moduleUsedAsValue(name)
                 case .declaration(let decl):
                     return .call(name: decl.canonicalName, args: resArgs)
-                case .unionVariants(let unionNames):
+                case .unionVariants(var unionNames):
+                    if (name == "Ok" || name == "Err") && !unionNames.contains("Result") {
+                        unionNames.append("Result")
+                    }
                     if unionNames.count == 1 {
                         return .methodCall(target: .variable(unionNames[0]), method: name, args: resArgs)
                     }
@@ -1573,6 +1579,12 @@ public enum LilaModuleSystem {
                     functionName: fnName,
                     args: try args.map { try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
                     movedVars: movedVars
+                )
+
+            case .tryExpr(let inner, let targetResultType):
+                return .tryExpr(
+                    try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    targetResultType: targetResultType
                 )
             }
         }
@@ -2447,7 +2459,7 @@ public enum LilaModuleSystem {
             for a in args { collectExprReferences(a.expr, into: &refs) }
         case .numericConvert(_, let e), .unary(_, let e), .comptimeExpr(let e),
              .compileError(let e), .takes(let e), .allocPointer(_, let e),
-             .convertPointer(_, let e), .invocation(let e):
+             .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _):
             collectExprReferences(e, into: &refs)
         case .binary(_, let l, let r):
             collectExprReferences(l, into: &refs)

@@ -708,6 +708,9 @@ enum LilaComptimeEvaluator {
                 movedVars: movedVars
             )
 
+        case .tryExpr(let inner, let targetResultType):
+            return .tryExpr(try lowerExpr(inner, in: env, state: state), targetResultType: targetResultType)
+
         default:
             return expr
         }
@@ -830,7 +833,23 @@ enum LilaComptimeEvaluator {
         return .next
     }
 
+    private enum ComptimeTryPropagate: Error {
+        case propagate(LilaValue)
+    }
+
     private static func executeStatement(
+        _ statement: LilaStmt,
+        in env: ComptimeEnv,
+        state: EvaluatorState
+    ) throws -> StmtOutcome {
+        do {
+            return try executeStatementInner(statement, in: env, state: state)
+        } catch ComptimeTryPropagate.propagate(let errVal) {
+            return .returnValue(.runtime(errVal))
+        }
+    }
+
+    private static func executeStatementInner(
         _ statement: LilaStmt,
         in env: ComptimeEnv,
         state: EvaluatorState
@@ -1301,6 +1320,22 @@ enum LilaComptimeEvaluator {
 
         case .takes, .allocPointer, .convertPointer, .invocation, .createInvocation:
             throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
+
+        case .tryExpr(let inner, let targetResultType):
+            let val = try evaluate(expr: inner, in: env, state: state)
+            guard case .runtime(.unionInstance(let actualType, let variant, let fieldNames, let fieldValues)) = val else {
+                throw LilaCompileError.comptimeError("'try' expected Result value at compile time, found '\(val.typeName)'")
+            }
+            if variant == "Ok" {
+                return .runtime(fieldValues.first ?? .void)
+            }
+            let propagated: LilaValue = .unionInstance(
+                type: targetResultType ?? actualType,
+                variant: "Err",
+                fieldNames: fieldNames,
+                fieldValues: fieldValues
+            )
+            throw ComptimeTryPropagate.propagate(propagated)
         }
     }
 
@@ -1887,7 +1922,11 @@ enum LilaComptimeEvaluator {
                 if case .generic(_, let typeArgs) = t, state.typeEnv.lookupUnion(LilaTypeChecker.mangleType(t)) == nil {
                     let subMap = Dictionary(zip(u.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
                     items = u.variants.map { v in
-                        ReflectVariantInfo(
+                        if u.name == "Result", v.name == "Ok", typeArgs.count >= 1,
+                           typeArgs[0] == .void || state.typeEnv.eraseToRuntimeType(typeArgs[0]) == .void {
+                            return ReflectVariantInfo(name: v.name, fields: [])
+                        }
+                        return ReflectVariantInfo(
                             name: v.name,
                             fields: v.fields.map {
                                 let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)

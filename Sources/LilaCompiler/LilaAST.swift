@@ -204,6 +204,7 @@ extension LilaType {
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
         "Invocation", "LiThreadHandle", "LiThread", "ReflectType",
+        "Result",
     ]
 
     /// Built-in sealed numeric and value-capability typespec names that cannot be redefined.
@@ -856,6 +857,8 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case invocation(LilaExpr)
     /// Lowered invocation creation: evaluates `args` left-to-right before committing `movedVars`.
     case createInvocation(functionName: String, args: [LilaExpr], movedVars: [LilaMovedArgInfo])
+    /// Prefix error-propagation expression `try expr` (type checker sets `targetResultType` to enclosing mangled `Result` name).
+    case tryExpr(LilaExpr, targetResultType: String?)
 }
 
 /// A named LILA source file passed to the compiler or interpreter.

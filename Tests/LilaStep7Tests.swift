@@ -101,35 +101,35 @@ final class LilaStep7Tests: XCTestCase {
 
     func testGenericUnionAndQualification() async throws {
         let source = """
-        union Result<T, E> =
-            | Ok(value: T)
-            | Err(error: E)
+        union Either<T, E> =
+            | Left(value: T)
+            | Right(error: E)
 
-        alias IntResult = Result<Int, String>
+        alias IntEither = Either<Int, String>
 
         @sideEffects(IO.Console)
-        func showResult(r: Result<Int, String>) {
+        func showEither(r: Either<Int, String>) {
             match r {
-                Ok(value) => { println(value) }
-                Err(error) => { println(error) }
+                Left(value) => { println(value) }
+                Right(error) => { println(error) }
             }
         }
 
         func main() {
-            let r1: Result<Int, String> := Ok(42)
-            let r2: Result<Int, String> := Err("Something went wrong")
-            let r3 := Result<Int, String>.Ok(99)
-            let r4: Result<Int, String> := Result.Err("qualified")
-            let r5 := IntResult.Ok(7)
-            let r6 := IntResult.Err("alias")
-            showResult(r1)
-            showResult(r2)
-            showResult(r3)
-            showResult(r4)
-            showResult(r5)
-            showResult(r6)
-            println(r1 == Result<Int, String>.Ok(42))
-            println(r1 == Err("no"))
+            let r1: Either<Int, String> := Left(42)
+            let r2: Either<Int, String> := Right("Something went wrong")
+            let r3 := Either<Int, String>.Left(99)
+            let r4: Either<Int, String> := Either.Right("qualified")
+            let r5 := IntEither.Left(7)
+            let r6 := IntEither.Right("alias")
+            showEither(r1)
+            showEither(r2)
+            showEither(r3)
+            showEither(r4)
+            showEither(r5)
+            showEither(r6)
+            println(r1 == Either<Int, String>.Left(42))
+            println(r1 == Right("no"))
         }
         """
         let expected = """
@@ -148,10 +148,6 @@ final class LilaStep7Tests: XCTestCase {
 
     func testGenericUnionUnconstrainedTypeParamError() async throws {
         await assertCompileError("""
-        union Result<T, E> =
-            | Ok(value: T)
-            | Err(error: E)
-
         func main() {
             let r := Ok(42)
         }
@@ -253,10 +249,6 @@ final class LilaStep7Tests: XCTestCase {
 
     func testWildcardAndNestedPatterns() async throws {
         let source = """
-        union Result<T, E> =
-            | Ok(value: T)
-            | Err(error: E)
-
         union Option<T> =
             | None
             | Some(value: T)
@@ -353,10 +345,6 @@ final class LilaStep7Tests: XCTestCase {
 
     func testNonExhaustiveMatchDiagnostics() async throws {
         await assertCompileError("""
-        union Result<T, E> =
-            | Ok(value: T)
-            | Err(error: E)
-
         func main() {
             let r: Result<Int, String> := Ok(1)
             match r {
@@ -368,7 +356,6 @@ final class LilaStep7Tests: XCTestCase {
         }
 
         await assertCompileError("""
-        union Result<T, E> = | Ok(v: T) | Err(e: E)
         union Option<T> = | None | Some(v: T)
 
         func main() {
@@ -386,7 +373,6 @@ final class LilaStep7Tests: XCTestCase {
     func testUnreachableAndDuplicateArms() async throws {
         // After wildcard
         await assertCompileError("""
-        union Result<T, E> = | Ok(value: T) | Err(error: E)
         func main() {
             let r: Result<Int, String> := Ok(1)
             match r {
@@ -400,7 +386,6 @@ final class LilaStep7Tests: XCTestCase {
 
         // Duplicate variant
         await assertCompileError("""
-        union Result<T, E> = | Ok(value: T) | Err(error: E)
         func main() {
             let r: Result<Int, String> := Ok(1)
             match r {
@@ -415,7 +400,6 @@ final class LilaStep7Tests: XCTestCase {
 
         // Nested subsumption
         await assertCompileError("""
-        union Result<T, E> = | Ok(v: T) | Err(e: E)
         union Option<T> = | None | Some(v: T)
 
         func main() {

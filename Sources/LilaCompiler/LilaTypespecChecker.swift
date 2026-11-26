@@ -2123,6 +2123,9 @@ extension LilaTypeChecker {
                 args: try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
                 movedVars: movedVars
             )
+
+        case .tryExpr(let inner, _):
+            return .tryExpr(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx), targetResultType: nil)
         }
     }
 

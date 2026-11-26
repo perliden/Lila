@@ -67,7 +67,7 @@ enum LilaLexicon {
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
-        "union", "match", "compileError", "module", "open", "invocation",
+        "union", "match", "compileError", "module", "open", "invocation", "try",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -1920,6 +1920,12 @@ struct UnaryParser: Parser {
             let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
             input = comptimeCursor
             return .comptimeExpr(operand)
+        }
+        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "try" {
+            var tryCursor = afterWord
+            let operand = try UnaryParser(multiline: multiline).parse(&tryCursor)
+            input = tryCursor
+            return .tryExpr(operand, targetResultType: nil)
         }
         if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "invocation" {
             var invCursor = afterWord

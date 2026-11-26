@@ -759,6 +759,8 @@ final class LilaTempFrameStack: @unchecked Sendable {
     private var frames: [[LilaValue]] = []
     private var stepCounter: UInt64 = 0
 
+    var depth: Int { frames.count }
+
     func push() {
         frames.append([])
     }
@@ -864,6 +866,13 @@ public final class LilaEnvironment: @unchecked Sendable {
 
     var rootEnv: LilaEnvironment {
         parent?.rootEnv ?? self
+    }
+
+    var tempFrameDepth: Int {
+        if let taskFrames = LilaTaskContext.tempFrames {
+            return taskFrames.depth
+        }
+        return rootEnv.statementTempFrames.count
     }
 
     func pushTempFrame() {
@@ -1212,6 +1221,10 @@ public final class LilaEnvironment: @unchecked Sendable {
     }
 }
 
+private enum TryPropagateSignal: Error {
+    case propagate(LilaValue)
+}
+
 // MARK: - Interpreter
 
 public final class LilaInterpreter: Sendable {
@@ -1326,7 +1339,15 @@ public final class LilaInterpreter: Sendable {
                 return .boolean(r)
             }
             let lhs = try await evaluate(expr: lhsExpr, in: env)
-            let rhs = try await evaluate(expr: rhsExpr, in: env)
+            let rhs: LilaValue
+            do {
+                rhs = try await evaluate(expr: rhsExpr, in: env)
+            } catch {
+                if !Self.isAddressableExpr(lhsExpr) {
+                    try? await cleanupBindingValue(lhs, in: env)
+                }
+                throw error
+            }
             return try evaluateBinary(op: op, lhs: lhs, rhs: rhs)
 
         case .call(let name, let args):
@@ -1335,42 +1356,56 @@ public final class LilaInterpreter: Sendable {
                 switch resolved {
                 case .structDef(let def):
                     var fieldsDict: [String: LilaValue] = [:]
-                    let hasLabels = args.contains { $0.label != nil }
-                    if hasLabels {
-                        var seenLabels = Set<String>()
-                        for arg in args {
-                            guard let label = arg.label else {
-                                throw LilaRuntimeError.unknownStructField(structName: name, fieldName: "(positional)")
+                    var unrecordedFieldVals: [LilaValue] = []
+                    do {
+                        let hasLabels = args.contains { $0.label != nil }
+                        if hasLabels {
+                            var seenLabels = Set<String>()
+                            for arg in args {
+                                guard let label = arg.label else {
+                                    throw LilaRuntimeError.unknownStructField(structName: name, fieldName: "(positional)")
+                                }
+                                guard let fieldDef = def.fieldsByName[label] else {
+                                    throw LilaRuntimeError.unknownStructField(structName: name, fieldName: label)
+                                }
+                                guard !seenLabels.contains(label) else {
+                                    throw LilaRuntimeError.duplicateArgumentLabel(type: name, label: label)
+                                }
+                                seenLabels.insert(label)
+                                let val = try await evaluate(expr: arg.expr, in: env)
+                                if !Self.isAddressableExpr(arg.expr) {
+                                    unrecordedFieldVals.append(val)
+                                }
+                                guard fieldDef.type.matches(value: val) else {
+                                    throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
+                                }
+                                fieldsDict[label] = val
                             }
-                            guard let fieldDef = def.fieldsByName[label] else {
-                                throw LilaRuntimeError.unknownStructField(structName: name, fieldName: label)
+                            for fieldDef in def.fields {
+                                if fieldsDict[fieldDef.name] == nil {
+                                    throw LilaRuntimeError.missingStructField(structName: name, fieldName: fieldDef.name)
+                                }
                             }
-                            guard !seenLabels.contains(label) else {
-                                throw LilaRuntimeError.duplicateArgumentLabel(type: name, label: label)
+                        } else {
+                            guard args.count == def.fields.count else {
+                                throw LilaRuntimeError.argumentCountMismatch(expected: def.fields.count, actual: args.count)
                             }
-                            seenLabels.insert(label)
-                            let val = try await evaluate(expr: arg.expr, in: env)
-                            guard fieldDef.type.matches(value: val) else {
-                                throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
+                            for (i, fieldDef) in def.fields.enumerated() {
+                                let val = try await evaluate(expr: args[i].expr, in: env)
+                                if !Self.isAddressableExpr(args[i].expr) {
+                                    unrecordedFieldVals.append(val)
+                                }
+                                guard fieldDef.type.matches(value: val) else {
+                                    throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
+                                }
+                                fieldsDict[fieldDef.name] = val
                             }
-                            fieldsDict[label] = val
                         }
-                        for fieldDef in def.fields {
-                            if fieldsDict[fieldDef.name] == nil {
-                                throw LilaRuntimeError.missingStructField(structName: name, fieldName: fieldDef.name)
-                            }
+                    } catch {
+                        for val in unrecordedFieldVals.reversed() {
+                            try? await cleanupBindingValue(val, in: env)
                         }
-                    } else {
-                        guard args.count == def.fields.count else {
-                            throw LilaRuntimeError.argumentCountMismatch(expected: def.fields.count, actual: args.count)
-                        }
-                        for (i, fieldDef) in def.fields.enumerated() {
-                            let val = try await evaluate(expr: args[i].expr, in: env)
-                            guard fieldDef.type.matches(value: val) else {
-                                throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
-                            }
-                            fieldsDict[fieldDef.name] = val
-                        }
+                        throw error
                     }
                     return .structInstance(type: name, fields: fieldsDict)
 
@@ -1428,12 +1463,23 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.argumentCountMismatch(expected: variantDef.fields.count, actual: args.count)
             }
             var fieldValues: [LilaValue] = []
-            for (i, fieldDef) in variantDef.fields.enumerated() {
-                let val = try await evaluate(expr: args[i].expr, in: env)
-                guard fieldDef.type.matches(value: val) else {
-                    throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
+            var unrecordedFieldVals: [LilaValue] = []
+            do {
+                for (i, fieldDef) in variantDef.fields.enumerated() {
+                    let val = try await evaluate(expr: args[i].expr, in: env)
+                    if !Self.isAddressableExpr(args[i].expr) {
+                        unrecordedFieldVals.append(val)
+                    }
+                    guard fieldDef.type.matches(value: val) else {
+                        throw LilaRuntimeError.typeMismatch(expected: fieldDef.type.descriptionName, actual: val.typeName)
+                    }
+                    fieldValues.append(val)
                 }
-                fieldValues.append(val)
+            } catch {
+                for val in unrecordedFieldVals.reversed() {
+                    try? await cleanupBindingValue(val, in: env)
+                }
+                throw error
             }
             return .unionInstance(
                 type: typeName,
@@ -1620,6 +1666,22 @@ public final class LilaInterpreter: Sendable {
 
         case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .comptimeExpr, .compileError, .reflectCall, .invocation, .variantCandidates:
             throw LilaRuntimeError.invalidControlFlow("unlowered expression cannot be evaluated at runtime")
+
+        case .tryExpr(let inner, let targetResultType):
+            let val = try await evaluate(expr: inner, in: env)
+            guard case .unionInstance(let actualType, let variant, let fieldNames, let fieldValues) = val else {
+                throw LilaRuntimeError.typeMismatch(expected: "Result", actual: val.typeName)
+            }
+            if variant == "Ok" {
+                return fieldValues.first ?? .void
+            }
+            let propagated: LilaValue = .unionInstance(
+                type: targetResultType ?? actualType,
+                variant: "Err",
+                fieldNames: fieldNames,
+                fieldValues: fieldValues
+            )
+            throw TryPropagateSignal.propagate(propagated)
         }
     }
 
@@ -1841,40 +1903,53 @@ public final class LilaInterpreter: Sendable {
         }
         var evaluatedArgs: [LilaValue] = []
         var writeBacks: [(target: ResolvedMutableTarget, box: LilaHeapBox)] = []
-        for (i, param) in params.enumerated() {
-            let arg = args[i]
-            if let label = arg.label, label != param.name {
-                throw LilaRuntimeError.typeMismatch(expected: param.name, actual: label)
-            }
-            let val = try await evaluate(expr: arg.expr, in: callerEnv)
-            if case .pointer(let paramKind, let expectedPointee) = param.type {
-                if case .pointer(_, let existingBox) = val {
-                    guard expectedPointee.matches(value: existingBox.value) else {
-                        throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+        var unrecordedCleanupValues: [LilaValue] = []
+        do {
+            for (i, param) in params.enumerated() {
+                let arg = args[i]
+                if let label = arg.label, label != param.name {
+                    throw LilaRuntimeError.typeMismatch(expected: param.name, actual: label)
+                }
+                let val = try await evaluate(expr: arg.expr, in: callerEnv)
+                if case .pointer(let paramKind, let expectedPointee) = param.type {
+                    if case .pointer(_, let existingBox) = val {
+                        guard expectedPointee.matches(value: existingBox.value) else {
+                            throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                        }
+                        if paramKind.isLocal && !Self.isAddressableExpr(arg.expr) {
+                            callerEnv.recordTemporary(val)
+                        } else if !Self.isAddressableExpr(arg.expr) {
+                            unrecordedCleanupValues.append(val)
+                        }
+                        evaluatedArgs.append(.pointer(kind: paramKind, box: existingBox))
+                    } else {
+                        guard expectedPointee.matches(value: val) else {
+                            throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
+                        }
+                        let box = LilaHeapBox(val)
+                        if arg.marker == .mut {
+                            let resolved = try await resolveMutableTarget(arg.expr, methodName: param.name, in: callerEnv)
+                            writeBacks.append((target: resolved, box: box))
+                        } else if !Self.isAddressableExpr(arg.expr) {
+                            callerEnv.recordTemporary(val)
+                        }
+                        evaluatedArgs.append(.pointer(kind: paramKind, box: box))
                     }
-                    if paramKind.isLocal && !Self.isAddressableExpr(arg.expr) {
-                        callerEnv.recordTemporary(val)
-                    }
-                    evaluatedArgs.append(.pointer(kind: paramKind, box: existingBox))
                 } else {
-                    guard expectedPointee.matches(value: val) else {
+                    if !Self.isAddressableExpr(arg.expr) {
+                        unrecordedCleanupValues.append(val)
+                    }
+                    guard param.type.matches(value: val) else {
                         throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
                     }
-                    let box = LilaHeapBox(val)
-                    if arg.marker == .mut {
-                        let resolved = try await resolveMutableTarget(arg.expr, methodName: param.name, in: callerEnv)
-                        writeBacks.append((target: resolved, box: box))
-                    } else if !Self.isAddressableExpr(arg.expr) {
-                        callerEnv.recordTemporary(val)
-                    }
-                    evaluatedArgs.append(.pointer(kind: paramKind, box: box))
+                    evaluatedArgs.append(val)
                 }
-            } else {
-                guard param.type.matches(value: val) else {
-                    throw LilaRuntimeError.typeMismatch(expected: param.type.descriptionName, actual: val.typeName)
-                }
-                evaluatedArgs.append(val)
             }
+        } catch {
+            for val in unrecordedCleanupValues.reversed() {
+                try? await cleanupBindingValue(val, in: callerEnv)
+            }
+            throw error
         }
         return (evaluatedArgs, writeBacks)
     }
@@ -2350,6 +2425,19 @@ public final class LilaInterpreter: Sendable {
     }
 
     private func executeStatement(_ statement: LilaStmt, in env: LilaEnvironment) async throws -> StmtOutcome {
+        let savedDepth = env.tempFrameDepth
+        do {
+            return try await executeStatementInner(statement, in: env)
+        } catch TryPropagateSignal.propagate(let errVal) {
+            while env.tempFrameDepth > savedDepth {
+                let temps = env.popTempFrame()
+                try await flushTempFrame(temps, in: env)
+            }
+            return .returnValue(errVal)
+        }
+    }
+
+    private func executeStatementInner(_ statement: LilaStmt, in env: LilaEnvironment) async throws -> StmtOutcome {
         switch statement {
         case .letDecl(_, let name, let type, let valueExpr):
             env.pushTempFrame()
