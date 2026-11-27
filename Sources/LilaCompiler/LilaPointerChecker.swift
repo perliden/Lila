@@ -754,12 +754,14 @@ extension LilaTypeChecker {
 
     // MARK: - Path & Source Classification Helpers
 
-    static func isAddressablePath(_ expr: LilaExpr) -> Bool {
+    static func isAddressablePath(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
         switch expr {
-        case .variable, .selfRef:
+        case .variable(let name):
+            return ctx.env.lookupVariable(name) != nil
+        case .selfRef:
             return true
         case .memberAccess(let inner, _):
-            return isAddressablePath(inner)
+            return isAddressablePath(inner, ctx: ctx)
         default:
             return false
         }
@@ -936,7 +938,7 @@ extension LilaTypeChecker {
             }
 
             let targetMode = paramAccessMode(for: param)
-            let isTemp = !isAddressablePath(arg.expr)
+            let isTemp = !isAddressablePath(arg.expr, ctx: ctx)
             let isLocalSelfRef: Bool
             if case .selfRef = arg.expr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
                 isLocalSelfRef = true
@@ -1463,7 +1465,7 @@ extension LilaTypeChecker {
                                 message: "cannot copy single pointer '\(vName)'; use 'takes \(vName)' to transfer it"
                             )
                         }
-                        if isAddressablePath(rawValueExpr) {
+                        if isAddressablePath(rawValueExpr, ctx: ctx) {
                             throw LilaCompileError.pointerError(
                                 code: .LP002,
                                 message: "cannot copy single pointer field without transfer"
@@ -1530,7 +1532,7 @@ extension LilaTypeChecker {
                 guard isTypeAssignable(inferredType, to: targetPointee) else {
                     throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
                 }
-                if isAddressablePath(rawValueExpr) {
+                if isAddressablePath(rawValueExpr, ctx: ctx) {
                     throw LilaCompileError.pointerError(
                         code: .LP014,
                         message: "cannot implicitly create persistent pointer '\(target.descriptionName)' from existing ordinary value"
@@ -1562,7 +1564,7 @@ extension LilaTypeChecker {
             guard isTypeAssignable(inferredType, to: target) else {
                 throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
             }
-            if isAddressablePath(rawValueExpr) && isNonCopyable(inferredType, ctx: ctx) {
+            if isAddressablePath(rawValueExpr, ctx: ctx) && isNonCopyable(inferredType, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     code: .LP011,
                     message: "cannot copy non-copyable value of type '\(inferredType.descriptionName)'"
@@ -1594,7 +1596,7 @@ extension LilaTypeChecker {
                 if case .takes = loweredValue {
                     return (loweredValue, inferredType, nil)
                 }
-                if isAddressablePath(rawValueExpr) {
+                if isAddressablePath(rawValueExpr, ctx: ctx) {
                     throw LilaCompileError.pointerError(
                         code: .LP002,
                         message: "cannot copy single pointer without 'takes'"
@@ -1607,7 +1609,7 @@ extension LilaTypeChecker {
             }
         }
 
-        if isAddressablePath(rawValueExpr) && isNonCopyable(inferredType, ctx: ctx) {
+        if isAddressablePath(rawValueExpr, ctx: ctx) && isNonCopyable(inferredType, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 code: .LP011,
                 message: "cannot copy non-copyable value of type '\(inferredType.descriptionName)'"

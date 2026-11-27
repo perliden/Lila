@@ -1330,6 +1330,9 @@ public enum LilaModuleSystem {
                     if (name == "Ok" || name == "Err") && !unionNames.contains("Result") {
                         unionNames.append("Result")
                     }
+                    if (name == "Some" || name == "None") && !unionNames.contains("Optional") {
+                        unionNames.append("Optional")
+                    }
                     if unionNames.count == 1 {
                         return .memberAccess(target: .variable(unionNames[0]), member: name)
                     }
@@ -1365,6 +1368,9 @@ public enum LilaModuleSystem {
                 case .unionVariants(var unionNames):
                     if (name == "Ok" || name == "Err") && !unionNames.contains("Result") {
                         unionNames.append("Result")
+                    }
+                    if (name == "Some" || name == "None") && !unionNames.contains("Optional") {
+                        unionNames.append("Optional")
                     }
                     if unionNames.count == 1 {
                         return .methodCall(target: .variable(unionNames[0]), method: name, args: resArgs)

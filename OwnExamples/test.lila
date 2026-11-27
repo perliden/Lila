@@ -1,4 +1,0 @@
-object Test {
-    var age : Int32 := 10
-    
-}

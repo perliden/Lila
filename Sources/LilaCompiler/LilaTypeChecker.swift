@@ -818,6 +818,18 @@ public struct LilaTypeEnv: Equatable, Sendable {
             ],
             definingScopeDepth: 0
         )
+        rootScope.unions["Optional"] = CheckedUnionDef(
+            name: "Optional",
+            typeParams: [
+                LilaTypeParam(name: "T"),
+            ],
+            conformances: [],
+            variants: [
+                LilaUnionVariant(name: "Some", fields: [LilaStructField(name: "value", type: .custom("T"))]),
+                LilaUnionVariant(name: "None", fields: []),
+            ],
+            definingScopeDepth: 0
+        )
         self.scopes = [rootScope]
         self.nextUniqueID = 1
     }
@@ -6371,7 +6383,7 @@ public enum LilaTypeChecker {
                     "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be propagated via 'try'"
                 )
             }
-            if isAddressablePath(inner) && isNonCopyable(innerType, ctx: ctx) {
+            if isAddressablePath(inner, ctx: ctx) && isNonCopyable(innerType, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     code: .LP011,
                     message: "cannot copy non-copyable value of type '\(innerType.descriptionName)' in 'try'"
@@ -8379,7 +8391,7 @@ public enum LilaTypeChecker {
             return try checkExpr(.callValue(callee: .variable(name), args: args), expectedType: expectedType, ctx: &ctx)
         }
 
-        if LilaType.builtInTypeNames.contains(name) && name != "Result" {
+        if LilaType.builtInTypeNames.contains(name) && name != "Result" && name != "Optional" {
             if let typeArgs = explicitTypeArgs {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: typeArgs.count)
             }
@@ -10363,7 +10375,7 @@ public enum LilaTypeChecker {
                 "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(subjectType.descriptionName)' is non-copyable"
             )
         }
-        if isAddressablePath(subjectExpr) && isNonCopyable(subjectType, ctx: ctx) {
+        if isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(subjectType, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 code: .LP011,
                 message: "cannot copy non-copyable union value of type '\(subjectType.descriptionName)' in 'match'"

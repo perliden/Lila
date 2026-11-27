@@ -249,18 +249,14 @@ final class LilaStep7Tests: XCTestCase {
 
     func testWildcardAndNestedPatterns() async throws {
         let source = """
-        union Option<T> =
-            | None
-            | Some(value: T)
-
         union List<T> =
             | Empty
             | Node(value: T, next: List<T>)
 
         func main() {
             let a := Some(Result<Int, String>.Ok(42))
-            let b: Option<Result<Int, String>> := Some(Err("boom"))
-            let c: Option<Result<Int, String>> := None
+            let b: Optional<Result<Int, String>> := Some(Err("boom"))
+            let c: Optional<Result<Int, String>> := None
             match a {
                 None => { println("none") }
                 Some(Ok(v)) => { println(v) }
@@ -313,7 +309,6 @@ final class LilaStep7Tests: XCTestCase {
 
         // Bound variable is not visible outside arm
         await assertCompileError("""
-        union Opt = | None | Some(v: Int)
         func main() {
             let x := Some(5)
             match x {
@@ -328,7 +323,6 @@ final class LilaStep7Tests: XCTestCase {
 
         // Bound variable is immutable
         await assertCompileError("""
-        union Opt = | None | Some(v: Int)
         func main() {
             let x := Some(5)
             match x {
@@ -557,15 +551,15 @@ final class LilaStep7Tests: XCTestCase {
     func testInteractiveREPLWithUnions() async throws {
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "union Opt<T> = | None | Some(val: T)",
+            source: "union Maybe<T> = | Nothing | Just(val: T)",
             environment: env
         )
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "let x := Some(123)",
+            source: "let x := Just(123)",
             environment: env
         )
         let res = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "match x { None => { println(0) }\n Some(v) => { println(v) } }",
+            source: "match x { Nothing => { println(0) }\n Just(v) => { println(v) } }",
             environment: env
         )
         XCTAssertEqual(res.output, "123\n")
@@ -690,7 +684,6 @@ final class LilaStep7Tests: XCTestCase {
         // Nested bare identifier matching a field-bearing variant of the expected union reports arity mismatch
         await assertCompileError("""
         union List = | Empty | Node(head: Int, tail: List)
-        union Opt = | None | Some(list: List)
         func main() {
             let x := Some(Empty)
             match x {

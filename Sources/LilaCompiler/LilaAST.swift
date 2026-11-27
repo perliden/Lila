@@ -204,7 +204,7 @@ extension LilaType {
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
         "Invocation", "LiThreadHandle", "LiThread", "ReflectType",
-        "Result",
+        "Result", "Optional",
     ]
 
     /// Built-in sealed numeric and value-capability typespec names that cannot be redefined.

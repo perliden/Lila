@@ -99,7 +99,7 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 | `Self` | Current conforming/enclosing type | *Valid inside `typespec`, `object`, `union` variant fields, and `implements`* |
 | `(P1, P2) -> R` | First-class function type (right-associative) | `(Int, Int) -> Int`, `() -> (Int) -> Void` |
 | `<Identifier>` | User-defined `struct`, `union`, `object`, `newtype`, `alias`, or type parameter | `Point(x: 10, y: 20)`, `CustomerID(42)` |
-| `Name<T1, T2>` | Instantiated generic `object`, `struct`, `union`, or parameterized `alias` | `Box<Int32>`, `Result<Int, String>` |
+| `Name<T1, T2>` | Instantiated generic `object`, `struct`, `union`, or parameterized `alias` | `Box<Int32>`, `Optional<Int>`, `Result<Int, String>` |
 | `T.Assoc` | Associated type projection | `C.Element`, `Self.Element` |
 
 > [!NOTE]
@@ -783,6 +783,7 @@ union List<T> =
   - `break` and `continue` inside a `match` arm target the innermost enclosing loop (`while` or `for`).
 - **Exhaustiveness & Reachability**: The compiler rejects non-exhaustive matches (reporting missing variants) and unreachable/duplicate branches at compile time.
 - **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), and inline `implements`.
+- **Built-In Prelude Unions**: `Optional<T>` (`| Some(value: T) | None`) and `Result<T, E>` (`| Ok(value: T) | Err(error: E)`) are built-in generic unions available everywhere without imports; `Optional` and `Result` cannot be redefined.
 
 ---
 
