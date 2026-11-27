@@ -492,8 +492,8 @@ final class LilaModuleTests: XCTestCase {
 
         func main() {
             let h := Math.Geo.SecretHolder()
-            let t := LiThread.launch(invocation Math.Geo.doubleIt(h))
-            println(join(takes t))
+            let t := LiThreads.launch(invocation Math.Geo.doubleIt(h))
+            println(LiThreads.join(takes t))
         }
         """)
         try await assertEqualAsync(try await runFiles([mod, main]), "42\n")

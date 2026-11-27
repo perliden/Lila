@@ -874,6 +874,8 @@ Inside `comptime` contexts (and abstractly inside generic functions or `takes co
 | `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(fn)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
 | `reflect.hasSideEffect(target, name)` | `Bool` (hierarchy-aware; `"IO"` satisfies `"IO.Console"`, etc.) |
+| `reflect.callerSideEffects()` | `Array<String>` side-effect names permitted in the enclosing caller |
+| `reflect.callerPermitsSideEffect(name)` | `Bool` (hierarchy-aware; checks whether the enclosing caller permits `name`) |
 | `reflect.isPure(target)` | `Bool` |
 
 ```lila
@@ -1086,15 +1088,15 @@ func main() {
 
 ---
 
-## 13. Invocations & Concurrency (`invocation`, `LiThread.launch`)
+## 13. Invocations & Concurrency (`invocation`, `LiThreads`)
 
-LILA provides built-in deferred call invocations and OS/task-backed structured concurrency without external imports:
+LILA provides built-in deferred call invocations (`invocation`, `Invocation<R>`, `execute`) and task-backed structured concurrency via the `LiThreads` standard library module (`LiThreads.launch`, `LiThreads.join`, or `launch` / `join` after `open LiThreads`):
 
 ### Invocations (`invocation`, `Invocation<R>`, `execute`)
 - **`invocation f(args...)`**: Evaluates `args...` eagerly left-to-right (before any `takes` ownership transfer commits) and packages `f` with its bound arguments into a single-use `single ptr Invocation<R>` value.
   - Passing `isolated` fields or isolated object state into an `invocation` is rejected at compile time.
   - Capturing `local ptr` arguments taints the invocation so it cannot escape the local scope (`LP005`).
-  - If an `Invocation<R>` is dropped without being consumed by `execute` or `LiThread.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
+  - If an `Invocation<R>` is dropped without being consumed by `execute` or `LiThreads.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
 - **Effect Annotations on `Invocation<R>`**: Effect annotations attach directly to `Invocation<R>` (never to pointer modifiers):
   - `single ptr @pure Invocation<Int>`
   - `single ptr @sideEffects(IO.Console) Invocation<Void>`
@@ -1102,11 +1104,11 @@ LILA provides built-in deferred call invocations and OS/task-backed structured c
   - `multiple ptr Invocation<R>` is rejected (`LP013`), and `Invocation<R>` cannot be compared with `==` or printed.
 - **`execute(takes inv)`**: Consumes a `single ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
 
-### Launching & Joining Threads (`LiThread.launch`, `LiThreadHandle<R>`, `join`)
-- **`LiThread.launch(takes inv) -> single ptr LiThreadHandle<R>`**: Consumes a `single ptr Invocation<R>` and runs it concurrently, returning a unique `single ptr LiThreadHandle<R>`.
-  - **Transferability**: Compile-time `comptime` reflection checks reject `@sideEffects(State)` invocations, `local ptr` arguments, un-transferred `single ptr` arguments, mutable `multiple mut ptr` arguments, `Invocation` / `LiThreadHandle` values crossing threads, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members.
-  - **Effects**: Callers must be permitted the invocation's side effects (and `@pure` callers cannot call `LiThread.launch`).
-- **`join(takes handle) -> R`**: Consumes a `single ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
+### Launching & Joining Threads (`LiThreads.launch`, `LiThreadHandle<R>`, `LiThreads.join`)
+- **`LiThreads.launch(takes inv) -> single ptr LiThreadHandle<R>`**: Consumes a `single ptr Invocation<R>` and runs it concurrently, returning a unique `single ptr LiThreadHandle<R>`.
+  - **Transferability**: Compile-time `comptime` reflection checks in `LiThreads` reject `@sideEffects(State)` invocations, `local ptr` arguments, un-transferred `single ptr` arguments, mutable `multiple mut ptr` arguments, `Invocation` / `LiThreadHandle` values crossing threads, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members.
+  - **Effects**: Callers must be permitted the invocation's side effects (checked in `LiThreads` via `reflect.callerPermitsSideEffect`, and `@pure` callers cannot call `LiThreads.launch`).
+- **`LiThreads.join(takes handle) -> R`**: Consumes a `single ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
 - **Detachment & Thread Errors**: Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is cleaned up automatically when the thread completes. An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker thread (`LiThread-N`).
 
 ```lila
@@ -1121,8 +1123,8 @@ struct WorkItem {
 
 func main() {
     let item: single ptr WorkItem := WorkItem(value: 21)
-    let handle := LiThread.launch(invocation process(takes item))
-    let result := join(takes handle)
+    let handle := LiThreads.launch(invocation process(takes item))
+    let result := LiThreads.join(takes handle)
     println(result) // Prints 42
 }
 ```

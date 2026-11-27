@@ -288,6 +288,7 @@ enum LilaComptimeEvaluator {
         var evaluatingGlobals: Set<String> = []
         var remainingSteps: Int = maxSteps
         var callDepth: Int = 0
+        var currentCallerEffects: LilaEffectSet = .none
 
         init(typeEnv: LilaTypeEnv) {
             self.typeEnv = typeEnv
@@ -471,6 +472,10 @@ enum LilaComptimeEvaluator {
 
         case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body):
             if isCt { return nil }
+            let savedCallerEffects = state.currentCallerEffects
+            state.currentCallerEffects = state.typeEnv.specializedCallerEffects[name]
+                ?? ann.effectiveEffects(default: name == "main" ? .all : .none)
+            defer { state.currentCallerEffects = savedCallerEffects }
             let bodyEnv: ComptimeEnv
             if let specParams = state.typeEnv.specializedInvocationParams[name], !specParams.isEmpty {
                 let child = ComptimeEnv(parent: env)
@@ -498,8 +503,12 @@ enum LilaComptimeEvaluator {
             if hasComptimeOnlyMember {
                 return nil
             }
+            let objDefault = ann.effectiveEffects(default: .none)
+            let savedCallerEffects = state.currentCallerEffects
+            defer { state.currentCallerEffects = savedCallerEffects }
             let loweredFields = try fields.map { f in
-                LilaObjectField(
+                state.currentCallerEffects = .none
+                return LilaObjectField(
                     visibility: f.visibility,
                     isMutable: f.isMutable,
                     name: f.name,
@@ -508,7 +517,8 @@ enum LilaComptimeEvaluator {
                 )
             }
             let loweredInit = try initDef.map { id in
-                LilaObjectInit(
+                state.currentCallerEffects = id.annotations.effectiveEffects(default: objDefault)
+                return LilaObjectInit(
                     annotations: id.annotations,
                     visibility: id.visibility,
                     params: id.params,
@@ -516,13 +526,15 @@ enum LilaComptimeEvaluator {
                 )
             }
             let loweredDeinit = try deinitDecl.map { dd in
-                LilaObjectDeinit(
+                state.currentCallerEffects = dd.annotations.effectiveEffects(default: objDefault)
+                return LilaObjectDeinit(
                     annotations: dd.annotations,
                     body: try lowerStatements(dd.body, in: env, state: state, executeComptimeBlocks: executeComptimeBlocks)
                 )
             }
             let loweredMethods = try methods.map { m in
-                LilaObjectMethod(
+                state.currentCallerEffects = m.annotations.effectiveEffects(default: objDefault)
+                return LilaObjectMethod(
                     annotations: m.annotations,
                     visibility: m.visibility,
                     isMutating: m.isMutating,
@@ -533,7 +545,8 @@ enum LilaComptimeEvaluator {
                 )
             }
             let loweredOps = try ops.map { op in
-                LilaOperatorDecl(
+                state.currentCallerEffects = op.annotations.effectiveEffects(default: objDefault)
+                return LilaOperatorDecl(
                     annotations: op.annotations,
                     visibility: op.visibility,
                     op: op.op,
@@ -2046,6 +2059,19 @@ enum LilaComptimeEvaluator {
             default:
                 return .runtime(.void)
             }
+
+        case "callerSideEffects":
+            return makeStringArrayValue(state.currentCallerEffects.names)
+
+        case "callerPermitsSideEffect":
+            guard let strExpr = args.first,
+                  case .runtime(.string(let needle)) = try evaluate(expr: strExpr, in: env, state: state) else {
+                throw LilaCompileError.typeMismatch(expected: "String", actual: "non-String")
+            }
+            if let requiredEff = LilaEffect(sourceName: needle) {
+                return .runtime(.boolean(state.currentCallerEffects.permits(requiredEff)))
+            }
+            return .runtime(.boolean(false))
 
         default:
             throw LilaCompileError.undefinedMember(type: "reflect", member: method)

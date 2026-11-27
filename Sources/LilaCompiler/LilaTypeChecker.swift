@@ -797,11 +797,12 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var comptimeFunctions: [String: CheckedFunctionSig] = [:]
     /// Specialized `takes comptime` invocation descriptors keyed by specialized function canonical name -> [paramName: desc].
     public var specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:]
+    /// Specialized caller allowed side effects keyed by specialized function canonical name.
+    public var specializedCallerEffects: [String: LilaEffectSet] = [:]
     /// Static invocation descriptors referenced directly in `reflect.*` calls inside `comptime` blocks.
     public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     public var moduleTree: LilaModuleTree? = nil
     public var cachedComptimeDecls: [LilaStmt] = []
-    public var hasLoadedConcurrencyPrelude: Bool = false
 
     public init() {
         var rootScope = LilaTypeScope()
@@ -1385,7 +1386,7 @@ public enum LilaTypeChecker {
         let enclosingLocalSelfContext: Bool
         let iteratedPaths: [AccessPath]
         let isCheckingAbstractComptimeFunction: Bool
-        let isInsideConcurrencyPrelude: Bool
+        let isInsideLiThreadsModule: Bool
         let lastExprInvocationOrigin: InvocationOrigin?
         let lastExprContainsLocalAccess: Bool
         let lastExprIsAbstractComptimeInvocation: Bool
@@ -1421,7 +1422,7 @@ public enum LilaTypeChecker {
         var enclosingLocalSelfContext: Bool = false
         var iteratedPaths: [AccessPath] = []
         var isCheckingAbstractComptimeFunction: Bool = false
-        var isInsideConcurrencyPrelude: Bool = false
+        var isInsideLiThreadsModule: Bool = false
         var lastExprInvocationOrigin: InvocationOrigin? = nil
         var lastExprContainsLocalAccess: Bool = false
         var lastExprIsAbstractComptimeInvocation: Bool = false
@@ -1470,7 +1471,7 @@ public enum LilaTypeChecker {
                 enclosingLocalSelfContext: enclosingLocalSelfContext,
                 iteratedPaths: iteratedPaths,
                 isCheckingAbstractComptimeFunction: isCheckingAbstractComptimeFunction,
-                isInsideConcurrencyPrelude: isInsideConcurrencyPrelude,
+                isInsideLiThreadsModule: isInsideLiThreadsModule,
                 lastExprInvocationOrigin: lastExprInvocationOrigin,
                 lastExprContainsLocalAccess: lastExprContainsLocalAccess,
                 lastExprIsAbstractComptimeInvocation: lastExprIsAbstractComptimeInvocation
@@ -1506,7 +1507,7 @@ public enum LilaTypeChecker {
             enclosingLocalSelfContext = state.enclosingLocalSelfContext
             iteratedPaths = state.iteratedPaths
             isCheckingAbstractComptimeFunction = state.isCheckingAbstractComptimeFunction
-            isInsideConcurrencyPrelude = state.isInsideConcurrencyPrelude
+            isInsideLiThreadsModule = state.isInsideLiThreadsModule
             lastExprInvocationOrigin = state.lastExprInvocationOrigin
             lastExprContainsLocalAccess = state.lastExprContainsLocalAccess
             lastExprIsAbstractComptimeInvocation = state.lastExprIsAbstractComptimeInvocation
@@ -1523,123 +1524,6 @@ public enum LilaTypeChecker {
         let type: LilaType
         let canAssignLetField: Bool
     }
-
-    // MARK: Concurrency Prelude (`LiThread.launch`)
-
-    private static let concurrencyPreludeFunctionNames: Set<String> = [
-        "__liThread_intToString",
-        "__liThread_isTransferableType",
-        "__liThread_isTransferableArg",
-        "__LiThread_launch",
-    ]
-
-    private static let concurrencyPreludeSource = """
-    comptime func __liThread_intToString(n: Int) -> String {
-        if n == 0 { return "0" }
-        var v := n
-        var neg := false
-        if v < 0 {
-            neg := true
-            v := -v
-        }
-        var digits: Collections.Array<String> := ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-        var out := ""
-        while v > 0 {
-            let q := v / 10
-            let rem := v - q * 10
-            out := digits[rem] ++ out
-            v := q
-        }
-        if neg { return "-" ++ out }
-        return out
-    }
-
-    comptime func __liThread_isTransferableType(t: ReflectType, visited: Collections.Array<ReflectType>) -> Bool {
-        if reflect.isVoid(t) { return true }
-        if !reflect.isConcrete(t) { return false }
-        if reflect.isInvocation(t) || reflect.isThreadHandle(t) { return false }
-        if reflect.isPointer(t) {
-            let acc := reflect.pointerAccess(t)
-            if acc == "local" { return false }
-            if acc == "multiple" && reflect.isPointerMutable(t) { return false }
-            return __liThread_isTransferableType(reflect.pointee(t), visited)
-        }
-        if reflect.isFunction(t) { return true }
-        if reflect.isNewtype(t) {
-            return __liThread_isTransferableType(reflect.underlyingType(t), visited)
-        }
-        for seen in visited {
-            if seen == t { return true }
-        }
-        var nextVisited := visited
-        nextVisited.add(t)
-        if reflect.isArray(t) {
-            return __liThread_isTransferableType(reflect.elementType(t), nextVisited)
-        }
-        if reflect.isStruct(t) || reflect.isObject(t) {
-            for f in reflect.fields(t) {
-                if !__liThread_isTransferableType(f.type(), nextVisited) {
-                    return false
-                }
-            }
-            return true
-        }
-        if reflect.isUnion(t) {
-            for v in reflect.variants(t) {
-                var i := 0
-                while i < v.fieldCount() {
-                    if !__liThread_isTransferableType(v.fieldTypeHandle(i), nextVisited) {
-                        return false
-                    }
-                    i := i + 1
-                }
-            }
-            return true
-        }
-        return true
-    }
-
-    comptime func __liThread_isTransferableArg(t: ReflectType, access: String, isMutable: Bool, isTransferred: Bool) -> Bool {
-        if access == "local" { return false }
-        if access == "multiple" && isMutable { return false }
-        if access == "single" && !isTransferred { return false }
-        let empty: Collections.Array<ReflectType> := []
-        return __liThread_isTransferableType(t, empty)
-    }
-
-    func __LiThread_launch<R>(takes comptime function: single ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>) -> single ptr LiThreadHandle<R> {
-        comptime {
-            var idx := 1
-            for arg in reflect.args(function) {
-                if !__liThread_isTransferableArg(arg.type(), arg.access(), arg.isMutable(), arg.isTransferred()) {
-                    let idxStr := __liThread_intToString(idx)
-                    if arg.access() == "local" {
-                        compileError("argument " ++ idxStr ++ " '" ++ arg.name() ++ "': local access cannot cross threads")
-                    }
-                    if arg.access() == "multiple" && arg.isMutable() {
-                        compileError("argument " ++ idxStr ++ " '" ++ arg.name() ++ "': mutable multiple ptr cannot cross threads")
-                    }
-                    compileError("argument " ++ idxStr ++ " '" ++ arg.name() ++ "' of type '" ++ arg.type().name() ++ "' cannot cross threads")
-                }
-                idx := idx + 1
-            }
-            let retType := reflect.returnType(function)
-            let empty: Collections.Array<ReflectType> := []
-            if !__liThread_isTransferableType(retType, empty) {
-                compileError("the result type '" ++ retType.name() ++ "' cannot cross threads")
-            }
-        }
-        return __spawnUnchecked(takes function)
-    }
-    """
-
-    private static let concurrencyPreludeStmts: [LilaStmt] = {
-        do {
-            return try parseLila(source: concurrencyPreludeSource)
-        } catch {
-            fatalError("Failed to parse built-in concurrency prelude: \(error)")
-        }
-    }()
 
     // MARK: Public Entry Points
 
@@ -1673,10 +1557,9 @@ public enum LilaTypeChecker {
 
         var env = LilaTypeEnv()
         env.moduleTree = resolved.moduleTree
-        env.hasLoadedConcurrencyPrelude = true
         var ctx = CheckContext(env: env)
 
-        let allInputDecls = concurrencyPreludeStmts + resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
+        let allInputDecls = resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
         var lowered = try checkStatementList(
             allInputDecls,
             isTopLevelProgram: true,
@@ -1739,10 +1622,9 @@ public enum LilaTypeChecker {
 
         var ctx = CheckContext(env: typeEnv)
         var preludeLowered: [LilaStmt] = []
-        if let preludeProg, !ctx.env.hasLoadedConcurrencyPrelude {
+        if let preludeProg {
             ctx.env.moduleTree = preludeProg.moduleTree
-            ctx.env.hasLoadedConcurrencyPrelude = true
-            let preludeAll = concurrencyPreludeStmts + preludeProg.moduleConstStmts + preludeProg.entryGlobalStmts + preludeProg.otherDeclStmts
+            let preludeAll = preludeProg.moduleConstStmts + preludeProg.entryGlobalStmts + preludeProg.otherDeclStmts
             preludeLowered = try checkStatementList(
                 preludeAll,
                 isInteractiveRoot: true,
@@ -1764,6 +1646,11 @@ public enum LilaTypeChecker {
             canonicalAliasTargets: turnProg.canonicalAliasTargets
         )
         lowered = preludeLowered + lowered
+        for stmt in lowered {
+            if case .funcDecl(_, _, isComptime: true, _, _, _, _, _) = stmt {
+                ctx.env.cachedComptimeDecls.append(stmt)
+            }
+        }
         lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
         for stmt in lowered {
             switch stmt {
@@ -4342,8 +4229,8 @@ public enum LilaTypeChecker {
                 ctx.isInComptimeBlockOrExpr = false
                 ctx.currentAllowedEffects = isComptime ? .none : annotations.effectiveEffects(default: defaultEffects)
                 ctx.currentIsPure = annotations.isPure
-                if Self.concurrencyPreludeFunctionNames.contains(sig.canonicalName) {
-                    ctx.isInsideConcurrencyPrelude = true
+                if sig.canonicalName.hasPrefix("LiThreads.") {
+                    ctx.isInsideLiThreadsModule = true
                 }
 
                 if !sig.typeParams.isEmpty || sig.params.contains(where: \.isComptime) {
@@ -5896,13 +5783,6 @@ public enum LilaTypeChecker {
             }
 
         case .methodCall(let targetExpr, let methodName, let args):
-            if case .variable("LiThread") = targetExpr {
-                guard methodName == "launch" else {
-                    throw LilaCompileError.undefinedMember(type: "LiThread", member: methodName)
-                }
-                let (e, t) = try checkCall(name: "__LiThread_launch", explicitTypeArgs: nil, args: args, expectedType: expectedType, ctx: &ctx)
-                return (e, t, nil)
-            }
             if case .variable(let typeName) = targetExpr,
                ctx.env.lookupVariable(typeName) == nil,
                ctx.env.lookupFunctionOrAlias(typeName) == nil,
@@ -6864,6 +6744,28 @@ public enum LilaTypeChecker {
                 retType = .void
             }
             return (.reflectCall(method: method, targetType: resolvedTargetType, args: outArgs), retType)
+
+        case "callerSideEffects":
+            if rawTargetType != nil || !rawArgs.isEmpty {
+                throw LilaCompileError.argumentCountMismatch(
+                    expected: 0,
+                    actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
+                )
+            }
+            return (.reflectCall(method: "callerSideEffects", targetType: nil, args: []), try makeReflectArrayType(.string))
+
+        case "callerPermitsSideEffect":
+            if rawTargetType != nil || rawArgs.count != 1 {
+                throw LilaCompileError.argumentCountMismatch(
+                    expected: 1,
+                    actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
+                )
+            }
+            let (strExpr, strType) = try checkExpr(rawArgs[0], expectedType: .string, ctx: &ctx)
+            guard strType == .string else {
+                throw LilaCompileError.typeMismatch(expected: "String", actual: strType.descriptionName)
+            }
+            return (.reflectCall(method: "callerPermitsSideEffect", targetType: nil, args: [strExpr]), .bool)
 
         default:
             throw LilaCompileError.undefinedMember(type: "reflect", member: method)
@@ -8297,7 +8199,7 @@ public enum LilaTypeChecker {
         }
 
         if name == "execute" || name == "__spawnUnchecked" {
-            if name == "__spawnUnchecked" && !ctx.isInsideConcurrencyPrelude {
+            if name == "__spawnUnchecked" && !ctx.isInsideLiThreadsModule {
                 throw LilaCompileError.undefinedFunction(name)
             }
             guard args.count == 1 else {
@@ -8349,8 +8251,11 @@ public enum LilaTypeChecker {
             }
         }
 
-        if name == "join" {
-            try requirePureCall(calleeIsPure: false, operation: "join", ctx: ctx)
+        if name == "__joinThread" {
+            if !ctx.isInsideLiThreadsModule {
+                throw LilaCompileError.undefinedFunction(name)
+            }
+            try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: ctx)
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
@@ -8877,8 +8782,7 @@ public enum LilaTypeChecker {
                         "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' is not statically unique: \(reason)"
                     )
                 }
-                if sig.canonicalName == "__LiThread_launch" {
-                    try requireEffects(desc.effectiveEffects, operation: "launching '\(desc.targetDisplayName)'", ctx: ctx)
+                if sig.canonicalName == "LiThreads.launch" {
                     if (meta.containsLocal || desc.containsLocalAccess) && desc.args.allSatisfy({ $0.access != "local" }) {
                         throw LilaCompileError.pointerError(
                             code: .LP005,
@@ -8890,13 +8794,15 @@ public enum LilaTypeChecker {
             }
         }
 
+        let callerAllowedEffects = ctx.currentAllowedEffects
         var monoName = sig.canonicalName
         if !typeArgs.isEmpty {
             monoName += "__mono<\(typeArgs.map(mangleType).joined(separator: ","))>"
         }
         if !comptimeParamDescriptors.isEmpty {
             let invFp = subParams.filter(\.isComptime).map { comptimeParamDescriptors[$0.name]!.fingerprint }.joined(separator: ";")
-            monoName += "__inv<\(invFp)>"
+            let effFp = callerAllowedEffects.names.joined(separator: ",")
+            monoName += "__inv<\(invFp)>__eff<\(effFp)>"
         }
 
         if ctx.env.instantiatedFunctions[monoName] == nil {
@@ -8926,6 +8832,7 @@ public enum LilaTypeChecker {
             )
             if !comptimeParamDescriptors.isEmpty {
                 ctx.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
+                ctx.env.specializedCallerEffects[monoName] = callerAllowedEffects
             }
 
             let depth = min(sig.definingScopeDepth, ctx.env.scopes.count - 1)
@@ -8951,8 +8858,8 @@ public enum LilaTypeChecker {
                 ctx.currentIsPure = sig.annotations.isPure
                 ctx.currentAllowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .none)
                 ctx.isCheckingAbstractComptimeFunction = false
-                if Self.concurrencyPreludeFunctionNames.contains(sig.canonicalName) {
-                    ctx.isInsideConcurrencyPrelude = true
+                if sig.canonicalName.hasPrefix("LiThreads.") {
+                    ctx.isInsideLiThreadsModule = true
                 }
 
                 let rawBody = sig.rawBody ?? []

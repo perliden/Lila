@@ -229,21 +229,31 @@ public enum LilaModuleSystem {
             return []
         }
         let fm = FileManager.default
-        let collectionsURL = root.appendingPathComponent("Collections.lila")
-        guard fm.fileExists(atPath: collectionsURL.path),
-              let data = try? Data(contentsOf: collectionsURL),
-              let source = String(data: data, encoding: .utf8) else {
+        let existingPaths = Set(existingFileNames.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        guard let urls = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
             return []
         }
-        // Avoid duplicating if the caller explicitly passed the stdlib file itself.
-        let stdPath = collectionsURL.standardizedFileURL.path
-        for name in existingFileNames {
-            if URL(fileURLWithPath: name).standardizedFileURL.path == stdPath {
-                return []
+        let lilaURLs = urls
+            .filter { $0.pathExtension == "lila" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var parsedFiles: [LilaParsedFile] = []
+        for url in lilaURLs {
+            let stdPath = url.standardizedFileURL.path
+            if existingPaths.contains(stdPath) {
+                continue
             }
+            guard let data = try? Data(contentsOf: url),
+                  let source = String(data: data, encoding: .utf8) else {
+                continue
+            }
+            let stmts = try parseLila(source: source)
+            parsedFiles.append(LilaParsedFile(name: url.path, statements: stmts))
         }
-        let stmts = try parseLila(source: source)
-        return [LilaParsedFile(name: collectionsURL.path, statements: stmts)]
+        return parsedFiles
     }
 
     /// Pass 1 + Pass 2 over a complete set of parsed files, returning lowered statements ready for type checking.

@@ -569,7 +569,7 @@ final class LilaOptionalTests: XCTestCase {
             }
         }
 
-        // Returning Optional<Int> from LiThread.launch / join
+        // Returning Optional<Int> from LiThreads.launch / LiThreads.join
         let threadSource = """
         @pure func computeOpt(ok: Bool) -> Optional<Int> {
             if ok {
@@ -579,13 +579,13 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         func main() {
-            let h1 := LiThread.launch(invocation computeOpt(true))
-            let h2 := LiThread.launch(invocation computeOpt(false))
-            match join(takes h1) {
+            let h1 := LiThreads.launch(invocation computeOpt(true))
+            let h2 := LiThreads.launch(invocation computeOpt(false))
+            match LiThreads.join(takes h1) {
                 Some(v) => { println(v) }
                 None => { println("none") }
             }
-            match join(takes h2) {
+            match LiThreads.join(takes h2) {
                 Some(v) => { println(v) }
                 None => { println("none") }
             }

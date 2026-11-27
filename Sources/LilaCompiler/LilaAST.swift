@@ -203,7 +203,7 @@ extension LilaType {
         "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
-        "Invocation", "LiThreadHandle", "LiThread", "ReflectType",
+        "Invocation", "LiThreadHandle", "ReflectType",
         "Result", "Optional",
     ]
 
