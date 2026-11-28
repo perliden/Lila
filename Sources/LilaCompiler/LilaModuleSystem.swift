@@ -216,6 +216,23 @@ public struct ResolvedProgram: Sendable {
     public let otherDeclStmts: [LilaStmt]
     public let moduleTree: LilaModuleTree
     public let canonicalAliasTargets: [String: String]
+    public let warnings: [LilaCompileWarning]
+
+    public init(
+        moduleConstStmts: [LilaStmt],
+        entryGlobalStmts: [LilaStmt],
+        otherDeclStmts: [LilaStmt],
+        moduleTree: LilaModuleTree,
+        canonicalAliasTargets: [String: String],
+        warnings: [LilaCompileWarning] = []
+    ) {
+        self.moduleConstStmts = moduleConstStmts
+        self.entryGlobalStmts = entryGlobalStmts
+        self.otherDeclStmts = otherDeclStmts
+        self.moduleTree = moduleTree
+        self.canonicalAliasTargets = canonicalAliasTargets
+        self.warnings = warnings
+    }
 }
 
 // MARK: - Module System Builder & Resolver
@@ -539,7 +556,7 @@ public enum LilaModuleSystem {
                 )
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
 
-            case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _):
+            case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _, _):
                 try registerModuleDeclaration(
                     name: name,
                     kind: .funcDecl,
@@ -803,6 +820,7 @@ public enum LilaModuleSystem {
     private struct LocalScope {
         var locals: Set<String> = []
         var openedModules: [ModuleID] = []
+        var whereDecls: [String: ModuleDeclEntry] = [:]
     }
 
     private enum ResolvedEntity: Equatable {
@@ -913,6 +931,17 @@ public enum LilaModuleSystem {
             var candidates: [ResolvedEntity] = []
             if scope.locals.contains(name) {
                 addUnique(.localBinding(name: name), to: &candidates)
+            }
+            if let whereEntry = scope.whereDecls[name] {
+                addUnique(.declaration(whereEntry), to: &candidates)
+            }
+            for entry in scope.whereDecls.values where entry.kind == .unionDecl {
+                if entry.unionVariantNames.contains(name) {
+                    addUnique(
+                        .unionVariant(unionCanonicalName: entry.canonicalName, ownerModule: moduleID, visibility: .private),
+                        to: &candidates
+                    )
+                }
             }
             for openMod in scope.openedModules {
                 collectFromOpenedModule(openMod, name: name, viewerModule: moduleID, into: &candidates, tree: tree)
@@ -1031,6 +1060,23 @@ public enum LilaModuleSystem {
         var otherDeclStmts: [LilaStmt] = []
         var canonicalAliasTargets: [String: String] = [:]
         var funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
+        var warnings: [LilaCompileWarning] = []
+        var usedWherePrefixes: Set<String> = []
+
+        func allocateWherePrefix(forEnclosing canonicalName: String) -> String {
+            let direct = "\(canonicalName).where"
+            if usedWherePrefixes.insert(direct).inserted {
+                return direct
+            }
+            var idx = 2
+            while true {
+                let candidate = "\(canonicalName)#\(idx).where"
+                if usedWherePrefixes.insert(candidate).inserted {
+                    return candidate
+                }
+                idx += 1
+            }
+        }
 
         func resolveType(
             _ type: LilaType,
@@ -1041,7 +1087,7 @@ public enum LilaModuleSystem {
         ) throws -> LilaType {
             switch type {
             case .int16, .int32, .int64, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor:
+                 .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor, .inferred:
                 return type
 
             case .buffer(let elem):
@@ -1669,7 +1715,7 @@ public enum LilaModuleSystem {
             // Pre-populate block-local declarations so forward-referenced/mutually-recursive local decls shadow outer opens.
             for stmt in stmts {
                 switch stmt {
-                case .funcDecl(_, _, _, let name, _, _, _, _),
+                case .funcDecl(_, _, _, let name, _, _, _, _, _),
                      .structDecl(_, let name, _, _, _, _),
                      .unionDecl(_, let name, _, _, _),
                      .objectDecl(_, _, let name, _, _, _, _, _, _, _, _),
@@ -1828,7 +1874,7 @@ public enum LilaModuleSystem {
                     }
                     out.append(.matchStmt(subject: resSub, arms: resArms))
 
-                case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body):
+                case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local function '\(name)'")
                     }
@@ -1847,11 +1893,30 @@ public enum LilaModuleSystem {
                     }
                     let resRet = try resolveType(ret, in: moduleID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: [])
                     scopes[scopes.count - 1].locals.insert(name)
-                    var fnScopes = scopes
-                    let fnLocals = Set(params.map(\.name)).union(resTp.filter(\.isComptime).map(\.name))
-                    fnScopes.append(LocalScope(locals: fnLocals, openedModules: []))
-                    let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
-                    out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody))
+                    let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
+                    let fnLocals = Set(params.map(\.name)).union(fnComptimes)
+                    if !whereDecls.isEmpty {
+                        let parentPrefix = tree.nodes[moduleID].canonicalPrefix
+                        let enclCanonBase = parentPrefix.isEmpty ? name : "\(parentPrefix).\(name)"
+                        let (resWhere, resBody) = try resolveWhereModule(
+                            whereDecls: whereDecls,
+                            wherePrefix: allocateWherePrefix(forEnclosing: enclCanonBase),
+                            enclosingDisplayName: name,
+                            enclosingParamNames: Set(params.map(\.name)),
+                            enclosingComptimeNames: fnComptimes,
+                            enclosingTypeParamNames: fnTypeParams,
+                            enclosingAssocNames: [],
+                            enclosingBody: body,
+                            outerScopes: scopes,
+                            in: moduleID
+                        )
+                        out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere))
+                    } else {
+                        var fnScopes = scopes
+                        fnScopes.append(LocalScope(locals: fnLocals, openedModules: []))
+                        let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: []))
+                    }
 
                 case .aliasDecl(let vis, let name, let target):
                     guard vis == .private else {
@@ -2055,12 +2120,42 @@ public enum LilaModuleSystem {
                         isComptime: $0.isComptime
                     )
                 }
+                if !initDef.whereDecls.isEmpty {
+                    let (resWhere, resBody) = try resolveWhereModule(
+                        whereDecls: initDef.whereDecls,
+                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).init"),
+                        enclosingDisplayName: "init",
+                        enclosingParamNames: Set(initDef.params.map(\.name)),
+                        enclosingComptimeNames: objComptimeNames,
+                        enclosingTypeParamNames: objTypeParams,
+                        enclosingAssocNames: assocNames,
+                        enclosingBody: initDef.body,
+                        outerScopes: localScopes,
+                        in: moduleID
+                    )
+                    return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody, whereDecls: resWhere)
+                }
                 var initScopes = objBaseScopes
                 initScopes.append(LocalScope(locals: Set(initDef.params.map(\.name)), openedModules: []))
                 let resBody = try resolveBlockStatements(initDef.body, in: moduleID, localScopes: initScopes, activeTypeParams: objTypeParams)
                 return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody)
             }
             let resDeinit = try deinitDecl.map { d -> LilaObjectDeinit in
+                if !d.whereDecls.isEmpty {
+                    let (resWhere, resBody) = try resolveWhereModule(
+                        whereDecls: d.whereDecls,
+                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).deinit"),
+                        enclosingDisplayName: "deinit",
+                        enclosingParamNames: [],
+                        enclosingComptimeNames: objComptimeNames,
+                        enclosingTypeParamNames: objTypeParams,
+                        enclosingAssocNames: assocNames,
+                        enclosingBody: d.body,
+                        outerScopes: localScopes,
+                        in: moduleID
+                    )
+                    return LilaObjectDeinit(annotations: d.annotations, body: resBody, whereDecls: resWhere)
+                }
                 let resBody = try resolveBlockStatements(d.body, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
                 return LilaObjectDeinit(annotations: d.annotations, body: resBody)
             }
@@ -2077,6 +2172,21 @@ public enum LilaModuleSystem {
                     )
                 }
                 let resRet = try resolveType(m.returnType, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                if !m.whereDecls.isEmpty {
+                    let (resWhere, resBody) = try resolveWhereModule(
+                        whereDecls: m.whereDecls,
+                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).\(m.name)"),
+                        enclosingDisplayName: m.name,
+                        enclosingParamNames: Set(m.params.map(\.name)),
+                        enclosingComptimeNames: objComptimeNames,
+                        enclosingTypeParamNames: objTypeParams,
+                        enclosingAssocNames: assocNames,
+                        enclosingBody: m.body,
+                        outerScopes: localScopes,
+                        in: moduleID
+                    )
+                    return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)
+                }
                 var mScopes = objBaseScopes
                 mScopes.append(LocalScope(locals: Set(m.params.map(\.name)), openedModules: []))
                 let resBody = try resolveBlockStatements(m.body, in: moduleID, localScopes: mScopes, activeTypeParams: objTypeParams)
@@ -2095,6 +2205,21 @@ public enum LilaModuleSystem {
                     )
                 }
                 let resRet = try resolveType(op.returnType, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                if !op.whereDecls.isEmpty {
+                    let (resWhere, resBody) = try resolveWhereModule(
+                        whereDecls: op.whereDecls,
+                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).op_\(op.op.mangledName)"),
+                        enclosingDisplayName: "operator \(op.op.rawValue)",
+                        enclosingParamNames: Set(op.params.map(\.name)),
+                        enclosingComptimeNames: objComptimeNames,
+                        enclosingTypeParamNames: objTypeParams,
+                        enclosingAssocNames: assocNames,
+                        enclosingBody: op.body,
+                        outerScopes: localScopes,
+                        in: moduleID
+                    )
+                    return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)
+                }
                 var opScopes = objBaseScopes
                 opScopes.append(LocalScope(locals: Set(op.params.map(\.name)), openedModules: []))
                 let resBody = try resolveBlockStatements(op.body, in: moduleID, localScopes: opScopes, activeTypeParams: objTypeParams)
@@ -2113,6 +2238,298 @@ public enum LilaModuleSystem {
                 methods: resMethods,
                 operators: resOps
             )
+        }
+
+        func resolveWhereModule(
+            whereDecls: [LilaStmt],
+            wherePrefix: String,
+            enclosingDisplayName: String,
+            enclosingParamNames: Set<String>,
+            enclosingComptimeNames: Set<String>,
+            enclosingTypeParamNames: Set<String>,
+            enclosingAssocNames: Set<String>,
+            enclosingBody: [LilaStmt],
+            outerScopes: [LocalScope],
+            in moduleID: ModuleID
+        ) throws -> (resolvedWhere: [LilaStmt], resolvedBody: [LilaStmt]) {
+            // 1. Validate permitted constructs and collect `open` directives + declared entries.
+            var whereOpens: [ModuleID] = []
+            var whereEntries: [String: ModuleDeclEntry] = [:]
+            var declaredOrder: [(name: String, entry: ModuleDeclEntry)] = []
+
+            func registerWhereDecl(name: String, kind: ModuleDeclKind, unionVariants: [String] = [], isComptimeFunc: Bool = false) throws {
+                if LilaType.builtInTypeNames.contains(name) {
+                    throw LilaCompileError.cannotRedefineBuiltInType(name)
+                }
+                if LilaType.builtInTypespecNames.contains(name) {
+                    throw LilaCompileError.cannotRedefineBuiltInTypespec(name)
+                }
+                if whereEntries[name] != nil {
+                    throw LilaCompileError.duplicateDeclaration(name)
+                }
+                if name == enclosingDisplayName {
+                    throw LilaCompileError.whereDeclConflictsWithEnclosing(name: name, enclosing: enclosingDisplayName)
+                }
+                if enclosingParamNames.contains(name) {
+                    throw LilaCompileError.whereDeclConflictsWithParameter(name: name, param: name, enclosing: enclosingDisplayName)
+                }
+                let canon = "\(wherePrefix).\(name)"
+                let entry = ModuleDeclEntry(
+                    name: name,
+                    canonicalName: canon,
+                    kind: kind,
+                    visibility: .private,
+                    ownerModule: moduleID,
+                    unionVariantNames: unionVariants,
+                    isModuleConst: kind == .letDecl,
+                    isComptimeFunc: isComptimeFunc
+                )
+                whereEntries[name] = entry
+                declaredOrder.append((name: name, entry: entry))
+            }
+
+            for decl in whereDecls {
+                switch decl {
+                case .openDecl(let path):
+                    let targetID = try resolveOpenPath(path, from: moduleID, in: tree)
+                    if !whereOpens.contains(targetID) {
+                        whereOpens.append(targetID)
+                    }
+                case .funcDecl(_, _, let isCt, let name, _, _, _, _, _):
+                    try registerWhereDecl(name: name, kind: .funcDecl, isComptimeFunc: isCt)
+                case .letDecl(_, let name, _, _):
+                    try registerWhereDecl(name: name, kind: .letDecl)
+                case .structDecl(_, let name, _, _, _, _):
+                    try registerWhereDecl(name: name, kind: .structDecl)
+                case .unionDecl(_, let name, _, _, let variants):
+                    try registerWhereDecl(name: name, kind: .unionDecl, unionVariants: variants.map(\.name))
+                case .objectDecl(_, _, let name, _, _, _, _, _, _, _, _):
+                    try registerWhereDecl(name: name, kind: .objectDecl)
+                case .newtypeDecl(_, let name, _, _):
+                    try registerWhereDecl(name: name, kind: .newtypeDecl)
+                case .aliasDecl(_, let name, _), .aliasTypeDecl(_, let name, _), .genericAliasDecl(_, let name, _, _):
+                    try registerWhereDecl(name: name, kind: .aliasDecl)
+                case .typespecDecl(_, let name, _, _, _, _):
+                    try registerWhereDecl(name: name, kind: .typespecDecl)
+                case .comptimeBlock:
+                    break
+                case .varDecl:
+                    throw LilaCompileError.whereDeclNotAllowed(kind: "mutable 'var' declaration")
+                case .moduleDecl, .moduleHeader:
+                    throw LilaCompileError.whereDeclNotAllowed(kind: "'module' declaration")
+                default:
+                    throw LilaCompileError.whereDeclNotAllowed(kind: "executable statement")
+                }
+            }
+
+            // 2. Check module collisions and emit shadowing warnings against outer declarations.
+            var checkOuterScopes = outerScopes
+            if !whereOpens.isEmpty {
+                checkOuterScopes.append(LocalScope(locals: [], openedModules: whereOpens, whereDecls: [:]))
+            }
+            for (name, _) in declaredOrder {
+                try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: checkOuterScopes, tree: tree)
+                if let outerLookup = try? lookupUnqualified(name, in: moduleID, localScopes: checkOuterScopes, tree: tree) {
+                    switch outerLookup {
+                    case .localBinding, .declaration, .unionVariants:
+                        warnings.append(
+                            LilaCompileWarning(
+                                message: "'\(name)' in 'where' module of '\(enclosingDisplayName)' shadows an outer declaration"
+                            )
+                        )
+                    case .module, .none:
+                        break
+                    }
+                }
+            }
+
+            // 3. Build inner lookup scopes for declarations inside `where`
+            // (`whereOpens` stays strictly inside `whereInnerScopes` and never enters `bodyScopes`).
+            var whereInnerScopes = outerScopes
+            if !enclosingComptimeNames.isEmpty {
+                whereInnerScopes.append(LocalScope(locals: enclosingComptimeNames))
+            }
+            if !whereOpens.isEmpty {
+                whereInnerScopes.append(LocalScope(locals: [], openedModules: whereOpens, whereDecls: [:]))
+            }
+            whereInnerScopes.append(LocalScope(locals: [], openedModules: [], whereDecls: whereEntries))
+
+            var whereConsts: [(canonicalName: String, stmt: LilaStmt)] = []
+            var whereOtherDecls: [LilaStmt] = []
+            var whereFuncRefs: [String: (vars: Set<String>, calls: Set<String>)] = [:]
+
+            for decl in whereDecls {
+                switch decl {
+                case .openDecl:
+                    break
+
+                case .letDecl(_, let name, let rawType, let val):
+                    let canon = whereEntries[name]!.canonicalName
+                    let resType = try rawType.map {
+                        try resolveType($0, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                    }
+                    let resVal = try resolveExpr(val, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    let wrappedVal: LilaExpr
+                    if case .comptimeExpr = resVal {
+                        wrappedVal = resVal
+                    } else {
+                        wrappedVal = .comptimeExpr(resVal)
+                    }
+                    whereConsts.append((canon, .letDecl(visibility: .private, name: canon, type: resType, value: wrappedVal)))
+
+                case .funcDecl(_, let ann, let isCt, let name, let tp, let params, let ret, let body, let nestedWhere):
+                    let canon = whereEntries[name]!.canonicalName
+                    let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    for p in params {
+                        try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: whereInnerScopes, tree: tree)
+                    }
+                    let resParams = try params.map {
+                        LilaParam(
+                            name: $0.name,
+                            type: try resolveType($0.type, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames),
+                            isTakes: $0.isTakes,
+                            isComptime: $0.isComptime
+                        )
+                    }
+                    let resRet = try resolveType(ret, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames)
+                    let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
+                    let fnLocals = Set(params.map(\.name)).union(fnComptimes)
+                    let resNestedWhere: [LilaStmt]
+                    let resBody: [LilaStmt]
+                    if !nestedWhere.isEmpty {
+                        (resNestedWhere, resBody) = try resolveWhereModule(
+                            whereDecls: nestedWhere,
+                            wherePrefix: allocateWherePrefix(forEnclosing: canon),
+                            enclosingDisplayName: name,
+                            enclosingParamNames: Set(params.map(\.name)),
+                            enclosingComptimeNames: fnComptimes,
+                            enclosingTypeParamNames: fnTypeParams,
+                            enclosingAssocNames: enclosingAssocNames,
+                            enclosingBody: body,
+                            outerScopes: whereInnerScopes,
+                            in: moduleID
+                        )
+                    } else {
+                        resNestedWhere = []
+                        var fnScopes = whereInnerScopes
+                        fnScopes.append(LocalScope(locals: fnLocals, openedModules: []))
+                        resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                    }
+                    var refs = (vars: Set<String>(), calls: Set<String>())
+                    collectExprReferences(in: resBody, into: &refs)
+                    collectExprReferences(in: resNestedWhere, into: &refs)
+                    whereFuncRefs[canon] = refs
+                    funcReferencesByCanonical[canon] = refs
+                    whereOtherDecls.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resNestedWhere))
+
+                case .structDecl(_, let name, let tp, let conf, let fields, let deinitBody):
+                    let canon = whereEntries[name]!.canonicalName
+                    let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: stParams)
+                    let resFields = try fields.map {
+                        LilaStructField(
+                            name: $0.name,
+                            type: try resolveType($0.type, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: stParams, assocNames: enclosingAssocNames)
+                        )
+                    }
+                    var deinitScopes = whereInnerScopes
+                    deinitScopes.append(LocalScope(locals: Set(resFields.map(\.name)), openedModules: []))
+                    let resDeinit = try deinitBody.map {
+                        try resolveBlockStatements($0, in: moduleID, localScopes: deinitScopes, activeTypeParams: stParams)
+                    }
+                    whereOtherDecls.append(.structDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
+
+                case .unionDecl(_, let name, let tp, let conf, let variants):
+                    let canon = whereEntries[name]!.canonicalName
+                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: uParams)
+                    let resVariants = try variants.map { v in
+                        LilaUnionVariant(
+                            name: v.name,
+                            fields: try v.fields.map {
+                                LilaStructField(
+                                    name: $0.name,
+                                    type: try resolveType($0.type, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: uParams, assocNames: enclosingAssocNames)
+                                )
+                            }
+                        )
+                    }
+                    whereOtherDecls.append(.unionDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants))
+
+                case .objectDecl(_, let ann, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                    let canon = whereEntries[name]!.canonicalName
+                    whereOtherDecls.append(try resolveObjectDeclBody(
+                        visibility: .private,
+                        annotations: ann,
+                        canonicalName: canon,
+                        typeParams: tp,
+                        conformances: conf,
+                        associatedTypes: assoc,
+                        fields: fields,
+                        initializer: initDecl,
+                        deinitDecl: deinitDecl,
+                        methods: methods,
+                        operators: ops,
+                        in: moduleID,
+                        localScopes: whereInnerScopes,
+                        outerTypeParams: enclosingTypeParamNames
+                    ))
+
+                case .newtypeDecl(_, let name, let underlying, let conf):
+                    let canon = whereEntries[name]!.canonicalName
+                    let resU = try resolveType(underlying, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    whereOtherDecls.append(.newtypeDecl(visibility: .private, name: canon, underlyingType: resU, conformances: resConf))
+
+                case .aliasDecl(_, let name, let target):
+                    let canon = whereEntries[name]!.canonicalName
+                    let resTarget = try resolveAliasTargetName(target, in: moduleID, localScopes: whereInnerScopes)
+                    canonicalAliasTargets[canon] = resTarget
+                    whereOtherDecls.append(.aliasDecl(visibility: .private, name: canon, target: resTarget))
+
+                case .aliasTypeDecl(_, let name, let targetType):
+                    let canon = whereEntries[name]!.canonicalName
+                    let resTarget = try resolveType(targetType, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                    whereOtherDecls.append(.aliasTypeDecl(visibility: .private, name: canon, targetType: resTarget))
+
+                case .genericAliasDecl(_, let name, let tp, let targetType):
+                    let canon = whereEntries[name]!.canonicalName
+                    let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resTarget = try resolveType(targetType, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: gaParams, assocNames: enclosingAssocNames)
+                    whereOtherDecls.append(.genericAliasDecl(visibility: .private, name: canon, typeParams: resTp, targetType: resTarget))
+
+                case .typespecDecl(_, let name, let isSealed, let tp, let permitted, let body):
+                    let canon = whereEntries[name]!.canonicalName
+                    let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, localScopes: whereInnerScopes) }
+                    let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: tsParams) }
+                    whereOtherDecls.append(.typespecDecl(visibility: .private, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
+
+                case .comptimeBlock(let body):
+                    let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    whereOtherDecls.append(.comptimeBlock(resBody))
+
+                default:
+                    break
+                }
+            }
+
+            let sortedWhereConsts = try sortModuleConstants(
+                whereConsts,
+                funcReferencesByCanonical: whereFuncRefs.merging(funcReferencesByCanonical) { a, _ in a }
+            )
+            let resolvedWhereDecls = sortedWhereConsts + whereOtherDecls
+
+            // 4. Resolve enclosing body: inner locals -> params -> `where` decls -> outer scopes.
+            // Notice `whereOpens` is omitted so `open` in `where` does not leak into enclosingBody.
+            var bodyScopes = outerScopes
+            bodyScopes.append(LocalScope(locals: [], openedModules: [], whereDecls: whereEntries))
+            let bodyLocals = enclosingParamNames.union(enclosingComptimeNames)
+            if !bodyLocals.isEmpty {
+                bodyScopes.append(LocalScope(locals: bodyLocals, openedModules: []))
+            }
+            let resolvedBody = try resolveBlockStatements(enclosingBody, in: moduleID, localScopes: bodyScopes, activeTypeParams: enclosingTypeParamNames)
+            return (resolvedWhereDecls, resolvedBody)
         }
 
         func canonicalName(for simpleName: String, in moduleID: ModuleID) -> String {
@@ -2151,7 +2568,7 @@ public enum LilaModuleSystem {
                         let resVal = try resolveExpr(val, in: moduleID, localScopes: [], activeTypeParams: [])
                         entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
 
-                    case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body):
+                    case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
                         let canon = canonicalName(for: name, in: moduleID)
                         let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, localScopes: [], outerTypeParams: [])
                         for p in params {
@@ -2166,13 +2583,33 @@ public enum LilaModuleSystem {
                             )
                         }
                         let resRet = try resolveType(ret, in: moduleID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
-                        let fnLocals = Set(params.map(\.name)).union(resTp.filter(\.isComptime).map(\.name))
-                        let fnScopes = [LocalScope(locals: fnLocals, openedModules: [])]
-                        let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
+                        let fnLocals = Set(params.map(\.name)).union(fnComptimes)
+                        let resWhere: [LilaStmt]
+                        let resBody: [LilaStmt]
+                        if !whereDecls.isEmpty {
+                            (resWhere, resBody) = try resolveWhereModule(
+                                whereDecls: whereDecls,
+                                wherePrefix: allocateWherePrefix(forEnclosing: canon),
+                                enclosingDisplayName: name,
+                                enclosingParamNames: Set(params.map(\.name)),
+                                enclosingComptimeNames: fnComptimes,
+                                enclosingTypeParamNames: fnTypeParams,
+                                enclosingAssocNames: [],
+                                enclosingBody: body,
+                                outerScopes: [],
+                                in: moduleID
+                            )
+                        } else {
+                            resWhere = []
+                            let fnScopes = [LocalScope(locals: fnLocals, openedModules: [])]
+                            resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        }
                         var refs = (vars: Set<String>(), calls: Set<String>())
                         collectExprReferences(in: resBody, into: &refs)
+                        collectExprReferences(in: resWhere, into: &refs)
                         funcReferencesByCanonical[canon] = refs
-                        otherDeclStmts.append(.funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody))
+                        otherDeclStmts.append(.funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere))
 
                     case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
                         let canon = canonicalName(for: name, in: moduleID)
@@ -2283,7 +2720,8 @@ public enum LilaModuleSystem {
             entryGlobalStmts: entryGlobalStmts,
             otherDeclStmts: otherDeclStmts,
             moduleTree: tree,
-            canonicalAliasTargets: canonicalAliasTargets
+            canonicalAliasTargets: canonicalAliasTargets,
+            warnings: warnings
         )
     }
 
@@ -2446,8 +2884,9 @@ public enum LilaModuleSystem {
             case .matchStmt(let sub, let arms):
                 collectExprReferences(sub, into: &refs)
                 for arm in arms { collectExprReferences(in: arm.body, into: &refs) }
-            case .funcDecl(_, _, _, _, _, _, _, let body):
+            case .funcDecl(_, _, _, _, _, _, _, let body, let whereDecls):
                 collectExprReferences(in: body, into: &refs)
+                collectExprReferences(in: whereDecls, into: &refs)
             case .comptimeBlock(let body):
                 collectExprReferences(in: body, into: &refs)
             case .expr(let e):

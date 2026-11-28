@@ -353,7 +353,7 @@ enum LilaComptimeEvaluator {
                     initializer: initializer,
                     methods: methods
                 )
-            case .funcDecl(_, _, _, let name, _, let params, let returnType, let body):
+            case .funcDecl(_, _, _, let name, _, let params, let returnType, let body, _):
                 let sig = state.typeEnv.lookupFunctionByCanonical(name)
                 state.rootEnv.functions[name] = ComptimeFuncRef(
                     canonicalName: name,
@@ -470,7 +470,7 @@ enum LilaComptimeEvaluator {
             }
             return .matchStmt(subject: loweredSub, arms: loweredArms)
 
-        case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body):
+        case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
             if isCt { return nil }
             let savedCallerEffects = state.currentCallerEffects
             state.currentCallerEffects = state.typeEnv.specializedCallerEffects[name]
@@ -492,7 +492,8 @@ enum LilaComptimeEvaluator {
                 bodyEnv = env
             }
             let loweredBody = try lowerStatements(body, in: bodyEnv, state: state, executeComptimeBlocks: executeComptimeBlocks)
-            return .funcDecl(visibility: vis, annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody)
+            let loweredWhere = try lowerStatements(whereDecls, in: bodyEnv, state: state, executeComptimeBlocks: executeComptimeBlocks)
+            return .funcDecl(visibility: vis, annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody, whereDecls: loweredWhere)
 
         case .objectDecl(let vis, let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
             let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
@@ -967,7 +968,7 @@ enum LilaComptimeEvaluator {
             }
             return .returnValue(.runtime(.void))
 
-        case .funcDecl(_, _, _, let name, _, let params, let returnType, let body):
+        case .funcDecl(_, _, _, let name, _, let params, let returnType, let body, _):
             let sig = state.typeEnv.lookupFunctionByCanonical(name)
             env.functions[name] = ComptimeFuncRef(
                 canonicalName: name,

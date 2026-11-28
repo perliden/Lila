@@ -861,6 +861,7 @@ public final class LilaEnvironment: @unchecked Sendable {
     private var objects: [String: LilaObjectDef] = [:]
     public let parent: LilaEnvironment?
     public let selfContext: LilaSelfContext?
+    public let privateAccessType: String?
     public lazy var typeEnv: LilaTypeEnv = LilaTypeEnv()
     private var statementTempFrames: [[LilaValue]] = []
 
@@ -946,9 +947,10 @@ public final class LilaEnvironment: @unchecked Sendable {
         return nil
     }
 
-    public init(parent: LilaEnvironment? = nil, selfContext: LilaSelfContext? = nil) {
+    public init(parent: LilaEnvironment? = nil, selfContext: LilaSelfContext? = nil, privateAccessType: String? = nil) {
         self.parent = parent
         self.selfContext = selfContext
+        self.privateAccessType = privateAccessType
     }
 
     var hasLocalDeclarations: Bool {
@@ -1219,6 +1221,12 @@ public final class LilaEnvironment: @unchecked Sendable {
     public func lookupSelfContext() -> LilaSelfContext? {
         selfContext ?? parent?.lookupSelfContext()
     }
+
+    /// Looks up the object type whose `private` members are currently accessible (either via `selfContext`
+    /// or because execution is inside an object callable's `where` module).
+    public func lookupPrivateAccessType() -> String? {
+        selfContext?.typeName ?? privateAccessType ?? parent?.lookupPrivateAccessType()
+    }
 }
 
 private enum TryPropagateSignal: Error {
@@ -1229,11 +1237,17 @@ private enum TryPropagateSignal: Error {
 
 public final class LilaInterpreter: Sendable {
     public typealias OutputHandler = @Sendable (String) -> Void
+    public typealias WarningHandler = @Sendable (LilaCompileWarning) -> Void
 
     private let outputHandler: OutputHandler
+    private let warningHandler: WarningHandler
 
-    public init(output: @escaping OutputHandler = { Swift.print($0, terminator: "") }) {
+    public init(
+        output: @escaping OutputHandler = { Swift.print($0, terminator: "") },
+        warningHandler: @escaping WarningHandler = { _ in }
+    ) {
         self.outputHandler = output
+        self.warningHandler = warningHandler
     }
 
     /// Evaluates an expression within a given environment.
@@ -1516,7 +1530,7 @@ public final class LilaInterpreter: Sendable {
                     guard case .selfRef = targetExpr, env.lookupSelfContext()?.typeName == typeName else {
                         throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                     }
-                } else if fieldDef.visibility == .private && env.lookupSelfContext()?.typeName != typeName {
+                } else if fieldDef.visibility == .private && env.lookupPrivateAccessType() != typeName {
                     throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                 }
                 guard let memberVal = fields[member] else {
@@ -1548,7 +1562,7 @@ public final class LilaInterpreter: Sendable {
                 guard let method = objectDef.methods[methodName] else {
                     throw LilaRuntimeError.undefinedMember(type: typeName, member: methodName)
                 }
-                if method.visibility == .private && env.lookupSelfContext()?.typeName != typeName {
+                if method.visibility == .private && env.lookupPrivateAccessType() != typeName {
                     throw LilaRuntimeError.inaccessibleMember(type: typeName, member: methodName)
                 }
                 var resolvedTarget: ResolvedMutableTarget? = nil
@@ -1783,7 +1797,10 @@ public final class LilaInterpreter: Sendable {
             guard let (fn, invArgs) = invBox.consume() else {
                 throw LilaRuntimeError.invalidControlFlow("invocation has already been consumed")
             }
-            let callEnv = LilaEnvironment(parent: fn.closureEnv)
+            let callEnv = LilaEnvironment(
+                parent: fn.closureEnv,
+                privateAccessType: Self.enclosingObjectTypeForWhereFunction(fn.name, in: fn.closureEnv)
+            )
             for (i, param) in fn.params.enumerated() {
                 let isLocal = param.type.pointerKind?.isLocal ?? false
                 try callEnv.define(name: param.name, value: invArgs[i], type: param.type, isMutable: !isLocal)
@@ -1809,7 +1826,10 @@ public final class LilaInterpreter: Sendable {
                     try await LilaTaskContext.$threadName.withValue(threadName) {
                         try await LilaTaskContext.$tempFrames.withValue(LilaTempFrameStack()) {
                             defer { coordinator.unregisterTask(id: threadId) }
-                            let callEnv = LilaEnvironment(parent: fn.closureEnv)
+                            let callEnv = LilaEnvironment(
+                parent: fn.closureEnv,
+                privateAccessType: Self.enclosingObjectTypeForWhereFunction(fn.name, in: fn.closureEnv)
+            )
                             do {
                                 for (i, param) in fn.params.enumerated() {
                                     let isLocal = param.type.pointerKind?.isLocal ?? false
@@ -1879,9 +1899,27 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
+    private static func enclosingObjectTypeForWhereFunction(_ fnName: String, in env: LilaEnvironment) -> String? {
+        var searchEnd = fnName.endIndex
+        while let whereRange = fnName.range(of: ".where.", options: .backwards, range: fnName.startIndex..<searchEnd) {
+            let prefix = fnName[..<whereRange.lowerBound]
+            if let lastDot = prefix.lastIndex(of: ".") {
+                let candidate = String(prefix[..<lastDot])
+                if env.lookupObject(name: candidate) != nil {
+                    return candidate
+                }
+            }
+            searchEnd = whereRange.lowerBound
+        }
+        return nil
+    }
+
     private func invokeFunction(_ fn: LilaFunction, args: [LilaCallArg], callerEnv env: LilaEnvironment) async throws -> LilaValue {
         let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: fn.params, callerEnv: env)
-        let callEnv = LilaEnvironment(parent: fn.closureEnv)
+        let callEnv = LilaEnvironment(
+            parent: fn.closureEnv,
+            privateAccessType: Self.enclosingObjectTypeForWhereFunction(fn.name, in: fn.closureEnv)
+        )
         for (i, param) in fn.params.enumerated() {
             let isLocal = param.type.pointerKind?.isLocal ?? false
             try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
@@ -1993,7 +2031,7 @@ public final class LilaInterpreter: Sendable {
         }
 
         if let initDef = objectDef.initializer {
-            if initDef.visibility == .private && callerEnv.lookupSelfContext()?.typeName != name {
+            if initDef.visibility == .private && callerEnv.lookupPrivateAccessType() != name {
                 throw LilaRuntimeError.inaccessibleMember(type: name, member: "init")
             }
             let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: initDef.params, callerEnv: callerEnv)
@@ -2074,6 +2112,7 @@ public final class LilaInterpreter: Sendable {
         in env: LilaEnvironment
     ) async throws -> ResolvedMutableTarget {
         let callerObjectType = env.lookupSelfContext()?.typeName
+        let callerPrivateType = env.lookupPrivateAccessType()
         func build(_ expr: LilaExpr) async throws -> (MutableTargetRoot, [String], LilaValue) {
             switch expr {
             case .selfRef:
@@ -2132,7 +2171,7 @@ public final class LilaInterpreter: Sendable {
                                 guard case .selfRef = innerTarget, callerObjectType == typeName else {
                                     throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                                 }
-                            } else if fieldDef.visibility == .private && callerObjectType != typeName {
+                            } else if fieldDef.visibility == .private && callerPrivateType != typeName {
                                 throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                             }
                             if let val = fields[member], case .pointer(let ptrKind, let box) = val {
@@ -2165,7 +2204,7 @@ public final class LilaInterpreter: Sendable {
                         guard case .selfRef = innerTarget, callerObjectType == typeName else {
                             throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                         }
-                    } else if fieldDef.visibility == .private && callerObjectType != typeName {
+                    } else if fieldDef.visibility == .private && callerPrivateType != typeName {
                         throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                     }
                     guard let val = fields[member] else {
@@ -2569,7 +2608,7 @@ public final class LilaInterpreter: Sendable {
         case .continueStmt:
             return .continueLoop
 
-        case .funcDecl(_, let annotations, _, let name, _, let params, let returnType, let body):
+        case .funcDecl(_, let annotations, _, let name, _, let params, let returnType, let body, _):
             let defaultEffects: LilaEffectSet = (name == "main") ? .all : .none
             let fn = LilaFunction(
                 name: name,
@@ -2724,7 +2763,7 @@ public final class LilaInterpreter: Sendable {
         in env: LilaEnvironment,
         cleanupPrevious: Bool = true
     ) async throws {
-        let callerObjectType = env.lookupSelfContext()?.typeName
+        let callerPrivateType = env.lookupPrivateAccessType()
         switch target {
         case .selfRef:
             guard let selfCtx = env.lookupSelfContext() else {
@@ -2774,7 +2813,7 @@ public final class LilaInterpreter: Sendable {
             }
 
         case .variable(let name):
-            let previous = try env.assignMemberCheckingPrevious(variable: name, member: member, value: value, callerObjectType: callerObjectType)
+            let previous = try env.assignMemberCheckingPrevious(variable: name, member: member, value: value, callerObjectType: callerPrivateType)
             if cleanupPrevious, let prev = previous {
                 try await cleanupBindingValue(prev, in: env)
             }
@@ -2807,7 +2846,7 @@ public final class LilaInterpreter: Sendable {
                     guard let fieldDef = objectDef.fieldsByName[member] else {
                         throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
                     }
-                    guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerObjectType == typeName) else {
+                    guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerPrivateType == typeName) else {
                         throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                     }
                     guard fieldDef.isMutable else {
@@ -2852,7 +2891,7 @@ public final class LilaInterpreter: Sendable {
                 guard let fieldDef = objectDef.fieldsByName[member] else {
                     throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
                 }
-                guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerObjectType == typeName) else {
+                guard fieldDef.visibility == .public || (fieldDef.visibility == .private && callerPrivateType == typeName) else {
                     throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
                 }
                 guard fieldDef.isMutable else {
@@ -2882,7 +2921,10 @@ public final class LilaInterpreter: Sendable {
     /// - Returns: The integer exit code returned by `main()` (or 0 if `main()` returns `Void`).
     @discardableResult
     public func run(statements: [LilaStmt], environment: LilaEnvironment = LilaEnvironment()) async throws -> Int32 {
-        let checked = try LilaTypeChecker.checkProgram(statements)
+        let checked = try LilaTypeChecker.checkProgramWithWarnings(statements)
+        for warning in checked.warnings {
+            warningHandler(warning)
+        }
         return try await executeCheckedProgram(statements: checked.statements, mainName: checked.mainName, in: environment)
     }
 
@@ -2894,7 +2936,10 @@ public final class LilaInterpreter: Sendable {
         stdlibPath: String? = nil
     ) async throws -> Int32 {
         let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
-        let checked = try LilaTypeChecker.checkProgram(files: parsedFiles, requireEntryFile: true, stdlibPath: stdlibPath)
+        let checked = try LilaTypeChecker.checkProgramWithWarnings(files: parsedFiles, requireEntryFile: true, stdlibPath: stdlibPath)
+        for warning in checked.warnings {
+            warningHandler(warning)
+        }
         guard let mainName = checked.mainName else {
             throw LilaCompileError.missingEntryPoint("main")
         }
@@ -2903,8 +2948,14 @@ public final class LilaInterpreter: Sendable {
 
     /// Parses and type-checks a set of LILA files without executing `main()` (entry file optional for library checks).
     public static func checkOnly(files: [LilaSourceFile], stdlibPath: String? = nil) throws {
+        _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath)
+    }
+
+    /// Parses and type-checks a set of LILA files without executing `main()`, returning compile warnings.
+    public static func checkOnlyWithWarnings(files: [LilaSourceFile], stdlibPath: String? = nil) throws -> [LilaCompileWarning] {
         let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
-        _ = try LilaTypeChecker.checkProgram(files: parsedFiles, requireEntryFile: false, stdlibPath: stdlibPath)
+        let checked = try LilaTypeChecker.checkProgramWithWarnings(files: parsedFiles, requireEntryFile: false, stdlibPath: stdlibPath)
+        return checked.warnings
     }
 
     private func executeCheckedProgram(
@@ -2971,7 +3022,10 @@ public final class LilaInterpreter: Sendable {
     @discardableResult
     public func runInteractive(source: String, environment: LilaEnvironment) async throws -> LilaValue? {
         let statements = try parseLila(source: source)
-        let (checkedStmts, nextTypeEnv) = try LilaTypeChecker.checkInteractive(statements, in: environment.typeEnv)
+        let (checkedStmts, nextTypeEnv, warnings) = try LilaTypeChecker.checkInteractiveWithWarnings(statements, in: environment.typeEnv)
+        for warning in warnings {
+            warningHandler(warning)
+        }
         let snap = environment.snapshot()
         let coordinator = LilaThreadCoordinator()
         return try await LilaTaskContext.$coordinator.withValue(coordinator) {
@@ -3014,14 +3068,36 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
+    private final class WarningCollector: @unchecked Sendable {
+        var warnings: [LilaCompileWarning] = []
+        let lock = NSLock()
+
+        func append(_ warning: LilaCompileWarning) {
+            lock.lock()
+            defer { lock.unlock() }
+            warnings.append(warning)
+        }
+    }
+
     /// Convenience utility to run a program and capture its output as a string.
     public static func runAndCaptureOutput(source: String, environment: LilaEnvironment = LilaEnvironment()) async throws -> String {
+        try await runAndCaptureOutputWithWarnings(source: source, environment: environment).output
+    }
+
+    /// Convenience utility to run a program and capture both stdout output and compile warnings.
+    public static func runAndCaptureOutputWithWarnings(source: String, environment: LilaEnvironment = LilaEnvironment()) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = OutputCollector()
-        let interpreter = LilaInterpreter { text in
-            collector.append(text)
-        }
+        let warningCollector = WarningCollector()
+        let interpreter = LilaInterpreter(
+            output: { text in
+                collector.append(text)
+            },
+            warningHandler: { warning in
+                warningCollector.append(warning)
+            }
+        )
         _ = try await interpreter.run(source: source, environment: environment)
-        return collector.buffer
+        return (collector.buffer, warningCollector.warnings)
     }
 
     /// Convenience utility to run code in interactive mode and capture output and result.

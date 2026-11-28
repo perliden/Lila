@@ -1131,7 +1131,20 @@ func main() {
 
 ---
 
-## 14. What is NOT Yet Implemented
+## 14. Function-Associated Modules (`where`)
+
+A `where` clause attaches a private, compile-time local module directly to the immediately preceding callable declaration (`func`, `comptime func`, or `object` `init` / `deinit` / methods / operators):
+
+- **Syntax**: Braced `where { ... }` (with `{` on the same line as `where`) or braceless single-declaration `where <decl>`.
+- **Permitted Declarations**: `func`, `comptime func`, compile-time `let` constants, `struct`, `union`, `object`, `newtype`, `alias`, `typespec`/`sealed typespec`, `comptime { ... }`, and module-scoped `open` directives. Mutable `var` declarations, visibility modifiers, nested `module` declarations, and executable statements directly inside `where` are disallowed.
+- **No Capture & Privacy**: `where` modules do not capture enclosing parameters, local variables, or `self`, and their declarations cannot be referenced outside the enclosing callable or in its signature. Shadowing an outer declaration emits a compile-time warning, while colliding with the enclosing callable name, its parameter names, or a visible module name is a compile error.
+- **Type Inference & Effects**: Non-generic `where` functions may omit parameter and return types when unambiguously determinable by monomorphic inference, and inherit the enclosing callable's effective `@sideEffects`/`@pure` bound unless narrowed explicitly.
+
+See the complete specification in [Specifications/WHERE_MODULES.md](../Specifications/WHERE_MODULES.md).
+
+---
+
+## 15. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.

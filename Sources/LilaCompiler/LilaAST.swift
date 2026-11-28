@@ -177,6 +177,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case constant(LilaConstValue)
     /// Compile-time-only reflection descriptor type (never valid at runtime).
     case reflectDescriptor(LilaReflectType)
+    /// Placeholder type for an omitted parameter or return type inside a `where` module (resolved by type inference).
+    case inferred
 
     public static func function(params: [LilaType], returnType: LilaType) -> LilaType {
         .function(params: params, returnType: returnType, effects: .none, isPure: false)
@@ -287,6 +289,8 @@ extension LilaType {
             }
         case .reflectDescriptor(let r):
             return r.descriptionName
+        case .inferred:
+            return "<inferred>"
         }
     }
 
@@ -595,30 +599,36 @@ public struct LilaObjectInit: Equatable, Sendable {
     public let visibility: LilaVisibility
     public let params: [LilaParam]
     public let body: [LilaStmt]
+    public let whereDecls: [LilaStmt]
 
     public init(
         annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .public,
         params: [LilaParam],
-        body: [LilaStmt]
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = []
     ) {
         self.annotations = annotations
         self.visibility = visibility
         self.params = params
         self.body = body
+        self.whereDecls = whereDecls
     }
 }
 
 public struct LilaObjectDeinit: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let body: [LilaStmt]
+    public let whereDecls: [LilaStmt]
 
     public init(
         annotations: LilaAnnotations = .empty,
-        body: [LilaStmt]
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = []
     ) {
         self.annotations = annotations
         self.body = body
+        self.whereDecls = whereDecls
     }
 }
 
@@ -630,6 +640,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public let params: [LilaParam]
     public let returnType: LilaType
     public let body: [LilaStmt]
+    public let whereDecls: [LilaStmt]
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -638,7 +649,8 @@ public struct LilaObjectMethod: Equatable, Sendable {
         name: String,
         params: [LilaParam],
         returnType: LilaType,
-        body: [LilaStmt]
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = []
     ) {
         self.annotations = annotations
         self.visibility = visibility
@@ -647,6 +659,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         self.params = params
         self.returnType = returnType
         self.body = body
+        self.whereDecls = whereDecls
     }
 }
 
@@ -768,6 +781,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
     public let params: [LilaParam]
     public let returnType: LilaType
     public let body: [LilaStmt]
+    public let whereDecls: [LilaStmt]
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -775,7 +789,8 @@ public struct LilaOperatorDecl: Equatable, Sendable {
         op: LilaOperatorSymbol,
         params: [LilaParam],
         returnType: LilaType,
-        body: [LilaStmt]
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = []
     ) {
         self.annotations = annotations
         self.visibility = visibility
@@ -783,6 +798,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
         self.params = params
         self.returnType = returnType
         self.body = body
+        self.whereDecls = whereDecls
     }
 }
 
@@ -907,7 +923,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
         typeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
-        body: [LilaStmt]
+        body: [LilaStmt],
+        whereDecls: [LilaStmt]
     )
     case returnStmt(LilaExpr?)
     case structDecl(
@@ -967,6 +984,7 @@ extension LilaStmt {
     }
 
     public static func funcDecl(
+        visibility: LilaVisibility,
         annotations: LilaAnnotations,
         isComptime: Bool,
         name: String,
@@ -976,6 +994,29 @@ extension LilaStmt {
         body: [LilaStmt]
     ) -> LilaStmt {
         .funcDecl(
+            visibility: visibility,
+            annotations: annotations,
+            isComptime: isComptime,
+            name: name,
+            typeParams: typeParams,
+            params: params,
+            returnType: returnType,
+            body: body,
+            whereDecls: []
+        )
+    }
+
+    public static func funcDecl(
+        annotations: LilaAnnotations,
+        isComptime: Bool,
+        name: String,
+        typeParams: [LilaTypeParam],
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = []
+    ) -> LilaStmt {
+        .funcDecl(
             visibility: .private,
             annotations: annotations,
             isComptime: isComptime,
@@ -983,7 +1024,8 @@ extension LilaStmt {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
-            body: body
+            body: body,
+            whereDecls: whereDecls
         )
     }
 
@@ -992,7 +1034,8 @@ extension LilaStmt {
         typeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
-        body: [LilaStmt]
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
         .funcDecl(
             visibility: .private,
@@ -1002,7 +1045,8 @@ extension LilaStmt {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
-            body: body
+            body: body,
+            whereDecls: whereDecls
         )
     }
 
@@ -1020,7 +1064,8 @@ extension LilaStmt {
             typeParams: [],
             params: params,
             returnType: returnType,
-            body: body
+            body: body,
+            whereDecls: []
         )
     }
 

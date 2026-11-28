@@ -866,7 +866,7 @@ final class LilaParserTests: XCTestCase {
         } else {
             XCTFail("expected aliasTypeDecl")
         }
-        if case .funcDecl(_, _, _, let name, let tp, let params, _, let body) = parsed[4] {
+        if case .funcDecl(_, _, _, let name, let tp, let params, _, let body, _) = parsed[4] {
             XCTAssertEqual(name, "id")
             XCTAssertEqual(tp.count, 1)
             XCTAssertEqual(params[0].type, .generic(name: "Box", args: [.generic(name: "Pair", args: [.custom("T"), .string])]))
@@ -951,7 +951,7 @@ final class LilaParserTests: XCTestCase {
 
         // 3. CRLF after `comptime` and valid comptime generic params
         let crlfComptime = try parseLila(source: "func f<T, comptime\r\nN: Int, comptime cmp: (T, T) -> Bool>() {}")
-        if case .funcDecl(_, _, _, _, let tp, _, _, _) = crlfComptime.first {
+        if case .funcDecl(_, _, _, _, let tp, _, _, _, _) = crlfComptime.first {
             XCTAssertEqual(tp, [
                 LilaTypeParam(name: "T"),
                 .comptime(name: "N", type: .int64),

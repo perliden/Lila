@@ -67,7 +67,7 @@ enum LilaLexicon {
         "while", "for", "in", "break", "continue", "func", "return", "struct",
         "object", "public", "private", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
-        "union", "match", "compileError", "module", "open", "invocation", "try",
+        "union", "match", "compileError", "module", "open", "invocation", "try", "where",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -354,10 +354,13 @@ private func parseOptionalConformances(_ input: inout Substring) throws -> [Lila
     return try ConformanceListParser().parse(&input)
 }
 
-private func parseOptionalReturnTypeWithFlag(_ input: inout Substring) throws -> (type: LilaType, isExplicit: Bool) {
+private func parseOptionalReturnTypeWithFlag(
+    _ input: inout Substring,
+    defaultInferred: Bool = false
+) throws -> (type: LilaType, isExplicit: Bool) {
     var retProbe = input
     try Spaces(includesLineBreaks: false).parse(&retProbe)
-    guard retProbe.hasPrefix("->") else { return (.void, false) }
+    guard retProbe.hasPrefix("->") else { return (defaultInferred ? .inferred : .void, false) }
     retProbe = retProbe.dropFirst(2)
     try Spaces(includesLineBreaks: false).parse(&retProbe)
     let returnType = try TypeAnnotation().parse(&retProbe)
@@ -369,11 +372,15 @@ private func parseOptionalReturnType(_ input: inout Substring) throws -> LilaTyp
     try parseOptionalReturnTypeWithFlag(&input).type
 }
 
-private func parseFunctionBody(_ input: inout Substring, hasExplicitReturnType: Bool) throws -> [LilaStmt] {
+private func parseFunctionBody(
+    _ input: inout Substring,
+    hasExplicitReturnType: Bool,
+    allowInferredReturnType: Bool = false
+) throws -> [LilaStmt] {
     var probe = input
     try Spaces().parse(&probe)
     if probe.first == "=" && !probe.hasPrefix("==") {
-        guard hasExplicitReturnType else {
+        guard hasExplicitReturnType || allowInferredReturnType else {
             throw LilaSyntaxError("single-expression function must declare an explicit return type (e.g. '-> Void')", at: probe)
         }
         input = probe.dropFirst()
@@ -2265,6 +2272,8 @@ struct ContinueStatementParser: Parser {
 
 /// `(p1: T1, p2: T2)` parameter list shared by free functions, methods, operators, and `init`.
 struct ParamListParser: Parser {
+    var allowInferredTypes: Bool = false
+
     func parse(_ input: inout Substring) throws -> [LilaParam] {
         try Spaces(includesLineBreaks: true).parse(&input)
         try Symbol("(").parse(&input)
@@ -2311,22 +2320,29 @@ struct ParamListParser: Parser {
                 }
                 seenParams.insert(pName)
                 try Spaces(includesLineBreaks: true).parse(&input)
-                try Symbol(":").parse(&input)
-                try Spaces(includesLineBreaks: true).parse(&input)
-                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
-                    var afterTakes = afterWord
-                    let beforeSpace = afterTakes.startIndex
-                    if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
-                       afterTakes.startIndex > beforeSpace,
-                       let nextCh = afterTakes.first,
-                       LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
-                        throw LilaSyntaxError(
-                            "'takes' must appear before the parameter name (use 'takes \(pName): <type>', form: takes name: type)",
-                            at: input
-                        )
+                let pType: LilaType
+                if input.first == ":" {
+                    input = input.dropFirst()
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
+                        var afterTakes = afterWord
+                        let beforeSpace = afterTakes.startIndex
+                        if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
+                           afterTakes.startIndex > beforeSpace,
+                           let nextCh = afterTakes.first,
+                           LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
+                            throw LilaSyntaxError(
+                                "'takes' must appear before the parameter name (use 'takes \(pName): <type>', form: takes name: type)",
+                                at: input
+                            )
+                        }
                     }
+                    pType = try TypeAnnotation().parse(&input)
+                } else if allowInferredTypes && !isComptime {
+                    pType = .inferred
+                } else {
+                    throw LilaSyntaxError("expected ':'", at: input)
                 }
-                let pType = try TypeAnnotation().parse(&input)
                 params.append(LilaParam(name: pName, type: pType, isTakes: isTakes, isComptime: isComptime))
                 try Spaces(includesLineBreaks: true).parse(&input)
                 if input.first == "," {
@@ -2350,11 +2366,117 @@ struct ParamListParser: Parser {
     }
 }
 
-/// `[public|private] [comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr)`
+/// Parses an optional trailing `where { ... }` or braceless `where <decl>` clause.
+private func parseOptionalWhereClause(_ input: inout Substring) throws -> [LilaStmt] {
+    let snapshot = input
+    try Spaces(includesLineBreaks: true).parse(&input)
+    guard let (word, afterWhere) = LilaLexicon.peekWord(input), word == "where" else {
+        input = snapshot
+        return []
+    }
+    input = afterWhere
+
+    var sameLine = input
+    try Spaces(includesLineBreaks: false).parse(&sameLine)
+    let decls: [LilaStmt]
+    if sameLine.first == LilaLexicon.blockOpen {
+        input = sameLine.dropFirst()
+        decls = try StatementList(statement: WhereDeclarationParser(), closer: BlockClose()).parse(&input)
+        try BlockClose().parse(&input)
+    } else {
+        var newlineProbe = sameLine
+        try Spaces(includesLineBreaks: true).parse(&newlineProbe)
+        if newlineProbe.first == LilaLexicon.blockOpen {
+            throw LilaSyntaxError(
+                "opening '\(LilaLexicon.blockOpen)' of 'where' block must appear on the same line as 'where'",
+                at: newlineProbe
+            )
+        }
+        try Spaces(includesLineBreaks: true).parse(&input)
+        let singleDecl = try WhereDeclarationParser().parse(&input)
+        decls = [singleDecl]
+    }
+
+    var secondProbe = input
+    try Spaces(includesLineBreaks: true).parse(&secondProbe)
+    if let (nextWord, _) = LilaLexicon.peekWord(secondProbe), nextWord == "where" {
+        throw LilaSyntaxError("a callable declaration may have at most one 'where' clause", at: secondProbe)
+    }
+    return decls
+}
+
+/// Parses one declaration inside a `where` module, enabling type inference on non-generic helpers
+/// and rejecting direct visibility modifiers (`public`/`private`/`isolated`).
+struct WhereDeclarationParser: Parser {
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        var probe = input
+        try Spaces().parse(&probe)
+        guard let first = probe.first else {
+            throw LilaSyntaxError("expected declaration inside 'where' module", at: probe)
+        }
+
+        if first == "@" {
+            let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
+            input = probe
+            if let (visWord, _) = LilaLexicon.peekWord(input),
+               visWord == "public" || visWord == "private" || visWord == "isolated" {
+                throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier '\(visWord)'")
+            }
+            guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
+                  let (targetWord, rest) = LilaLexicon.peekWord(input) else {
+                throw LilaSyntaxError("expected 'func', 'comptime func', or 'object' after annotation", at: input)
+            }
+            switch targetWord {
+            case "func":
+                return try FuncDeclarationParser(annotations: annotations, isComptime: false, inWhereModule: true).parse(&input)
+            case "comptime":
+                var afterComptime = rest
+                try Spaces().parse(&afterComptime)
+                guard LilaLexicon.peekWord(afterComptime)?.word == "func" else {
+                    throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+                }
+                return try FuncDeclarationParser(annotations: annotations, isComptime: true, inWhereModule: true).parse(&input)
+            case "object":
+                return try ObjectDeclarationParser(annotations: annotations).parse(&input)
+            default:
+                throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+            }
+        }
+
+        if LilaLexicon.isIdentifierStart(first) {
+            var wordProbe = probe
+            let word = try Word().parse(&wordProbe)
+            if word == "public" || word == "private" || word == "isolated" {
+                throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier '\(word)'")
+            }
+            switch word {
+            case "func":
+                return try FuncDeclarationParser(inWhereModule: true).parse(&input)
+            case "comptime":
+                var afterComptime = wordProbe
+                try Spaces().parse(&afterComptime)
+                if LilaLexicon.peekWord(afterComptime)?.word == "func" {
+                    return try FuncDeclarationParser(annotations: .empty, isComptime: true, inWhereModule: true).parse(&input)
+                }
+                if afterComptime.first == LilaLexicon.blockOpen {
+                    input = afterComptime
+                    return .comptimeBlock(try BlockParser().parse(&input))
+                }
+            default:
+                break
+            }
+        }
+
+        return try StatementParser().parse(&input)
+    }
+}
+
+/// `[public|private] [comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr) [where ...]`
 struct FuncDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
     var isComptime = false
+    var inWhereModule = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -2366,9 +2488,11 @@ struct FuncDeclarationParser: Parser {
         try Spaces().parse(&input)
         let name = try Name(role: "function name").parse(&input)
         let typeParams = try parseOptionalGenericParams(&input)
-        let params = try ParamListParser().parse(&input)
-        let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
-        let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
+        let allowInference = inWhereModule && typeParams.isEmpty
+        let params = try ParamListParser(allowInferredTypes: allowInference).parse(&input)
+        let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: allowInference)
+        let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType, allowInferredReturnType: allowInference)
+        let whereDecls = try parseOptionalWhereClause(&input)
         return .funcDecl(
             visibility: visibility,
             annotations: annotations,
@@ -2377,7 +2501,8 @@ struct FuncDeclarationParser: Parser {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
-            body: body
+            body: body,
+            whereDecls: whereDecls
         )
     }
 }
@@ -2658,11 +2783,13 @@ struct ObjectDeclarationParser: Parser {
                         throw LilaSyntaxError("'init' cannot specify a return type", at: retProbe)
                     }
                     let body = try BlockParser().parse(&input)
+                    let whereDecls = try parseOptionalWhereClause(&input)
                     initializer = LilaObjectInit(
                         annotations: memberAnnotations,
                         visibility: explicitVisibility ?? .public,
                         params: params,
-                        body: body
+                        body: body,
+                        whereDecls: whereDecls
                     )
                 } else {
                     let methodName = try Name(role: "method name").parse(&input)
@@ -2673,6 +2800,7 @@ struct ObjectDeclarationParser: Parser {
                     let params = try ParamListParser().parse(&input)
                     let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
                     let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
+                    let whereDecls = try parseOptionalWhereClause(&input)
                     methods.append(LilaObjectMethod(
                         annotations: memberAnnotations,
                         visibility: explicitVisibility ?? .private,
@@ -2680,7 +2808,8 @@ struct ObjectDeclarationParser: Parser {
                         name: methodName,
                         params: params,
                         returnType: returnType,
-                        body: body
+                        body: body,
+                        whereDecls: whereDecls
                     ))
                 }
 
@@ -2703,7 +2832,8 @@ struct ObjectDeclarationParser: Parser {
                     throw LilaSyntaxError("'deinit' cannot specify a return type", at: input)
                 }
                 let body = try BlockParser().parse(&input)
-                deinitDecl = LilaObjectDeinit(annotations: memberAnnotations, body: body)
+                let whereDecls = try parseOptionalWhereClause(&input)
+                deinitDecl = LilaObjectDeinit(annotations: memberAnnotations, body: body, whereDecls: whereDecls)
 
             case "operator":
                 if explicitVisibility == .isolated {
@@ -2725,13 +2855,15 @@ struct ObjectDeclarationParser: Parser {
                     missingArrowMessage: "expected '->' and return type in operator declaration"
                 )
                 let body = try parseFunctionBody(&input, hasExplicitReturnType: true)
+                let whereDecls = try parseOptionalWhereClause(&input)
                 operators.append(LilaOperatorDecl(
                     annotations: memberAnnotations,
                     visibility: explicitVisibility ?? .private,
                     op: op,
                     params: params,
                     returnType: returnType,
-                    body: body
+                    body: body,
+                    whereDecls: whereDecls
                 ))
 
             default:
@@ -3306,6 +3438,11 @@ struct StatementParser: Parser {
                     "'else' must follow the closing '\(LilaLexicon.blockClose)' of an 'if' block on the same line",
                     at: probe
                 )
+            case "where":
+                throw LilaSyntaxError(
+                    "'where' must immediately follow a callable declaration ('func', 'init', 'deinit', or 'operator')",
+                    at: probe
+                )
             default:
                 break
             }
@@ -3368,6 +3505,8 @@ public func parseLila(source: String) throws -> [LilaStmt] {
         try validateModuleHeaderPlacement(in: statements, allowLeadingHeader: true, source: source, at: input.startIndex)
         return statements
     } catch let error as LilaParseError {
+        throw error
+    } catch let error as LilaCompileError {
         throw error
     } catch let error as LilaSyntaxError {
         throw LilaParseError(message: error.message, source: source, at: error.position)

@@ -89,6 +89,8 @@ extension LilaTypeChecker {
             return "LiThreadHandle<\(mangleType(returnType))>"
         case .reflectDescriptor(let r):
             return r.descriptionName
+        case .inferred:
+            return "<inferred>"
         }
     }
 
@@ -188,6 +190,7 @@ extension LilaTypeChecker {
         case .function: return nil
         case .constant: return nil
         case .reflectDescriptor: return nil
+        case .inferred: return nil
         case .pointer: return nil
         case .invocation: return "Invocation"
         case .threadHandle: return "LiThreadHandle"
@@ -1701,6 +1704,7 @@ extension LilaTypeChecker {
             }
             let subRet = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            let subWhere = try m.whereDecls.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             return LilaObjectMethod(
                 annotations: m.annotations,
                 visibility: m.visibility,
@@ -1708,7 +1712,8 @@ extension LilaTypeChecker {
                 name: m.name,
                 params: subParams,
                 returnType: subRet,
-                body: subBody
+                body: subBody,
+                whereDecls: subWhere
             )
         }
         let subOps = try operators.map { op in
@@ -1717,13 +1722,15 @@ extension LilaTypeChecker {
             }
             let subRet = try substituteType(op.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try op.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            let subWhere = try op.whereDecls.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             return LilaOperatorDecl(
                 annotations: op.annotations,
                 visibility: op.visibility,
                 op: op.op,
                 params: subParams,
                 returnType: subRet,
-                body: subBody
+                body: subBody,
+                whereDecls: subWhere
             )
         }
         return (subMethods, subOps)
@@ -1803,13 +1810,14 @@ extension LilaTypeChecker {
         case .returnStmt(let expr):
             return .returnStmt(try expr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
 
-        case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let body):
+        case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let body, let whereDecls):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTakes: $0.isTakes)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime)
             }
             let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
+            let subWhere = try whereDecls.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
             return .funcDecl(
                 visibility: vis,
                 annotations: annotations,
@@ -1818,7 +1826,8 @@ extension LilaTypeChecker {
                 typeParams: subTypeParams,
                 params: subParams,
                 returnType: subRet,
-                body: subBody
+                body: subBody,
+                whereDecls: subWhere
             )
 
         case .matchStmt(let subject, let arms):
@@ -1892,11 +1901,13 @@ extension LilaTypeChecker {
                     LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx), isTakes: $0.isTakes)
                 }
                 let b = try initDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
-                return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: b)
+                let w = try initDef.whereDecls.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
+                return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: p, body: b, whereDecls: w)
             }
             let subDeinit: LilaObjectDeinit? = try deinitDecl.map { deinitDef in
                 let b = try deinitDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
-                return LilaObjectDeinit(annotations: deinitDef.annotations, body: b)
+                let w = try deinitDef.whereDecls.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
+                return LilaObjectDeinit(annotations: deinitDef.annotations, body: b, whereDecls: w)
             }
             let (subMethods, subOps) = try substituteMethodsAndOperators(
                 methods: methods,

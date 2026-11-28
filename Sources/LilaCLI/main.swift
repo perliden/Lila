@@ -23,7 +23,7 @@ func loadSourceFiles(paths: [String]) -> [LilaSourceFile] {
 
 func runFiles(paths: [String]) async {
     let files = loadSourceFiles(paths: paths)
-    let interpreter = LilaInterpreter()
+    let interpreter = LilaInterpreter(warningHandler: { printError($0.description) })
     do {
         let exitCode = try await interpreter.run(files: files)
         if exitCode != 0 {
@@ -47,7 +47,10 @@ func runFiles(paths: [String]) async {
 func checkFiles(paths: [String]) {
     let files = loadSourceFiles(paths: paths)
     do {
-        try LilaInterpreter.checkOnly(files: files)
+        let warnings = try LilaInterpreter.checkOnlyWithWarnings(files: files)
+        for warning in warnings {
+            printError(warning.description)
+        }
     } catch let error as LilaParseError {
         printError("Parse \(error.description)")
         exit(1)
@@ -150,12 +153,63 @@ func needsMoreREPLInput(_ source: String) -> Bool {
         i += 1
     }
 
-    return braceDepth > 0 || parenDepth > 0 || blockCommentDepth > 0 || inString
+    if braceDepth > 0 || parenDepth > 0 || blockCommentDepth > 0 || inString {
+        return true
+    }
+    return endsWithStandaloneWhereKeyword(source)
+}
+
+func endsWithStandaloneWhereKeyword(_ source: String) -> Bool {
+    // Strip trailing comments and whitespace cleanly without full parse.
+    var cleaned = ""
+    let chars = Array(source)
+    var i = 0
+    var inLineComment = false
+    var blockCommentDepth = 0
+    var inString = false
+    var escaped = false
+    while i < chars.count {
+        let c = chars[i]
+        let next: Character? = (i + 1 < chars.count) ? chars[i + 1] : nil
+        if inLineComment {
+            if c.isNewline {
+                inLineComment = false
+                cleaned.append(c)
+            }
+            i += 1
+            continue
+        }
+        if blockCommentDepth > 0 {
+            if c == "/" && next == "*" { blockCommentDepth += 1; i += 2; continue }
+            if c == "*" && next == "/" { blockCommentDepth -= 1; i += 2; continue }
+            i += 1
+            continue
+        }
+        if inString {
+            cleaned.append(c)
+            if escaped { escaped = false }
+            else if c == "\\" { escaped = true }
+            else if c == "\"" || c.isNewline { inString = false }
+            i += 1
+            continue
+        }
+        if c == "/" && next == "/" { inLineComment = true; i += 2; continue }
+        if c == "/" && next == "*" { blockCommentDepth += 1; i += 2; continue }
+        if c == "\"" { inString = true }
+        cleaned.append(c)
+        i += 1
+    }
+    let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.hasSuffix("where") else { return false }
+    let prefixCount = trimmed.count - "where".count
+    if prefixCount == 0 { return true }
+    let prevChar = trimmed[trimmed.index(trimmed.startIndex, offsetBy: prefixCount - 1)]
+    return !(prevChar.isLetter || prevChar.isNumber || prevChar == "_")
 }
 
 func runREPL() async {
     print("LILA Interactive Interpreter (type 'exit' to quit, ':cancel' to abort multi-line input)")
-    let interpreter = LilaInterpreter()
+    let interpreter = LilaInterpreter(warningHandler: { printError($0.description) })
     let environment = LilaEnvironment()
     var buffer = ""
 
