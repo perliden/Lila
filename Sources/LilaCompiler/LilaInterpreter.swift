@@ -17,6 +17,89 @@ public final class LilaHeapBox: @unchecked Sendable {
     }
 }
 
+/// Asynchronous FIFO reentrant monitor keyed by `LiThread` identity (`LilaTaskContext.threadName`).
+public final class LilaReentrantMonitor: @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var ownerThread: String? = nil
+    private var recursionDepth: Int = 0
+    private var waiters: [(thread: String, continuation: CheckedContinuation<Void, Never>)] = []
+
+    public init() {}
+
+    public func lock(for thread: String) async {
+        let acquiredImmediately: Bool = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if ownerThread == nil || ownerThread == thread {
+                ownerThread = thread
+                recursionDepth += 1
+                return true
+            }
+            return false
+        }()
+        if acquiredImmediately { return }
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            stateLock.lock()
+            if ownerThread == nil || ownerThread == thread {
+                ownerThread = thread
+                recursionDepth += 1
+                stateLock.unlock()
+                continuation.resume()
+            } else {
+                waiters.append((thread: thread, continuation: continuation))
+                stateLock.unlock()
+            }
+        }
+    }
+
+    public func unlock(for thread: String) {
+        stateLock.lock()
+        guard ownerThread == thread, recursionDepth > 0 else {
+            stateLock.unlock()
+            return
+        }
+        recursionDepth -= 1
+        if recursionDepth > 0 {
+            stateLock.unlock()
+            return
+        }
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            ownerThread = next.thread
+            recursionDepth = 1
+            stateLock.unlock()
+            next.continuation.resume()
+        } else {
+            ownerThread = nil
+            stateLock.unlock()
+        }
+    }
+}
+
+/// Shared heap box backing a `synchronized object` instance, pairing its field storage with a reentrant monitor.
+public final class LilaSynchronizedBox: @unchecked Sendable {
+    public let monitor = LilaReentrantMonitor()
+    private let fieldsLock = NSLock()
+    private var storage: [String: LilaValue]
+
+    public init(fields: [String: LilaValue]) {
+        self.storage = fields
+    }
+
+    public func getField(_ name: String) -> LilaValue? {
+        fieldsLock.lock()
+        defer { fieldsLock.unlock() }
+        return storage[name]
+    }
+
+    public func setField(_ name: String, value: LilaValue) {
+        fieldsLock.lock()
+        storage[name] = value
+        fieldsLock.unlock()
+    }
+}
+
 /// Runtime box backing `Invocation<R>` — consumes at most once via `execute` or `LiThread.launch`.
 public final class LilaInvocationBox: @unchecked Sendable {
     public let function: LilaFunction
@@ -179,6 +262,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
     case void
     case structInstance(type: String, fields: [String: LilaValue])
     case objectInstance(type: String, fields: [String: LilaValue])
+    case synchronizedObject(type: String, box: LilaSynchronizedBox)
     case unionInstance(type: String, variant: String, fieldNames: [String], fieldValues: [LilaValue])
     case buffer(elements: [LilaValue?], capacity: Int)
     /// A reference to a named function. No allocation: it shares the declared function.
@@ -221,6 +305,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
                 return true
             }
             return f1 == f2
+        case (.synchronizedObject(let t1, let b1), .synchronizedObject(let t2, let b2)):
+            return t1 == t2 && b1 === b2
         case (.unionInstance(let t1, let v1, let fn1, let fv1), .unionInstance(let t2, let v2, let fn2, let fv2)):
             return t1 == t2 && v1 == v2 && fn1 == fn2 && fv1 == fv2
         case (.buffer(let e1, let c1), .buffer(let e2, let c2)):
@@ -274,6 +360,8 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             let sortedFields = fields.sorted(by: { $0.key < $1.key })
             let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
             return "\(type)(\(fieldStrs.joined(separator: ", ")))"
+        case .synchronizedObject(let type, _):
+            return "<synchronized \(type)>"
         case .unionInstance(_, let variant, let fieldNames, let fieldValues):
             if fieldValues.isEmpty {
                 return variant
@@ -307,7 +395,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .string: return "String"
         case .boolean: return "Bool"
         case .void: return "Void"
-        case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return type
+        case .structInstance(let type, _), .objectInstance(let type, _), .synchronizedObject(let type, _), .unionInstance(let type, _, _, _): return type
         case .buffer: return "__Buffer"
         case .function(let fn): return fn.functionType.descriptionName
         case .pointer(let kind, let box): return "\(kind.modifierDescription) \(box.value.typeName)"
@@ -329,7 +417,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
         case .string: return .string
         case .boolean: return .bool
         case .void: return .void
-        case .structInstance(let type, _), .objectInstance(let type, _), .unionInstance(let type, _, _, _): return .custom(type)
+        case .structInstance(let type, _), .objectInstance(let type, _), .synchronizedObject(let type, _), .unionInstance(let type, _, _, _): return .custom(type)
         case .buffer: return .buffer(.void)
         case .function(let fn): return fn.functionType
         case .pointer(let kind, let box): return .pointer(kind, box.value.lilaType)
@@ -567,6 +655,7 @@ extension LilaType {
             return true
         case (.custom(let expectedName), .structInstance(let actualName, _)),
              (.custom(let expectedName), .objectInstance(let actualName, _)),
+             (.custom(let expectedName), .synchronizedObject(let actualName, _)),
              (.custom(let expectedName), .unionInstance(let actualName, _, _, _)):
             return expectedName == actualName
         case (.buffer, .buffer):
@@ -646,6 +735,7 @@ public struct LilaUnionDef: Equatable, Sendable {
 
 public final class LilaObjectDef: @unchecked Sendable {
     public let name: String
+    public let isSynchronized: Bool
     public let fields: [LilaObjectField]
     let fieldsByName: [String: LilaObjectField]
     public let initializer: LilaObjectInit?
@@ -655,6 +745,7 @@ public final class LilaObjectDef: @unchecked Sendable {
 
     public init(
         name: String,
+        isSynchronized: Bool = false,
         fields: [LilaObjectField],
         initializer: LilaObjectInit?,
         deinitBody: [LilaStmt]? = nil,
@@ -662,6 +753,7 @@ public final class LilaObjectDef: @unchecked Sendable {
         closureEnv: LilaEnvironment
     ) {
         self.name = name
+        self.isSynchronized = isSynchronized
         self.fields = fields
         self.fieldsByName = Dictionary(fields.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         self.initializer = initializer
@@ -685,6 +777,7 @@ public enum LilaSelfMode: Equatable, Sendable {
 public final class LilaSelfContext: @unchecked Sendable {
     public let objectDef: LilaObjectDef?
     public let structDef: LilaStructDef?
+    public let synchronizedBox: LilaSynchronizedBox?
     public var fields: [String: LilaValue]
     public let mode: LilaSelfMode
     public var assignedLetFields: Set<String> = []
@@ -696,19 +789,47 @@ public final class LilaSelfContext: @unchecked Sendable {
     public init(objectDef: LilaObjectDef, fields: [String: LilaValue], mode: LilaSelfMode) {
         self.objectDef = objectDef
         self.structDef = nil
+        self.synchronizedBox = nil
         self.fields = fields
+        self.mode = mode
+    }
+
+    public init(objectDef: LilaObjectDef, synchronizedBox: LilaSynchronizedBox, mode: LilaSelfMode) {
+        self.objectDef = objectDef
+        self.structDef = nil
+        self.synchronizedBox = synchronizedBox
+        self.fields = [:]
         self.mode = mode
     }
 
     public init(structDef: LilaStructDef, fields: [String: LilaValue], mode: LilaSelfMode) {
         self.objectDef = nil
         self.structDef = structDef
+        self.synchronizedBox = nil
         self.fields = fields
         self.mode = mode
     }
 
+    public func getField(_ name: String) -> LilaValue? {
+        if let synchronizedBox {
+            return synchronizedBox.getField(name)
+        }
+        return fields[name]
+    }
+
+    public func setField(_ name: String, value: LilaValue) {
+        if let synchronizedBox {
+            synchronizedBox.setField(name, value: value)
+        } else {
+            fields[name] = value
+        }
+    }
+
     public var asValue: LilaValue {
         if let objectDef {
+            if let synchronizedBox {
+                return .synchronizedObject(type: objectDef.name, box: synchronizedBox)
+            }
             return .objectInstance(type: objectDef.name, fields: fields)
         }
         return .structInstance(type: structDef?.name ?? "", fields: fields)
@@ -1537,6 +1658,24 @@ public final class LilaInterpreter: Sendable {
                     throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
                 }
                 return memberVal
+            case .synchronizedObject(let typeName, let box):
+                guard let objectDef = env.lookupObject(name: typeName) else {
+                    throw LilaRuntimeError.undefinedType(typeName)
+                }
+                guard let fieldDef = objectDef.fieldsByName[member] else {
+                    throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
+                }
+                if fieldDef.visibility == .isolated {
+                    guard case .selfRef = targetExpr, env.lookupSelfContext()?.typeName == typeName else {
+                        throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                    }
+                } else if fieldDef.visibility == .private && env.lookupPrivateAccessType() != typeName {
+                    throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                }
+                guard let memberVal = box.getField(member) else {
+                    throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
+                }
+                return memberVal
             default:
                 throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: targetVal.typeName)
             }
@@ -1591,6 +1730,35 @@ public final class LilaInterpreter: Sendable {
                 }
                 if let resolvedTarget {
                     try writeResolvedTarget(resolvedTarget, newValue: methodSelfCtx.asValue, in: env)
+                }
+                return returnVal
+            case .synchronizedObject(let typeName, let box):
+                guard let objectDef = env.lookupObject(name: typeName) else {
+                    throw LilaRuntimeError.undefinedType(typeName)
+                }
+                guard let method = objectDef.methods[methodName] else {
+                    throw LilaRuntimeError.undefinedMember(type: typeName, member: methodName)
+                }
+                if method.visibility == .private && env.lookupPrivateAccessType() != typeName {
+                    throw LilaRuntimeError.inaccessibleMember(type: typeName, member: methodName)
+                }
+                let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: method.params, callerEnv: env)
+                let currentThread = LilaTaskContext.threadName
+                await box.monitor.lock(for: currentThread)
+                defer { box.monitor.unlock(for: currentThread) }
+                let methodSelfCtx = LilaSelfContext(
+                    objectDef: objectDef,
+                    synchronizedBox: box,
+                    mode: method.isMutating ? .mutating : .readOnly
+                )
+                let callEnv = LilaEnvironment(parent: objectDef.closureEnv, selfContext: methodSelfCtx)
+                for (i, param) in method.params.enumerated() {
+                    let isLocal = param.type.pointerKind?.isLocal ?? false
+                    try callEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
+                }
+                let returnVal = try await executeCallableBody(method.body, returnType: method.returnType, in: callEnv)
+                for (wbTarget, wbBox) in writeBacks {
+                    try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: env)
                 }
                 return returnVal
             default:
@@ -2035,6 +2203,28 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.inaccessibleMember(type: name, member: "init")
             }
             let (evaluatedArgs, writeBacks) = try await evaluateCallArguments(args, params: initDef.params, callerEnv: callerEnv)
+            if objectDef.isSynchronized {
+                let syncBox = LilaSynchronizedBox(fields: initialFields)
+                let currentThread = LilaTaskContext.threadName
+                await syncBox.monitor.lock(for: currentThread)
+                defer { syncBox.monitor.unlock(for: currentThread) }
+                let initSelfCtx = LilaSelfContext(objectDef: objectDef, synchronizedBox: syncBox, mode: .initializing)
+                let initEnv = LilaEnvironment(parent: objectDef.closureEnv, selfContext: initSelfCtx)
+                for (i, param) in initDef.params.enumerated() {
+                    let isLocal = param.type.pointerKind?.isLocal ?? false
+                    try initEnv.define(name: param.name, value: evaluatedArgs[i], type: param.type, isMutable: !isLocal)
+                }
+                _ = try await executeCallableBody(initDef.body, returnType: .void, in: initEnv)
+                for (wbTarget, wbBox) in writeBacks {
+                    try writeResolvedTarget(wbTarget, newValue: wbBox.value, in: callerEnv)
+                }
+                for field in objectDef.fields {
+                    if syncBox.getField(field.name) == nil {
+                        throw LilaRuntimeError.uninitializedField(type: name, field: field.name)
+                    }
+                }
+                return .synchronizedObject(type: name, box: syncBox)
+            }
             let initSelfCtx = LilaSelfContext(objectDef: objectDef, fields: initialFields, mode: .initializing)
             let initEnv = LilaEnvironment(parent: objectDef.closureEnv, selfContext: initSelfCtx)
             for (i, param) in initDef.params.enumerated() {
@@ -2090,6 +2280,9 @@ public final class LilaInterpreter: Sendable {
                 if fieldsDict[fieldDef.name] == nil {
                     throw LilaRuntimeError.missingObjectField(objectName: name, fieldName: fieldDef.name)
                 }
+            }
+            if objectDef.isSynchronized {
+                return .synchronizedObject(type: name, box: LilaSynchronizedBox(fields: fieldsDict))
             }
             return .objectInstance(type: name, fields: fieldsDict)
         }
@@ -2220,6 +2413,33 @@ public final class LilaInterpreter: Sendable {
                         throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
                     }
                     memberVal = val
+                case .synchronizedObject(let typeName, let box):
+                    guard let objectDef = env.lookupObject(name: typeName) else {
+                        throw LilaRuntimeError.undefinedType(typeName)
+                    }
+                    guard let fieldDef = objectDef.fieldsByName[member] else {
+                        throw LilaRuntimeError.undefinedMember(type: typeName, member: member)
+                    }
+                    if fieldDef.visibility == .isolated {
+                        guard case .selfRef = innerTarget, callerObjectType == typeName else {
+                            throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                        }
+                    } else if fieldDef.visibility == .private && callerPrivateType != typeName {
+                        throw LilaRuntimeError.inaccessibleMember(type: typeName, member: member)
+                    }
+                    guard let val = box.getField(member) else {
+                        throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
+                    }
+                    if case .pointer(let ptrKind, let ptrBox) = val {
+                        guard ptrKind.isMutable else {
+                            throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
+                        }
+                        return (.pointerBox(ptrBox), [], ptrBox.value)
+                    }
+                    guard fieldDef.isMutable else {
+                        throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
+                    }
+                    memberVal = val
                 default:
                     throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: parentVal.typeName)
                 }
@@ -2261,6 +2481,11 @@ public final class LilaInterpreter: Sendable {
                     throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
                 }
                 current = v
+            case .synchronizedObject(let typeName, let box):
+                guard let v = box.getField(member) else {
+                    throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
+                }
+                current = v
             default:
                 throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: current.typeName)
             }
@@ -2291,6 +2516,13 @@ public final class LilaInterpreter: Sendable {
                 }
                 fields[member] = try updatingMemberPath(in: existing, path: tail)
                 return .objectInstance(type: typeName, fields: fields)
+            case .synchronizedObject(let typeName, let box):
+                guard let existing = box.getField(member) else {
+                    throw LilaRuntimeError.uninitializedField(type: typeName, field: member)
+                }
+                let updatedField = try updatingMemberPath(in: existing, path: tail)
+                box.setField(member, value: updatedField)
+                return .synchronizedObject(type: typeName, box: box)
             default:
                 throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: value.typeName)
             }
@@ -2302,6 +2534,8 @@ public final class LilaInterpreter: Sendable {
                 switch newValue {
                 case .objectInstance(_, let updatedFields), .structInstance(_, let updatedFields):
                     callerSelfCtx.fields = updatedFields
+                case .synchronizedObject:
+                    break
                 default:
                     throw LilaRuntimeError.typeMismatch(expected: callerSelfCtx.typeName, actual: newValue.typeName)
                 }
@@ -2319,6 +2553,8 @@ public final class LilaInterpreter: Sendable {
             switch updatedRoot {
             case .objectInstance(_, let updatedFields), .structInstance(_, let updatedFields):
                 callerSelfCtx.fields = updatedFields
+            case .synchronizedObject:
+                break
             default:
                 throw LilaRuntimeError.typeMismatch(expected: callerSelfCtx.typeName, actual: updatedRoot.typeName)
             }
@@ -2662,9 +2898,10 @@ public final class LilaInterpreter: Sendable {
             }
             throw LilaRuntimeError.invalidControlFlow("non-exhaustive match at runtime")
 
-        case .objectDecl(_, _, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _):
+        case .objectDecl(_, _, let isSync, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _):
             let def = LilaObjectDef(
                 name: name,
+                isSynchronized: isSync,
                 fields: fields,
                 initializer: initializer,
                 deinitBody: deinitDecl?.body,
@@ -2790,7 +3027,7 @@ public final class LilaInterpreter: Sendable {
             guard fieldType.matches(value: value) else {
                 throw LilaRuntimeError.typeMismatch(expected: fieldType.descriptionName, actual: value.typeName)
             }
-            let previous = selfCtx.fields[member]
+            let previous = selfCtx.getField(member)
             switch selfCtx.mode {
             case .readOnly:
                 throw LilaRuntimeError.mutatingInNonMutatingMethod(member: member)
@@ -2798,7 +3035,7 @@ public final class LilaInterpreter: Sendable {
                 guard isFieldMutable else {
                     throw LilaRuntimeError.cannotAssignToImmutableField(type: typeName, field: member)
                 }
-                selfCtx.fields[member] = value
+                selfCtx.setField(member, value: value)
             case .initializing:
                 if !isFieldMutable {
                     if selfCtx.assignedLetFields.contains(member) {
@@ -2806,7 +3043,7 @@ public final class LilaInterpreter: Sendable {
                     }
                     selfCtx.assignedLetFields.insert(member)
                 }
-                selfCtx.fields[member] = value
+                selfCtx.setField(member, value: value)
             }
             if cleanupPrevious, let prev = previous {
                 try await cleanupBindingValue(prev, in: env)
@@ -2969,9 +3206,22 @@ public final class LilaInterpreter: Sendable {
                 try await LilaTaskContext.$tempFrames.withValue(LilaTempFrameStack()) {
                     defer { coordinator.cancelAllRemaining() }
 
-                    // 2. Execute lowered top-level declarations in order
+                    // 2. Register type/function declarations before evaluating global initializers
                     for stmt in statements {
-                        try await execute(statement: stmt, in: environment)
+                        switch stmt {
+                        case .structDecl, .unionDecl, .objectDecl, .funcDecl:
+                            try await execute(statement: stmt, in: environment)
+                        default:
+                            break
+                        }
+                    }
+                    for stmt in statements {
+                        switch stmt {
+                        case .structDecl, .unionDecl, .objectDecl, .funcDecl:
+                            break
+                        default:
+                            try await execute(statement: stmt, in: environment)
+                        }
                     }
 
                     // 3. Invoke entry point ('main')
@@ -3035,13 +3285,24 @@ public final class LilaInterpreter: Sendable {
                     var lastValue: LilaValue? = nil
                     do {
                         for stmt in checkedStmts {
-                            if case .expr(let expr) = stmt {
+                            switch stmt {
+                            case .structDecl, .unionDecl, .objectDecl, .funcDecl:
+                                try await execute(statement: stmt, in: environment)
+                            default:
+                                break
+                            }
+                        }
+                        for stmt in checkedStmts {
+                            switch stmt {
+                            case .structDecl, .unionDecl, .objectDecl, .funcDecl:
+                                break
+                            case .expr(let expr):
                                 let val = try await evaluate(expr: expr, in: environment)
                                 lastValue = val
                                 if val != .void {
                                     outputHandler(val.description + "\n")
                                 }
-                            } else {
+                            default:
                                 try await execute(statement: stmt, in: environment)
                             }
                         }

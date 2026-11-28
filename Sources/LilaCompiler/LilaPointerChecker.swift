@@ -131,6 +131,29 @@ extension LilaTypeChecker {
 
     // MARK: - Pointer Type Validation & Resource Boundaries
 
+    static func isSynchronizedObjectType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        var current = type
+        var visited = Set<String>()
+        while case .custom(let name) = current {
+            guard visited.insert(name).inserted else { return false }
+            if let aliasT = env.lookupTypeAlias(name) {
+                current = aliasT
+                continue
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                return obj.isSynchronized
+            }
+            return false
+        }
+        if case .generic(let baseName, _) = current {
+            let mangled = mangleType(current)
+            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
+                return obj.isSynchronized
+            }
+        }
+        return false
+    }
+
     static func validatePointerType(
         _ type: LilaType,
         position: PointerTypePosition,
@@ -178,6 +201,12 @@ extension LilaTypeChecker {
                     message: "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
                 )
             }
+            if isSynchronizedObjectType(pointee, env: ctx.env) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "synchronized object '\(pointee.descriptionName)' is already implicitly shared and cannot be wrapped in '\(kind.modifierDescription)'"
+                )
+            }
             try validatePointerType(pointee, position: .other(context: "pointee of '\(type.descriptionName)'"), isTakes: false, ctx: ctx)
             return
         }
@@ -194,6 +223,12 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError(
                     code: .LP009,
                     message: "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
+                )
+            }
+            if isSynchronizedObjectType(pointee, env: ctx.env) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "synchronized object '\(pointee.descriptionName)' is already implicitly shared and cannot be wrapped in '\(kind.modifierDescription)'"
                 )
             }
             if kind.isLocal {
@@ -300,6 +335,7 @@ extension LilaTypeChecker {
                 return nil
             }
             if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isSynchronized { return nil }
                 if obj.deinitDecl != nil {
                     return "object '\(name)' declares 'deinit'"
                 }
@@ -337,6 +373,7 @@ extension LilaTypeChecker {
                 }
             }
             if let obj = ctx.env.lookupObject(baseName) {
+                if obj.isSynchronized { return nil }
                 if obj.deinitDecl != nil {
                     return "object '\(baseName)' declares 'deinit'"
                 }
@@ -387,6 +424,7 @@ extension LilaTypeChecker {
                     if st.deinitBody != nil { return true }
                     for f in st.fields { worklist.append(f.type) }
                 } else if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                    if obj.isSynchronized { continue }
                     if obj.deinitDecl != nil { return true }
                     for f in obj.fields { worklist.append(f.type) }
                 } else if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
@@ -403,6 +441,7 @@ extension LilaTypeChecker {
                         worklist.append(substituteTypeRaw(f.type, map: subMap, selfType: current))
                     }
                 } else if let obj = ctx.env.lookupObject(baseName) {
+                    if obj.isSynchronized { continue }
                     if obj.deinitDecl != nil { return true }
                     let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                     for f in obj.fields {
@@ -480,6 +519,7 @@ extension LilaTypeChecker {
                 return nil
             }
             if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isSynchronized { return nil }
                 for f in obj.fields {
                     if let hit = containsMultiplePtr(f.type, ctx: ctx, visited: &visited) {
                         return hit
@@ -516,6 +556,7 @@ extension LilaTypeChecker {
                 }
             }
             if let obj = ctx.env.lookupObject(baseName) {
+                if obj.isSynchronized { return nil }
                 let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                 for f in obj.fields {
                     let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
@@ -570,6 +611,7 @@ extension LilaTypeChecker {
                 return st.fields.allSatisfy { isPointerFree($0.type, ctx: ctx, visited: &visited) }
             }
             if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isSynchronized { return true }
                 return obj.fields.allSatisfy { isPointerFree($0.type, ctx: ctx, visited: &visited) }
             }
             if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
@@ -594,6 +636,7 @@ extension LilaTypeChecker {
                 }
             }
             if let obj = ctx.env.lookupObject(baseName) {
+                if obj.isSynchronized { return true }
                 let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                 return obj.fields.allSatisfy { f in
                     let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)

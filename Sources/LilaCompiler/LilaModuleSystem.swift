@@ -592,7 +592,7 @@ public enum LilaModuleSystem {
                 )
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
 
-            case .objectDecl(let vis, _, let name, _, _, _, _, _, _, _, _):
+            case .objectDecl(let vis, _, _, let name, _, _, _, _, _, _, _, _):
                 try registerModuleDeclaration(
                     name: name,
                     kind: .objectDecl,
@@ -1718,7 +1718,7 @@ public enum LilaModuleSystem {
                 case .funcDecl(_, _, _, let name, _, _, _, _, _),
                      .structDecl(_, let name, _, _, _, _),
                      .unionDecl(_, let name, _, _, _),
-                     .objectDecl(_, _, let name, _, _, _, _, _, _, _, _),
+                     .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _),
                      .newtypeDecl(_, let name, _, _),
                      .aliasDecl(_, let name, _),
                      .aliasTypeDecl(_, let name, _),
@@ -1982,13 +1982,13 @@ public enum LilaModuleSystem {
                     scopes[scopes.count - 1].locals.insert(name)
                     out.append(.unionDecl(visibility: .private, name: name, typeParams: resTp, conformances: resConf, variants: resVariants))
 
-                case .objectDecl(let vis, let ann, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local object '\(name)'")
                     }
                     try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
                     let resolved = try resolveObjectDeclBody(
-                        visibility: .private, annotations: ann, canonicalName: name,
+                        visibility: .private, annotations: ann, isSynchronized: isSync, canonicalName: name,
                         typeParams: tp, conformances: conf, associatedTypes: assoc,
                         fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                         methods: methods, operators: ops,
@@ -2070,6 +2070,7 @@ public enum LilaModuleSystem {
         func resolveObjectDeclBody(
             visibility: LilaVisibility,
             annotations: LilaAnnotations,
+            isSynchronized: Bool,
             canonicalName: String,
             typeParams: [LilaTypeParam],
             conformances: [LilaTypespecRef],
@@ -2228,6 +2229,7 @@ public enum LilaModuleSystem {
             return .objectDecl(
                 visibility: visibility,
                 annotations: annotations,
+                isSynchronized: isSynchronized,
                 name: canonicalName,
                 typeParams: resTp,
                 conformances: resConf,
@@ -2303,7 +2305,7 @@ public enum LilaModuleSystem {
                     try registerWhereDecl(name: name, kind: .structDecl)
                 case .unionDecl(_, let name, _, _, let variants):
                     try registerWhereDecl(name: name, kind: .unionDecl, unionVariants: variants.map(\.name))
-                case .objectDecl(_, _, let name, _, _, _, _, _, _, _, _):
+                case .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _):
                     try registerWhereDecl(name: name, kind: .objectDecl)
                 case .newtypeDecl(_, let name, _, _):
                     try registerWhereDecl(name: name, kind: .newtypeDecl)
@@ -2456,11 +2458,12 @@ public enum LilaModuleSystem {
                     }
                     whereOtherDecls.append(.unionDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants))
 
-                case .objectDecl(_, let ann, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                case .objectDecl(_, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     let canon = whereEntries[name]!.canonicalName
                     whereOtherDecls.append(try resolveObjectDeclBody(
                         visibility: .private,
                         annotations: ann,
+                        isSynchronized: isSync,
                         canonicalName: canon,
                         typeParams: tp,
                         conformances: conf,
@@ -2638,10 +2641,10 @@ public enum LilaModuleSystem {
                         }
                         otherDeclStmts.append(.unionDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants))
 
-                    case .objectDecl(let vis, let ann, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                    case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                         let canon = canonicalName(for: name, in: moduleID)
                         otherDeclStmts.append(try resolveObjectDeclBody(
-                            visibility: vis, annotations: ann, canonicalName: canon,
+                            visibility: vis, annotations: ann, isSynchronized: isSync, canonicalName: canon,
                             typeParams: tp, conformances: conf, associatedTypes: assoc,
                             fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                             methods: methods, operators: ops,

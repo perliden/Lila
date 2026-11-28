@@ -149,6 +149,7 @@ enum LilaComptimeEvaluator {
 
     private struct ComptimeObjectDef {
         let name: String
+        let isSynchronized: Bool
         let fields: [LilaObjectField]
         let fieldsByName: [String: LilaObjectField]
         let initializer: LilaObjectInit?
@@ -156,11 +157,13 @@ enum LilaComptimeEvaluator {
 
         init(
             name: String,
+            isSynchronized: Bool = false,
             fields: [LilaObjectField],
             initializer: LilaObjectInit?,
             methods: [LilaObjectMethod]
         ) {
             self.name = name
+            self.isSynchronized = isSynchronized
             self.fields = fields
             self.fieldsByName = Dictionary(fields.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
             self.initializer = initializer
@@ -346,9 +349,10 @@ enum LilaComptimeEvaluator {
                 state.rootEnv.structs[name] = fields
             case .unionDecl(_, let name, _, _, let variants):
                 state.rootEnv.unions[name] = variants
-            case .objectDecl(_, _, let name, _, _, _, let fields, let initializer, _, let methods, _):
+            case .objectDecl(_, _, let isSync, let name, _, _, _, let fields, let initializer, _, let methods, _):
                 state.rootEnv.objects[name] = ComptimeObjectDef(
                     name: name,
+                    isSynchronized: isSync,
                     fields: fields,
                     initializer: initializer,
                     methods: methods
@@ -495,7 +499,7 @@ enum LilaComptimeEvaluator {
             let loweredWhere = try lowerStatements(whereDecls, in: bodyEnv, state: state, executeComptimeBlocks: executeComptimeBlocks)
             return .funcDecl(visibility: vis, annotations: ann, isComptime: false, name: name, typeParams: tp, params: params, returnType: ret, body: loweredBody, whereDecls: loweredWhere)
 
-        case .objectDecl(let vis, let ann, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
+        case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
             let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                 methods.contains(where: {
                     LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -559,6 +563,7 @@ enum LilaComptimeEvaluator {
             return .objectDecl(
                 visibility: vis,
                 annotations: ann,
+                isSynchronized: isSync,
                 name: name,
                 typeParams: tp,
                 conformances: conf,
@@ -823,8 +828,8 @@ enum LilaComptimeEvaluator {
             }
             return .constructUnion(typeName: typeName, variant: variant, args: args)
 
-        case .pointer, .invocation, .threadHandle:
-            throw LilaCompileError.comptimeUnsupportedOperation("pointer or handle value cannot escape compile time")
+        case .pointer, .invocation, .threadHandle, .synchronizedObject:
+            throw LilaCompileError.comptimeUnsupportedOperation("pointer, handle, or synchronized object value cannot escape compile time")
         }
     }
 
@@ -988,8 +993,8 @@ enum LilaComptimeEvaluator {
             env.unions[name] = variants
             return .next
 
-        case .objectDecl(_, _, let name, _, _, _, let fields, let initializer, _, let methods, _):
-            env.objects[name] = ComptimeObjectDef(name: name, fields: fields, initializer: initializer, methods: methods)
+        case .objectDecl(_, _, let isSync, let name, _, _, _, let fields, let initializer, _, let methods, _):
+            env.objects[name] = ComptimeObjectDef(name: name, isSynchronized: isSync, fields: fields, initializer: initializer, methods: methods)
             return .next
 
         case .matchStmt(let subjectExpr, let arms):
@@ -1366,6 +1371,9 @@ enum LilaComptimeEvaluator {
               let method = objDef.methods[methodName] else {
             throw LilaCompileError.undefinedMember(type: typeName, member: methodName)
         }
+        if objDef.isSynchronized {
+            throw LilaCompileError.comptimeUnsupportedOperation("synchronized object method '\(typeName).\(methodName)' cannot be called at compile time")
+        }
         var activeFields = fields
         if method.isMutating,
            let fresh = try readMutableTarget(targetExpr, in: env, state: state) {
@@ -1539,6 +1547,9 @@ enum LilaComptimeEvaluator {
         callerEnv: ComptimeEnv,
         state: EvaluatorState
     ) throws -> ComptimeValue {
+        if objDef.isSynchronized {
+            throw LilaCompileError.comptimeUnsupportedOperation("synchronized object '\(objDef.name)' cannot be constructed at compile time")
+        }
         state.callDepth += 1
         defer { state.callDepth -= 1 }
         guard state.callDepth <= maxCallDepth else {
@@ -1803,6 +1814,10 @@ enum LilaComptimeEvaluator {
         case "isObject":
             let t = try resolveReflectTypeValue()
             return .runtime(.boolean(lookupObjectMeta(t) != nil))
+
+        case "isSynchronized":
+            let t = try resolveReflectTypeValue()
+            return .runtime(.boolean(lookupObjectMeta(t)?.isSynchronized == true))
 
         case "isUnion":
             let t = try resolveReflectTypeValue()

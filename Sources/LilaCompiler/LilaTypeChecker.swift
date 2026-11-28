@@ -156,6 +156,9 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case whereExceedsEnclosingEffects(funcName: String, enclosing: String, declared: String, allowed: String)
     case cannotCaptureLocalVariable(name: String, whereContext: String)
 
+    // Synchronized Objects
+    case synchronizedObjectError(String)
+
     public var description: String {
         switch self {
         case .undefinedVariable(let name):
@@ -385,6 +388,8 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: 'where' function '\(funcName)' requires '@sideEffects(\(declared))', exceeding enclosing '\(enclosing)' bound '@sideEffects(\(allowed))'"
         case .cannotCaptureLocalVariable(let name, let whereContext):
             return "compile error: 'where' module '\(whereContext)' cannot capture or reference enclosing parameter or local variable '\(name)'"
+        case .synchronizedObjectError(let message):
+            return "compile error: \(message)"
         }
     }
 }
@@ -511,6 +516,7 @@ public struct CheckedFunctionSig: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let isComptime: Bool
     public let canonicalName: String
+    public let callGraphID: String
     public let typeParams: [LilaTypeParam]
     public let params: [LilaParam]
     public let returnType: LilaType
@@ -523,6 +529,7 @@ public struct CheckedFunctionSig: Equatable, Sendable {
         annotations: LilaAnnotations = .empty,
         isComptime: Bool = false,
         canonicalName: String,
+        callGraphID: String? = nil,
         typeParams: [LilaTypeParam] = [],
         params: [LilaParam],
         returnType: LilaType,
@@ -534,6 +541,7 @@ public struct CheckedFunctionSig: Equatable, Sendable {
         self.annotations = annotations
         self.isComptime = isComptime
         self.canonicalName = canonicalName
+        self.callGraphID = callGraphID ?? canonicalName
         self.typeParams = typeParams
         self.params = params
         self.returnType = returnType
@@ -593,7 +601,9 @@ public struct CheckedUnionDef: Equatable, Sendable {
 
 public struct CheckedObjectDef: Equatable, Sendable {
     public let annotations: LilaAnnotations
+    public let isSynchronized: Bool
     public let name: String
+    public let callGraphID: String
     public let typeParams: [LilaTypeParam]
     public let conformances: [LilaTypespecRef]
     public let associatedTypes: [String: LilaType]
@@ -608,7 +618,9 @@ public struct CheckedObjectDef: Equatable, Sendable {
 
     public init(
         annotations: LilaAnnotations = .empty,
+        isSynchronized: Bool = false,
         name: String,
+        callGraphID: String? = nil,
         typeParams: [LilaTypeParam] = [],
         conformances: [LilaTypespecRef] = [],
         associatedTypes: [String: LilaType] = [:],
@@ -622,7 +634,9 @@ public struct CheckedObjectDef: Equatable, Sendable {
         definingScopeDepth: Int = 0
     ) {
         self.annotations = annotations
+        self.isSynchronized = isSynchronized
         self.name = name
+        self.callGraphID = callGraphID ?? name
         self.typeParams = typeParams
         self.conformances = conformances
         self.associatedTypes = associatedTypes
@@ -634,6 +648,40 @@ public struct CheckedObjectDef: Equatable, Sendable {
         self.rawMethods = rawMethods
         self.rawOperators = rawOperators
         self.definingScopeDepth = definingScopeDepth
+    }
+}
+
+public struct SyncCallGraphTracker: Equatable, Sendable {
+    public var syncContextNodes: Set<String> = []
+    public var directViolations: [String: String] = [:]
+    public var edges: [String: Set<String>] = [:]
+    public var displayNames: [String: String] = [:]
+
+    public init() {}
+
+    public mutating func registerSyncContextNode(_ key: String, displayName: String) {
+        syncContextNodes.insert(key)
+        if displayNames[key] == nil {
+            displayNames[key] = displayName
+        }
+    }
+
+    public mutating func setDisplayName(_ displayName: String, for key: String) {
+        if displayNames[key] == nil {
+            displayNames[key] = displayName
+        }
+    }
+
+    public mutating func recordDirectViolation(from callerKey: String?, reason: String) {
+        guard let callerKey else { return }
+        if directViolations[callerKey] == nil {
+            directViolations[callerKey] = reason
+        }
+    }
+
+    public mutating func recordEdge(from callerKey: String?, to calleeKey: String) {
+        guard let callerKey else { return }
+        edges[callerKey, default: []].insert(calleeKey)
     }
 }
 
@@ -845,6 +893,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     public var moduleTree: LilaModuleTree? = nil
     public var cachedComptimeDecls: [LilaStmt] = []
+    public var syncCallGraph = SyncCallGraphTracker()
 
     public init() {
         var rootScope = LilaTypeScope()
@@ -1323,6 +1372,7 @@ public enum LilaTypeChecker {
 
     private struct RawObjectDecl {
         let annotations: LilaAnnotations
+        let isSynchronized: Bool
         let typeParams: [LilaTypeParam]
         let conformances: [LilaTypespecRef]
         let associatedTypes: [LilaAssociatedTypeBinding]
@@ -1447,6 +1497,9 @@ public enum LilaTypeChecker {
         let lastExprIsAbstractComptimeInvocation: Bool
         let whereCaptureGuard: WhereCaptureGuard?
         let whereCheckContext: WhereCheckContext?
+        let currentCallableKey: String?
+        let currentSyncObjectName: String?
+        let isInsideSyncContext: Bool
     }
 
     struct CheckContext {
@@ -1485,6 +1538,9 @@ public enum LilaTypeChecker {
         var lastExprIsAbstractComptimeInvocation: Bool = false
         var whereCaptureGuard: WhereCaptureGuard? = nil
         var whereCheckContext: WhereCheckContext? = nil
+        var currentCallableKey: String? = nil
+        var currentSyncObjectName: String? = nil
+        var isInsideSyncContext: Bool = false
         var emittedMonoDeclsByDepth: [Int: [LilaStmt]] = [:]
         var activeMonoKeys: [String] = []
         /// While true, function constants that cannot be resolved yet (functions are declared
@@ -1535,7 +1591,10 @@ public enum LilaTypeChecker {
                 lastExprContainsLocalAccess: lastExprContainsLocalAccess,
                 lastExprIsAbstractComptimeInvocation: lastExprIsAbstractComptimeInvocation,
                 whereCaptureGuard: whereCaptureGuard,
-                whereCheckContext: whereCheckContext
+                whereCheckContext: whereCheckContext,
+                currentCallableKey: currentCallableKey,
+                currentSyncObjectName: currentSyncObjectName,
+                isInsideSyncContext: isInsideSyncContext
             )
         }
 
@@ -1574,6 +1633,9 @@ public enum LilaTypeChecker {
             lastExprIsAbstractComptimeInvocation = state.lastExprIsAbstractComptimeInvocation
             whereCaptureGuard = state.whereCaptureGuard
             whereCheckContext = state.whereCheckContext
+            currentCallableKey = state.currentCallableKey
+            currentSyncObjectName = state.currentSyncObjectName
+            isInsideSyncContext = state.isInsideSyncContext
         }
 
         mutating func withSavedState<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
@@ -1655,6 +1717,7 @@ public enum LilaTypeChecker {
             env: ctx.env,
             canonicalAliasTargets: resolved.canonicalAliasTargets
         )
+        try verifySynchronizedDeadlockFreedom(env: ctx.env)
 
         var mainName: String? = nil
         var mainReturnType: LilaType = .void
@@ -1741,6 +1804,7 @@ public enum LilaTypeChecker {
             env: ctx.env,
             canonicalAliasTargets: turnProg.canonicalAliasTargets
         )
+        try verifySynchronizedDeadlockFreedom(env: ctx.env)
         lowered = preludeLowered + lowered
         for stmt in lowered {
             if case .funcDecl(_, _, isComptime: true, _, _, _, _, _, _) = stmt {
@@ -2208,10 +2272,11 @@ public enum LilaTypeChecker {
                 )
                 raw.unionOrder.append(name)
 
-            case .objectDecl(_, let annotations, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+            case .objectDecl(_, let annotations, let isSynchronized, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
                 try registerSymbol(name)
                 raw.objects[name] = RawObjectDecl(
                     annotations: annotations,
+                    isSynchronized: isSynchronized,
                     typeParams: typeParams,
                     conformances: conformances,
                     associatedTypes: assocTypes,
@@ -3036,6 +3101,33 @@ public enum LilaTypeChecker {
         for objectName in raw.objectOrder {
             let rawObj = raw.objects[objectName]!
             try validateAnnotations(rawObj.annotations, context: "object '\(objectName)'")
+            if rawObj.isSynchronized {
+                if rawObj.annotations.isPure {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "synchronized object '\(objectName)' must declare '@sideEffects(none)' and cannot be marked '@pure'"
+                    )
+                }
+                guard let se = rawObj.annotations.sideEffects else {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "synchronized object '\(objectName)' requires explicit '@sideEffects(none)' annotation"
+                    )
+                }
+                guard se == .none else {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "synchronized object '\(objectName)' must declare '@sideEffects(none)', found '@sideEffects(\(se.description))'"
+                    )
+                }
+                if rawObj.deinitDecl != nil {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "synchronized object '\(objectName)' cannot declare 'deinit'"
+                    )
+                }
+                if !rawObj.operators.isEmpty {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "synchronized object '\(objectName)' cannot declare custom operators"
+                    )
+                }
+            }
             let objDefault = rawObj.annotations.effectiveEffects(default: .none)
             let resolvedTypeParams = try resolveTypeParamsInRaw(rawObj.typeParams)
             let savedState = ctx.saveState()
@@ -3069,6 +3161,11 @@ public enum LilaTypeChecker {
                     throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
                 }
                 seenMembers.insert(field.name)
+                if rawObj.isSynchronized && field.isMutable && field.visibility != .isolated {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "mutable field '\(objectName).\(field.name)' in synchronized object must be 'isolated'"
+                    )
+                }
                 let t = try substituteType(
                     try resolveTypeWithActiveContext(field.type, allowSelf: true),
                     map: [:],
@@ -3090,6 +3187,11 @@ public enum LilaTypeChecker {
 
             let resolvedInit: LilaObjectInit?
             if let initDef = rawObj.initializer {
+                if rawObj.isSynchronized && initDef.annotations.isPure {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "initializer of synchronized object '\(objectName)' cannot be marked '@pure'"
+                    )
+                }
                 _ = try validateAndResolveObjectMemberEffects(
                     annotations: initDef.annotations,
                     objectName: objectName,
@@ -3142,6 +3244,11 @@ public enum LilaTypeChecker {
                     throw LilaCompileError.duplicateMember(type: objectName, member: method.name)
                 }
                 seenMembers.insert(method.name)
+                if rawObj.isSynchronized && method.annotations.isPure {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@pure'"
+                    )
+                }
                 _ = try validateAndResolveObjectMemberEffects(
                     annotations: method.annotations,
                     objectName: objectName,
@@ -3252,10 +3359,15 @@ public enum LilaTypeChecker {
             }
 
             let resolvedConformances = try resolveConformancesInRaw(rawObj.conformances, allowSelf: true)
+            let objCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
+                ? ctx.env.freshCanonicalName(for: objectName)
+                : objectName
 
             ctx.env.scopes[scopeIdx].objects[objectName] = CheckedObjectDef(
                 annotations: rawObj.annotations,
+                isSynchronized: rawObj.isSynchronized,
                 name: objectName,
+                callGraphID: objCallGraphID,
                 typeParams: resolvedTypeParams,
                 conformances: resolvedConformances,
                 associatedTypes: assocMap,
@@ -3312,6 +3424,7 @@ public enum LilaTypeChecker {
                 rawFieldTypes = st.fields.map(\.type)
                 typeParams = st.typeParams
             } else if let obj = ctx.env.lookupObject(typeName) {
+                if obj.isSynchronized { return }
                 rawFieldTypes = obj.fields.map(\.type)
                 typeParams = obj.typeParams
             } else {
@@ -3448,6 +3561,9 @@ public enum LilaTypeChecker {
                         }
                         try ensureTypeReady(f.type, ctx: &ctx)
                     }
+                    if obj.isSynchronized {
+                        try validateSynchronizedObjectFields(objectName: objectName, fields: obj.fields, ctx: ctx)
+                    }
                     if let initDef = obj.initializer {
                         for p in initDef.params {
                             try validatePointerType(p.type, position: .param(callable: "\(objectName).init", name: p.name), isTakes: p.isTakes, ctx: ctx)
@@ -3561,11 +3677,15 @@ public enum LilaTypeChecker {
             } else {
                 canonicalName = funcName
             }
+            let fnCallGraphID = (ctx.env.currentDepth > 0 && ctx.whereCheckContext == nil)
+                ? ctx.env.freshCanonicalName(for: funcName)
+                : canonicalName
             let needsSpecialization = !resolvedTypeParams.isEmpty || resolvedParams.contains(where: \.isComptime)
             ctx.env.scopes[scopeIdx].functions[funcName] = CheckedFunctionSig(
                 annotations: effectiveAnnotations,
                 isComptime: rawFn.isComptime,
                 canonicalName: canonicalName,
+                callGraphID: fnCallGraphID,
                 typeParams: resolvedTypeParams,
                 params: resolvedParams,
                 returnType: resolvedRet,
@@ -4160,6 +4280,11 @@ public enum LilaTypeChecker {
             if case .threadHandle = baseArg {
                 throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
             }
+            if isSynchronizedObjectType(baseArg, env: ctx.env) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "synchronized object '\(argType.descriptionName)' cannot be passed directly to '\(name)'; call a read method instead"
+                )
+            }
             return .builtInCall(name: name, arg: loweredArg)
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
@@ -4391,6 +4516,14 @@ public enum LilaTypeChecker {
                 throw LilaCompileError.undefinedFunction(name)
             }
             return try ctx.withSavedState { ctx in
+                let fnKey = "func:\(sig.callGraphID)"
+                ctx.currentCallableKey = fnKey
+                if ctx.isInsideSyncContext {
+                    ctx.env.syncCallGraph.registerSyncContextNode(fnKey, displayName: sig.canonicalName)
+                    ctx.currentSyncObjectName = nil
+                } else {
+                    ctx.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
+                }
                 let isTopLevelMain = (name == "main" && scopeIdx == 0)
                 let defaultEffects: LilaEffectSet = isTopLevelMain ? .all : .none
                 let hadLocalSelf = (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing || ctx.enclosingLocalSelfContext)
@@ -4540,6 +4673,11 @@ public enum LilaTypeChecker {
             var loweredDeinit: [LilaStmt]? = nil
             if let rawDeinit = def.deinitBody {
                 loweredDeinit = try ctx.withSavedState { ctx in
+                    let deinitKey = "deinit:\(name)"
+                    ctx.currentCallableKey = deinitKey
+                    ctx.currentSyncObjectName = nil
+                    ctx.isInsideSyncContext = false
+                    ctx.env.syncCallGraph.setDisplayName("\(name).deinit", for: deinitKey)
                     ctx.currentReturnType = .void
                     ctx.currentObjectType = nil
                     ctx.currentSelfType = .custom(name)
@@ -4599,7 +4737,7 @@ public enum LilaTypeChecker {
         case .matchStmt(let subjectExpr, let arms):
             return try checkMatchStatement(subjectExpr: subjectExpr, arms: arms, ctx: &ctx)
 
-        case .objectDecl(let vis, let annotations, let name, _, _, _, _, _, _, let originalMethods, let originalOperators):
+        case .objectDecl(let vis, let annotations, let isSynchronized, let name, _, _, _, _, _, _, let originalMethods, let originalOperators):
             let scopeIdx = ctx.env.scopes.count - 1
             guard let def = ctx.env.scopes[scopeIdx].objects[name] else {
                 throw LilaCompileError.undefinedType(name)
@@ -4625,6 +4763,15 @@ public enum LilaTypeChecker {
                 for field in def.fields {
                     var loweredDefault: LilaExpr? = nil
                     if let defaultExpr = field.defaultValue {
+                        let fieldInitKey = "fieldInit:\(def.callGraphID).\(field.name)"
+                        ctx.currentCallableKey = fieldInitKey
+                        ctx.isInsideSyncContext = def.isSynchronized
+                        ctx.currentSyncObjectName = nil
+                        if def.isSynchronized {
+                            ctx.env.syncCallGraph.registerSyncContextNode(fieldInitKey, displayName: "\(name).\(field.name)")
+                        } else {
+                            ctx.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fieldInitKey)
+                        }
                         ctx.currentObjectType = nil
                         ctx.currentSelfType = nil
                         ctx.selfMode = nil
@@ -4632,7 +4779,7 @@ public enum LilaTypeChecker {
                         ctx.activeLoopInitCheck = nil
                         ctx.isInStructDeinit = false
                         ctx.currentAllowedEffects = .none
-                        ctx.currentIsPure = true
+                        ctx.currentIsPure = !def.isSynchronized
                         let expectedDefaultType = field.type.pointeeType ?? field.type
                         let (checkedDefault, defaultType, defaultIsolation) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
                         if let origin = defaultIsolation {
@@ -4662,6 +4809,15 @@ public enum LilaTypeChecker {
 
                 var loweredInit: LilaObjectInit? = nil
                 if let initDef = def.initializer {
+                    let initKey = "init:\(def.callGraphID)"
+                    ctx.currentCallableKey = initKey
+                    ctx.isInsideSyncContext = def.isSynchronized
+                    ctx.currentSyncObjectName = def.isSynchronized ? name : nil
+                    if def.isSynchronized {
+                        ctx.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(name).init")
+                    } else {
+                        ctx.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
+                    }
                     ctx.currentReturnType = .void
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
@@ -4733,6 +4889,11 @@ public enum LilaTypeChecker {
 
                 var loweredDeinit: LilaObjectDeinit? = nil
                 if let deinitDef = def.deinitDecl {
+                    let deinitKey = "deinit:\(def.callGraphID)"
+                    ctx.currentCallableKey = deinitKey
+                    ctx.isInsideSyncContext = false
+                    ctx.currentSyncObjectName = nil
+                    ctx.env.syncCallGraph.setDisplayName("\(name).deinit", for: deinitKey)
                     ctx.currentReturnType = .void
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
@@ -4774,6 +4935,15 @@ public enum LilaTypeChecker {
                 var loweredMethods: [LilaObjectMethod] = []
                 for rawMethod in originalMethods {
                     guard let methodDef = def.methods[rawMethod.name] else { continue }
+                    let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
+                    ctx.currentCallableKey = methodKey
+                    ctx.isInsideSyncContext = def.isSynchronized
+                    ctx.currentSyncObjectName = def.isSynchronized ? name : nil
+                    if def.isSynchronized {
+                        ctx.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(name).\(methodDef.name)")
+                    } else {
+                        ctx.env.syncCallGraph.setDisplayName("\(name).\(methodDef.name)", for: methodKey)
+                    }
                     ctx.currentReturnType = methodDef.returnType
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
@@ -4830,6 +5000,11 @@ public enum LilaTypeChecker {
                 for rawOp in originalOperators {
                     let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
                     guard let opDef = def.operators[key] else { continue }
+                    let opKey = "op:\(def.callGraphID).\(opDef.op.mangledName)"
+                    ctx.currentCallableKey = opKey
+                    ctx.isInsideSyncContext = false
+                    ctx.currentSyncObjectName = nil
+                    ctx.env.syncCallGraph.setDisplayName("\(name).operator \(opDef.op.rawValue)", for: opKey)
                     ctx.currentReturnType = opDef.returnType
                     ctx.currentObjectType = name
                     ctx.currentSelfType = selfType
@@ -4878,6 +5053,7 @@ public enum LilaTypeChecker {
                 return .objectDecl(
                     visibility: vis,
                     annotations: annotations,
+                    isSynchronized: isSynchronized,
                     name: name,
                     typeParams: [],
                     conformances: [],
@@ -5796,6 +5972,12 @@ public enum LilaTypeChecker {
             }
             try requireEffects(effects, operation: "calling function value", ctx: ctx)
             try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: ctx)
+            if !isPure {
+                ctx.env.syncCallGraph.recordDirectViolation(
+                    from: ctx.currentCallableKey,
+                    reason: "invokes non-@pure function value of type '\(calleeType.descriptionName)'"
+                )
+            }
             if let label = args.first(where: { $0.label != nil })?.label {
                 throw LilaCompileError.typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: label)
             }
@@ -5936,6 +6118,11 @@ public enum LilaTypeChecker {
                 let allowReflectTypeEq = ctx.isInComptimeContext && lType == .reflectDescriptor(.typeInfo)
                 if !allowReflectTypeEq && (containsFunctionType(lType, env: ctx.env) || containsComptimeOnlyType(lType)) {
                     throw LilaCompileError.typeMismatch(expected: "comparable value (function equality is not supported)", actual: lType.descriptionName)
+                }
+                if containsSynchronizedObject(lType, env: ctx.env) {
+                    throw LilaCompileError.synchronizedObjectError(
+                        "equality operator '\(op.symbol)' is not supported for synchronized object type '\(lType.descriptionName)'"
+                    )
                 }
                 guard lType == rType else {
                     throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
@@ -6161,7 +6348,26 @@ public enum LilaTypeChecker {
                 let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: objDef)
                 try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
                 try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
-                if method.isMutating {
+                let isLiteralSelf: Bool
+                if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
+                if objDef.isSynchronized {
+                    if ctx.isInComptimeContext {
+                        throw LilaCompileError.comptimeUnsupportedOperation(
+                            "synchronized object method '\(objDef.name).\(methodName)' cannot be called at compile time"
+                        )
+                    }
+                    if !(isLiteralSelf && ctx.currentSyncObjectName == objDef.name) {
+                        ctx.env.syncCallGraph.recordDirectViolation(
+                            from: ctx.currentCallableKey,
+                            reason: "calls method '\(objDef.name).\(methodName)' on synchronized object '\(objDef.name)'"
+                        )
+                    }
+                } else if ctx.activeTypeParams.isEmpty {
+                    let calleeKey = "method:\(objDef.callGraphID).\(methodName)"
+                    ctx.env.syncCallGraph.setDisplayName("\(objDef.name).\(methodName)", for: calleeKey)
+                    ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: calleeKey)
+                }
+                if method.isMutating && (!objDef.isSynchronized || isLiteralSelf) {
                     _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
                 }
                 let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
@@ -6867,7 +7073,7 @@ public enum LilaTypeChecker {
         }
 
         switch method {
-        case "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
+        case "name", "kind", "isStruct", "isObject", "isSynchronized", "isUnion", "isNewtype",
              "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
              "isPointerMutable", "elementType", "underlyingType", "isVoid",
              "isConcrete", "isInvocation", "isThreadHandle", "typeOf",
@@ -6900,7 +7106,7 @@ public enum LilaTypeChecker {
             let retType: LilaType
             switch method {
             case "name", "kind", "pointerAccess": retType = .string
-            case "isStruct", "isObject", "isUnion", "isNewtype",
+            case "isStruct", "isObject", "isSynchronized", "isUnion", "isNewtype",
                  "isFunction", "isPointer", "isArray", "isPointerMutable",
                  "isVoid", "isConcrete", "isInvocation", "isThreadHandle": retType = .bool
             case "pointee", "elementType", "underlyingType", "typeOf": retType = .reflectDescriptor(.typeInfo)
@@ -7150,6 +7356,11 @@ public enum LilaTypeChecker {
                 ctx: &ctx
             )
             recordVariableEscape(rawOperand, type: operandType, context: "operator '\(op.rawValue)'", ctx: &ctx)
+            if ctx.activeTypeParams.isEmpty {
+                let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
+                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
+                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+            }
             let methodName = objectOperatorMethodName(op: op, arity: 1)
             return (.methodCall(target: finalOperand, method: methodName, args: []), opDecl.returnType)
         }
@@ -7238,6 +7449,11 @@ public enum LilaTypeChecker {
             )
             recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
+            if ctx.activeTypeParams.isEmpty {
+                let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
+                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
+                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+            }
             let methodName = objectOperatorMethodName(op: op, arity: 2)
             return (.methodCall(target: finalLhs, method: methodName, args: [LilaCallArg(expr: finalRhs)]), opDecl.returnType)
         }
@@ -7280,6 +7496,11 @@ public enum LilaTypeChecker {
             )
             recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
+            if ctx.activeTypeParams.isEmpty {
+                let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
+                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
+                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+            }
             let methodName = objectOperatorMethodName(op: op, arity: 2)
             return (.methodCall(target: finalRhs, method: methodName, args: [LilaCallArg(expr: finalLhs)]), opDecl.returnType)
         }
@@ -7393,6 +7614,11 @@ public enum LilaTypeChecker {
                     defer { ctx.env.scopes.append(contentsOf: savedScopes) }
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
                     loweredDeinit = try ctx.withSavedState { ctx -> [LilaStmt] in
+                        let deinitKey = "deinit:\(mangled)"
+                        ctx.currentCallableKey = deinitKey
+                        ctx.currentSyncObjectName = nil
+                        ctx.isInsideSyncContext = false
+                        ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
                         ctx.activeTypeParams = [:]
                         ctx.currentAssociatedTypes = [:]
                         ctx.currentReturnType = .void
@@ -7600,7 +7826,9 @@ public enum LilaTypeChecker {
             // Register signature BEFORE checking bodies so self-recursive references work.
             ctx.env.instantiatedObjects[mangled] = CheckedObjectDef(
                 annotations: objDef.annotations,
+                isSynchronized: objDef.isSynchronized,
                 name: mangled,
+                callGraphID: mangled,
                 typeParams: [],
                 conformances: [],
                 associatedTypes: subAssoc,
@@ -7644,6 +7872,15 @@ public enum LilaTypeChecker {
                         try ensureTypeReady(field.type, ctx: &ctx)
                         var loweredDefault: LilaExpr? = nil
                         if let defaultExpr = field.defaultValue {
+                            let fieldInitKey = "fieldInit:\(mangled).\(field.name)"
+                            ctx.currentCallableKey = fieldInitKey
+                            ctx.isInsideSyncContext = objDef.isSynchronized
+                            ctx.currentSyncObjectName = nil
+                            if objDef.isSynchronized {
+                                ctx.env.syncCallGraph.registerSyncContextNode(fieldInitKey, displayName: "\(type.descriptionName).\(field.name)")
+                            } else {
+                                ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(field.name)", for: fieldInitKey)
+                            }
                             ctx.currentObjectType = nil
                             ctx.currentSelfType = nil
                             ctx.selfMode = nil
@@ -7651,7 +7888,7 @@ public enum LilaTypeChecker {
                             ctx.activeLoopInitCheck = nil
                             ctx.isInStructDeinit = false
                             ctx.currentAllowedEffects = .none
-                            ctx.currentIsPure = true
+                            ctx.currentIsPure = !objDef.isSynchronized
                             let expectedDefaultType = field.type.pointeeType ?? field.type
                             let (checkedDefault, defaultType, defaultIso) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
                             if let origin = defaultIso {
@@ -7678,9 +7915,21 @@ public enum LilaTypeChecker {
                             defaultValue: loweredDefault
                         ))
                     }
+                    if objDef.isSynchronized {
+                        try validateSynchronizedObjectFields(objectName: type.descriptionName, fields: subFields, ctx: ctx)
+                    }
 
                     var initOut: LilaObjectInit? = nil
                     if let initDef = subInit {
+                        let initKey = "init:\(mangled)"
+                        ctx.currentCallableKey = initKey
+                        ctx.isInsideSyncContext = objDef.isSynchronized
+                        ctx.currentSyncObjectName = objDef.isSynchronized ? mangled : nil
+                        if objDef.isSynchronized {
+                            ctx.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(type.descriptionName).init")
+                        } else {
+                            ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).init", for: initKey)
+                        }
                         ctx.currentReturnType = .void
                         ctx.currentObjectType = mangled
                         ctx.currentSelfType = type
@@ -7754,6 +8003,11 @@ public enum LilaTypeChecker {
 
                     var deinitOut: LilaObjectDeinit? = nil
                     if let deinitDef = subDeinit {
+                        let deinitKey = "deinit:\(mangled)"
+                        ctx.currentCallableKey = deinitKey
+                        ctx.isInsideSyncContext = false
+                        ctx.currentSyncObjectName = nil
+                        ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
                         ctx.currentReturnType = .void
                         ctx.currentObjectType = mangled
                         ctx.currentSelfType = type
@@ -7793,6 +8047,15 @@ public enum LilaTypeChecker {
 
                     var methodsOut: [LilaObjectMethod] = []
                     for m in subMethodList {
+                        let methodKey = "method:\(mangled).\(m.name)"
+                        ctx.currentCallableKey = methodKey
+                        ctx.isInsideSyncContext = objDef.isSynchronized
+                        ctx.currentSyncObjectName = objDef.isSynchronized ? mangled : nil
+                        if objDef.isSynchronized {
+                            ctx.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(type.descriptionName).\(m.name)")
+                        } else {
+                            ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(m.name)", for: methodKey)
+                        }
                         ctx.currentReturnType = m.returnType
                         ctx.currentObjectType = mangled
                         ctx.currentSelfType = type
@@ -7850,6 +8113,11 @@ public enum LilaTypeChecker {
 
                     var opMethodsOut: [LilaObjectMethod] = []
                     for opDecl in subOperatorList {
+                        let opKey = "op:\(mangled).\(opDecl.op.mangledName)"
+                        ctx.currentCallableKey = opKey
+                        ctx.isInsideSyncContext = false
+                        ctx.currentSyncObjectName = nil
+                        ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).operator \(opDecl.op.rawValue)", for: opKey)
                         ctx.currentReturnType = opDecl.returnType
                         ctx.currentObjectType = mangled
                         ctx.currentSelfType = type
@@ -7902,6 +8170,7 @@ public enum LilaTypeChecker {
 
             let monoDecl: LilaStmt = .objectDecl(
                 annotations: objDef.annotations,
+                isSynchronized: objDef.isSynchronized,
                 name: mangled,
                 typeParams: [],
                 conformances: [],
@@ -8273,7 +8542,10 @@ public enum LilaTypeChecker {
                 subOps[k] = LilaOperatorDecl(visibility: opDecl.visibility, op: opDecl.op, params: p, returnType: r, body: opDecl.body, whereDecls: opDecl.whereDecls)
             }
             return CheckedObjectDef(
+                annotations: objDef.annotations,
+                isSynchronized: objDef.isSynchronized,
                 name: objDef.name,
+                callGraphID: objDef.callGraphID,
                 typeParams: objDef.typeParams,
                 conformances: objDef.conformances,
                 associatedTypes: objDef.associatedTypes,
@@ -8606,6 +8878,17 @@ public enum LilaTypeChecker {
             if name == "execute" {
                 try requireEffects(invEff, operation: "executing invocation", ctx: ctx)
                 try requirePureCall(calleeIsPure: invPure, operation: "invocation", ctx: ctx)
+                if !invPure {
+                    ctx.env.syncCallGraph.recordDirectViolation(
+                        from: ctx.currentCallableKey,
+                        reason: "executes non-@pure invocation of type '\(argType.descriptionName)'"
+                    )
+                }
+            } else {
+                ctx.env.syncCallGraph.recordDirectViolation(
+                    from: ctx.currentCallableKey,
+                    reason: "calls thread operation '\(name)'"
+                )
             }
             let expectedParam = LilaParam(
                 name: "function",
@@ -8636,6 +8919,10 @@ public enum LilaTypeChecker {
                 throw LilaCompileError.undefinedFunction(name)
             }
             try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: ctx)
+            ctx.env.syncCallGraph.recordDirectViolation(
+                from: ctx.currentCallableKey,
+                reason: "calls thread operation '\(name)'"
+            )
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
@@ -8791,6 +9078,11 @@ public enum LilaTypeChecker {
             }
             if case .threadHandle = baseArg {
                 throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
+            }
+            if isSynchronizedObjectType(baseArg, env: ctx.env) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "synchronized object '\(argType.descriptionName)' cannot be passed directly to '\(name)'; call a read method instead"
+                )
             }
             return (.call(name: name, args: [LilaCallArg(label: nil, expr: loweredArg)]), .void)
         }
@@ -8954,6 +9246,16 @@ public enum LilaTypeChecker {
         let fnEff = effectiveEffects(for: sig)
         try requireEffects(fnEff, operation: "calling '\(callName)'", ctx: ctx)
         try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(callName)'", ctx: ctx)
+        if sig.canonicalName == "LiThreads.launch" || sig.canonicalName == "LiThreads.join" {
+            ctx.env.syncCallGraph.recordDirectViolation(
+                from: ctx.currentCallableKey,
+                reason: "calls thread operation '\(sig.canonicalName)'"
+            )
+        } else {
+            let fnKey = "func:\(sig.callGraphID)"
+            ctx.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
+            ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: fnKey)
+        }
         if !sig.params.contains(where: \.isComptime) {
             let loweredArgs = try checkCallArguments(args, params: sig.params, ctx: &ctx)
             return (.call(name: sig.canonicalName, args: loweredArgs), sig.returnType)
@@ -9031,6 +9333,12 @@ public enum LilaTypeChecker {
             let fnEff = effectiveEffects(for: sig)
             try requireEffects(fnEff, operation: "calling '\(sig.canonicalName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(sig.canonicalName)'", ctx: ctx)
+        }
+        if sig.canonicalName == "LiThreads.launch" || sig.canonicalName == "LiThreads.join" {
+            ctx.env.syncCallGraph.recordDirectViolation(
+                from: ctx.currentCallableKey,
+                reason: "calls thread operation '\(sig.canonicalName)'"
+            )
         }
         guard args.count == sig.params.count else {
             throw LilaCompileError.argumentCountMismatch(expected: sig.params.count, actual: args.count)
@@ -9184,6 +9492,11 @@ public enum LilaTypeChecker {
             let effFp = callerAllowedEffects.names.joined(separator: ",")
             monoName += "__inv<\(invFp)>__eff<\(effFp)>"
         }
+        let monoKey = "func:\(monoName)"
+        ctx.env.syncCallGraph.setDisplayName(monoName, for: monoKey)
+        if sig.canonicalName != "LiThreads.launch" && sig.canonicalName != "LiThreads.join" {
+            ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: monoKey)
+        }
 
         if ctx.env.instantiatedFunctions[monoName] == nil {
             guard !ctx.activeMonoKeys.contains(monoName) else {
@@ -9221,6 +9534,9 @@ public enum LilaTypeChecker {
             defer { ctx.env.scopes.append(contentsOf: savedScopes) }
 
             let loweredBody = try ctx.withSavedState { ctx -> [LilaStmt] in
+                ctx.currentCallableKey = monoKey
+                ctx.currentSyncObjectName = nil
+                ctx.isInsideSyncContext = false
                 ctx.activeTypeParams = [:]
                 ctx.currentReturnType = subRet
                 ctx.currentObjectType = nil
@@ -9529,7 +9845,9 @@ public enum LilaTypeChecker {
             }
             let abstractObj = CheckedObjectDef(
                 annotations: objDef.annotations,
+                isSynchronized: objDef.isSynchronized,
                 name: name,
+                callGraphID: objDef.callGraphID,
                 typeParams: [],
                 conformances: [],
                 associatedTypes: objDef.associatedTypes,
@@ -10205,6 +10523,26 @@ public enum LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = objDef.name
+        if objDef.isSynchronized {
+            if ctx.isInComptimeContext {
+                throw LilaCompileError.comptimeUnsupportedOperation(
+                    "synchronized object '\(name)' cannot be constructed at compile time"
+                )
+            }
+            try requirePureCall(calleeIsPure: false, operation: "constructing synchronized object '\(name)'", ctx: ctx)
+        } else if ctx.activeTypeParams.isEmpty {
+            if objDef.initializer != nil {
+                let initKey = "init:\(objDef.callGraphID)"
+                ctx.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
+                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: initKey)
+            } else {
+                for field in objDef.fields where field.defaultValue != nil {
+                    let fKey = "fieldInit:\(objDef.callGraphID).\(field.name)"
+                    ctx.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fKey)
+                    ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: fKey)
+                }
+            }
+        }
         if let initDef = objDef.initializer {
             if initDef.visibility == .private && ctx.currentObjectType != name {
                 throw LilaCompileError.inaccessibleMember(type: name, member: "init")
@@ -11117,6 +11455,300 @@ public enum LilaTypeChecker {
                 return "\(prefix)\(name)"
             }
             return "\(prefix)\(name)(\(subs.map(patternDescription).joined(separator: ", ")))"
+        }
+    }
+
+    // MARK: Synchronized Object Validation & Deadlock Analysis
+
+    static func containsSynchronizedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        var visited = Set<LilaType>()
+        return containsSynchronizedObject(type, env: env, visited: &visited)
+    }
+
+    private static func containsSynchronizedObject(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .custom(let name):
+            if visited.contains(type) { return false }
+            visited.insert(type)
+            if let aliasT = env.lookupTypeAlias(name) {
+                return containsSynchronizedObject(aliasT, env: env, visited: &visited)
+            }
+            if let nt = env.lookupNewtype(name) {
+                return containsSynchronizedObject(nt.baseRuntimeType, env: env, visited: &visited)
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                if obj.isSynchronized { return true }
+                return obj.fields.contains { containsSynchronizedObject($0.type, env: env, visited: &visited) }
+            }
+            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
+                return st.fields.contains { containsSynchronizedObject($0.type, env: env, visited: &visited) }
+            }
+            if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
+                return u.variants.contains { v in
+                    v.fields.contains { containsSynchronizedObject($0.type, env: env, visited: &visited) }
+                }
+            }
+            return false
+        case .generic(let baseName, let args):
+            if visited.contains(type) { return false }
+            visited.insert(type)
+            if (baseName == "Collections.Array" || baseName == "Collections.FixedArray"), let elem = args.first {
+                if containsSynchronizedObject(elem, env: env, visited: &visited) {
+                    return true
+                }
+            }
+            if let obj = env.lookupObject(baseName) {
+                if obj.isSynchronized { return true }
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return obj.fields.contains { f in
+                    containsSynchronizedObject(substituteTypeRaw(f.type, map: subMap, selfType: type), env: env, visited: &visited)
+                }
+            }
+            if let st = env.lookupStruct(baseName) {
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return st.fields.contains { f in
+                    containsSynchronizedObject(substituteTypeRaw(f.type, map: subMap, selfType: type), env: env, visited: &visited)
+                }
+            }
+            if let u = env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return u.variants.contains { v in
+                    v.fields.contains { f in
+                        containsSynchronizedObject(substituteTypeRaw(f.type, map: subMap, selfType: type), env: env, visited: &visited)
+                    }
+                }
+            }
+            return false
+        case .buffer(let elem):
+            return containsSynchronizedObject(elem, env: env, visited: &visited)
+        case .pointer(_, let pointee):
+            return containsSynchronizedObject(pointee, env: env, visited: &visited)
+        case .invocation(let ret, _, _), .threadHandle(let ret):
+            return containsSynchronizedObject(ret, env: env, visited: &visited)
+        default:
+            return false
+        }
+    }
+
+    private static func validateSynchronizedObjectFields(
+        objectName: String,
+        fields: [LilaObjectField],
+        ctx: CheckContext
+    ) throws {
+        for field in fields {
+            var lifetimeVisited = Set<LilaType>()
+            if let issue = findSyncSharedLifetimeIssue(field.type, ctx: ctx, visited: &lifetimeVisited) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' is not allowed in a synchronized object: \(issue)"
+                )
+            }
+            if field.visibility == .private || field.visibility == .public {
+                var letVisited = Set<LilaType>()
+                if let issue = findSyncPublicLetIssue(field.type, ctx: ctx, visited: &letVisited) {
+                    let visStr = (field.visibility == .public) ? "public let" : "private let"
+                    throw LilaCompileError.synchronizedObjectError(
+                        "\(visStr) field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' must be deeply immutable and thread-transferable: \(issue)"
+                    )
+                }
+            }
+        }
+    }
+
+    private static func findSyncSharedLifetimeIssue(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> String? {
+        switch type {
+        case .invocation:
+            return "contains non-copyable 'Invocation' type"
+        case .threadHandle:
+            return "contains non-copyable 'LiThreadHandle' type"
+        case .buffer(let elem), .pointer(_, let elem):
+            return findSyncSharedLifetimeIssue(elem, ctx: ctx, visited: &visited)
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return nil }
+            if !visited.insert(type).inserted { return nil }
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return findSyncSharedLifetimeIssue(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return findSyncSharedLifetimeIssue(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                if st.deinitBody != nil { return "struct '\(name)' declares 'deinit'" }
+                for f in st.fields {
+                    if let hit = findSyncSharedLifetimeIssue(f.type, ctx: ctx, visited: &visited) { return hit }
+                }
+                return nil
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isSynchronized { return nil }
+                if obj.deinitDecl != nil { return "object '\(name)' declares 'deinit'" }
+                for f in obj.fields {
+                    if let hit = findSyncSharedLifetimeIssue(f.type, ctx: ctx, visited: &visited) { return hit }
+                }
+                return nil
+            }
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                for v in u.variants {
+                    for f in v.fields {
+                        if let hit = findSyncSharedLifetimeIssue(f.type, ctx: ctx, visited: &visited) { return hit }
+                    }
+                }
+                return nil
+            }
+            return nil
+        case .generic(let baseName, let args):
+            if !visited.insert(type).inserted { return nil }
+            if (baseName == "Collections.Array" || baseName == "Collections.FixedArray"), let elem = args.first {
+                if let hit = findSyncSharedLifetimeIssue(elem, ctx: ctx, visited: &visited) { return hit }
+            }
+            if let st = ctx.env.lookupStruct(baseName) {
+                if st.deinitBody != nil { return "struct '\(baseName)' declares 'deinit'" }
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in st.fields {
+                    if let hit = findSyncSharedLifetimeIssue(substituteTypeRaw(f.type, map: subMap, selfType: type), ctx: ctx, visited: &visited) { return hit }
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                if obj.isSynchronized { return nil }
+                if obj.deinitDecl != nil { return "object '\(baseName)' declares 'deinit'" }
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in obj.fields {
+                    if let hit = findSyncSharedLifetimeIssue(substituteTypeRaw(f.type, map: subMap, selfType: type), ctx: ctx, visited: &visited) { return hit }
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for v in u.variants {
+                    for f in v.fields {
+                        if let hit = findSyncSharedLifetimeIssue(substituteTypeRaw(f.type, map: subMap, selfType: type), ctx: ctx, visited: &visited) { return hit }
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func findSyncPublicLetIssue(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> String? {
+        switch type {
+        case .invocation:
+            return "contains 'Invocation'"
+        case .threadHandle:
+            return "contains 'LiThreadHandle'"
+        case .pointer(let kind, let inner):
+            if kind.isLocal || kind.isSingle || kind.isMutable {
+                return "contains '\(kind.modifierDescription)'"
+            }
+            return findSyncPublicLetIssue(inner, ctx: ctx, visited: &visited)
+        case .buffer(let elem):
+            return findSyncPublicLetIssue(elem, ctx: ctx, visited: &visited)
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return nil }
+            if !visited.insert(type).inserted { return nil }
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return findSyncPublicLetIssue(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return findSyncPublicLetIssue(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                if st.deinitBody != nil { return "struct '\(name)' declares 'deinit'" }
+                for f in st.fields {
+                    if let hit = findSyncPublicLetIssue(f.type, ctx: ctx, visited: &visited) { return hit }
+                }
+                return nil
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isSynchronized { return nil }
+                if obj.deinitDecl != nil { return "object '\(name)' declares 'deinit'" }
+                for f in obj.fields {
+                    if let hit = findSyncPublicLetIssue(f.type, ctx: ctx, visited: &visited) { return hit }
+                }
+                return nil
+            }
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                for v in u.variants {
+                    for f in v.fields {
+                        if let hit = findSyncPublicLetIssue(f.type, ctx: ctx, visited: &visited) { return hit }
+                    }
+                }
+                return nil
+            }
+            return nil
+        case .generic(let baseName, let args):
+            if !visited.insert(type).inserted { return nil }
+            if (baseName == "Collections.Array" || baseName == "Collections.FixedArray"), let elem = args.first {
+                if let hit = findSyncPublicLetIssue(elem, ctx: ctx, visited: &visited) { return hit }
+            }
+            if let st = ctx.env.lookupStruct(baseName) {
+                if st.deinitBody != nil { return "struct '\(baseName)' declares 'deinit'" }
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in st.fields {
+                    if let hit = findSyncPublicLetIssue(substituteTypeRaw(f.type, map: subMap, selfType: type), ctx: ctx, visited: &visited) { return hit }
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                if obj.isSynchronized { return nil }
+                if obj.deinitDecl != nil { return "object '\(baseName)' declares 'deinit'" }
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in obj.fields {
+                    if let hit = findSyncPublicLetIssue(substituteTypeRaw(f.type, map: subMap, selfType: type), ctx: ctx, visited: &visited) { return hit }
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for v in u.variants {
+                    for f in v.fields {
+                        if let hit = findSyncPublicLetIssue(substituteTypeRaw(f.type, map: subMap, selfType: type), ctx: ctx, visited: &visited) { return hit }
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func verifySynchronizedDeadlockFreedom(env: LilaTypeEnv) throws {
+        let tracker = env.syncCallGraph
+        for rootKey in tracker.syncContextNodes.sorted() {
+            var visited = Set<String>([rootKey])
+            var queue: [[String]] = [[rootKey]]
+            var head = 0
+            while head < queue.count {
+                let path = queue[head]
+                head += 1
+                let current = path[path.count - 1]
+                if let reason = tracker.directViolations[current] {
+                    let rootName = tracker.displayNames[rootKey] ?? rootKey
+                    if path.count == 1 {
+                        throw LilaCompileError.synchronizedObjectError(
+                            "synchronized context '\(rootName)' \(reason)"
+                        )
+                    } else {
+                        let chain = path.map { tracker.displayNames[$0] ?? $0 }.joined(separator: " -> ")
+                        throw LilaCompileError.synchronizedObjectError(
+                            "synchronized context '\(rootName)' transitively \(reason) via \(chain)"
+                        )
+                    }
+                }
+                let neighbors = tracker.edges[current]?.sorted() ?? []
+                for next in neighbors where visited.insert(next).inserted {
+                    queue.append(path + [next])
+                }
+            }
         }
     }
 }

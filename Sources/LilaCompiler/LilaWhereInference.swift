@@ -91,10 +91,12 @@ extension LilaTypeChecker {
         let savedCallableDepth = ctx.currentCallableScopeDepth
         let savedWhereGuard = ctx.whereCaptureGuard
         let savedWhereCtx = ctx.whereCheckContext
+        let savedSyncObjectName = ctx.currentSyncObjectName
 
         ctx.selfMode = nil
         ctx.initState = nil
         ctx.activeLoopInitCheck = nil
+        ctx.currentSyncObjectName = nil
         ctx.whereCheckContext = WhereCheckContext(
             enclosingDisplayName: enclosingDisplayName,
             enclosingAllowedEffects: enclosingAllowedEffects,
@@ -156,6 +158,7 @@ extension LilaTypeChecker {
         // Restore enclosing callable state before entering enclosing parameter scope + body.
         ctx.whereCheckContext = savedWhereCtx
         ctx.whereCaptureGuard = savedWhereGuard
+        ctx.currentSyncObjectName = savedSyncObjectName
         ctx.selfMode = enclosingSelfMode ?? savedSelfMode
         ctx.initState = enclosingInitState
         ctx.activeLoopInitCheck = savedActiveLoopInit
@@ -414,6 +417,7 @@ extension LilaTypeChecker {
                     annotations: existing.annotations,
                     isComptime: existing.isComptime,
                     canonicalName: existing.canonicalName,
+                    callGraphID: existing.callGraphID,
                     typeParams: existing.typeParams,
                     params: resolvedSig.params,
                     returnType: resolvedSig.returnType,
@@ -1558,10 +1562,11 @@ extension LilaTypeChecker {
                     )
                 }
             )
-        case .objectDecl(let vis, let ann, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+        case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
             return .objectDecl(
                 visibility: vis,
                 annotations: ann,
+                isSynchronized: isSync,
                 name: rewriteWhereName(name, from: oldPrefix, to: newPrefix),
                 typeParams: tp,
                 conformances: conf.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },

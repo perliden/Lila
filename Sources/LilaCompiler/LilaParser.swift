@@ -68,6 +68,7 @@ enum LilaLexicon {
         "object", "public", "private", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
         "union", "match", "compileError", "module", "open", "invocation", "try", "where",
+        "synchronized",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -1759,7 +1760,7 @@ struct PostfixParser: Parser {
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
         "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
-        "isInvocation", "isThreadHandle", "typeOf",
+        "isInvocation", "isThreadHandle", "isSynchronized", "typeOf",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",
@@ -2438,6 +2439,8 @@ struct WhereDeclarationParser: Parser {
                 return try FuncDeclarationParser(annotations: annotations, isComptime: true, inWhereModule: true).parse(&input)
             case "object":
                 return try ObjectDeclarationParser(annotations: annotations).parse(&input)
+            case "synchronized":
+                return try parseAfterSynchronizedKeyword(visibility: .private, annotations: annotations, input: &input)
             default:
                 throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
             }
@@ -2462,6 +2465,9 @@ struct WhereDeclarationParser: Parser {
                     input = afterComptime
                     return .comptimeBlock(try BlockParser().parse(&input))
                 }
+            case "synchronized":
+                input = probe
+                return try parseAfterSynchronizedKeyword(visibility: .private, annotations: .empty, input: &input)
             default:
                 break
             }
@@ -2620,10 +2626,11 @@ struct StructDeclarationParser: Parser {
     }
 }
 
-/// `[public|private] object Name [<T, ...>] [implements ...] { members }`
+/// `[public|private] [synchronized] object Name [<T, ...>] [implements ...] { members }`
 struct ObjectDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
+    var isSynchronized: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -2884,6 +2891,7 @@ struct ObjectDeclarationParser: Parser {
         return .objectDecl(
             visibility: visibility,
             annotations: annotations,
+            isSynchronized: isSynchronized,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -3275,6 +3283,31 @@ struct MatchStatementParser: Parser {
     }
 }
 
+private func parseAfterSynchronizedKeyword(
+    visibility: LilaVisibility,
+    annotations: LilaAnnotations,
+    input: inout Substring
+) throws -> LilaStmt {
+    try Spaces().parse(&input)
+    try Keyword("synchronized").parse(&input)
+    try Spaces().parse(&input)
+    if input.first == "@" {
+        throw LilaSyntaxError("annotations must appear before 'synchronized' (e.g. '@sideEffects(none) synchronized object ...')", at: input)
+    }
+    guard let nextFirst = input.first, LilaLexicon.isIdentifierStart(nextFirst),
+          let (nextWord, _) = LilaLexicon.peekWord(input) else {
+        throw LilaSyntaxError("'synchronized' can only modify 'object'", at: input)
+    }
+    switch nextWord {
+    case "public", "private":
+        throw LilaSyntaxError("'\(nextWord)' must appear before 'synchronized' (e.g. '@sideEffects(none) \(nextWord) synchronized object ...')", at: input)
+    case "object":
+        return try ObjectDeclarationParser(visibility: visibility, annotations: annotations, isSynchronized: true).parse(&input)
+    default:
+        throw LilaSyntaxError("'synchronized' can only modify 'object'", at: input)
+    }
+}
+
 /// Statement dispatcher.
 struct StatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -3310,6 +3343,8 @@ struct StatementParser: Parser {
                 return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
             case "object":
                 return try ObjectDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
+            case "synchronized":
+                return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
             default:
                 throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
             }
@@ -3351,6 +3386,8 @@ struct StatementParser: Parser {
                     return try UnionDeclarationParser(visibility: visibility).parse(&input)
                 case "object":
                     return try ObjectDeclarationParser(visibility: visibility).parse(&input)
+                case "synchronized":
+                    return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: .empty, input: &input)
                 case "newtype":
                     return try NewtypeDeclarationParser(visibility: visibility).parse(&input)
                 case "alias":
@@ -3403,6 +3440,7 @@ struct StatementParser: Parser {
             case "union": return try UnionDeclarationParser().parse(&input)
             case "match": return try MatchStatementParser().parse(&input)
             case "object": return try ObjectDeclarationParser().parse(&input)
+            case "synchronized": return try parseAfterSynchronizedKeyword(visibility: .private, annotations: .empty, input: &input)
             case "newtype": return try NewtypeDeclarationParser().parse(&input)
             case "alias": return try AliasDeclarationParser().parse(&input)
             case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)

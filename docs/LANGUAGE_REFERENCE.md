@@ -862,7 +862,7 @@ Inside `comptime` contexts (and abstractly inside generic functions or `takes co
 |---|---|
 | `reflect.name(T)` | `String` canonical display name of type `T` |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, `"invocation"`, `"threadHandle"`, or `"primitive"`) |
-| `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
+| `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isSynchronized(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
 | `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` |
 | `reflect.pointerAccess(T)` | `String` (`"single"`, `"multiple"`, `"local"`, or `""`) |
 | `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner/element/underlying type handle |
@@ -1129,6 +1129,16 @@ func main() {
 }
 ```
 
+### Synchronized Objects (`synchronized object`)
+A `synchronized object` provides implicitly shared, heap-allocated mutable state protected by a per-instance reentrant monitor across `LiThreads`:
+
+- **Declaration & Mandatory Effect Discipline**: Declared with `@sideEffects(none) [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Non-empty `@sideEffects(...)` and `@pure` on the header or methods are rejected.
+- **Shared-Reference Semantics & Interior Mutability**: Instantiation allocates on the shared heap; assignments, parameters, and `LiThreads` transfers share the same instance. `mutating func` may be called on `let` and `var` bindings externally, while internal `self` mutation remains gated on `mutating func`. Explicit pointers directly to synchronized objects (`LP009`), built-in `==`/`!=`, and direct `print`/`println` are disallowed.
+- **Fields & Members**: Mutable `var` fields must be `isolated`; `private let` and `public let` fields must be deeply immutable and thread-transferable (and are read lock-free). `deinit`, `deinit`-bearing/`Invocation`/`LiThreadHandle` fields, and `operator` declarations are disallowed.
+- **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` calls succeed, contending `LiThreads` wait asynchronously in FIFO order, and monitors release on every exit path. Calling methods on any other synchronized object (including another instance of the same type) or `LiThreads.launch`/`join` is rejected directly and transitively at compile time.
+
+See the complete specification in [Specifications/SYNCHRONIZED_OBJECTS.md](../Specifications/SYNCHRONIZED_OBJECTS.md).
+
 ---
 
 ## 14. Function-Associated Modules (`where`)
@@ -1148,7 +1158,7 @@ See the complete specification in [Specifications/WHERE_MODULES.md](../Specifica
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Additional Concurrency & Isolation Extensions**: Synchronized objects, channels/message passing, manual locking, moving out of `isolated` fields, and borrowed views/slices/iterators are planned future features not yet implemented (Phase 1 `invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, and `join` are implemented).
+2. **Additional Concurrency & Isolation Extensions**: Channels/message passing, manual locking, moving out of `isolated` fields, and borrowed views/slices/iterators are planned future features not yet implemented (Phase 1 `invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, `join`, and `synchronized object` are implemented).
 3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.

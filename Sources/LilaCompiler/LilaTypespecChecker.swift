@@ -135,7 +135,9 @@ extension LilaTypeChecker {
             }
             return nil
         case .equal, .notEqual:
-            if type != .void && env.eraseToRuntimeType(type) != .void && !LilaTypeChecker.containsFunctionType(type, env: env) {
+            if type != .void && env.eraseToRuntimeType(type) != .void &&
+               !LilaTypeChecker.containsFunctionType(type, env: env) &&
+               !LilaTypeChecker.containsSynchronizedObject(type, env: env) {
                 return ([type, type], .bool)
             }
             return nil
@@ -1879,7 +1881,7 @@ extension LilaTypeChecker {
                 variants: subVariants
             )
 
-        case .objectDecl(let vis, let annotations, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+        case .objectDecl(let vis, let annotations, let isSynchronized, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -1919,6 +1921,7 @@ extension LilaTypeChecker {
             return .objectDecl(
                 visibility: vis,
                 annotations: annotations,
+                isSynchronized: isSynchronized,
                 name: name,
                 typeParams: subTypeParams,
                 conformances: subConf,

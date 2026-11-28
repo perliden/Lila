@@ -668,7 +668,7 @@ final class LilaStep5Tests: XCTestCase {
                 XCTFail("Expected compile-time declaration to be erased, found \(stmt)")
             case .funcDecl(_, _, _, _, let tp, _, _, _, _):
                 XCTAssertTrue(tp.isEmpty)
-            case .objectDecl(_, _, _, let tp, _, _, _, _, _, _, let ops):
+            case .objectDecl(_, _, _, _, let tp, _, _, _, _, _, _, let ops):
                 XCTAssertTrue(tp.isEmpty)
                 XCTAssertTrue(ops.isEmpty)
             default:

@@ -946,6 +946,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case objectDecl(
         visibility: LilaVisibility,
         annotations: LilaAnnotations,
+        isSynchronized: Bool,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -1089,6 +1090,7 @@ extension LilaStmt {
 
     public static func objectDecl(
         annotations: LilaAnnotations,
+        isSynchronized: Bool = false,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -1102,6 +1104,7 @@ extension LilaStmt {
         .objectDecl(
             visibility: .private,
             annotations: annotations,
+            isSynchronized: isSynchronized,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -1128,6 +1131,7 @@ extension LilaStmt {
         .objectDecl(
             visibility: .private,
             annotations: .empty,
+            isSynchronized: false,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -1150,6 +1154,7 @@ extension LilaStmt {
         .objectDecl(
             visibility: .private,
             annotations: .empty,
+            isSynchronized: false,
             name: name,
             typeParams: [],
             conformances: [],

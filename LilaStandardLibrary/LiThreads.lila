@@ -46,6 +46,7 @@ private comptime func isTransferableType(t: ReflectType, visited: Collections.Ar
     if reflect.isArray(t) {
         return isTransferableType(reflect.elementType(t), nextVisited)
     }
+    if reflect.isSynchronized(t) { return true }
     if reflect.isStruct(t) || reflect.isObject(t) {
         for f in reflect.fields(t) {
             if !isTransferableType(f.type(), nextVisited) {
