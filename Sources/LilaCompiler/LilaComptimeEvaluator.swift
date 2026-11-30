@@ -594,7 +594,8 @@ enum LilaComptimeEvaluator {
 
         case .breakStmt, .continueStmt, .unionDecl,
              .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-             .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
+             .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
+             .strictnessDirective, .documented:
             return stmt
         }
     }
@@ -901,7 +902,8 @@ enum LilaComptimeEvaluator {
             try assignMemberTarget(target: target, member: member, value: val, in: env, state: state)
             return .next
 
-        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
+        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
+             .strictnessDirective, .documented:
             throw LilaCompileError.comptimeUnsupportedOperation("unlowered statement at compile time")
 
         case .builtInCall(let name, _):

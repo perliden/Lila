@@ -120,7 +120,7 @@ public final class LilaIRLowerer {
                 declStmts.append(stmt)
             case .letDecl, .varDecl:
                 declStmts.append(stmt)
-            case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .openDecl, .moduleHeader, .moduleDecl:
+            case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .openDecl, .moduleHeader, .moduleDecl, .strictnessDirective, .documented:
                 break
             default:
                 execStmts.append(stmt)
@@ -1857,7 +1857,8 @@ private final class FunctionLowerer {
             _ = valReg
             flushCurrentTempFrame()
 
-        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
+        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
+             .strictnessDirective, .documented:
             throw LilaIRLowererError.unsupportedConstruct("unlowered statement '\(stmt)'")
         }
     }

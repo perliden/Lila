@@ -208,6 +208,13 @@ extension LilaTypeChecker {
                 containsLocalAccess: paramContainsLocal,
                 isAbstractComptimeInvocation: forbidComptimeParamIsolation && param.isComptime
             )
+            ctx.strictness.registerParameter(
+                scopeDepth: bodyScopeIdx,
+                name: param.name,
+                callable: enclosingDisplayName,
+                type: param.type,
+                level: ctx.currentStrictness
+            )
         }
 
         let loweredBody = try checkStatementList(enclosingBody, ctx: &ctx)
@@ -1471,7 +1478,8 @@ extension LilaTypeChecker {
 
     private static func rewriteWherePrefix(in stmt: LilaStmt, from oldPrefix: String, to newPrefix: String) -> LilaStmt {
         switch stmt {
-        case .moduleHeader, .moduleDecl, .openDecl, .breakStmt, .continueStmt:
+        case .moduleHeader, .moduleDecl, .openDecl, .breakStmt, .continueStmt,
+             .strictnessDirective, .documented:
             return stmt
         case .letDecl(let vis, let name, let t, let v):
             return .letDecl(

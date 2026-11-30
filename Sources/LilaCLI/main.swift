@@ -16,10 +16,10 @@ func loadSourceFiles(paths: [String]) -> (files: [LilaSourceFile], sourceRoot: S
     }
 }
 
-func runFiles(paths: [String], backend: LilaExecutionBackend, programArgs: [String] = []) async {
+func runFiles(paths: [String], backend: LilaExecutionBackend, strictness: LilaStrictnessLevel, programArgs: [String] = []) async {
     let loaded = loadSourceFiles(paths: paths)
     let host = LilaRuntimeHost.standard(programArgs: programArgs)
-    let interpreter = LilaInterpreter(backend: backend, runtimeHost: host, warningHandler: { printError($0.description) })
+    let interpreter = LilaInterpreter(backend: backend, strictness: strictness, runtimeHost: host, warningHandler: { printError($0.description) })
     do {
         let exitCode = try await interpreter.run(files: loaded.files, sourceRoot: loaded.sourceRoot)
         if exitCode != 0 {
@@ -40,13 +40,14 @@ func runFiles(paths: [String], backend: LilaExecutionBackend, programArgs: [Stri
     }
 }
 
-func checkFiles(paths: [String], backend: LilaExecutionBackend) {
+func checkFiles(paths: [String], backend: LilaExecutionBackend, strictness: LilaStrictnessLevel) {
     let loaded = loadSourceFiles(paths: paths)
     do {
         let warnings = try LilaInterpreter.checkOnlyWithWarnings(
             files: loaded.files,
             sourceRoot: loaded.sourceRoot,
-            backend: backend
+            backend: backend,
+            strictness: strictness
         )
         for warning in warnings {
             printError(warning.description)
@@ -63,13 +64,14 @@ func checkFiles(paths: [String], backend: LilaExecutionBackend) {
     }
 }
 
-func dumpIRFiles(paths: [String], includeBytecode: Bool) {
+func dumpIRFiles(paths: [String], includeBytecode: Bool, strictness: LilaStrictnessLevel) {
     let loaded = loadSourceFiles(paths: paths)
     do {
         let dumped = try LilaInterpreter.dumpIR(
             files: loaded.files,
             includeBytecode: includeBytecode,
-            sourceRoot: loaded.sourceRoot
+            sourceRoot: loaded.sourceRoot,
+            strictness: strictness
         )
         print(dumped)
     } catch let error as LilaParseError {
@@ -96,6 +98,7 @@ func printUsage() {
 
     Options:
       --backend=vm|tree-walk                  Select execution backend (default: vm)
+      --strictness=beginner|strict|laborious  Set compiler strictness level (default: beginner)
       --bytecode                              Include disassembled register bytecode in 'dump-ir'
       -h, --help                              Show this help message and exit
     """
@@ -232,15 +235,16 @@ func endsWithStandaloneWhereKeyword(_ source: String) -> Bool {
     return !(prevChar.isLetter || prevChar.isNumber || prevChar == "_")
 }
 
-func runREPL(backend: LilaExecutionBackend) async {
-    print("LILA Interactive Interpreter (type 'exit' to quit, ':cancel' to abort multi-line input)")
-    let interpreter = LilaInterpreter(backend: backend, warningHandler: { printError($0.description) })
+func runREPL(backend: LilaExecutionBackend, strictness: LilaStrictnessLevel) async {
+    print("LILA Interactive Interpreter (type 'exit' to quit, ':cancel' to abort multi-line input, ':strictness' to view/set strictness)")
+    var currentStrictness = strictness
+    let interpreter = LilaInterpreter(backend: backend, strictness: strictness, warningHandler: { printError($0.description) })
     let environment = LilaEnvironment()
     var buffer = ""
 
-    func executeBuffer(_ code: String) async {
+    func executeBuffer(_ code: String, strictnessLevel: LilaStrictnessLevel) async {
         do {
-            try await interpreter.runInteractive(source: code, environment: environment)
+            try await interpreter.runInteractive(source: code, environment: environment, strictness: strictnessLevel)
         } catch let error as LilaParseError {
             printError("Parse \(error.description)")
         } catch let error as LilaCompileError {
@@ -257,13 +261,25 @@ func runREPL(backend: LilaExecutionBackend) async {
         FileHandle.standardOutput.write(Data(prompt.utf8))
         guard let line = readLine() else {
             if !buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                await executeBuffer(buffer)
+                await executeBuffer(buffer, strictnessLevel: currentStrictness)
             }
             break
         }
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if buffer.isEmpty && (trimmed == "exit" || trimmed == "quit") {
             break
+        }
+        if buffer.isEmpty && (trimmed == ":strictness" || trimmed.hasPrefix(":strictness ")) {
+            let rest = trimmed.dropFirst(":strictness".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            if rest.isEmpty {
+                print("Strictness: \(currentStrictness.rawValue)")
+            } else if let nextLevel = LilaStrictnessLevel(rawValue: rest) {
+                currentStrictness = nextLevel
+                print("Strictness set to \(currentStrictness.rawValue)")
+            } else {
+                printError("Error: unknown strictness level '\(rest)' (expected 'beginner', 'strict', or 'laborious')")
+            }
+            continue
         }
         if !buffer.isEmpty && trimmed == ":cancel" {
             buffer = ""
@@ -285,7 +301,7 @@ func runREPL(backend: LilaExecutionBackend) async {
 
         let code = buffer
         buffer = ""
-        await executeBuffer(code)
+        await executeBuffer(code, strictnessLevel: currentStrictness)
     }
 }
 
@@ -297,9 +313,18 @@ if rawArgs.contains("-h") || rawArgs.contains("--help") {
 }
 
 var selectedBackend: LilaExecutionBackend = .vm
+var selectedStrictness: LilaStrictnessLevel = .beginner
 var includeBytecode = false
 var positionalArgs: [String] = []
 var forwardedProgramArgs: [String] = []
+
+func parseStrictnessValue(_ raw: String) -> LilaStrictnessLevel {
+    guard let s = LilaStrictnessLevel(rawValue: raw) else {
+        printError("Error: unknown strictness level '\(raw)' (expected 'beginner', 'strict', or 'laborious')")
+        exit(1)
+    }
+    return s
+}
 
 var argIdx = 0
 while argIdx < rawArgs.count {
@@ -316,6 +341,16 @@ while argIdx < rawArgs.count {
             exit(1)
         }
         selectedBackend = b
+    } else if arg.hasPrefix("--strictness=") {
+        let val = String(arg.dropFirst("--strictness=".count))
+        selectedStrictness = parseStrictnessValue(val)
+    } else if arg == "--strictness" {
+        guard argIdx + 1 < rawArgs.count else {
+            printError("Error: '--strictness' requires a value ('beginner', 'strict', or 'laborious')")
+            exit(1)
+        }
+        argIdx += 1
+        selectedStrictness = parseStrictnessValue(rawArgs[argIdx])
     } else if arg.hasPrefix("-") {
         printError("Error: unknown option '\(arg)' (use '--help' for usage)")
         exit(1)
@@ -326,28 +361,28 @@ while argIdx < rawArgs.count {
 }
 
 if positionalArgs.isEmpty {
-    await runREPL(backend: selectedBackend)
+    await runREPL(backend: selectedBackend, strictness: selectedStrictness)
 } else if positionalArgs[0] == "run" {
     let paths = Array(positionalArgs.dropFirst())
     guard !paths.isEmpty else {
         printError("Error: 'lila run' requires at least one source file")
         exit(1)
     }
-    await runFiles(paths: paths, backend: selectedBackend, programArgs: forwardedProgramArgs)
+    await runFiles(paths: paths, backend: selectedBackend, strictness: selectedStrictness, programArgs: forwardedProgramArgs)
 } else if positionalArgs[0] == "check" {
     let paths = Array(positionalArgs.dropFirst())
     guard !paths.isEmpty else {
         printError("Error: 'lila check' requires at least one source file")
         exit(1)
     }
-    checkFiles(paths: paths, backend: selectedBackend)
+    checkFiles(paths: paths, backend: selectedBackend, strictness: selectedStrictness)
 } else if positionalArgs[0] == "dump-ir" {
     let paths = Array(positionalArgs.dropFirst())
     guard !paths.isEmpty else {
         printError("Error: 'lila dump-ir' requires at least one source file")
         exit(1)
     }
-    dumpIRFiles(paths: paths, includeBytecode: includeBytecode)
+    dumpIRFiles(paths: paths, includeBytecode: includeBytecode, strictness: selectedStrictness)
 } else {
-    await runFiles(paths: positionalArgs, backend: selectedBackend, programArgs: forwardedProgramArgs)
+    await runFiles(paths: positionalArgs, backend: selectedBackend, strictness: selectedStrictness, programArgs: forwardedProgramArgs)
 }

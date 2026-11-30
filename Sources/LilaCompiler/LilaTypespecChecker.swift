@@ -1197,6 +1197,34 @@ extension LilaTypeChecker {
         }
     }
 
+    static func typespecRequiresMutatingMethod(
+        conformances: [LilaTypespecRef],
+        methodName: String,
+        selfType: LilaType,
+        assocMap: [String: LilaType],
+        ctx: CheckContext
+    ) -> Bool {
+        for ref in conformances {
+            guard let specDef = ctx.env.lookupTypespec(ref.name),
+                  let body = specDef.body else { continue }
+            let specMap = typeParamSubstitutionMap(specDef.typeParams, args: ref.typeArgs)
+            var reqs = FlattenedRequirements()
+            flattenRequirements(
+                expr: body,
+                map: specMap,
+                selfType: selfType,
+                assocMap: assocMap,
+                ctx: ctx,
+                visited: [specDef.name],
+                into: &reqs
+            )
+            if reqs.methods.contains(where: { $0.name == methodName && $0.isMutating }) {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func resolveAssocWithMap(
         _ type: LilaType,
         selfType: LilaType,
@@ -1745,7 +1773,7 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> LilaStmt {
         switch stmt {
-        case .moduleHeader, .moduleDecl, .openDecl:
+        case .moduleHeader, .moduleDecl, .openDecl, .strictnessDirective, .documented:
             return stmt
 
         case .letDecl(let vis, let name, let type, let value):

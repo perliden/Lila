@@ -779,7 +779,8 @@ public enum LilaVMComptimeEvaluator {
 
             case .breakStmt, .continueStmt, .unionDecl,
                  .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-                 .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
+                 .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
+                 .strictnessDirective, .documented:
                 return stmt
             }
         }

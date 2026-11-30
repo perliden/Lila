@@ -221,16 +221,27 @@ public enum ResolvedOpenTarget: Equatable, Sendable {
     case module(ModuleID)
 }
 
+public struct OpenOriginTag: Equatable, Hashable, Sendable {
+    public let scopeID: OpenScopeID
+    public let directiveIndex: Int
+    public let itemIndex: Int?
+}
+
 public struct LilaOpenScope: Equatable, Sendable {
     public let id: OpenScopeID
     public let moduleID: ModuleID
     public let parent: OpenScopeID?
     public let fileID: FileID?
+    public var strictness: LilaStrictnessLevel = .beginner
     public var rawOpens: [RawOpenDirective] = []
     public var openedAll: [ModuleID] = []
     public var openedItems: [String: [ResolvedOpenTarget]] = [:]
     public var openedUnionVariants: [String: [String]] = [:]
     public var moduleAliases: [String: [ModuleID]] = [:]
+    public var openedAllTags: [ModuleID: [OpenOriginTag]] = [:]
+    public var openedItemTags: [String: [OpenOriginTag]] = [:]
+    public var openedUnionVariantTags: [String: [OpenOriginTag]] = [:]
+    public var moduleAliasTags: [String: [OpenOriginTag]] = [:]
     public var declaredNames: Set<String> = []
     public var inlineChildModules: [String: ModuleID] = [:]
 }
@@ -257,6 +268,31 @@ public struct ModuleDeclEntry: Equatable, Sendable {
     public let unionVariantNames: [String]
     public let isModuleConst: Bool
     public let isComptimeFunc: Bool
+    public let hasDocComment: Bool
+
+    public init(
+        name: String,
+        canonicalName: String,
+        kind: ModuleDeclKind,
+        visibility: LilaVisibility,
+        ownerModule: ModuleID,
+        fileID: FileID?,
+        unionVariantNames: [String],
+        isModuleConst: Bool,
+        isComptimeFunc: Bool,
+        hasDocComment: Bool = false
+    ) {
+        self.name = name
+        self.canonicalName = canonicalName
+        self.kind = kind
+        self.visibility = visibility
+        self.ownerModule = ownerModule
+        self.fileID = fileID
+        self.unionVariantNames = unionVariantNames
+        self.isModuleConst = isModuleConst
+        self.isComptimeFunc = isComptimeFunc
+        self.hasDocComment = hasDocComment
+    }
 }
 
 public struct LilaModuleNode: Equatable, Sendable {
@@ -271,6 +307,9 @@ public struct LilaModuleNode: Equatable, Sendable {
     public var isStdlib: Bool = false
     public var hasInlineDeclaration: Bool = false
     public var hasFileLevelContribution: Bool = false
+    public var hasDocComment: Bool = false
+    public var strictness: LilaStrictnessLevel? = nil
+    public var openScopeID: OpenScopeID? = nil
     public var childModules: [String: ModuleID] = [:]
     public var fileprivateChildModules: [FileID: [String: ModuleID]] = [:]
     public var declarations: [String: ModuleDeclEntry] = [:]
@@ -332,9 +371,14 @@ public struct LilaModuleTree: Equatable, Sendable {
         return id
     }
 
-    public mutating func createOpenScope(moduleID: ModuleID, parent: OpenScopeID?, fileID: FileID?) -> OpenScopeID {
+    public mutating func createOpenScope(
+        moduleID: ModuleID,
+        parent: OpenScopeID?,
+        fileID: FileID?,
+        strictness: LilaStrictnessLevel = .beginner
+    ) -> OpenScopeID {
         let id = openScopes.count
-        openScopes.append(LilaOpenScope(id: id, moduleID: moduleID, parent: parent, fileID: fileID))
+        openScopes.append(LilaOpenScope(id: id, moduleID: moduleID, parent: parent, fileID: fileID, strictness: strictness))
         return id
     }
 
@@ -443,6 +487,9 @@ public struct ResolvedProgram: Sendable {
     public let canonicalAliasTargets: [String: String]
     public let stdlibCanonicalNames: Set<String>
     public let warnings: [LilaCompileWarning]
+    public let declStrictness: [String: LilaStrictnessLevel]
+    public let entryStrictness: LilaStrictnessLevel
+    public let comptimeBlockStrictness: [Int: LilaStrictnessLevel]
 
     public init(
         moduleConstStmts: [LilaStmt],
@@ -451,7 +498,10 @@ public struct ResolvedProgram: Sendable {
         moduleTree: LilaModuleTree,
         canonicalAliasTargets: [String: String],
         stdlibCanonicalNames: Set<String> = [],
-        warnings: [LilaCompileWarning] = []
+        warnings: [LilaCompileWarning] = [],
+        declStrictness: [String: LilaStrictnessLevel] = [:],
+        entryStrictness: LilaStrictnessLevel = .beginner,
+        comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:]
     ) {
         self.moduleConstStmts = moduleConstStmts
         self.entryGlobalStmts = entryGlobalStmts
@@ -460,6 +510,9 @@ public struct ResolvedProgram: Sendable {
         self.canonicalAliasTargets = canonicalAliasTargets
         self.stdlibCanonicalNames = stdlibCanonicalNames
         self.warnings = warnings
+        self.declStrictness = declStrictness
+        self.entryStrictness = entryStrictness
+        self.comptimeBlockStrictness = comptimeBlockStrictness
     }
 }
 
@@ -486,7 +539,8 @@ public enum LilaModuleSystem {
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        isInteractiveRoot: Bool = false
+        isInteractiveRoot: Bool = false,
+        defaultStrictness: LilaStrictnessLevel = .beginner
     ) throws -> ResolvedProgram {
         let std = try loadStandardLibraryParsedFiles(
             stdlibPath: stdlibPath,
@@ -498,7 +552,8 @@ public enum LilaModuleSystem {
             requireEntryFile: requireEntryFile,
             sourceRoot: sourceRoot,
             stdlibRootPath: std.rootPath,
-            isInteractiveRoot: isInteractiveRoot
+            isInteractiveRoot: isInteractiveRoot,
+            defaultStrictness: defaultStrictness
         )
         return try resolveAndFlatten(tree: &tree, isInteractiveRoot: isInteractiveRoot)
     }
@@ -507,11 +562,18 @@ public enum LilaModuleSystem {
     public static func compileInteractiveTurn(
         _ statements: [LilaStmt],
         into existingTree: LilaModuleTree?,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        defaultStrictness: LilaStrictnessLevel = .beginner
     ) throws -> (prelude: ResolvedProgram?, turn: ResolvedProgram) {
-        for stmt in statements {
+        for rawStmt in statements {
+            let stmt = rawStmt.unwrappingDoc.stmt
             if case .moduleHeader(_, let path) = stmt {
                 throw LilaCompileError.invalidTopLevelStatement("module \(path.joined(separator: "."))")
+            }
+            if case .strictnessDirective = stmt {
+                throw LilaCompileError.strictnessNotAllowed(
+                    "'@strictness' directive at top level is not supported in interactive mode; use ':strictness <level>' or '@strictness(...) module Name { ... }'"
+                )
             }
         }
         var preludeProgram: ResolvedProgram? = nil
@@ -525,7 +587,8 @@ public enum LilaModuleSystem {
                 stdlibFiles: std.files,
                 requireEntryFile: false,
                 stdlibRootPath: std.rootPath,
-                isInteractiveRoot: true
+                isInteractiveRoot: true,
+                defaultStrictness: defaultStrictness
             )
             preludeProgram = try resolveAndFlatten(tree: &initTree, isInteractiveRoot: true)
             tree = initTree
@@ -534,6 +597,8 @@ public enum LilaModuleSystem {
         guard let entryID = tree.entryModuleID, let entryOpenScopeID = tree.entryOpenScopeID else {
             throw LilaCompileError.noEntryFile
         }
+        tree.openScopes[entryOpenScopeID].strictness = defaultStrictness
+        tree.nodes[entryID].strictness = defaultStrictness
         let priorCount = tree.nodes[entryID].childDeclOrder.count
         let savedNodeCount = tree.nodes.count
         let entryFileID = tree.openScopes[entryOpenScopeID].fileID
@@ -613,12 +678,13 @@ public enum LilaModuleSystem {
         requireEntryFile: Bool,
         sourceRoot: String? = nil,
         stdlibRootPath: String? = nil,
-        isInteractiveRoot: Bool = false
+        isInteractiveRoot: Bool = false,
+        defaultStrictness: LilaStrictnessLevel = .beginner
     ) throws -> LilaModuleTree {
         var tree = LilaModuleTree()
 
-        var entryCandidates: [LilaParsedFile] = []
-        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], isStdlib: Bool)] = []
+        var entryCandidates: [(file: LilaParsedFile, strictness: LilaStrictnessLevel, body: [LilaStmt])] = []
+        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], isStdlib: Bool, strictness: LilaStrictnessLevel)] = []
         let stdlibRootComps = stdlibRootPath.map { URL(fileURLWithPath: $0).standardizedFileURL.pathComponents }
 
         func isFileUnderStdlib(_ file: LilaParsedFile) -> Bool {
@@ -629,30 +695,47 @@ public enum LilaModuleSystem {
             return fileComps.starts(with: stdComps) && fileComps.count > stdComps.count
         }
 
+        func stripLeadingDirectives(_ statements: [LilaStmt]) -> (strictness: LilaStrictnessLevel?, header: (vis: LilaVisibility?, path: [String])?, remaining: [LilaStmt]) {
+            var remaining = statements[...]
+            var explicitStrictness: LilaStrictnessLevel? = nil
+            if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDoc.stmt {
+                explicitStrictness = lvl
+                remaining = remaining.dropFirst()
+            }
+            if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDoc.stmt {
+                return (explicitStrictness, (vis, path), Array(remaining.dropFirst()))
+            }
+            return (explicitStrictness, nil, Array(remaining))
+        }
+
         for file in stdlibFiles {
-            if case .moduleHeader(let vis, let path)? = file.statements.first {
-                moduleFiles.append((file, vis, path, Array(file.statements.dropFirst()), true))
+            let parsed = stripLeadingDirectives(file.statements)
+            if let header = parsed.header {
+                let effectiveStrictness = parsed.strictness ?? .beginner
+                moduleFiles.append((file, header.vis, header.path, parsed.remaining, true, effectiveStrictness))
             }
         }
 
         for file in userFiles {
-            if case .moduleHeader(let vis, let path)? = file.statements.first {
-                moduleFiles.append((file, vis, path, Array(file.statements.dropFirst()), isFileUnderStdlib(file)))
+            let parsed = stripLeadingDirectives(file.statements)
+            let effectiveStrictness = parsed.strictness ?? defaultStrictness
+            if let header = parsed.header {
+                moduleFiles.append((file, header.vis, header.path, parsed.remaining, isFileUnderStdlib(file), effectiveStrictness))
             } else {
-                entryCandidates.append(file)
+                entryCandidates.append((file, effectiveStrictness, parsed.remaining))
             }
         }
 
         if entryCandidates.count > 1 {
-            throw LilaCompileError.multipleEntryFiles(entryCandidates.map(\.name))
+            throw LilaCompileError.multipleEntryFiles(entryCandidates.map(\.file.name))
         }
         if entryCandidates.isEmpty && requireEntryFile {
             throw LilaCompileError.noEntryFile
         }
 
         checkDirectoryModuleAlignment(
-            moduleFiles: moduleFiles,
-            entryFile: entryCandidates.first,
+            moduleFiles: moduleFiles.map { ($0.file, $0.visibility, $0.path, $0.body, $0.isStdlib) },
+            entryFile: entryCandidates.first?.file,
             sourceRoot: sourceRoot,
             stdlibRootPath: stdlibRootPath,
             into: &tree.buildWarnings
@@ -718,15 +801,20 @@ public enum LilaModuleSystem {
                 }
             }
             let fileID = tree.allocateFileID()
-            let fileOpenScopeID = tree.createOpenScope(moduleID: parentID, parent: nil, fileID: fileID)
+            let fileOpenScopeID = tree.createOpenScope(
+                moduleID: parentID,
+                parent: nil,
+                fileID: fileID,
+                strictness: mf.strictness
+            )
             pendingModuleBodies.append((parentID, fileOpenScopeID, fileID, mf.body))
         }
 
         // Create the entry module if present.
-        if let entryFile = entryCandidates.first {
+        if let entryCandidate = entryCandidates.first {
             let entryID = tree.nodes.count
             let entryFileID = tree.allocateFileID()
-            let entryNode = LilaModuleNode(
+            var entryNode = LilaModuleNode(
                 id: entryID,
                 name: "<entry>",
                 path: [],
@@ -737,11 +825,17 @@ public enum LilaModuleSystem {
                 ownerFileID: entryFileID,
                 isStdlib: false
             )
+            entryNode.strictness = entryCandidate.strictness
             tree.nodes.append(entryNode)
             tree.entryModuleID = entryID
-            let entryOpenScopeID = tree.createOpenScope(moduleID: entryID, parent: nil, fileID: entryFileID)
+            let entryOpenScopeID = tree.createOpenScope(
+                moduleID: entryID,
+                parent: nil,
+                fileID: entryFileID,
+                strictness: entryCandidate.strictness
+            )
             tree.entryOpenScopeID = entryOpenScopeID
-            pendingModuleBodies.append((entryID, entryOpenScopeID, entryFileID, entryFile.statements))
+            pendingModuleBodies.append((entryID, entryOpenScopeID, entryFileID, entryCandidate.body))
         }
 
         // Collect all declarations and nested modules within every file module and entry module.
@@ -815,8 +909,18 @@ public enum LilaModuleSystem {
         isInteractiveRoot: Bool
     ) throws {
         let effectiveFileID = fileID ?? tree.openScopes[openScopeID].fileID
-        for stmt in statements {
+        for rawStmt in statements {
+            let (doc, stmt) = rawStmt.unwrappingDoc
+            let hasDoc = isNonEmptyLilaDocComment(doc)
             switch stmt {
+            case .strictnessDirective:
+                throw LilaCompileError.strictnessNotAllowed(
+                    "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"
+                )
+
+            case .documented:
+                break
+
             case .moduleHeader:
                 // Already stripped at index 0; any other placement is rejected in parser.
                 break
@@ -824,7 +928,7 @@ public enum LilaModuleSystem {
             case .openDecl(let isPublic, let path, let kind):
                 tree.openScopes[openScopeID].rawOpens.append(RawOpenDirective(isPublic: isPublic, path: path, kind: kind))
 
-            case .moduleDecl(let visibility, let path, let body):
+            case .moduleDecl(let visibility, let path, let body, let explicitStrictness):
                 for seg in path {
                     try validateModuleSegmentName(seg)
                 }
@@ -833,7 +937,10 @@ public enum LilaModuleSystem {
                 }
                 var curParent = moduleID
                 var curOpenScope = openScopeID
-                for seg in path {
+                let parentStrictness = tree.openScopes[openScopeID].strictness
+                let resolvedInlineStrictness = explicitStrictness ?? parentStrictness
+                for (segIdx, seg) in path.enumerated() {
+                    let isLeafModule = (segIdx == path.count - 1)
                     if tree.nodes[curParent].declarations[seg] != nil {
                         throw LilaCompileError.duplicateDeclaration(seg)
                     }
@@ -861,7 +968,7 @@ public enum LilaModuleSystem {
                         let parentPrefix = tree.nodes[curParent].canonicalPrefix
                         let fpPrefix = parentPrefix.isEmpty ? "__fp\(fid)" : "\(parentPrefix).__fp\(fid)"
                         let prefix = "\(fpPrefix).\(seg)"
-                        let node = LilaModuleNode(
+                        var node = LilaModuleNode(
                             id: newID,
                             name: seg,
                             path: tree.nodes[curParent].path + [seg],
@@ -874,11 +981,15 @@ public enum LilaModuleSystem {
                             hasInlineDeclaration: true,
                             hasFileLevelContribution: false
                         )
+                        node.hasDocComment = hasDoc
+                        node.strictness = resolvedInlineStrictness
+                        let nextOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope, fileID: fid, strictness: resolvedInlineStrictness)
+                        node.openScopeID = nextOpenScope
                         tree.nodes.append(node)
                         tree.nodes[curParent].fileprivateChildModules[fid, default: [:]][seg] = newID
                         tree.nodes[curParent].childDeclOrder.append(.submodule(newID))
                         tree.openScopes[curOpenScope].inlineChildModules[seg] = newID
-                        curOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope, fileID: fid)
+                        curOpenScope = nextOpenScope
                         curParent = newID
                         continue
                     }
@@ -891,8 +1002,14 @@ public enum LilaModuleSystem {
                             throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
                         }
                         tree.nodes[existingID].hasInlineDeclaration = true
+                        if isLeafModule || hasDoc {
+                            tree.nodes[existingID].hasDocComment = tree.nodes[existingID].hasDocComment || hasDoc
+                        }
+                        tree.nodes[existingID].strictness = resolvedInlineStrictness
                         tree.openScopes[curOpenScope].inlineChildModules[seg] = existingID
-                        curOpenScope = tree.createOpenScope(moduleID: existingID, parent: curOpenScope, fileID: effectiveFileID)
+                        let nextOpenScope = tree.createOpenScope(moduleID: existingID, parent: curOpenScope, fileID: effectiveFileID, strictness: resolvedInlineStrictness)
+                        tree.nodes[existingID].openScopeID = nextOpenScope
+                        curOpenScope = nextOpenScope
                         curParent = existingID
                     } else {
                         if let fid = effectiveFileID, tree.nodes[curParent].fileprivateChildModules[fid]?[seg] != nil {
@@ -912,7 +1029,7 @@ public enum LilaModuleSystem {
                         let prefix = tree.nodes[curParent].canonicalPrefix.isEmpty
                             ? seg
                             : "\(tree.nodes[curParent].canonicalPrefix).\(seg)"
-                        let node = LilaModuleNode(
+                        var node = LilaModuleNode(
                             id: newID,
                             name: seg,
                             path: tree.nodes[curParent].path + [seg],
@@ -925,11 +1042,15 @@ public enum LilaModuleSystem {
                             hasInlineDeclaration: true,
                             hasFileLevelContribution: false
                         )
+                        node.hasDocComment = hasDoc
+                        node.strictness = resolvedInlineStrictness
+                        let nextOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope, fileID: effectiveFileID, strictness: resolvedInlineStrictness)
+                        node.openScopeID = nextOpenScope
                         tree.nodes.append(node)
                         tree.nodes[curParent].childModules[seg] = newID
                         tree.nodes[curParent].childDeclOrder.append(.submodule(newID))
                         tree.openScopes[curOpenScope].inlineChildModules[seg] = newID
-                        curOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope, fileID: effectiveFileID)
+                        curOpenScope = nextOpenScope
                         curParent = newID
                     }
                 }
@@ -945,6 +1066,7 @@ public enum LilaModuleSystem {
                     visibility: .private,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -958,6 +1080,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -971,6 +1094,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: isComptime,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -984,6 +1108,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -997,6 +1122,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: variants.map(\.name),
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -1010,6 +1136,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -1023,6 +1150,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -1038,6 +1166,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -1051,6 +1180,7 @@ public enum LilaModuleSystem {
                     visibility: vis,
                     unionVariants: [],
                     isComptimeFunc: false,
+                    hasDocComment: hasDoc,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -1117,6 +1247,7 @@ public enum LilaModuleSystem {
         visibility: LilaVisibility,
         unionVariants: [String],
         isComptimeFunc: Bool,
+        hasDocComment: Bool = false,
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
         tree: inout LilaModuleTree
@@ -1161,7 +1292,8 @@ public enum LilaModuleSystem {
             fileID: (visibility == .fileprivate) ? fileID : nil,
             unionVariantNames: unionVariants,
             isModuleConst: isModuleConst,
-            isComptimeFunc: isComptimeFunc
+            isComptimeFunc: isComptimeFunc,
+            hasDocComment: hasDocComment
         )
         if visibility == .fileprivate, let fid = fileID {
             tree.nodes[moduleID].fileprivateDeclarations[fid, default: [:]][name] = entry
@@ -1245,6 +1377,7 @@ public enum LilaModuleSystem {
     private static func applyResolvedOpen(
         targetID: ModuleID,
         kind: LilaOpenKind,
+        directiveIndex: Int?,
         viewerModule: ModuleID,
         viewerFileID: FileID?,
         into scope: inout LilaOpenScope,
@@ -1255,12 +1388,25 @@ public enum LilaModuleSystem {
             if !scope.openedAll.contains(targetID) {
                 scope.openedAll.append(targetID)
             }
+            if let dirIdx = directiveIndex {
+                scope.openedAllTags[targetID, default: []].append(
+                    OpenOriginTag(scopeID: scope.id, directiveIndex: dirIdx, itemIndex: nil)
+                )
+            }
         case .moduleAlias(let alias):
             scope.moduleAliases[alias, default: []].append(targetID)
+            if let dirIdx = directiveIndex {
+                scope.moduleAliasTags[alias, default: []].append(
+                    OpenOriginTag(scopeID: scope.id, directiveIndex: dirIdx, itemIndex: nil)
+                )
+            }
         case .selective(let items):
             let targetNode = tree.nodes[targetID]
-            for item in items {
+            for (itemIdx, item) in items.enumerated() {
                 let localName = item.alias ?? item.name
+                let itemTag = directiveIndex.map {
+                    OpenOriginTag(scopeID: scope.id, directiveIndex: $0, itemIndex: itemIdx)
+                }
                 if let childID = targetNode.childModules[item.name] ??
                     viewerFileID.flatMap({ targetNode.fileprivateChildModules[$0]?[item.name] }) ??
                     targetNode.reexportedModules[item.name] {
@@ -1268,6 +1414,9 @@ public enum LilaModuleSystem {
                         throw LilaCompileError.inaccessibleModule("\(targetNode.canonicalPrefix).\(item.name)")
                     }
                     scope.openedItems[localName, default: []].append(.module(childID))
+                    if let itemTag {
+                        scope.openedItemTags[localName, default: []].append(itemTag)
+                    }
                 } else if let decl = targetNode.declarations[item.name] ??
                             viewerFileID.flatMap({ targetNode.fileprivateDeclarations[$0]?[item.name] }) ??
                             targetNode.reexportedDecls[item.name] {
@@ -1281,6 +1430,9 @@ public enum LilaModuleSystem {
                         throw LilaCompileError.inaccessibleDeclaration(decl.canonicalName)
                     }
                     scope.openedItems[localName, default: []].append(.declaration(decl))
+                    if let itemTag {
+                        scope.openedItemTags[localName, default: []].append(itemTag)
+                    }
                     if decl.kind == .unionDecl {
                         for variant in decl.unionVariantNames {
                             var list = scope.openedUnionVariants[variant] ?? []
@@ -1288,6 +1440,9 @@ public enum LilaModuleSystem {
                                 list.append(decl.canonicalName)
                             }
                             scope.openedUnionVariants[variant] = list
+                            if let itemTag {
+                                scope.openedUnionVariantTags[variant, default: []].append(itemTag)
+                            }
                         }
                     }
                 } else {
@@ -1299,7 +1454,7 @@ public enum LilaModuleSystem {
 
     static func resolveAllModuleOpens(in tree: inout LilaModuleTree) throws {
         // 1. Resolve all `open` / `public open` target paths strictly through the lexical hierarchy.
-        var resolvedDirectives: [(scopeIdx: Int, directive: RawOpenDirective, targetID: ModuleID)] = []
+        var resolvedDirectives: [(scopeIdx: Int, directiveIndex: Int, directive: RawOpenDirective, targetID: ModuleID)] = []
         for idx in 0..<tree.openScopes.count {
             let modID = tree.openScopes[idx].moduleID
             let fileID = tree.openScopes[idx].fileID
@@ -1308,9 +1463,13 @@ public enum LilaModuleSystem {
             tree.openScopes[idx].openedItems = [:]
             tree.openScopes[idx].openedUnionVariants = [:]
             tree.openScopes[idx].moduleAliases = [:]
-            for dir in tree.openScopes[idx].rawOpens {
+            tree.openScopes[idx].openedAllTags = [:]
+            tree.openScopes[idx].openedItemTags = [:]
+            tree.openScopes[idx].openedUnionVariantTags = [:]
+            tree.openScopes[idx].moduleAliasTags = [:]
+            for (dirIdx, dir) in tree.openScopes[idx].rawOpens.enumerated() {
                 let targetID = try resolveOpenPath(dir.path, from: modID, viewerFileID: fileID, in: tree)
-                resolvedDirectives.append((idx, dir, targetID))
+                resolvedDirectives.append((idx, dirIdx, dir, targetID))
             }
         }
 
@@ -1509,6 +1668,7 @@ public enum LilaModuleSystem {
             try applyResolvedOpen(
                 targetID: entry.targetID,
                 kind: entry.directive.kind,
+                directiveIndex: entry.directive.isPublic ? nil : entry.directiveIndex,
                 viewerModule: modID,
                 viewerFileID: fileID,
                 into: &tree.openScopes[entry.scopeIdx],
@@ -1548,6 +1708,81 @@ public enum LilaModuleSystem {
 
     // MARK: - Lexical & Opened Name Lookup
 
+    private final class OpenUsageTracker {
+        struct Entry {
+            let description: String
+            let strictness: LilaStrictnessLevel
+            var isUsed: Bool = false
+        }
+
+        var entries: [Entry] = []
+        var moduleTagToEntryIDs: [OpenOriginTag: [Int]] = [:]
+
+        func registerModuleScope(_ scope: LilaOpenScope, isInteractiveEntry: Bool) {
+            if isInteractiveEntry { return }
+            for (dirIdx, dir) in scope.rawOpens.enumerated() where !dir.isPublic {
+                let pathStr = dir.path.joined(separator: ".")
+                switch dir.kind {
+                case .all:
+                    let id = entries.count
+                    entries.append(Entry(description: "open \(pathStr)", strictness: scope.strictness))
+                    let tag = OpenOriginTag(scopeID: scope.id, directiveIndex: dirIdx, itemIndex: nil)
+                    moduleTagToEntryIDs[tag, default: []].append(id)
+                case .moduleAlias(let alias):
+                    let id = entries.count
+                    entries.append(Entry(description: "open \(pathStr) as \(alias)", strictness: scope.strictness))
+                    let tag = OpenOriginTag(scopeID: scope.id, directiveIndex: dirIdx, itemIndex: nil)
+                    moduleTagToEntryIDs[tag, default: []].append(id)
+                case .selective(let items):
+                    for (itemIdx, item) in items.enumerated() {
+                        let itemDesc = item.alias.map { "\(item.name) as \($0)" } ?? item.name
+                        let id = entries.count
+                        entries.append(Entry(description: "open \(pathStr) { \(itemDesc) }", strictness: scope.strictness))
+                        let tag = OpenOriginTag(scopeID: scope.id, directiveIndex: dirIdx, itemIndex: itemIdx)
+                        moduleTagToEntryIDs[tag, default: []].append(id)
+                    }
+                }
+            }
+        }
+
+        func registerDirective(path: [String], kind: LilaOpenKind, strictness: LilaStrictnessLevel) -> [Int] {
+            let pathStr = path.joined(separator: ".")
+            switch kind {
+            case .all:
+                let id = entries.count
+                entries.append(Entry(description: "open \(pathStr)", strictness: strictness))
+                return [id]
+            case .moduleAlias(let alias):
+                let id = entries.count
+                entries.append(Entry(description: "open \(pathStr) as \(alias)", strictness: strictness))
+                return [id]
+            case .selective(let items):
+                var ids: [Int] = []
+                for item in items {
+                    let itemDesc = item.alias.map { "\(item.name) as \($0)" } ?? item.name
+                    let id = entries.count
+                    entries.append(Entry(description: "open \(pathStr) { \(itemDesc) }", strictness: strictness))
+                    ids.append(id)
+                }
+                return ids
+            }
+        }
+
+        func markModuleTags(_ tags: [OpenOriginTag]) {
+            for tag in tags {
+                for id in moduleTagToEntryIDs[tag] ?? [] {
+                    entries[id].isUsed = true
+                }
+            }
+        }
+
+        func markIDs(_ ids: [Int]) {
+            for id in ids {
+                entries[id].isUsed = true
+            }
+        }
+    }
+
     private struct LocalScope {
         var valueLocals: Set<String> = []
         var typeLocals: Set<String> = []
@@ -1555,6 +1790,10 @@ public enum LilaModuleSystem {
         var openedItems: [String: [ResolvedOpenTarget]] = [:]
         var openedUnionVariants: [String: [String]] = [:]
         var moduleAliases: [String: [ModuleID]] = [:]
+        var openedModuleTagIDs: [ModuleID: [Int]] = [:]
+        var openedItemTagIDs: [String: [Int]] = [:]
+        var openedUnionVariantTagIDs: [String: [Int]] = [:]
+        var moduleAliasTagIDs: [String: [Int]] = [:]
         var whereDecls: [String: ModuleDeclEntry] = [:]
     }
 
@@ -1590,6 +1829,7 @@ public enum LilaModuleSystem {
         }
     }
 
+    @discardableResult
     private static func collectFromOpenedModule(
         _ openedID: ModuleID,
         name: String,
@@ -1597,23 +1837,28 @@ public enum LilaModuleSystem {
         viewerFileID: FileID?,
         into candidates: inout [ResolvedEntity],
         tree: LilaModuleTree
-    ) {
+    ) -> Bool {
+        var matched = false
         let openedNode = tree.nodes[openedID]
         if let childID = openedNode.childModules[name],
            tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) {
             addUnique(.module(childID), to: &candidates)
+            matched = true
         }
         if let childID = openedNode.reexportedModules[name],
            tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) {
             addUnique(.module(childID), to: &candidates)
+            matched = true
         }
         if let decl = openedNode.declarations[name],
            tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID) {
             addUnique(.declaration(decl), to: &candidates)
+            matched = true
         }
         if let decl = openedNode.reexportedDecls[name],
            tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID) {
             addUnique(.declaration(decl), to: &candidates)
+            matched = true
         }
         for decl in openedNode.declarations.values where decl.kind == .unionDecl {
             if tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID),
@@ -1626,6 +1871,7 @@ public enum LilaModuleSystem {
                     ),
                     to: &candidates
                 )
+                matched = true
             }
         }
         for decl in openedNode.reexportedDecls.values where decl.kind == .unionDecl {
@@ -1639,8 +1885,10 @@ public enum LilaModuleSystem {
                     ),
                     to: &candidates
                 )
+                matched = true
             }
         }
+        return matched
     }
 
     private enum LookupResult {
@@ -1683,11 +1931,15 @@ public enum LilaModuleSystem {
         viewerModule: ModuleID,
         viewerFileID: FileID?,
         into candidates: inout [ResolvedEntity],
+        usedTags: inout [OpenOriginTag],
         tree: LilaModuleTree
     ) {
         if let aliasMods = scope.moduleAliases[name] {
             for modID in aliasMods {
                 addUnique(.module(modID), to: &candidates)
+            }
+            if !aliasMods.isEmpty, let tags = scope.moduleAliasTags[name] {
+                usedTags.append(contentsOf: tags)
             }
         }
         if let targets = scope.openedItems[name] {
@@ -1699,15 +1951,37 @@ public enum LilaModuleSystem {
                     addUnique(.declaration(decl), to: &candidates)
                 }
             }
+            if !targets.isEmpty, let tags = scope.openedItemTags[name] {
+                usedTags.append(contentsOf: tags)
+            }
         }
         if let unions = scope.openedUnionVariants[name] {
             for u in unions {
                 addUnique(.unionVariant(unionCanonicalName: u, ownerModule: viewerModule, visibility: .public), to: &candidates)
             }
+            if !unions.isEmpty, let tags = scope.openedUnionVariantTags[name] {
+                usedTags.append(contentsOf: tags)
+            }
         }
         for openMod in scope.openedAll {
-            collectFromOpenedModule(openMod, name: name, viewerModule: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+            if collectFromOpenedModule(openMod, name: name, viewerModule: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
+                if let tags = scope.openedAllTags[openMod] {
+                    usedTags.append(contentsOf: tags)
+                }
+            }
         }
+    }
+
+    private static func collectFromOpenScope(
+        _ scope: LilaOpenScope,
+        name: String,
+        viewerModule: ModuleID,
+        viewerFileID: FileID?,
+        into candidates: inout [ResolvedEntity],
+        tree: LilaModuleTree
+    ) {
+        var ignored: [OpenOriginTag] = []
+        collectFromOpenScope(scope, name: name, viewerModule: viewerModule, viewerFileID: viewerFileID, into: &candidates, usedTags: &ignored, tree: tree)
     }
 
     private static func lookupUnqualified(
@@ -1716,13 +1990,15 @@ public enum LilaModuleSystem {
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         ignoreValueLocals: Bool = false,
-        tree: LilaModuleTree
+        tree: LilaModuleTree,
+        openTracker: OpenUsageTracker? = nil
     ) throws -> LookupResult {
         let viewerFileID = openScopeID.flatMap { tree.openScopes[$0].fileID }
 
         // 1. Local scopes (innermost to outermost)
         for scope in localScopes.reversed() {
             var candidates: [ResolvedEntity] = []
+            var localTagIDs: [Int] = []
             if (!ignoreValueLocals && scope.valueLocals.contains(name)) || scope.typeLocals.contains(name) {
                 addUnique(.localBinding(name: name), to: &candidates)
             }
@@ -1741,6 +2017,9 @@ public enum LilaModuleSystem {
                 for modID in aliasMods {
                     addUnique(.module(modID), to: &candidates)
                 }
+                if !aliasMods.isEmpty, let ids = scope.moduleAliasTagIDs[name] {
+                    localTagIDs.append(contentsOf: ids)
+                }
             }
             if let targets = scope.openedItems[name] {
                 for target in targets {
@@ -1749,17 +2028,28 @@ public enum LilaModuleSystem {
                     case .declaration(let decl): addUnique(.declaration(decl), to: &candidates)
                     }
                 }
+                if !targets.isEmpty, let ids = scope.openedItemTagIDs[name] {
+                    localTagIDs.append(contentsOf: ids)
+                }
             }
             if let unions = scope.openedUnionVariants[name] {
                 for u in unions {
                     addUnique(.unionVariant(unionCanonicalName: u, ownerModule: moduleID, visibility: .private), to: &candidates)
                 }
+                if !unions.isEmpty, let ids = scope.openedUnionVariantTagIDs[name] {
+                    localTagIDs.append(contentsOf: ids)
+                }
             }
             for openMod in scope.openedModules {
-                collectFromOpenedModule(openMod, name: name, viewerModule: moduleID, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+                if collectFromOpenedModule(openMod, name: name, viewerModule: moduleID, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
+                    if let ids = scope.openedModuleTagIDs[openMod] {
+                        localTagIDs.append(contentsOf: ids)
+                    }
+                }
             }
             let res = try resolveCandidates(candidates, name: name, in: tree)
             if case .none = res { continue }
+            openTracker?.markIDs(localTagIDs)
             return res
         }
 
@@ -1769,6 +2059,7 @@ public enum LilaModuleSystem {
         while let id = cur {
             let node = tree.nodes[id]
             var candidates: [ResolvedEntity] = []
+            var scopeTags: [OpenOriginTag] = []
 
             if let childID = node.childModules[name], tree.isModuleVisible(childID, from: moduleID, viewerFileID: viewerFileID) {
                 addUnique(.module(childID), to: &candidates)
@@ -1821,7 +2112,7 @@ public enum LilaModuleSystem {
                 }
             }
             while let sID = curOpenScope, tree.openScopes[sID].moduleID == id {
-                collectFromOpenScope(tree.openScopes[sID], name: name, viewerModule: moduleID, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+                collectFromOpenScope(tree.openScopes[sID], name: name, viewerModule: moduleID, viewerFileID: viewerFileID, into: &candidates, usedTags: &scopeTags, tree: tree)
                 curOpenScope = tree.openScopes[sID].parent
             }
             // §1.2: Entry file shares one lookup scope with the top-level module names.
@@ -1834,6 +2125,7 @@ public enum LilaModuleSystem {
                 cur = node.parent
                 continue
             }
+            openTracker?.markModuleTags(scopeTags)
             return res
         }
 
@@ -1960,13 +2252,43 @@ public enum LilaModuleSystem {
     ) throws -> ResolvedProgram {
         var moduleConstStmts: [(canonicalName: String, isStdlib: Bool, stmt: LilaStmt)] = []
         var entryGlobalStmts: [LilaStmt] = []
-        var otherDeclStmts: [(canonicalName: String?, isStdlib: Bool, moduleID: ModuleID, stmt: LilaStmt)] = []
+        var otherDeclStmts: [(canonicalName: String?, isStdlib: Bool, moduleID: ModuleID, strictness: LilaStrictnessLevel, stmt: LilaStmt)] = []
         var canonicalAliasTargets: [String: String] = [:]
         var stdlibCanonicalNames: Set<String> = []
         var funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
         var warnings: [LilaCompileWarning] = (entryStartIndex == nil) ? tree.buildWarnings : []
         var usedWherePrefixes: Set<String> = []
         var hasUserItems = false
+        var declStrictness: [String: LilaStrictnessLevel] = [:]
+        let entryStrictness: LilaStrictnessLevel = tree.entryOpenScopeID.map { tree.openScopes[$0].strictness } ?? .beginner
+        let openTracker = OpenUsageTracker()
+
+        for scope in tree.openScopes {
+            if let minSub = newSubmoduleStartID {
+                if tree.nodes[scope.moduleID].isEntry || scope.moduleID < minSub {
+                    continue
+                }
+            }
+            let skipInteractiveEntry = isInteractiveRoot && tree.nodes[scope.moduleID].isEntry
+            openTracker.registerModuleScope(scope, isInteractiveEntry: skipInteractiveEntry)
+        }
+
+        func checkMissingDoc(
+            kind: String,
+            name: String,
+            hasDoc: Bool,
+            strictness: LilaStrictnessLevel
+        ) throws {
+            guard !hasDoc else { return }
+            switch strictness {
+            case .beginner:
+                break
+            case .strict:
+                warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation"))
+            case .laborious:
+                throw LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
+            }
+        }
 
         func applyOpenToLocalScope(
             isPublic: Bool,
@@ -1974,22 +2296,27 @@ public enum LilaModuleSystem {
             kind: LilaOpenKind,
             in moduleID: ModuleID,
             viewerFileID: FileID?,
+            strictness: LilaStrictnessLevel,
             into localScope: inout LocalScope
         ) throws {
             if isPublic {
                 throw LilaCompileError.publicOpenNotAllowedInScope
             }
             let targetID = try resolveOpenPath(path, from: moduleID, viewerFileID: viewerFileID, in: tree)
+            let tagIDs = openTracker.registerDirective(path: path, kind: kind, strictness: strictness)
             switch kind {
             case .all:
                 if !localScope.openedModules.contains(targetID) {
                     localScope.openedModules.append(targetID)
                 }
+                localScope.openedModuleTagIDs[targetID, default: []].append(contentsOf: tagIDs)
             case .moduleAlias(let alias):
                 localScope.moduleAliases[alias, default: []].append(targetID)
+                localScope.moduleAliasTagIDs[alias, default: []].append(contentsOf: tagIDs)
             case .selective(let items):
                 let targetNode = tree.nodes[targetID]
-                for item in items {
+                for (itemIdx, item) in items.enumerated() {
+                    let itemTagID = tagIDs[itemIdx]
                     let localName = item.alias ?? item.name
                     if let childID = targetNode.childModules[item.name] ??
                         viewerFileID.flatMap({ targetNode.fileprivateChildModules[$0]?[item.name] }) ??
@@ -1998,6 +2325,7 @@ public enum LilaModuleSystem {
                             throw LilaCompileError.inaccessibleModule("\(targetNode.canonicalPrefix).\(item.name)")
                         }
                         localScope.openedItems[localName, default: []].append(.module(childID))
+                        localScope.openedItemTagIDs[localName, default: []].append(itemTagID)
                     } else if let decl = targetNode.declarations[item.name] ??
                                 viewerFileID.flatMap({ targetNode.fileprivateDeclarations[$0]?[item.name] }) ??
                                 targetNode.reexportedDecls[item.name] {
@@ -2011,6 +2339,7 @@ public enum LilaModuleSystem {
                             throw LilaCompileError.inaccessibleDeclaration(decl.canonicalName)
                         }
                         localScope.openedItems[localName, default: []].append(.declaration(decl))
+                        localScope.openedItemTagIDs[localName, default: []].append(itemTagID)
                         if decl.kind == .unionDecl {
                             for variant in decl.unionVariantNames {
                                 var list = localScope.openedUnionVariants[variant] ?? []
@@ -2018,6 +2347,7 @@ public enum LilaModuleSystem {
                                     list.append(decl.canonicalName)
                                 }
                                 localScope.openedUnionVariants[variant] = list
+                                localScope.openedUnionVariantTagIDs[variant, default: []].append(itemTagID)
                             }
                         }
                     } else {
@@ -2068,7 +2398,7 @@ public enum LilaModuleSystem {
                 if LilaType.builtInTypeNames.contains(name) || LilaType.builtInTypespecNames.contains(name) {
                     return type
                 }
-                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                 case .module:
                     throw LilaCompileError.moduleUsedAsType(name)
                 case .declaration(let decl):
@@ -2086,13 +2416,13 @@ public enum LilaModuleSystem {
                 }
                 if name.contains(".") {
                     let parts = name.split(separator: ".").map(String.init)
-                    let resolvedName = try resolveDottedTypeOrTypespecName(parts, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree)
+                    let resolvedName = try resolveDottedTypeOrTypespecName(parts, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker)
                     return .generic(name: resolvedName, args: resolvedArgs)
                 }
                 if activeTypeParams.contains(name) || assocNames.contains(name) {
                     return .generic(name: name, args: resolvedArgs)
                 }
-                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                 case .module:
                     throw LilaCompileError.moduleUsedAsType(name)
                 case .declaration(let decl):
@@ -2107,7 +2437,7 @@ public enum LilaModuleSystem {
                        !activeTypeParams.contains(first),
                        !assocNames.contains(first),
                        first != "Self" {
-                        if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                        if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                             let (decl, remaining) = try walkModulePathToDecl(
                                 Array(chain.dropFirst()),
                                 startModule: startMod,
@@ -2160,7 +2490,7 @@ public enum LilaModuleSystem {
         ) throws -> LilaType {
             if let chain = extractDottedCustomChain(arg), chain.count >= 2,
                !activeTypeParams.contains(chain[0]), !assocNames.contains(chain[0]), chain[0] != "Self" {
-                if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                     let (decl, remaining) = try walkModulePathToDecl(
                         Array(chain.dropFirst()),
                         startModule: startMod,
@@ -2225,11 +2555,12 @@ public enum LilaModuleSystem {
                         in: moduleID,
                         openScopeID: openScopeID,
                         localScopes: localScopes,
-                        tree: tree
+                        tree: tree,
+                        openTracker: openTracker
                     )
-                } else if case .declaration(let decl) = try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                } else if case .declaration(let decl) = try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                     resolvedName = decl.canonicalName
-                } else if case .module = try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                } else if case .module = try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                     throw LilaCompileError.moduleUsedAsType(name)
                 } else {
                     resolvedName = name
@@ -2312,11 +2643,12 @@ public enum LilaModuleSystem {
                         in: moduleID,
                         openScopeID: openScopeID,
                         localScopes: localScopes,
-                        tree: tree
+                        tree: tree,
+                        openTracker: openTracker
                     )
-                } else if case .declaration(let decl) = try lookupUnqualified(ref.name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                } else if case .declaration(let decl) = try lookupUnqualified(ref.name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                     resolvedName = decl.canonicalName
-                } else if case .module = try lookupUnqualified(ref.name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                } else if case .module = try lookupUnqualified(ref.name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                     throw LilaCompileError.moduleUsedAsType(ref.name)
                 } else {
                     resolvedName = ref.name
@@ -2348,7 +2680,7 @@ public enum LilaModuleSystem {
                 )
 
             case .variable(let name):
-                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                 case .localBinding:
                     return .variable(name)
                 case .module:
@@ -2387,7 +2719,7 @@ public enum LilaModuleSystem {
                 if name == "print" || name == "println" {
                     return .call(name: name, args: resArgs)
                 }
-                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                 case .localBinding:
                     return .call(name: name, args: resArgs)
                 case .module:
@@ -2423,10 +2755,11 @@ public enum LilaModuleSystem {
                         in: moduleID,
                         openScopeID: openScopeID,
                         localScopes: localScopes,
-                        tree: tree
+                        tree: tree,
+                        openTracker: openTracker
                     )
                 } else {
-                    switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
+                    switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                     case .module:
                         throw LilaCompileError.moduleUsedAsValue(name)
                     case .declaration(let decl):
@@ -2451,10 +2784,11 @@ public enum LilaModuleSystem {
                         in: moduleID,
                         openScopeID: openScopeID,
                         localScopes: localScopes,
-                        tree: tree
+                        tree: tree,
+                        openTracker: openTracker
                     )
                 } else {
-                    switch try lookupUnqualified(typeName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                    switch try lookupUnqualified(typeName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                     case .module:
                         throw LilaCompileError.moduleUsedAsType(typeName)
                     case .declaration(let decl):
@@ -2469,7 +2803,7 @@ public enum LilaModuleSystem {
                 if let chain = extractDottedExprChain(expr),
                    let first = chain.first,
                    first != "reflect", first != "self" {
-                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
+                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                         let (decl, remaining) = try walkModulePathToDecl(
                             Array(chain.dropFirst()),
                             startModule: startMod,
@@ -2499,7 +2833,7 @@ public enum LilaModuleSystem {
                 if let prefixChain = extractDottedExprChain(target),
                    let first = prefixChain.first,
                    first != "reflect", first != "self" {
-                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
+                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                         let fullChain = prefixChain + [method]
                         let (decl, remaining) = try walkModulePathToDecl(
                             Array(fullChain.dropFirst()),
@@ -2538,7 +2872,7 @@ public enum LilaModuleSystem {
                 let resElems = try elems.map {
                     try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 }
-                if case .declaration(let decl) = try lookupUnqualified("Array", in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree),
+                if case .declaration(let decl) = try lookupUnqualified("Array", in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker),
                    decl.canonicalName == LilaStdlibNames.array {
                     return .arrayLiteral(resElems)
                 }
@@ -2578,7 +2912,7 @@ public enum LilaModuleSystem {
                 let resTarget = try rawTargetType.map { t -> LilaType in
                     if let chain = extractDottedCustomChain(t), chain.count >= 2,
                        !activeTypeParams.contains(chain[0]), chain[0] != "Self" {
-                        if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                        if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                             let (decl, remaining) = try walkModulePathToDecl(
                                 Array(chain.dropFirst()),
                                 startModule: startMod,
@@ -2640,6 +2974,9 @@ public enum LilaModuleSystem {
             case .wildcard:
                 return .wildcard
             case .identifier(let name):
+                if case .unionVariants = try? lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
+                    // Unqualified zero-arity variant pattern; open usage recorded.
+                }
                 boundNames.insert(name)
                 return .identifier(name)
             case .binding(let name):
@@ -2654,10 +2991,11 @@ public enum LilaModuleSystem {
                             in: moduleID,
                             openScopeID: openScopeID,
                             localScopes: localScopes,
-                            tree: tree
+                            tree: tree,
+                            openTracker: openTracker
                         )
                     } else {
-                        switch try lookupUnqualified(tn, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+                        switch try lookupUnqualified(tn, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
                         case .module:
                             throw LilaCompileError.moduleUsedAsType(tn)
                         case .declaration(let decl):
@@ -2667,6 +3005,9 @@ public enum LilaModuleSystem {
                         }
                     }
                 } else {
+                    if case .unionVariants = try? lookupUnqualified(variantName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
+                        // Unqualified variant pattern; open usage recorded.
+                    }
                     resTypeName = nil
                 }
                 let resSubs = try subs.map {
@@ -2681,12 +3022,14 @@ public enum LilaModuleSystem {
             in moduleID: ModuleID,
             openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
-            activeTypeParams: Set<String>
+            activeTypeParams: Set<String>,
+            strictness: LilaStrictnessLevel
         ) throws -> [LilaStmt] {
             var scopes = localScopes
             scopes.append(LocalScope())
             // Pre-populate block-local declarations so forward-referenced/mutually-recursive local decls shadow outer opens.
-            for stmt in stmts {
+            for rawStmt in stmts {
+                let stmt = rawStmt.unwrappingDoc.stmt
                 switch stmt {
                 case .funcDecl(_, _, _, let name, _, _, _, _, _):
                     scopes[scopes.count - 1].valueLocals.insert(name)
@@ -2707,9 +3050,16 @@ public enum LilaModuleSystem {
             }
             var out: [LilaStmt] = []
 
-            for stmt in stmts {
+            for rawStmt in stmts {
+                let stmt = rawStmt.unwrappingDoc.stmt
                 switch stmt {
-                case .moduleDecl(_, let path, _):
+                case .strictnessDirective:
+                    throw LilaCompileError.strictnessNotAllowed(
+                        "'@strictness' is only allowed at the start of a file or on an inline 'module' declaration"
+                    )
+                case .documented:
+                    break
+                case .moduleDecl(_, let path, _, _):
                     throw LilaCompileError.moduleInsideFunction(path.joined(separator: "."))
                 case .moduleHeader(_, let path):
                     throw LilaCompileError.moduleInsideFunction(path.joined(separator: "."))
@@ -2722,6 +3072,7 @@ public enum LilaModuleSystem {
                         kind: kind,
                         in: moduleID,
                         viewerFileID: viewerFileID,
+                        strictness: strictness,
                         into: &scopes[scopes.count - 1]
                     )
 
@@ -2745,7 +3096,7 @@ public enum LilaModuleSystem {
 
                 case .assignment(let name, let val):
                     let resVal = try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: scopes, tree: tree) {
+                    switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: scopes, tree: tree, openTracker: openTracker) {
                     case .localBinding:
                         out.append(.assignment(name: name, value: resVal))
                     case .module:
@@ -2761,7 +3112,7 @@ public enum LilaModuleSystem {
                     if let prefixChain = extractDottedExprChain(target),
                        let first = prefixChain.first,
                        first != "reflect", first != "self",
-                       case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: scopes, tree: tree) {
+                       case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: scopes, tree: tree, openTracker: openTracker) {
                         let fullChain = prefixChain + [member]
                         let (decl, remaining) = try walkModulePathToDecl(
                             Array(fullChain.dropFirst()),
@@ -2801,16 +3152,16 @@ public enum LilaModuleSystem {
 
                 case .ifElse(let cond, let thenB, let elseB):
                     let resCond = try resolveExpr(cond, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    let resThen = try resolveBlockStatements(thenB, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resThen = try resolveBlockStatements(thenB, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     let resElse = try elseB.map {
-                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     }
                     out.append(.ifElse(cond: resCond, thenBranch: resThen, elseBranch: resElse))
 
                 case .whileLoop(let cond, let body):
                     out.append(.whileLoop(
                         cond: try resolveExpr(cond, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams),
-                        body: try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        body: try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     ))
 
                 case .forLoop(let varName, let start, let end, let body):
@@ -2818,14 +3169,14 @@ public enum LilaModuleSystem {
                     let resEnd = try resolveExpr(end, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     var bodyScopes = scopes
                     bodyScopes.append(LocalScope(valueLocals: [varName]))
-                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams)
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     out.append(.forLoop(varName: varName, start: resStart, end: resEnd, body: resBody))
 
                 case .forEachLoop(let varName, let coll, let body):
                     let resColl = try resolveExpr(coll, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     var bodyScopes = scopes
                     bodyScopes.append(LocalScope(valueLocals: [varName]))
-                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams)
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     out.append(.forEachLoop(varName: varName, collection: resColl, body: resBody))
 
                 case .breakStmt, .continueStmt:
@@ -2843,7 +3194,7 @@ public enum LilaModuleSystem {
                         let resPat = try resolvePattern(arm.pattern, in: moduleID, openScopeID: openScopeID, localScopes: scopes, boundNames: &bound)
                         var armScopes = scopes
                         armScopes.append(LocalScope(valueLocals: bound))
-                        let resBody = try resolveBlockStatements(arm.body, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams)
+                        let resBody = try resolveBlockStatements(arm.body, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams, strictness: strictness)
                         return LilaMatchArm(pattern: resPat, body: resBody, visibleModuleNames: [])
                     }
                     out.append(.matchStmt(subject: resSub, arms: resArms))
@@ -2882,13 +3233,14 @@ public enum LilaModuleSystem {
                             enclosingBody: body,
                             outerScopes: scopes,
                             in: moduleID,
-                            openScopeID: openScopeID
+                            openScopeID: openScopeID,
+                            enclosingStrictness: strictness
                         )
                         out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere))
                     } else {
                         var fnScopes = scopes
                         fnScopes.append(LocalScope(valueLocals: fnLocals))
-                        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: strictness)
                         out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: []))
                     }
 
@@ -2942,7 +3294,7 @@ public enum LilaModuleSystem {
                     var deinitScopes = scopes
                     deinitScopes.append(LocalScope(valueLocals: Set(resFields.map(\.name))))
                     let resDeinit = try deinitBody.map {
-                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: deinitScopes, activeTypeParams: stParams)
+                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: strictness)
                     }
                     scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.structDecl(visibility: .private, name: name, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
@@ -2979,7 +3331,8 @@ public enum LilaModuleSystem {
                         typeParams: tp, conformances: conf, associatedTypes: assoc,
                         fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                         methods: methods, operators: ops,
-                        in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams
+                        in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams,
+                        strictness: strictness
                     )
                     scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(resolved)
@@ -3010,7 +3363,7 @@ public enum LilaModuleSystem {
                     out.append(.typespecDecl(visibility: .private, name: name, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
 
                 case .comptimeBlock(let body):
-                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     out.append(.comptimeBlock(resBody))
 
                 case .expr(let e):
@@ -3028,10 +3381,11 @@ public enum LilaModuleSystem {
                     openScopeID: openScopeID,
                     localScopes: localScopes,
                     ignoreValueLocals: true,
-                    tree: tree
+                    tree: tree,
+                    openTracker: openTracker
                 )
             }
-            switch try lookupUnqualified(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
+            switch try lookupUnqualified(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
             case .module:
                 throw LilaCompileError.moduleUsedAsType(target)
             case .declaration(let decl):
@@ -3048,10 +3402,11 @@ public enum LilaModuleSystem {
                     in: moduleID,
                     openScopeID: openScopeID,
                     localScopes: localScopes,
-                    tree: tree
+                    tree: tree,
+                    openTracker: openTracker
                 )
             }
-            switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
+            switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
             case .module:
                 throw LilaCompileError.moduleUsedAsType(name)
             case .declaration(let decl):
@@ -3077,7 +3432,8 @@ public enum LilaModuleSystem {
             in moduleID: ModuleID,
             openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
-            outerTypeParams: Set<String>
+            outerTypeParams: Set<String>,
+            strictness: LilaStrictnessLevel
         ) throws -> LilaStmt {
             let (resTp, objTypeParams) = try resolveTypeParams(typeParams, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, outerTypeParams: outerTypeParams)
             let objComptimeNames = Set(resTp.filter(\.isComptime).map(\.name))
@@ -3101,7 +3457,8 @@ public enum LilaModuleSystem {
                     type: try resolveType(f.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
                     defaultValue: try f.defaultValue.map {
                         try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
-                    }
+                    },
+                    docComment: f.docComment
                 )
             }
             let resInit = try initializer.map { initDef -> LilaObjectInit in
@@ -3125,14 +3482,15 @@ public enum LilaModuleSystem {
                         enclosingBody: initDef.body,
                         outerScopes: localScopes,
                         in: moduleID,
-                        openScopeID: openScopeID
+                        openScopeID: openScopeID,
+                        enclosingStrictness: strictness
                     )
-                    return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody, whereDecls: resWhere)
+                    return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody, whereDecls: resWhere, docComment: initDef.docComment)
                 }
                 var initScopes = objBaseScopes
                 initScopes.append(LocalScope(valueLocals: Set(initDef.params.map(\.name))))
-                let resBody = try resolveBlockStatements(initDef.body, in: moduleID, openScopeID: openScopeID, localScopes: initScopes, activeTypeParams: objTypeParams)
-                return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody)
+                let resBody = try resolveBlockStatements(initDef.body, in: moduleID, openScopeID: openScopeID, localScopes: initScopes, activeTypeParams: objTypeParams, strictness: strictness)
+                return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody, docComment: initDef.docComment)
             }
             let resDeinit = try deinitDecl.map { d -> LilaObjectDeinit in
                 if !d.whereDecls.isEmpty {
@@ -3147,11 +3505,12 @@ public enum LilaModuleSystem {
                         enclosingBody: d.body,
                         outerScopes: localScopes,
                         in: moduleID,
-                        openScopeID: openScopeID
+                        openScopeID: openScopeID,
+                        enclosingStrictness: strictness
                     )
                     return LilaObjectDeinit(annotations: d.annotations, body: resBody, whereDecls: resWhere)
                 }
-                let resBody = try resolveBlockStatements(d.body, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
+                let resBody = try resolveBlockStatements(d.body, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, strictness: strictness)
                 return LilaObjectDeinit(annotations: d.annotations, body: resBody)
             }
             let resMethods = try methods.map { m -> LilaObjectMethod in
@@ -3176,14 +3535,15 @@ public enum LilaModuleSystem {
                         enclosingBody: m.body,
                         outerScopes: localScopes,
                         in: moduleID,
-                        openScopeID: openScopeID
+                        openScopeID: openScopeID,
+                        enclosingStrictness: strictness
                     )
-                    return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)
+                    return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: m.docComment)
                 }
                 var mScopes = objBaseScopes
                 mScopes.append(LocalScope(valueLocals: Set(m.params.map(\.name))))
-                let resBody = try resolveBlockStatements(m.body, in: moduleID, openScopeID: openScopeID, localScopes: mScopes, activeTypeParams: objTypeParams)
-                return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody)
+                let resBody = try resolveBlockStatements(m.body, in: moduleID, openScopeID: openScopeID, localScopes: mScopes, activeTypeParams: objTypeParams, strictness: strictness)
+                return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, docComment: m.docComment)
             }
             let resOps = try operators.map { op -> LilaOperatorDecl in
                 let resParams = try op.params.map {
@@ -3207,14 +3567,15 @@ public enum LilaModuleSystem {
                         enclosingBody: op.body,
                         outerScopes: localScopes,
                         in: moduleID,
-                        openScopeID: openScopeID
+                        openScopeID: openScopeID,
+                        enclosingStrictness: strictness
                     )
-                    return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)
+                    return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: op.docComment)
                 }
                 var opScopes = objBaseScopes
                 opScopes.append(LocalScope(valueLocals: Set(op.params.map(\.name))))
-                let resBody = try resolveBlockStatements(op.body, in: moduleID, openScopeID: openScopeID, localScopes: opScopes, activeTypeParams: objTypeParams)
-                return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody)
+                let resBody = try resolveBlockStatements(op.body, in: moduleID, openScopeID: openScopeID, localScopes: opScopes, activeTypeParams: objTypeParams, strictness: strictness)
+                return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, docComment: op.docComment)
             }
             return .objectDecl(
                 visibility: visibility,
@@ -3243,7 +3604,8 @@ public enum LilaModuleSystem {
             enclosingBody: [LilaStmt],
             outerScopes: [LocalScope],
             in moduleID: ModuleID,
-            openScopeID: OpenScopeID?
+            openScopeID: OpenScopeID?,
+            enclosingStrictness: LilaStrictnessLevel
         ) throws -> (resolvedWhere: [LilaStmt], resolvedBody: [LilaStmt]) {
             // 1. Validate permitted constructs and collect `open` directives + declared entries.
             var whereOpenScope = LocalScope()
@@ -3272,6 +3634,7 @@ public enum LilaModuleSystem {
                 if tree.nodes[moduleID].isStdlib {
                     stdlibCanonicalNames.insert(canon)
                 }
+                declStrictness[canon] = enclosingStrictness
                 let entry = ModuleDeclEntry(
                     name: name,
                     canonicalName: canon,
@@ -3287,7 +3650,8 @@ public enum LilaModuleSystem {
                 declaredOrder.append((name: name, entry: entry))
             }
 
-            for decl in whereDecls {
+            for rawDecl in whereDecls {
+                let decl = rawDecl.unwrappingDoc.stmt
                 switch decl {
                 case .openDecl(let isPublic, let path, let kind):
                     if isPublic {
@@ -3300,6 +3664,7 @@ public enum LilaModuleSystem {
                         kind: kind,
                         in: moduleID,
                         viewerFileID: viewerFileID,
+                        strictness: enclosingStrictness,
                         into: &whereOpenScope
                     )
                 case .funcDecl(_, _, let isCt, let name, _, _, _, _, _):
@@ -3322,7 +3687,7 @@ public enum LilaModuleSystem {
                     break
                 case .varDecl:
                     throw LilaCompileError.whereDeclNotAllowed(kind: "mutable 'var' declaration")
-                case .moduleDecl, .moduleHeader:
+                case .moduleDecl, .moduleHeader, .strictnessDirective:
                     throw LilaCompileError.whereDeclNotAllowed(kind: "'module' declaration")
                 default:
                     throw LilaCompileError.whereDeclNotAllowed(kind: "executable statement")
@@ -3365,7 +3730,8 @@ public enum LilaModuleSystem {
             var whereOtherDecls: [LilaStmt] = []
             var whereFuncRefs: [String: (vars: Set<String>, calls: Set<String>)] = [:]
 
-            for decl in whereDecls {
+            for rawDecl in whereDecls {
+                let decl = rawDecl.unwrappingDoc.stmt
                 switch decl {
                 case .openDecl:
                     break
@@ -3412,13 +3778,14 @@ public enum LilaModuleSystem {
                             enclosingBody: body,
                             outerScopes: whereInnerScopes,
                             in: moduleID,
-                            openScopeID: openScopeID
+                            openScopeID: openScopeID,
+                            enclosingStrictness: enclosingStrictness
                         )
                     } else {
                         resNestedWhere = []
                         var fnScopes = whereInnerScopes
                         fnScopes.append(LocalScope(valueLocals: fnLocals))
-                        resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: enclosingStrictness)
                     }
                     var refs = (vars: Set<String>(), calls: Set<String>())
                     collectExprReferences(in: resBody, into: &refs)
@@ -3440,7 +3807,7 @@ public enum LilaModuleSystem {
                     var deinitScopes = whereInnerScopes
                     deinitScopes.append(LocalScope(valueLocals: Set(resFields.map(\.name))))
                     let resDeinit = try deinitBody.map {
-                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: deinitScopes, activeTypeParams: stParams)
+                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: enclosingStrictness)
                     }
                     whereOtherDecls.append(.structDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
 
@@ -3479,7 +3846,8 @@ public enum LilaModuleSystem {
                         in: moduleID,
                         openScopeID: openScopeID,
                         localScopes: whereInnerScopes,
-                        outerTypeParams: enclosingTypeParamNames
+                        outerTypeParams: enclosingTypeParamNames,
+                        strictness: enclosingStrictness
                     ))
 
                 case .newtypeDecl(_, let name, let underlying, let conf):
@@ -3513,7 +3881,7 @@ public enum LilaModuleSystem {
                     whereOtherDecls.append(.typespecDecl(visibility: .private, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
 
                 case .comptimeBlock(let body):
-                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, strictness: enclosingStrictness)
                     whereOtherDecls.append(.comptimeBlock(resBody))
 
                 default:
@@ -3535,7 +3903,7 @@ public enum LilaModuleSystem {
             if !bodyLocals.isEmpty {
                 bodyScopes.append(LocalScope(valueLocals: bodyLocals))
             }
-            let resolvedBody = try resolveBlockStatements(enclosingBody, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: enclosingTypeParamNames)
+            let resolvedBody = try resolveBlockStatements(enclosingBody, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: enclosingTypeParamNames, strictness: enclosingStrictness)
             return (resolvedWhereDecls, resolvedBody)
         }
 
@@ -3559,6 +3927,14 @@ public enum LilaModuleSystem {
         func resolveModule(_ moduleID: ModuleID, startItemIndex: Int = 0) throws {
             let node = tree.nodes[moduleID]
             let modIsStdlib = node.isStdlib
+            if startItemIndex == 0 && node.hasInlineDeclaration && node.visibility == .public {
+                try checkMissingDoc(
+                    kind: "module",
+                    name: node.canonicalPrefix,
+                    hasDoc: node.hasDocComment,
+                    strictness: node.strictness ?? .beginner
+                )
+            }
             for item in node.childDeclOrder.dropFirst(startItemIndex) {
                 switch item {
                 case .submodule(let childID):
@@ -3566,10 +3942,18 @@ public enum LilaModuleSystem {
 
                 case .statement(let stmt, let stmtOpenScopeID):
                     let stmtFileID = tree.openScopes[stmtOpenScopeID].fileID
+                    let stmtStrictness = tree.openScopes[stmtOpenScopeID].strictness
+                    func checkPublicDeclDoc(_ name: String, vis: LilaVisibility, kind: String, canon: String) throws {
+                        guard !node.isEntry, vis == .public else { return }
+                        let hasDoc = node.declarations[name]?.hasDocComment ?? false
+                        try checkMissingDoc(kind: kind, name: canon, hasDoc: hasDoc, strictness: stmtStrictness)
+                    }
                     switch stmt {
                     case .letDecl(let vis, let name, let rawType, let val):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "constant", canon: canon)
                         let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
                         let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                         if node.isEntry {
@@ -3587,6 +3971,7 @@ public enum LilaModuleSystem {
                     case .varDecl(let name, let rawType, let val):
                         let canon = canonicalName(for: name, visibility: .private, fileID: stmtFileID, in: moduleID)
                         hasUserItems = true
+                        declStrictness[canon] = stmtStrictness
                         let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
                         let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                         entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
@@ -3594,6 +3979,8 @@ public enum LilaModuleSystem {
                     case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "function", canon: canon)
                         let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
                         let resParams = try params.map {
                             LilaParam(
@@ -3620,22 +4007,25 @@ public enum LilaModuleSystem {
                                 enclosingBody: body,
                                 outerScopes: [],
                                 in: moduleID,
-                                openScopeID: stmtOpenScopeID
+                                openScopeID: stmtOpenScopeID,
+                                enclosingStrictness: stmtStrictness
                             )
                         } else {
                             resWhere = []
                             let fnScopes = [LocalScope(valueLocals: fnLocals)]
-                            resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                            resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: stmtStrictness)
                         }
                         var refs = (vars: Set<String>(), calls: Set<String>())
                         collectExprReferences(in: resBody, into: &refs)
                         collectExprReferences(in: resWhere, into: &refs)
                         funcReferencesByCanonical[canon] = refs
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)))
 
                     case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "struct", canon: canon)
                         let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
                         let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: stParams)
                         let resFields = try fields.map {
@@ -3643,13 +4033,15 @@ public enum LilaModuleSystem {
                         }
                         let deinitScopes = [LocalScope(valueLocals: Set(resFields.map(\.name)))]
                         let resDeinit = try deinitBody.map {
-                            try resolveBlockStatements($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: deinitScopes, activeTypeParams: stParams)
+                            try resolveBlockStatements($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: stmtStrictness)
                         }
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .structDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .structDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)))
 
                     case .unionDecl(let vis, let name, let tp, let conf, let variants):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "union", canon: canon)
                         let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
                         let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: uParams)
                         let resVariants = try variants.map { v in
@@ -3660,66 +4052,93 @@ public enum LilaModuleSystem {
                                 }
                             )
                         }
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .unionDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .unionDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants)))
 
                     case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "object", canon: canon)
+                        if !node.isEntry && vis == .public {
+                            for field in fields where field.visibility == .public {
+                                try checkMissingDoc(kind: "field", name: "\(canon).\(field.name)", hasDoc: isNonEmptyLilaDocComment(field.docComment), strictness: stmtStrictness)
+                            }
+                            if let initDecl, initDecl.visibility == .public {
+                                try checkMissingDoc(kind: "initializer", name: "\(canon).init", hasDoc: isNonEmptyLilaDocComment(initDecl.docComment), strictness: stmtStrictness)
+                            }
+                            for method in methods where method.visibility == .public {
+                                try checkMissingDoc(kind: "method", name: "\(canon).\(method.name)", hasDoc: isNonEmptyLilaDocComment(method.docComment), strictness: stmtStrictness)
+                            }
+                            for op in ops where op.visibility == .public {
+                                try checkMissingDoc(kind: "operator", name: "\(canon).operator \(op.op.rawValue)", hasDoc: isNonEmptyLilaDocComment(op.docComment), strictness: stmtStrictness)
+                            }
+                        }
                         let resolvedObj = try resolveObjectDeclBody(
                             visibility: vis, annotations: ann, isSynchronized: isSync, canonicalName: canon,
                             typeParams: tp, conformances: conf, associatedTypes: assoc,
                             fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                             methods: methods, operators: ops,
-                            in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: []
+                            in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [],
+                            strictness: stmtStrictness
                         )
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, resolvedObj))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, resolvedObj))
 
                     case .newtypeDecl(let vis, let name, let underlying, let conf):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "newtype", canon: canon)
                         let resU = try resolveType(underlying, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
                         let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .newtypeDecl(visibility: vis, name: canon, underlyingType: resU, conformances: resConf)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .newtypeDecl(visibility: vis, name: canon, underlyingType: resU, conformances: resConf)))
 
                     case .aliasDecl(let vis, let name, let target):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
                         let resTarget = try resolveAliasTargetName(target, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [])
                         canonicalAliasTargets[canon] = resTarget
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .aliasDecl(visibility: vis, name: canon, target: resTarget)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .aliasDecl(visibility: vis, name: canon, target: resTarget)))
 
                     case .aliasTypeDecl(let vis, let name, let targetType):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
                         let resTarget = try resolveType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .aliasTypeDecl(visibility: vis, name: canon, targetType: resTarget)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .aliasTypeDecl(visibility: vis, name: canon, targetType: resTarget)))
 
                     case .genericAliasDecl(let vis, let name, let tp, let targetType):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
                         let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
                         let resTarget = try resolveType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .genericAliasDecl(visibility: vis, name: canon, typeParams: resTp, targetType: resTarget)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .genericAliasDecl(visibility: vis, name: canon, typeParams: resTp, targetType: resTarget)))
 
                     case .typespecDecl(let vis, let name, let isSealed, let tp, let permitted, let body):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
+                        declStrictness[canon] = stmtStrictness
+                        try checkPublicDeclDoc(name, vis: vis, kind: "typespec", canon: canon)
                         let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
                         let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: []) }
                         let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: tsParams) }
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, .typespecDecl(visibility: vis, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody)))
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .typespecDecl(visibility: vis, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody)))
 
                     case .comptimeBlock(let body):
                         if !modIsStdlib { hasUserItems = true }
-                        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
-                        otherDeclStmts.append((nil, modIsStdlib, moduleID, .comptimeBlock(resBody)))
+                        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], strictness: stmtStrictness)
+                        otherDeclStmts.append((nil, modIsStdlib, moduleID, stmtStrictness, .comptimeBlock(resBody)))
 
                     default:
                         if isInteractiveRoot && node.isEntry {
                             hasUserItems = true
-                            let resolved = try resolveBlockStatements([stmt], in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
+                            let resolved = try resolveBlockStatements([stmt], in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], strictness: stmtStrictness)
                             for s in resolved {
-                                otherDeclStmts.append((nil, false, moduleID, s))
+                                otherDeclStmts.append((nil, false, moduleID, stmtStrictness, s))
                             }
                         }
                     }
@@ -3744,9 +4163,20 @@ public enum LilaModuleSystem {
             }
         }
 
+        for entry in openTracker.entries where !entry.isUsed {
+            switch entry.strictness {
+            case .beginner:
+                break
+            case .strict:
+                warnings.append(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
+            case .laborious:
+                throw LilaCompileError.strictnessUnusedOpen(description: entry.description)
+            }
+        }
+
         // Prune unreachable stdlib declarations when compiling a user program (not standalone stdlib check or REPL).
         var finalConstStmts = moduleConstStmts.map { ($0.canonicalName, $0.stmt) }
-        var finalOtherStmts = otherDeclStmts.map(\.stmt)
+        var finalOtherEntries = otherDeclStmts
 
         if !isInteractiveRoot && entryStartIndex == nil && hasUserItems {
             var stdlibDeclMap: [String: (moduleID: ModuleID, stmt: LilaStmt)] = [:]
@@ -3791,14 +4221,24 @@ public enum LilaModuleSystem {
                 }
                 return nil
             }
-            finalOtherStmts = otherDeclStmts.compactMap { item in
+            finalOtherEntries = otherDeclStmts.filter { item in
                 if !item.isStdlib {
-                    return item.stmt
+                    return true
                 }
                 if let canon = item.canonicalName {
-                    return reachableNames.contains(canon) ? item.stmt : nil
+                    return reachableNames.contains(canon)
                 }
-                return reachableModules.contains(item.moduleID) ? item.stmt : nil
+                return reachableModules.contains(item.moduleID)
+            }
+        }
+
+        var finalOtherStmts: [LilaStmt] = []
+        var comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:]
+        finalOtherStmts.reserveCapacity(finalOtherEntries.count)
+        for (idx, item) in finalOtherEntries.enumerated() {
+            finalOtherStmts.append(item.stmt)
+            if case .comptimeBlock = item.stmt {
+                comptimeBlockStrictness[idx] = item.strictness
             }
         }
 
@@ -3815,7 +4255,10 @@ public enum LilaModuleSystem {
             moduleTree: tree,
             canonicalAliasTargets: canonicalAliasTargets,
             stdlibCanonicalNames: stdlibCanonicalNames,
-            warnings: warnings
+            warnings: warnings,
+            declStrictness: declStrictness,
+            entryStrictness: entryStrictness,
+            comptimeBlockStrictness: comptimeBlockStrictness
         )
     }
 
@@ -3899,12 +4342,13 @@ public enum LilaModuleSystem {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        tree: LilaModuleTree
+        tree: LilaModuleTree,
+        openTracker: OpenUsageTracker? = nil
     ) throws -> String {
         guard parts.count >= 2 else {
             return parts.first ?? ""
         }
-        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) else {
+        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) else {
             throw LilaCompileError.undefinedType(parts.joined(separator: "."))
         }
         let (decl, remaining) = try walkModulePathToDecl(
@@ -3928,12 +4372,13 @@ public enum LilaModuleSystem {
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         ignoreValueLocals: Bool = false,
-        tree: LilaModuleTree
+        tree: LilaModuleTree,
+        openTracker: OpenUsageTracker? = nil
     ) throws -> String {
         guard parts.count >= 2 else {
             return parts.first ?? ""
         }
-        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: ignoreValueLocals, tree: tree) else {
+        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: ignoreValueLocals, tree: tree, openTracker: openTracker) else {
             throw LilaCompileError.undefinedFunction(parts.joined(separator: "."))
         }
         let (decl, remaining) = try walkModulePathToDecl(

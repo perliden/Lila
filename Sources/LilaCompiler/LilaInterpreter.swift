@@ -1379,14 +1379,17 @@ public final class LilaInterpreter: Sendable {
     private let outputHandler: OutputHandler
     private let warningHandler: WarningHandler
     public let backend: LilaExecutionBackend
+    public let strictness: LilaStrictnessLevel
     public let runtimeHost: LilaRuntimeHost
 
     public init(
         backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner,
         output: @escaping OutputHandler = { Swift.print($0, terminator: "") },
         warningHandler: @escaping WarningHandler = { _ in }
     ) {
         self.backend = backend
+        self.strictness = strictness
         self.outputHandler = output
         self.warningHandler = warningHandler
         self.runtimeHost = LilaRuntimeHost(output: output)
@@ -1394,10 +1397,12 @@ public final class LilaInterpreter: Sendable {
 
     public init(
         backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner,
         runtimeHost: LilaRuntimeHost,
         warningHandler: @escaping WarningHandler = { _ in }
     ) {
         self.backend = backend
+        self.strictness = strictness
         self.runtimeHost = runtimeHost
         self.outputHandler = runtimeHost.output
         self.warningHandler = warningHandler
@@ -3002,7 +3007,8 @@ public final class LilaInterpreter: Sendable {
         case .comptimeBlock:
             throw LilaRuntimeError.invalidTopLevelStatement("comptime")
 
-        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop:
+        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
+             .strictnessDirective, .documented:
             throw LilaRuntimeError.invalidControlFlow("unlowered statement cannot be evaluated at runtime")
 
         case .expr(let expr):
@@ -3243,7 +3249,11 @@ public final class LilaInterpreter: Sendable {
     /// - Returns: The integer exit code returned by `main()` (or 0 if `main()` returns `Void`).
     @discardableResult
     public func run(statements: [LilaStmt], environment: LilaEnvironment = LilaEnvironment()) async throws -> Int32 {
-        let checked = try LilaTypeChecker.checkProgramWithWarnings(statements, comptimeBackend: backend)
+        let checked = try LilaTypeChecker.checkProgramWithWarnings(
+            statements,
+            comptimeBackend: backend,
+            defaultStrictness: strictness
+        )
         for warning in checked.warnings {
             warningHandler(warning)
         }
@@ -3266,7 +3276,8 @@ public final class LilaInterpreter: Sendable {
             requireEntryFile: true,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            comptimeBackend: backend
+            comptimeBackend: backend,
+            defaultStrictness: strictness
         )
         for warning in checked.warnings {
             warningHandler(warning)
@@ -3282,9 +3293,10 @@ public final class LilaInterpreter: Sendable {
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) throws {
-        _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath, sourceRoot: sourceRoot, backend: backend)
+        _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath, sourceRoot: sourceRoot, backend: backend, strictness: strictness)
     }
 
     /// Parses and type-checks a set of LILA files without executing `main()`, returning compile warnings.
@@ -3292,7 +3304,8 @@ public final class LilaInterpreter: Sendable {
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) throws -> [LilaCompileWarning] {
         let parsedFiles = try files.map {
             LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
@@ -3302,7 +3315,8 @@ public final class LilaInterpreter: Sendable {
             requireEntryFile: false,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            comptimeBackend: backend
+            comptimeBackend: backend,
+            defaultStrictness: strictness
         )
         return checked.warnings
     }
@@ -3312,7 +3326,8 @@ public final class LilaInterpreter: Sendable {
         files: [LilaSourceFile],
         includeBytecode: Bool = false,
         stdlibPath: String? = nil,
-        sourceRoot: String? = nil
+        sourceRoot: String? = nil,
+        strictness: LilaStrictnessLevel = .beginner
     ) throws -> String {
         let parsedFiles = try files.map {
             LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
@@ -3322,7 +3337,8 @@ public final class LilaInterpreter: Sendable {
             requireEntryFile: false,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            comptimeBackend: .vm
+            comptimeBackend: .vm,
+            defaultStrictness: strictness
         )
         let irModule = try LilaIRLowerer.lowerProgram(statements: checked.statements, mainName: checked.mainName)
         if includeBytecode {
@@ -3336,9 +3352,10 @@ public final class LilaInterpreter: Sendable {
     public static func dumpIR(
         source: String,
         includeBytecode: Bool = false,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        strictness: LilaStrictnessLevel = .beginner
     ) throws -> String {
-        try dumpIR(files: [LilaSourceFile(name: "main.lila", source: source)], includeBytecode: includeBytecode, stdlibPath: stdlibPath)
+        try dumpIR(files: [LilaSourceFile(name: "main.lila", source: source)], includeBytecode: includeBytecode, stdlibPath: stdlibPath, strictness: strictness)
     }
 
     private func executeCheckedProgram(
@@ -3409,14 +3426,16 @@ public final class LilaInterpreter: Sendable {
         environment: LilaEnvironment = LilaEnvironment(),
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> String {
         try await runAndCaptureOutputWithWarnings(
             files: files,
             environment: environment,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            backend: backend
+            backend: backend,
+            strictness: strictness
         ).output
     }
 
@@ -3426,12 +3445,14 @@ public final class LilaInterpreter: Sendable {
         environment: LilaEnvironment = LilaEnvironment(),
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = OutputCollector()
         let warningCollector = WarningCollector()
         let interpreter = LilaInterpreter(
             backend: backend,
+            strictness: strictness,
             output: { text in
                 collector.append(text)
             },
@@ -3450,12 +3471,17 @@ public final class LilaInterpreter: Sendable {
 
     /// Interactive REPL execution: executes statements and expressions directly without requiring `func main()`.
     @discardableResult
-    public func runInteractive(source: String, environment: LilaEnvironment) async throws -> LilaValue? {
+    public func runInteractive(
+        source: String,
+        environment: LilaEnvironment,
+        strictness: LilaStrictnessLevel? = nil
+    ) async throws -> LilaValue? {
         let statements = try parseLila(source: source)
         let (checkedStmts, nextTypeEnv, warnings) = try LilaTypeChecker.checkInteractiveWithWarnings(
             statements,
             in: environment.typeEnv,
-            comptimeBackend: backend
+            comptimeBackend: backend,
+            defaultStrictness: strictness ?? self.strictness
         )
         for warning in warnings {
             warningHandler(warning)
@@ -3571,14 +3597,16 @@ public final class LilaInterpreter: Sendable {
         stdinLines: [String] = [],
         programArgs: [String] = [],
         environment: LilaEnvironment = LilaEnvironment(),
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> (stdout: String, stderr: String) {
         try await runAndCaptureIO(
             files: [LilaSourceFile(name: "main.lila", source: source)],
             stdinLines: stdinLines,
             programArgs: programArgs,
             environment: environment,
-            backend: backend
+            backend: backend,
+            strictness: strictness
         )
     }
 
@@ -3590,7 +3618,8 @@ public final class LilaInterpreter: Sendable {
         environment: LilaEnvironment = LilaEnvironment(),
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> (stdout: String, stderr: String) {
         let outCollector = OutputCollector()
         let errCollector = OutputCollector()
@@ -3602,7 +3631,7 @@ public final class LilaInterpreter: Sendable {
             flushHandler: {},
             programArgs: programArgs
         )
-        let interpreter = LilaInterpreter(backend: backend, runtimeHost: host)
+        let interpreter = LilaInterpreter(backend: backend, strictness: strictness, runtimeHost: host)
         _ = try await interpreter.run(
             files: files,
             environment: environment,
@@ -3635,21 +3664,24 @@ public final class LilaInterpreter: Sendable {
     public static func runAndCaptureOutput(
         source: String,
         environment: LilaEnvironment = LilaEnvironment(),
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> String {
-        try await runAndCaptureOutputWithWarnings(source: source, environment: environment, backend: backend).output
+        try await runAndCaptureOutputWithWarnings(source: source, environment: environment, backend: backend, strictness: strictness).output
     }
 
     /// Convenience utility to run a program and capture both stdout output and compile warnings.
     public static func runAndCaptureOutputWithWarnings(
         source: String,
         environment: LilaEnvironment = LilaEnvironment(),
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = OutputCollector()
         let warningCollector = WarningCollector()
         let interpreter = LilaInterpreter(
             backend: backend,
+            strictness: strictness,
             output: { text in
                 collector.append(text)
             },
@@ -3665,13 +3697,14 @@ public final class LilaInterpreter: Sendable {
     public static func runInteractiveAndCaptureOutput(
         source: String,
         environment: LilaEnvironment = LilaEnvironment(),
-        backend: LilaExecutionBackend = .vm
+        backend: LilaExecutionBackend = .vm,
+        strictness: LilaStrictnessLevel = .beginner
     ) async throws -> (output: String, value: LilaValue?) {
         let collector = OutputCollector()
-        let interpreter = LilaInterpreter(backend: backend) { text in
+        let interpreter = LilaInterpreter(backend: backend, strictness: strictness) { text in
             collector.append(text)
         }
-        let val = try await interpreter.runInteractive(source: source, environment: environment)
+        let val = try await interpreter.runInteractive(source: source, environment: environment, strictness: strictness)
         return (collector.buffer, val)
     }
 

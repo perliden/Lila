@@ -315,6 +315,130 @@ enum LilaLexicon {
         input = input[idx...]
         return (count, nil)
     }
+
+    /// Scans statement terminators (`\n`, `\r\n`, `;`, multi-line block comments) plus spaces/comments,
+    /// capturing an immediately preceding documentation comment (`///...` or `/** ... */`) if attached.
+    static func scanStatementSeparatorsCapturingDoc(
+        _ input: inout Substring,
+        allowSameLineDoc: Bool
+    ) -> (count: Int, docComment: String?, errorPos: Substring.Index?) {
+        let utf8 = input.utf8
+        var idx = utf8.startIndex
+        var count = 0
+        var docLines: [String]? = nil
+        var consecutiveNewlinesAfterDoc = 0
+
+        func clearDoc() {
+            docLines = nil
+            consecutiveNewlinesAfterDoc = 0
+        }
+
+        while idx < utf8.endIndex {
+            let b = utf8[idx]
+            if b == spaceByte || b == tabByte {
+                idx = utf8.index(after: idx)
+            } else if b == semiByte {
+                count += 1
+                clearDoc()
+                idx = utf8.index(after: idx)
+            } else if advanceIfNewline(input, index: &idx) {
+                count += 1
+                if docLines != nil {
+                    consecutiveNewlinesAfterDoc += 1
+                    if consecutiveNewlinesAfterDoc >= 2 {
+                        clearDoc()
+                    }
+                }
+            } else if b == slashByte {
+                let next = utf8.index(after: idx)
+                guard next < utf8.endIndex else { break }
+                let b2 = utf8[next]
+                if b2 == slashByte {
+                    let commentStart = idx
+                    var sub = input[idx...]
+                    skipLineComment(&sub)
+                    let commentEnd = sub.startIndex
+                    let commentSlice = input[commentStart..<commentEnd]
+                    let isLineDoc: Bool = {
+                        guard allowSameLineDoc || count > 0 else { return false }
+                        guard commentSlice.hasPrefix("///") else { return false }
+                        let afterThree = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+                        if afterThree < commentSlice.endIndex && commentSlice.utf8[afterThree] == slashByte {
+                            return false
+                        }
+                        return true
+                    }()
+                    if isLineDoc {
+                        let afterThree = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+                        let body = String(commentSlice[afterThree...])
+                        var lines = docLines ?? []
+                        lines.append(body)
+                        docLines = lines
+                        consecutiveNewlinesAfterDoc = 0
+                    } else {
+                        clearDoc()
+                    }
+                    idx = commentEnd
+                } else if b2 == starByte {
+                    let commentStart = idx
+                    var sub = input[idx...]
+                    let res = scanBlockComment(&sub)
+                    guard res.closed else {
+                        return (count, nil, res.errorPos)
+                    }
+                    if res.hadNewline {
+                        count += 1
+                    }
+                    let commentEnd = sub.startIndex
+                    let commentSlice = input[commentStart..<commentEnd]
+                    let isBlockDoc: Bool = {
+                        guard allowSameLineDoc || count > 0 else { return false }
+                        guard commentSlice.hasPrefix("/**"), commentSlice.hasSuffix("*/") else { return false }
+                        guard commentSlice.utf8.count >= 5 else { return false }
+                        let fourth = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+                        if commentSlice.utf8[fourth] == starByte {
+                            return false
+                        }
+                        return true
+                    }()
+                    if isBlockDoc {
+                        let innerStart = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+                        let innerEnd = commentSlice.utf8.index(commentSlice.endIndex, offsetBy: -2)
+                        let rawBody = String(commentSlice[innerStart..<innerEnd])
+                        let cleaned = cleanBlockDocComment(rawBody)
+                        var lines = docLines ?? []
+                        lines.append(cleaned)
+                        docLines = lines
+                        consecutiveNewlinesAfterDoc = 0
+                    } else {
+                        clearDoc()
+                    }
+                    idx = commentEnd
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+        input = input[idx...]
+        let docComment = docLines.map { $0.joined(separator: "\n") }
+        return (count, docComment, nil)
+    }
+
+    private static func cleanBlockDocComment(_ rawBody: String) -> String {
+        let lines = rawBody.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        return lines.map { line -> String in
+            var s = line
+            while let first = s.first, first == " " || first == "\t" {
+                s = s.dropFirst()
+            }
+            if s.first == "*" {
+                return String(s.dropFirst())
+            }
+            return String(line)
+        }.joined(separator: "\n")
+    }
 }
 
 protocol ClosingDelimiter {
@@ -512,14 +636,26 @@ struct BlockClose: Parser, ClosingDelimiter {
 
 /// `open statements close`, producing a plain statement list.
 struct BlockParser: Parser {
+    var captureDocComments = false
+
     func parse(_ input: inout Substring) throws -> [LilaStmt] {
         try BlockOpen().parse(&input)
-        let statements = try StatementList(statement: StatementParser(), closer: BlockClose()).parse(&input)
-        for stmt in statements {
+        let statements = try StatementList(
+            statement: StatementParser(),
+            closer: BlockClose(),
+            captureDocComments: captureDocComments
+        ).parse(&input)
+        for rawStmt in statements {
+            let stmt = rawStmt.unwrappingDoc.stmt
             if case .moduleHeader(_, let nestedPath) = stmt {
                 throw LilaSyntaxError(
                     "braceless module '\(nestedPath.joined(separator: "."))' is only allowed as the first declaration in a file",
                     at: input
+                )
+            }
+            if case .strictnessDirective = stmt {
+                throw LilaCompileError.strictnessNotAllowed(
+                    "'@strictness' is only allowed at the start of a file or on an inline 'module' declaration"
                 )
             }
         }
@@ -530,21 +666,59 @@ struct BlockParser: Parser {
 
 // MARK: - Statement lists
 
+private func isDocumentableStatement(_ stmt: LilaStmt) -> Bool {
+    switch stmt {
+    case .funcDecl, .letDecl, .structDecl, .unionDecl, .objectDecl,
+         .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
+         .moduleDecl, .moduleHeader:
+        return true
+    default:
+        return false
+    }
+}
+
 /// Parses `terminators* (statement terminators+)* statement?` up to (but excluding) `closer`.
 struct StatementList<Statement: Parser, Closer: Parser & ClosingDelimiter>: Parser
 where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input == Substring {
     let statement: Statement
     let closer: Closer
+    var captureDocComments = false
 
     func parse(_ input: inout Substring) throws -> [LilaStmt] {
         var statements: [LilaStmt] = []
-        _ = try StatementSeparators().parse(&input)
+        var pendingDoc: String? = nil
+        if captureDocComments {
+            let res = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: true)
+            if let errPos = res.errorPos {
+                throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
+            }
+            pendingDoc = res.docComment
+        } else {
+            _ = try StatementSeparators().parse(&input)
+        }
         while !closer.matchesAtStart(input) {
-            statements.append(try statement.parse(&input))
-            let separators = try StatementSeparators().parse(&input)
-            if closer.matchesAtStart(input) { break }
-            guard separators > 0 else {
-                throw LilaSyntaxError("expected end of statement (newline or ';')", at: input)
+            let parsed = try statement.parse(&input)
+            if let doc = pendingDoc, isDocumentableStatement(parsed) {
+                statements.append(.documented(doc: doc, stmt: parsed))
+            } else {
+                statements.append(parsed)
+            }
+            if captureDocComments {
+                let res = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: false)
+                if let errPos = res.errorPos {
+                    throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
+                }
+                if closer.matchesAtStart(input) { break }
+                guard res.count > 0 else {
+                    throw LilaSyntaxError("expected end of statement (newline or ';')", at: input)
+                }
+                pendingDoc = res.docComment
+            } else {
+                let separators = try StatementSeparators().parse(&input)
+                if closer.matchesAtStart(input) { break }
+                guard separators > 0 else {
+                    throw LilaSyntaxError("expected end of statement (newline or ';')", at: input)
+                }
             }
         }
         return statements
@@ -675,6 +849,73 @@ struct TypeArgListParser: Parser {
     }
 }
 
+/// Parses `@strictness(beginner | strict | laborious)`.
+private func parseStrictnessAnnotation(_ input: inout Substring) throws -> LilaStrictnessLevel {
+    let annPos = input
+    guard input.first == "@" else {
+        throw LilaSyntaxError("expected '@strictness'", at: annPos)
+    }
+    let afterAt = input.dropFirst()
+    guard let (annName, afterWord) = LilaLexicon.peekWord(afterAt), annName == "strictness" else {
+        throw LilaSyntaxError("expected '@strictness'", at: annPos)
+    }
+    var cursor = afterWord
+    try Spaces(includesLineBreaks: false).parse(&cursor)
+    guard cursor.first == "(" else {
+        throw LilaSyntaxError("expected '(' after '@strictness'", at: cursor)
+    }
+    cursor = cursor.dropFirst()
+    try Spaces(includesLineBreaks: false).parse(&cursor)
+    guard cursor.first != ")" else {
+        throw LilaSyntaxError("expected strictness level ('beginner', 'strict', or 'laborious') in '@strictness(...)'", at: cursor)
+    }
+    let levelPos = cursor
+    let levelWord = try Word().parse(&cursor)
+    guard let level = LilaStrictnessLevel(rawValue: levelWord) else {
+        throw LilaSyntaxError("unknown strictness level '\(levelWord)' (expected 'beginner', 'strict', or 'laborious')", at: levelPos)
+    }
+    try Spaces(includesLineBreaks: false).parse(&cursor)
+    guard cursor.first == ")" else {
+        throw LilaSyntaxError("expected ')' after strictness level in '@strictness(...)'", at: cursor)
+    }
+    cursor = cursor.dropFirst()
+    input = cursor
+    return level
+}
+
+/// Returns `true` when `input` starts with `[public|private|fileprivate]? module <dotted_path> {` (with `{` on the same line).
+private func isInlineBracedModuleHeader(_ input: Substring) -> Bool {
+    var cursor = input
+    guard let (firstWord, rest) = LilaLexicon.peekWord(cursor) else { return false }
+    if firstWord == "public" || firstWord == "private" || firstWord == "fileprivate" {
+        cursor = rest
+        guard LilaLexicon.skipSpacesNonThrowing(&cursor, includesLineBreaks: true) else { return false }
+        guard let (modWord, afterMod) = LilaLexicon.peekWord(cursor), modWord == "module" else { return false }
+        cursor = afterMod
+    } else if firstWord == "module" {
+        cursor = rest
+    } else {
+        return false
+    }
+    guard LilaLexicon.skipSpacesNonThrowing(&cursor, includesLineBreaks: false) else { return false }
+    guard let (_, afterSeg) = LilaLexicon.peekWord(cursor) else { return false }
+    cursor = afterSeg
+    while true {
+        var dotProbe = cursor
+        guard LilaLexicon.skipSpacesNonThrowing(&dotProbe, includesLineBreaks: false) else { return false }
+        if dotProbe.first == "." {
+            dotProbe = dotProbe.dropFirst()
+            guard LilaLexicon.skipSpacesNonThrowing(&dotProbe, includesLineBreaks: false) else { return false }
+            guard let (_, afterNext) = LilaLexicon.peekWord(dotProbe) else { return false }
+            cursor = afterNext
+        } else {
+            break
+        }
+    }
+    guard LilaLexicon.skipSpacesNonThrowing(&cursor, includesLineBreaks: false) else { return false }
+    return cursor.first == LilaLexicon.blockOpen
+}
+
 /// Parses one or more `@pure` / `@sideEffects(...)` annotations before declarations or function types.
 struct AnnotationListParser: Parser {
     var allowNewlinesBetween = true
@@ -774,6 +1015,13 @@ struct AnnotationListParser: Parser {
                 sideEffects = sawNone ? .none : LilaEffectSet(effects: effects)
                 rawNames.append("sideEffects")
                 input = cursor
+
+            case "strictness":
+                var strictProbe = annPos
+                _ = try parseStrictnessAnnotation(&strictProbe)
+                throw LilaCompileError.strictnessNotAllowed(
+                    "'@strictness' can only be applied at the top of a file or on an inline 'module' declaration"
+                )
 
             default:
                 throw LilaSyntaxError("unknown annotation '@\(annName)'", at: annPos)
@@ -2289,6 +2537,7 @@ struct OpenDeclarationParser: Parser {
 /// `[public|private] module Name[.Sub] [{ ... }]`
 struct ModuleDeclarationParser: Parser {
     var visibility: LilaVisibility? = nil
+    var strictness: LilaStrictnessLevel? = nil
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -2300,16 +2549,22 @@ struct ModuleDeclarationParser: Parser {
         try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
         if sameLineProbe.first == LilaLexicon.blockOpen {
             input = sameLineProbe
-            let body = try BlockParser().parse(&input)
-            for stmt in body {
+            let body = try BlockParser(captureDocComments: true).parse(&input)
+            for rawStmt in body {
+                let stmt = rawStmt.unwrappingDoc.stmt
                 if case .moduleHeader(_, let nestedPath) = stmt {
                     throw LilaSyntaxError(
                         "braceless module '\(nestedPath.joined(separator: "."))' is only allowed at the start of a file",
                         at: input
                     )
                 }
+                if case .strictnessDirective = stmt {
+                    throw LilaCompileError.strictnessNotAllowed(
+                        "'@strictness' is only allowed at the start of a file or on an inline 'module' declaration"
+                    )
+                }
             }
-            return .moduleDecl(visibility: visibility ?? .private, path: segments, body: body)
+            return .moduleDecl(visibility: visibility ?? .private, path: segments, body: body, strictness: strictness)
         }
 
         var nextLineProbe = sameLineProbe
@@ -2490,6 +2745,10 @@ struct WhereDeclarationParser: Parser {
         }
 
         if first == "@" {
+            if LilaLexicon.peekWord(probe.dropFirst())?.word == "strictness" {
+                _ = try parseStrictnessAnnotation(&probe)
+                throw LilaCompileError.strictnessNotAllowed("'@strictness' is not allowed inside a 'where' module")
+            }
             let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
             input = probe
             if let (visWord, _) = LilaLexicon.peekWord(input),
@@ -2728,7 +2987,11 @@ struct ObjectDeclarationParser: Parser {
         var seenAssocTypes = Set<String>()
         var seenOperators = Set<ParserOperatorKey>()
 
-        _ = try StatementSeparators().parse(&input)
+        let firstSep = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: true)
+        if let errPos = firstSep.errorPos {
+            throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
+        }
+        var pendingDoc = firstSep.docComment
         while !isAtBlockClose(input) {
             try Spaces().parse(&input)
             var memberAnnotations = LilaAnnotations.empty
@@ -2826,7 +3089,8 @@ struct ObjectDeclarationParser: Parser {
                     isMutable: isMutable,
                     name: fieldName,
                     type: fieldType,
-                    defaultValue: defaultValue
+                    defaultValue: defaultValue,
+                    docComment: pendingDoc
                 ))
 
             case "mutating", "func":
@@ -2874,7 +3138,8 @@ struct ObjectDeclarationParser: Parser {
                         visibility: explicitVisibility ?? .public,
                         params: params,
                         body: body,
-                        whereDecls: whereDecls
+                        whereDecls: whereDecls,
+                        docComment: pendingDoc
                     )
                 } else {
                     let methodName = try Name(role: "method name").parse(&input)
@@ -2894,7 +3159,8 @@ struct ObjectDeclarationParser: Parser {
                         params: params,
                         returnType: returnType,
                         body: body,
-                        whereDecls: whereDecls
+                        whereDecls: whereDecls,
+                        docComment: pendingDoc
                     ))
                 }
 
@@ -2948,7 +3214,8 @@ struct ObjectDeclarationParser: Parser {
                     params: params,
                     returnType: returnType,
                     body: body,
-                    whereDecls: whereDecls
+                    whereDecls: whereDecls,
+                    docComment: pendingDoc
                 ))
 
             default:
@@ -2958,11 +3225,15 @@ struct ObjectDeclarationParser: Parser {
                 )
             }
 
-            let separators = try StatementSeparators().parse(&input)
+            let sep = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: false)
+            if let errPos = sep.errorPos {
+                throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
+            }
             if isAtBlockClose(input) { break }
-            guard separators > 0 else {
+            guard sep.count > 0 else {
                 throw LilaSyntaxError("expected end of object member (newline or ';')", at: input)
             }
+            pendingDoc = sep.docComment
         }
 
         try BlockClose().parse(&input)
@@ -3396,6 +3667,49 @@ struct StatementParser: Parser {
         }
 
         if first == "@" {
+            if LilaLexicon.peekWord(probe.dropFirst())?.word == "strictness" {
+                let level = try parseStrictnessAnnotation(&probe)
+                var sameLineProbe = probe
+                try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
+                if sameLineProbe.first == "@" {
+                    if LilaLexicon.peekWord(sameLineProbe.dropFirst())?.word == "strictness" {
+                        throw LilaSyntaxError("duplicate '@strictness' annotation", at: sameLineProbe)
+                    }
+                    throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be combined with declaration annotations")
+                }
+
+                var nextProbe = probe
+                try Spaces(includesLineBreaks: true).parse(&nextProbe)
+                if nextProbe.first == "@", LilaLexicon.peekWord(nextProbe.dropFirst())?.word == "strictness" {
+                    throw LilaSyntaxError("duplicate '@strictness' annotation", at: nextProbe)
+                }
+
+                if isInlineBracedModuleHeader(nextProbe) {
+                    input = nextProbe
+                    var visibility: LilaVisibility? = nil
+                    if let (visWord, afterVis) = LilaLexicon.peekWord(input),
+                       visWord == "public" || visWord == "private" || visWord == "fileprivate" {
+                        switch visWord {
+                        case "public": visibility = .public
+                        case "private": visibility = .private
+                        case "fileprivate": visibility = .fileprivate
+                        default: break
+                        }
+                        input = afterVis
+                        try Spaces().parse(&input)
+                    }
+                    return try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
+                }
+
+                if let slFirst = sameLineProbe.first, !slFirst.isNewline, slFirst != ";", slFirst != LilaLexicon.blockClose {
+                    throw LilaCompileError.strictnessNotAllowed(
+                        "'@strictness' can only be applied at the top of a file or on an inline 'module' declaration"
+                    )
+                }
+
+                input = probe
+                return .strictnessDirective(level)
+            }
             let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
             input = probe
             var visibility: LilaVisibility = .private
@@ -3610,17 +3924,31 @@ private func validateModuleHeaderPlacement(
     source: String,
     at position: String.Index
 ) throws {
-    for (idx, stmt) in statements.enumerated() {
+    let sawStrictnessAtZero: Bool = {
+        guard allowLeadingHeader, let first = statements.first?.unwrappingDoc.stmt else { return false }
+        if case .strictnessDirective = first { return true }
+        return false
+    }()
+
+    for (idx, rawStmt) in statements.enumerated() {
+        let stmt = rawStmt.unwrappingDoc.stmt
         switch stmt {
-        case .moduleHeader(_, let path):
+        case .strictnessDirective:
             guard allowLeadingHeader && idx == 0 else {
+                throw LilaCompileError.strictnessNotAllowed(
+                    "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"
+                )
+            }
+        case .moduleHeader(_, let path):
+            let allowedIdx = sawStrictnessAtZero ? 1 : 0
+            guard allowLeadingHeader && idx == allowedIdx else {
                 throw LilaParseError(
                     message: "braceless module '\(path.joined(separator: "."))' is only allowed as the first declaration in a file",
                     source: source,
                     at: position
                 )
             }
-        case .moduleDecl(_, _, let body):
+        case .moduleDecl(_, _, let body, _):
             try validateModuleHeaderPlacement(in: body, allowLeadingHeader: false, source: source, at: position)
         default:
             break
@@ -3632,7 +3960,11 @@ private func validateModuleHeaderPlacement(
 public func parseLila(source: String) throws -> [LilaStmt] {
     var input = source[...]
     do {
-        let statements = try StatementList(statement: StatementParser(), closer: EndOfInput()).parse(&input)
+        let statements = try StatementList(
+            statement: StatementParser(),
+            closer: EndOfInput(),
+            captureDocComments: true
+        ).parse(&input)
         try validateModuleHeaderPlacement(in: statements, allowLeadingHeader: true, source: source, at: input.startIndex)
         return statements
     } catch let error as LilaParseError {

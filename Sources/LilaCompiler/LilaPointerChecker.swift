@@ -1368,6 +1368,11 @@ extension LilaTypeChecker {
             }
 
             let path = resolveAccessPath(for: arg.expr, ctx: ctx)
+            if (targetMode == .localMutPtr || targetMode == .multipleMutPtr || targetMode == .takesSingleMutPtr || arg.marker == .mut),
+               !valType.isPointer {
+                LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
+            }
+            ctx.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.env)
             if targetMode.isExclusive, let argPath = path,
                ctx.iteratedPaths.contains(where: { $0.overlaps(argPath) }) {
                 throw LilaCompileError.pointerError(
@@ -1456,6 +1461,7 @@ extension LilaTypeChecker {
         contextDesc: String,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
+        ctx.strictness.consumeResultValueIfVariable(rawValueExpr, env: ctx.env)
         if case .selfRef = rawValueExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
             let ctxName = (ctx.selfMode == .initializing) ? "init" : "deinit"
             throw LilaCompileError.pointerError(

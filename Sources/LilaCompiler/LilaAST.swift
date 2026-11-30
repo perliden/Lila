@@ -99,6 +99,31 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     }
 }
 
+/// Compile-time strictness profile governing diagnostic severities and explicitness checks.
+public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable, Comparable {
+    case beginner
+    case strict
+    case laborious
+
+    public var rank: Int {
+        switch self {
+        case .beginner: return 0
+        case .strict: return 1
+        case .laborious: return 2
+        }
+    }
+
+    public static func < (lhs: LilaStrictnessLevel, rhs: LilaStrictnessLevel) -> Bool {
+        lhs.rank < rhs.rank
+    }
+}
+
+/// Returns `true` when an attached documentation comment contains at least one non-whitespace character.
+public func isNonEmptyLilaDocComment(_ doc: String?) -> Bool {
+    guard let doc else { return false }
+    return doc.contains(where: { !$0.isWhitespace })
+}
+
 /// Compile-time-only descriptor types returned by `reflect.*`.
 public enum LilaReflectType: Equatable, Hashable, Sendable {
     case fieldInfo
@@ -599,19 +624,22 @@ public struct LilaObjectField: Equatable, Sendable {
     public let name: String
     public let type: LilaType
     public let defaultValue: LilaExpr?
+    public let docComment: String?
 
     public init(
         visibility: LilaVisibility = .isolated,
         isMutable: Bool,
         name: String,
         type: LilaType,
-        defaultValue: LilaExpr? = nil
+        defaultValue: LilaExpr? = nil,
+        docComment: String? = nil
     ) {
         self.visibility = visibility
         self.isMutable = isMutable
         self.name = name
         self.type = type
         self.defaultValue = defaultValue
+        self.docComment = docComment
     }
 }
 
@@ -621,19 +649,22 @@ public struct LilaObjectInit: Equatable, Sendable {
     public let params: [LilaParam]
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
+    public let docComment: String?
 
     public init(
         annotations: LilaAnnotations = .empty,
         visibility: LilaVisibility = .public,
         params: [LilaParam],
         body: [LilaStmt],
-        whereDecls: [LilaStmt] = []
+        whereDecls: [LilaStmt] = [],
+        docComment: String? = nil
     ) {
         self.annotations = annotations
         self.visibility = visibility
         self.params = params
         self.body = body
         self.whereDecls = whereDecls
+        self.docComment = docComment
     }
 }
 
@@ -662,6 +693,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public let returnType: LilaType
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
+    public let docComment: String?
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -671,7 +703,8 @@ public struct LilaObjectMethod: Equatable, Sendable {
         params: [LilaParam],
         returnType: LilaType,
         body: [LilaStmt],
-        whereDecls: [LilaStmt] = []
+        whereDecls: [LilaStmt] = [],
+        docComment: String? = nil
     ) {
         self.annotations = annotations
         self.visibility = visibility
@@ -681,6 +714,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         self.returnType = returnType
         self.body = body
         self.whereDecls = whereDecls
+        self.docComment = docComment
     }
 }
 
@@ -803,6 +837,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
     public let returnType: LilaType
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
+    public let docComment: String?
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -811,7 +846,8 @@ public struct LilaOperatorDecl: Equatable, Sendable {
         params: [LilaParam],
         returnType: LilaType,
         body: [LilaStmt],
-        whereDecls: [LilaStmt] = []
+        whereDecls: [LilaStmt] = [],
+        docComment: String? = nil
     ) {
         self.annotations = annotations
         self.visibility = visibility
@@ -820,6 +856,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
         self.returnType = returnType
         self.body = body
         self.whereDecls = whereDecls
+        self.docComment = docComment
     }
 }
 
@@ -941,8 +978,10 @@ public enum LilaOpenKind: Equatable, Sendable {
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {
+    case strictnessDirective(LilaStrictnessLevel)
+    case documented(doc: String, stmt: LilaStmt)
     case moduleHeader(visibility: LilaVisibility?, path: [String])
-    case moduleDecl(visibility: LilaVisibility, path: [String], body: [LilaStmt])
+    case moduleDecl(visibility: LilaVisibility, path: [String], body: [LilaStmt], strictness: LilaStrictnessLevel?)
     case openDecl(isPublic: Bool, path: [String], kind: LilaOpenKind)
     case letDecl(visibility: LilaVisibility, name: String, type: LilaType?, value: LilaExpr)
     case varDecl(name: String, type: LilaType?, value: LilaExpr)
@@ -1021,6 +1060,17 @@ public indirect enum LilaStmt: Equatable, Sendable {
 }
 
 extension LilaStmt {
+    public static func moduleDecl(visibility: LilaVisibility, path: [String], body: [LilaStmt]) -> LilaStmt {
+        .moduleDecl(visibility: visibility, path: path, body: body, strictness: nil)
+    }
+
+    public var unwrappingDoc: (doc: String?, stmt: LilaStmt) {
+        if case .documented(let doc, let inner) = self {
+            return (doc, inner)
+        }
+        return (nil, self)
+    }
+
     public static func letDecl(name: String, type: LilaType?, value: LilaExpr) -> LilaStmt {
         .letDecl(visibility: .private, name: name, type: type, value: value)
     }
