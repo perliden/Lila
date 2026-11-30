@@ -7,6 +7,17 @@
 // so the block syntax can change from `{ ... }` to indentation without touching the AST.
 
 /// Built-in compile-time side-effect categories in hierarchical order.
+public enum LilaStdlibNames {
+    public static let root = "std"
+    public static let prelude = "std.prelude"
+    public static let array = "std.collections.Array"
+    public static let fixedArray = "std.collections.FixedArray"
+    public static let threadsPrefix = "std.threads."
+    public static let threadsLaunch = "std.threads.launch"
+    public static let threadsJoin = "std.threads.join"
+}
+
+/// Built-in compile-time side-effect categories in hierarchical order.
 public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case io = "IO"
     case ioConsole = "IO.Console"
@@ -569,7 +580,17 @@ public struct LilaMatchArm: Equatable, Sendable {
 public enum LilaVisibility: Equatable, Sendable {
     case `public`
     case `private`
+    case `fileprivate`
     case isolated
+
+    public var displayName: String {
+        switch self {
+        case .public: return "public"
+        case .private: return "private"
+        case .fileprivate: return "fileprivate"
+        case .isolated: return "isolated"
+        }
+    }
 }
 
 public struct LilaObjectField: Equatable, Sendable {
@@ -903,10 +924,26 @@ public struct LilaParsedFile: Equatable, Sendable {
     }
 }
 
+public struct LilaOpenItem: Equatable, Sendable {
+    public let name: String
+    public let alias: String?
+
+    public init(name: String, alias: String? = nil) {
+        self.name = name
+        self.alias = alias
+    }
+}
+
+public enum LilaOpenKind: Equatable, Sendable {
+    case all
+    case moduleAlias(String)
+    case selective([LilaOpenItem])
+}
+
 public indirect enum LilaStmt: Equatable, Sendable {
     case moduleHeader(visibility: LilaVisibility?, path: [String])
     case moduleDecl(visibility: LilaVisibility, path: [String], body: [LilaStmt])
-    case openDecl(path: [String])
+    case openDecl(isPublic: Bool, path: [String], kind: LilaOpenKind)
     case letDecl(visibility: LilaVisibility, name: String, type: LilaType?, value: LilaExpr)
     case varDecl(name: String, type: LilaType?, value: LilaExpr)
     case assignment(name: String, value: LilaExpr)

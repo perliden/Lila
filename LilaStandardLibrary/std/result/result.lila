@@ -1,0 +1,86 @@
+module std.result
+
+@pure
+public func isOk<T, E>(res: Result<T, E>) -> Bool {
+    match res {
+        Ok(_) => { return true }
+        Err(_) => { return false }
+    }
+}
+
+@pure
+public func isErr<T, E>(res: Result<T, E>) -> Bool {
+    return !isOk<T, E>(res)
+}
+
+@pure
+public func unwrapOr<T, E>(res: Result<T, E>, fallback: T) -> T {
+    match res {
+        Ok(v) => { return v }
+        Err(_) => { return fallback }
+    }
+}
+
+@pure
+public func unwrapOrElse<T, E>(res: Result<T, E>, f: @pure (E) -> T) -> T {
+    match res {
+        Ok(v) => { return v }
+        Err(e) => { return f(e) }
+    }
+}
+
+@pure
+public func expect<T, E>(res: Result<T, E>, message: String) -> T {
+    match res {
+        Ok(v) => { return v }
+        Err(_) => { __trap(message) }
+    }
+}
+
+@pure
+public func map<T, U, E>(res: Result<T, E>, f: @pure (T) -> U) -> Result<U, E> {
+    match res {
+        Ok(v) => { return Ok(f(v)) }
+        Err(e) => { return Err(e) }
+    }
+}
+
+@pure
+public func mapErr<T, E, F>(res: Result<T, E>, f: @pure (E) -> F) -> Result<T, F> {
+    match res {
+        Ok(v) => { return Ok(v) }
+        Err(e) => { return Err(f(e)) }
+    }
+}
+
+@pure
+public func andThen<T, U, E>(res: Result<T, E>, f: @pure (T) -> Result<U, E>) -> Result<U, E> {
+    match res {
+        Ok(v) => { return f(v) }
+        Err(e) => { return Err(e) }
+    }
+}
+
+@pure
+public func orElse<T, E, F>(res: Result<T, E>, f: @pure (E) -> Result<T, F>) -> Result<T, F> {
+    match res {
+        Ok(v) => { return Ok(v) }
+        Err(e) => { return f(e) }
+    }
+}
+
+@pure
+public func ok<T, E>(res: Result<T, E>) -> Optional<T> {
+    match res {
+        Ok(v) => { return Some(v) }
+        Err(_) => { return None }
+    }
+}
+
+@pure
+public func err<T, E>(res: Result<T, E>) -> Optional<E> {
+    match res {
+        Ok(_) => { return None }
+        Err(e) => { return Some(e) }
+    }
+}

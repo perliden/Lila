@@ -1,0 +1,7 @@
+module std.math
+
+public let PI: Float := 3.14159265358979323846
+public let TAU: Float := 6.28318530717958647692
+public let E: Float := 2.71828182845904523536
+public let SQRT2: Float := 1.41421356237309504880
+public let LN2: Float := 0.69314718055994530942

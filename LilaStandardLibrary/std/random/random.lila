@@ -1,0 +1,81 @@
+module std.random
+
+@pure
+fileprivate func sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
+    if min > max {
+        __trap("nextInt: min cannot be greater than max")
+    }
+    if min == max {
+        return min
+    }
+    var span := UInt64(0)
+    if min >= 0 || max < 0 {
+        span := UInt64(max - min)
+    } else {
+        let negMag := UInt64(-(min + 1)) + UInt64(1)
+        span := UInt64(max) + negMag
+    }
+    let maxUInt := UInt64(18446744073709551615)
+    var offset := bits
+    if span != maxUInt {
+        let range := span + UInt64(1)
+        offset := bits - (bits / range) * range
+    }
+    if min >= 0 || max < 0 {
+        return min + Int(offset)
+    }
+    let negMag := UInt64(-(min + 1)) + UInt64(1)
+    if offset < negMag {
+        let distFromZero := negMag - offset
+        return 0 - Int(distFromZero - UInt64(1)) - 1
+    }
+    return Int(offset - negMag)
+}
+
+public object Rng {
+    private var state: UInt64
+
+    public func init(seed: UInt64) {
+        self.state := seed
+    }
+
+    public mutating func nextUInt64() -> UInt64 {
+        self.state := __rngNext(self.state)
+        return __rngMix(self.state)
+    }
+
+    public mutating func nextInt(min: Int, max: Int) -> Int {
+        let bits := self.nextUInt64()
+        return sampleRangeWithBits(bits, min, max)
+    }
+
+    public mutating func nextFloat() -> Float {
+        return __rngToUnitFloat(self.nextUInt64())
+    }
+
+    public mutating func nextBool() -> Bool {
+        let half := UInt64(9223372036854775808)
+        return (self.nextUInt64() / half) != UInt64(0)
+    }
+}
+
+@sideEffects(Random)
+public func seed() -> UInt64 {
+    return __randUInt64()
+}
+
+@sideEffects(Random)
+public func nextInt(min: Int, max: Int) -> Int {
+    return sampleRangeWithBits(__randUInt64(), min, max)
+}
+
+@sideEffects(Random)
+public func nextFloat() -> Float {
+    return __rngToUnitFloat(__randUInt64())
+}
+
+@sideEffects(Random)
+public func nextBool() -> Bool {
+    let half := UInt64(9223372036854775808)
+    return (__randUInt64() / half) != UInt64(0)
+}

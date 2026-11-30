@@ -10,7 +10,7 @@
 //   callerSideEffects, callerPermitsSideEffect)
 // - Generic functions inspecting T via comptime reflect.* after monomorphization
 
-open Collections
+open std.collections
 
 struct Point {
     x: Int

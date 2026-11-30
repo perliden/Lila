@@ -1,0 +1,83 @@
+module std.optional
+
+@pure
+public func isSome<T>(opt: Optional<T>) -> Bool {
+    match opt {
+        Some(_) => { return true }
+        None => { return false }
+    }
+}
+
+@pure
+public func isNone<T>(opt: Optional<T>) -> Bool {
+    return !isSome<T>(opt)
+}
+
+@pure
+public func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
+    match opt {
+        Some(v) => { return v }
+        None => { return fallback }
+    }
+}
+
+@pure
+public func unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @pure () -> T) -> T {
+    match opt {
+        Some(v) => { return v }
+        None => { return fallbackFn() }
+    }
+}
+
+@pure
+public func expect<T>(opt: Optional<T>, message: String) -> T {
+    match opt {
+        Some(v) => { return v }
+        None => { __trap(message) }
+    }
+}
+
+@pure
+public func map<T, U>(opt: Optional<T>, f: @pure (T) -> U) -> Optional<U> {
+    match opt {
+        Some(v) => { return Some(f(v)) }
+        None => { return None }
+    }
+}
+
+@pure
+public func andThen<T, U>(opt: Optional<T>, f: @pure (T) -> Optional<U>) -> Optional<U> {
+    match opt {
+        Some(v) => { return f(v) }
+        None => { return None }
+    }
+}
+
+@pure
+public func filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> {
+    match opt {
+        Some(v) => {
+            if pred(v) {
+                return Some(v)
+            }
+            return None
+        }
+        None => { return None }
+    }
+}
+
+@pure
+public func orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
+    match opt {
+        Some(v) => { return Some(v) }
+        None => { return alt }
+    }
+}
+
+@pure
+public func okOr<T, E>(opt: Optional<T>, err: E) -> Result<T, E> {
+    match opt {
+        Some(v) => { return Ok(v) }
+        None => { return Err(err) }
+    }
+}

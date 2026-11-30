@@ -1,0 +1,48 @@
+module std.cmp
+
+public union Ordering =
+    | Less
+    | Equal
+    | Greater
+
+@sideEffects(none)
+public func compare<T: Comparable>(a: T, b: T) -> Ordering {
+    let c := a.compare(b)
+    if c < 0 {
+        return Ordering.Less
+    }
+    if c > 0 {
+        return Ordering.Greater
+    }
+    return Ordering.Equal
+}
+
+@sideEffects(none)
+public func min<T: Comparable>(a: T, b: T) -> T {
+    if a.compare(b) <= 0 {
+        return a
+    }
+    return b
+}
+
+@sideEffects(none)
+public func max<T: Comparable>(a: T, b: T) -> T {
+    if a.compare(b) >= 0 {
+        return a
+    }
+    return b
+}
+
+@sideEffects(none)
+public func clamp<T: Comparable>(value: T, low: T, high: T) -> T {
+    if low.compare(high) > 0 {
+        __trap("clamp: low cannot be greater than high")
+    }
+    if value.compare(low) < 0 {
+        return low
+    }
+    if value.compare(high) > 0 {
+        return high
+    }
+    return value
+}

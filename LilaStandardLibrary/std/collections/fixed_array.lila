@@ -1,0 +1,88 @@
+module std.collections
+
+public object FixedArray<T, comptime N: Int> implements IndexedCollection {
+    type Element = T
+
+    private var storage: __Buffer<T>
+
+    @pure
+    public func init() {
+        comptime {
+            if N < 0 {
+                compileError("FixedArray size N must be non-negative")
+            }
+        }
+        self.storage := __bufAlloc<T>(N)
+    }
+
+    @pure
+    public func count() -> Int {
+        return N
+    }
+
+    @pure
+    public func isEmpty() -> Bool {
+        return N == 0
+    }
+
+    @pure
+    public func get(index: Int) -> T {
+        if index < 0 || index >= N {
+            __trap("FixedArray index out of bounds")
+        }
+        return __bufGet<T>(self.storage, index)
+    }
+
+    @pure
+    public func tryGet(index: Int) -> Optional<T> {
+        if index < 0 || index >= N {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, index))
+    }
+
+    @pure
+    public func first() -> Optional<T> {
+        if N <= 0 {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, 0))
+    }
+
+    @pure
+    public func last() -> Optional<T> {
+        if N <= 0 {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, N - 1))
+    }
+
+    public mutating func set(index: Int, value: T) {
+        if index < 0 || index >= N {
+            __trap("FixedArray index out of bounds")
+        }
+        self.storage := __bufSet<T>(self.storage, index, value)
+    }
+
+    public func toArray() -> Array<T> {
+        var out := Array<T>()
+        out.reserve(N)
+        var i := 0
+        while i < N {
+            out.add(__bufGet<T>(self.storage, i))
+            i := i + 1
+        }
+        return out
+    }
+}
+
+@sideEffects(none)
+public func filledFixedArray<T, comptime N: Int>(value: T) -> FixedArray<T, N> {
+    var fa := FixedArray<T, N>()
+    var i := 0
+    while i < N {
+        fa.set(i, value)
+        i := i + 1
+    }
+    return fa
+}

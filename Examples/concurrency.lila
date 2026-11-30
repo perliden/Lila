@@ -1,13 +1,13 @@
-// Example demonstrating deferred invocations, `takes comptime`, and LiThreads concurrency in LILA:
+// Example demonstrating deferred invocations, `takes comptime`, and `std.threads` concurrency in LILA:
 // - Deferred `invocation f(args...)` (left-to-right eager argument evaluation) and `execute(takes inv)`
 // - Effect-annotated `Invocation<R>` (@pure, @sideEffects(IO.Console)) and effect subtyping
 // - Capturing `local ptr` in an invocation executed within the same scope
 // - Deterministic reverse-order deinit cleanup for an unconsumed `Invocation<R>`
 // - `takes comptime` parameter on a generic function inspecting reflect.args, returnType, isPure, getFuncSideEffects
-// - `LiThreads.launch` / `LiThreads.join` (and `open LiThreads` for unqualified `launch` / `join`):
+// - `std.threads.launch` / `std.threads.join` (and `open std.threads` for unqualified `launch` / `join`):
 //   returning values, Void workers, transferring `single ptr` resources across threads, sharing immutable `multiple ptr`
 
-open LiThreads
+open std.threads
 
 struct Resource {
     id: Int
@@ -107,8 +107,8 @@ func main() {
         println("dropping unconsumed invocation")
     }
 
-    // 5. Structured concurrency with LiThreads.launch / LiThreads.join (plus open LiThreads)
-    let h1 := LiThreads.launch(invocation square(9))
+    // 5. Structured concurrency with std.threads.launch / std.threads.join (plus open std.threads)
+    let h1 := std.threads.launch(invocation square(9))
     let h2 := launch(invocation logMessage("from-worker"))
 
     let pkt: single ptr Resource := Resource(id: 5)
@@ -117,7 +117,7 @@ func main() {
     let sharedBox: multiple ptr Box := Box(val: 21)
     let h4 := launch(invocation readSharedBox(sharedBox))
 
-    println(LiThreads.join(takes h1))
+    println(std.threads.join(takes h1))
     join(takes h2)
     let outPkt := join(takes h3)
     println(outPkt.id)

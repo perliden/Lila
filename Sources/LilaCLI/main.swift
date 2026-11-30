@@ -16,9 +16,10 @@ func loadSourceFiles(paths: [String]) -> (files: [LilaSourceFile], sourceRoot: S
     }
 }
 
-func runFiles(paths: [String], backend: LilaExecutionBackend) async {
+func runFiles(paths: [String], backend: LilaExecutionBackend, programArgs: [String] = []) async {
     let loaded = loadSourceFiles(paths: paths)
-    let interpreter = LilaInterpreter(backend: backend, warningHandler: { printError($0.description) })
+    let host = LilaRuntimeHost.standard(programArgs: programArgs)
+    let interpreter = LilaInterpreter(backend: backend, runtimeHost: host, warningHandler: { printError($0.description) })
     do {
         let exitCode = try await interpreter.run(files: loaded.files, sourceRoot: loaded.sourceRoot)
         if exitCode != 0 {
@@ -298,9 +299,15 @@ if rawArgs.contains("-h") || rawArgs.contains("--help") {
 var selectedBackend: LilaExecutionBackend = .vm
 var includeBytecode = false
 var positionalArgs: [String] = []
+var forwardedProgramArgs: [String] = []
 
-for arg in rawArgs {
-    if arg == "--bytecode" {
+var argIdx = 0
+while argIdx < rawArgs.count {
+    let arg = rawArgs[argIdx]
+    if arg == "--" {
+        forwardedProgramArgs = Array(rawArgs.dropFirst(argIdx + 1))
+        break
+    } else if arg == "--bytecode" {
         includeBytecode = true
     } else if arg.hasPrefix("--backend=") {
         let val = String(arg.dropFirst("--backend=".count))
@@ -315,6 +322,7 @@ for arg in rawArgs {
     } else {
         positionalArgs.append(arg)
     }
+    argIdx += 1
 }
 
 if positionalArgs.isEmpty {
@@ -325,7 +333,7 @@ if positionalArgs.isEmpty {
         printError("Error: 'lila run' requires at least one source file")
         exit(1)
     }
-    await runFiles(paths: paths, backend: selectedBackend)
+    await runFiles(paths: paths, backend: selectedBackend, programArgs: forwardedProgramArgs)
 } else if positionalArgs[0] == "check" {
     let paths = Array(positionalArgs.dropFirst())
     guard !paths.isEmpty else {
@@ -341,5 +349,5 @@ if positionalArgs.isEmpty {
     }
     dumpIRFiles(paths: paths, includeBytecode: includeBytecode)
 } else {
-    await runFiles(paths: positionalArgs, backend: selectedBackend)
+    await runFiles(paths: positionalArgs, backend: selectedBackend, programArgs: forwardedProgramArgs)
 }

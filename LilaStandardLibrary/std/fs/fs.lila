@@ -1,0 +1,133 @@
+module std.fs
+
+open std.collections { Array, arrayWithCapacity }
+
+public union FsError =
+    | NotFound(path: String)
+    | PermissionDenied(path: String)
+    | AlreadyExists(path: String)
+    | IsDirectory(path: String)
+    | NotDirectory(path: String)
+    | InvalidUtf8(path: String)
+    | IoFailure(message: String)
+
+fileprivate func decodeFsError(code: String, detail: String, path: String) -> FsError {
+    if code == "not_found" {
+        return FsError.NotFound(path)
+    }
+    if code == "permission_denied" {
+        return FsError.PermissionDenied(path)
+    }
+    if code == "already_exists" {
+        return FsError.AlreadyExists(path)
+    }
+    if code == "is_dir" {
+        return FsError.IsDirectory(path)
+    }
+    if code == "not_dir" {
+        return FsError.NotDirectory(path)
+    }
+    if code == "invalid_utf8" {
+        return FsError.InvalidUtf8(path)
+    }
+    return FsError.IoFailure(detail)
+}
+
+@sideEffects(IO.FileSystem)
+public func readText(path: String) -> Result<String, FsError> {
+    let res := __fsReadText(path)
+    let code := __bufGet<String>(res, 0)
+    let payload := __bufGet<String>(res, 1)
+    if code == "ok" {
+        return Ok(payload)
+    }
+    return Err(decodeFsError(code, payload, path))
+}
+
+@sideEffects(IO.FileSystem)
+public func writeText(path: String, content: String) -> Result<Void, FsError> {
+    let res := __fsWriteText(path, content)
+    let code := __bufGet<String>(res, 0)
+    let payload := __bufGet<String>(res, 1)
+    if code == "ok" {
+        return Ok()
+    }
+    return Err(decodeFsError(code, payload, path))
+}
+
+@sideEffects(IO.FileSystem)
+public func appendText(path: String, content: String) -> Result<Void, FsError> {
+    let res := __fsAppendText(path, content)
+    let code := __bufGet<String>(res, 0)
+    let payload := __bufGet<String>(res, 1)
+    if code == "ok" {
+        return Ok()
+    }
+    return Err(decodeFsError(code, payload, path))
+}
+
+@sideEffects(IO.FileSystem)
+public func exists(path: String) -> Bool {
+    return __fsExists(path)
+}
+
+@sideEffects(IO.FileSystem)
+public func isFile(path: String) -> Bool {
+    return __fsIsFile(path)
+}
+
+@sideEffects(IO.FileSystem)
+public func isDir(path: String) -> Bool {
+    return __fsIsDir(path)
+}
+
+@sideEffects(IO.FileSystem)
+public func createDir(path: String) -> Result<Void, FsError> {
+    let res := __fsCreateDirAll(path)
+    let code := __bufGet<String>(res, 0)
+    let payload := __bufGet<String>(res, 1)
+    if code == "ok" {
+        return Ok()
+    }
+    return Err(decodeFsError(code, payload, path))
+}
+
+@sideEffects(IO.FileSystem)
+public func removeFile(path: String) -> Result<Void, FsError> {
+    let res := __fsRemoveFile(path)
+    let code := __bufGet<String>(res, 0)
+    let payload := __bufGet<String>(res, 1)
+    if code == "ok" {
+        return Ok()
+    }
+    return Err(decodeFsError(code, payload, path))
+}
+
+@sideEffects(IO.FileSystem)
+public func removeDir(path: String) -> Result<Void, FsError> {
+    let res := __fsRemoveDir(path)
+    let code := __bufGet<String>(res, 0)
+    let payload := __bufGet<String>(res, 1)
+    if code == "ok" {
+        return Ok()
+    }
+    return Err(decodeFsError(code, payload, path))
+}
+
+@sideEffects(IO.FileSystem)
+public func listDir(path: String) -> Result<Array<String>, FsError> {
+    let res := __fsListDir(path)
+    let code := __bufGet<String>(res, 0)
+    if code != "ok" {
+        let payload := __bufGet<String>(res, 1)
+        return Err(decodeFsError(code, payload, path))
+    }
+    let n := __bufLen<String>(res)
+    var out := arrayWithCapacity<String>(n - 1)
+    var i := 1
+    while i < n {
+        out.add(__bufGet<String>(res, i))
+        i := i + 1
+    }
+    return Ok(out)
+}

@@ -1,0 +1,106 @@
+// Example demonstrating LILA's `std.*` standard library and module system enhancements:
+// - Implicit `std.prelude` (`Array`, `FixedArray`, `assert`, `assertEq`, `panic`)
+// - Module aliasing (`open std.string as str`) and selective imports (`open std.collections { Map, Set, Deque, sort, filter }`)
+// - `std.collections` (`Array`, `FixedArray`, `Map`, `Set`, `Deque`, algorithms)
+// - `std.string` (`split`, `join`, `replace`, `trim`, `StringBuilder`)
+// - `std.convert`, `std.math`, `std.path`, `std.time`, `std.random`, `std.io`, `std.fs`
+
+open std.string as str
+open std.collections { Map, Set, Deque, range, filter, sort, map as mapArray }
+open std.convert { parseInt, intToString, parseFloat, toString }
+open std.math as math
+open std.path as path
+open std.time { monotonicNow, durationFromMilliseconds }
+open std.random { Rng }
+open std.io { writeLine }
+open std.fs as fs
+
+@pure
+func isEven(x: Int) -> Bool {
+    return x - (x / 2) * 2 == 0
+}
+
+@pure
+func squareInt(x: Int) -> Int = x * x
+
+func main() {
+    // 1. std.prelude: literals + assertEq work without explicit `open`
+    let nums := [1, 2, 3, 4]
+    assertEq(nums.count(), 4)
+
+    // 2. Collections: Map, Set, Deque, and algorithms
+    var scores := Map<String, Int>()
+    let prevAlice := scores.set("alice", 95)
+    let prevBob := scores.set("bob", 88)
+    assert(prevAlice == None && prevBob == None, "fresh map inserts")
+    assert(scores.get("alice") == Some(95), "alice score")
+
+    var tags := Set<String>()
+    let ins1 := tags.insert("lila")
+    let ins2 := tags.insert("stdlib")
+    let ins3 := tags.insert("lila")
+    assert(ins1 && ins2 && !ins3, "set inserts")
+    assertEq(tags.count(), 2)
+
+    var dq := Deque<Int>()
+    dq.pushBack(10)
+    dq.pushFront(5)
+    assert(dq.popFront() == Some(5), "popFront")
+    assert(dq.popBack() == Some(10), "popBack")
+
+    let evens := filter(range(1, 7), isEven)
+    let squares := sort(mapArray(evens, squareInt))
+    assert(squares == [4, 16, 36], "sorted squares")
+
+    // 3. std.string & StringBuilder + std.convert
+    let words := str.split(str.trim("  alpha,beta,gamma  "), ",")
+    var sb := str.StringBuilder()
+    sb.append(str.join(words, " | "))
+    sb.append(" -> ")
+    sb.append(intToString(squares.get(2)))
+    let summary := sb.toString()
+    assert(str.contains(summary, "beta"), "expected 'beta' in summary")
+    writeLine(summary)
+
+    match parseInt("42") {
+        Ok(v) => { assertEq(v, 42) }
+        Err(_) => { panic("unexpected parseInt error") }
+    }
+    match parseFloat("2.5") {
+        Ok(f) => { assert(math.sqrt(f * 10.0) > 4.9, "sqrt check") }
+        Err(_) => { panic("unexpected parseFloat error") }
+    }
+
+    // 4. std.path, std.time, std.random, std.fs
+    let joined := path.normalize(path.join("/usr/local", "../bin/./lila"))
+    assertEq(joined, "/usr/bin/lila")
+    assertEq(path.basename(joined), "lila")
+
+    let start := monotonicNow()
+    let d := durationFromMilliseconds(15)
+    assertEq(d.asMilliseconds(), Int64(15))
+    let elapsed := monotonicNow().elapsedSince(start)
+    assert(elapsed.asNanoseconds() >= Int64(0), "monotonic clock must not go backward")
+
+    var rng := Rng(UInt64(12345))
+    let roll := rng.nextInt(1, 6)
+    assert(roll >= 1 && roll <= 6, "rng roll in [1, 6]")
+
+    let demoDir := "/tmp/lila_stdlib_example_dir"
+    let demoFile := path.join(demoDir, "hello.txt")
+    match fs.createDir(demoDir) {
+        Ok => {}
+        Err(_) => { panic("createDir failed") }
+    }
+    match fs.writeText(demoFile, "hello " ++ toString(roll)) {
+        Ok => {}
+        Err(_) => { panic("writeText failed") }
+    }
+    match fs.readText(demoFile) {
+        Ok(contents) => { writeLine("fs: " ++ contents) }
+        Err(_) => { panic("readText failed") }
+    }
+    let rmFileRes := fs.removeFile(demoFile)
+    let rmDirRes := fs.removeDir(demoDir)
+    assert(rmFileRes == Ok() && rmDirRes == Ok(), "cleanup demo files")
+}

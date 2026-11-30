@@ -346,7 +346,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
     func testFieldsVisibilityAndBannedMembers() async throws {
         let validFieldsAndLockFreeReads = """
-        open Collections
+        open std.collections
 
         struct Tag { code: Int }
         struct PtrCell { val: Int }
@@ -493,14 +493,14 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         func main() {
             let c1 := Counter()
             let c2 := Counter()
-            let h1 := LiThreads.launch(invocation worker(c1, 250))
-            let h2 := LiThreads.launch(invocation worker(c1, 250))
-            let h3 := LiThreads.launch(invocation worker(c1, 250))
-            let h4 := LiThreads.launch(invocation worker(c2, 100))
-            LiThreads.join(takes h1)
-            LiThreads.join(takes h2)
-            LiThreads.join(takes h3)
-            LiThreads.join(takes h4)
+            let h1 := std.threads.launch(invocation worker(c1, 250))
+            let h2 := std.threads.launch(invocation worker(c1, 250))
+            let h3 := std.threads.launch(invocation worker(c1, 250))
+            let h4 := std.threads.launch(invocation worker(c2, 100))
+            std.threads.join(takes h1)
+            std.threads.join(takes h2)
+            std.threads.join(takes h3)
+            std.threads.join(takes h4)
             println(c1.get())
             println(c2.get())
         }
@@ -545,8 +545,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         func main() {
-            let h := LiThreads.launch(invocation makeAndBump())
-            let acc := LiThreads.join(takes h)
+            let h := std.threads.launch(invocation makeAndBump())
+            let acc := std.threads.join(takes h)
             let other := Accumulator(seed: 20)
             // Evaluates `other.get()` and releases `other`'s monitor BEFORE locking `acc`
             acc.add(other.get())
@@ -566,7 +566,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             public mutating func maybeTrap(shouldFail: Bool) -> Int {
                 self.val := self.val + 1
                 if shouldFail {
-                    __trap("intentional failure")
+                    panic("intentional failure")
                 }
                 return self.val
             }
@@ -580,8 +580,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
         func main() {
             let box := SafeBox()
-            let h := LiThreads.launch(invocation failOnWorker(box))
-            LiThreads.join(takes h)
+            let h := std.threads.launch(invocation failOnWorker(box))
+            std.threads.join(takes h)
         }
         """
         await assertThrowsAsync(try await run(source)) { error in
@@ -682,13 +682,13 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         synchronized object Spawner {
             isolated var v: Int := 0
             public func go() -> Int {
-                let h := LiThreads.launch(invocation work())
-                return LiThreads.join(takes h)
+                let h := std.threads.launch(invocation work())
+                return std.threads.join(takes h)
             }
         }
         func main() {}
         """
-        await assertCompileError(threadLaunchInsideSyncBanned, containing: "LiThreads")
+        await assertCompileError(threadLaunchInsideSyncBanned, containing: "std.threads")
 
         let nonPureFunctionValueBanned = """
         @sideEffects(none)
@@ -744,7 +744,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
     func testGenericsTypespecsReflectionComptimeAndREPL() async throws {
         let genericAndTypespecAndReflect = """
-        open Collections
+        open std.collections
 
         typespec Incrementable = object {
             mutating func increment()
@@ -859,10 +859,10 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         func main() {
-            let h1 := LiThreads.launch(invocation workerBump())
-            let h2 := LiThreads.launch(invocation workerBump())
-            LiThreads.join(takes h1)
-            LiThreads.join(takes h2)
+            let h1 := std.threads.launch(invocation workerBump())
+            let h2 := std.threads.launch(invocation workerBump())
+            std.threads.join(takes h1)
+            std.threads.join(takes h2)
             println(globalCounter.get())
         }
         """

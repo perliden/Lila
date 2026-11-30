@@ -4,13 +4,13 @@
 // - Interior mutability (`mutating func` callable on `let` bindings; strict `mutating` vs non-`mutating` on `self`)
 // - `isolated var` mutable fields and lock-free `public let` / `private let` immutable fields
 // - Reentrant `self.method(...)` calls
-// - Concurrent shared access across multiple `LiThreads`
+// - Concurrent shared access across multiple `std.threads`
 // - Generic `synchronized object` (`BoundedQueue<T>`) returning `Optional<T>` with a `where` helper
 // - Passing `@pure` function callbacks into a synchronized object method
 // - Conforming a `synchronized object` to a `typespec`
 // - Compile-time reflection `reflect.isSynchronized(T)`
 
-open Collections
+open std.collections
 
 typespec Incrementable = object {
     mutating func increment()
@@ -121,11 +121,11 @@ func main() {
     counter.applyPure(plusTen)
     println(counter.getValue())
 
-    // Concurrent updates across LiThreads
-    let h1 := LiThreads.launch(invocation bumpMany(counter, 50))
-    let h2 := LiThreads.launch(invocation bumpMany(counter, 50))
-    LiThreads.join(takes h1)
-    LiThreads.join(takes h2)
+    // Concurrent updates across std.threads
+    let h1 := std.threads.launch(invocation bumpMany(counter, 50))
+    let h2 := std.threads.launch(invocation bumpMany(counter, 50))
+    std.threads.join(takes h1)
+    std.threads.join(takes h2)
     println(counter.getValue()) // 12 + 50 + 50 = 112
 
     // Generic synchronized object BoundedQueue<T>

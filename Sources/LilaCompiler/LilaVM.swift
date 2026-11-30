@@ -494,7 +494,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case (.objectVal(let t1, let f1), .objectVal(let t2, let f2)):
             guard t1 == t2 else { return false }
             let name = t1 < module.objects.count ? module.objects[t1].name : ""
-            if name.hasPrefix("Collections.Array__mono<"),
+            if name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
                let storageIdx = module.objects[t1].fieldIndex(named: "storage"),
                let lenIdx = module.objects[t1].fieldIndex(named: "len"),
                case .int64(let len1) = f1[lenIdx],
@@ -593,7 +593,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return "\(layout.name)(\(str))"
         case .objectVal(let tid, let fields):
             let layout = module.objects[tid]
-            if layout.name.hasPrefix("Collections.Array__mono<"),
+            if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
                let storageIdx = layout.fieldIndex(named: "storage"),
                let lenIdx = layout.fieldIndex(named: "len"),
                case .int64(let len) = fields[lenIdx],
@@ -602,7 +602,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 let parts = (0..<count).map { elems[$0]?.format(in: module, readRef: readRef) ?? "<uninit>" }
                 return "[\(parts.joined(separator: ", "))]"
             }
-            if layout.name.hasPrefix("Collections.FixedArray__mono<"),
+            if layout.name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"),
                let storageIdx = layout.fieldIndex(named: "storage"),
                case .buffer(let elems, _) = fields[storageIdx] {
                 let parts = elems.map { $0?.format(in: module, readRef: readRef) ?? "<uninit>" }
@@ -839,6 +839,7 @@ public final class LilaVM: @unchecked Sendable {
     public private(set) var module: BytecodeModule
     public let mode: VMExecutionMode
     public let globals: VMGlobalStorage
+    public let runtimeHost: LilaRuntimeHost
 
     private var callStack: [VMCallFrame] = []
     private var dropStack: [DropAction] = []
@@ -869,12 +870,20 @@ public final class LilaVM: @unchecked Sendable {
     public init(
         module: BytecodeModule,
         mode: VMExecutionMode,
-        globals: VMGlobalStorage? = nil
+        globals: VMGlobalStorage? = nil,
+        runtimeHost: LilaRuntimeHost? = nil
     ) {
         self.module = module
         self.mode = mode
         self.globals = globals ?? VMGlobalStorage(count: module.globals.count)
         self.globals.ensureCapacity(module.globals.count)
+        if let runtimeHost {
+            self.runtimeHost = runtimeHost
+        } else if case .runtime(let output) = mode {
+            self.runtimeHost = LilaRuntimeHost(output: output)
+        } else {
+            self.runtimeHost = LilaRuntimeHost()
+        }
         if case .comptime(_, let maxSteps, let maxDepth) = mode {
             self.remainingSteps = maxSteps
             self.maxStepsLimit = maxSteps
@@ -1724,6 +1733,18 @@ public final class LilaVM: @unchecked Sendable {
             elems[Int(idx)] = nil
             frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
 
+        case .bufLen:
+            guard case .buffer(_, let cap) = args[0] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: args[0].typeName(in: module))
+            }
+            frame.registers[dstReg] = .int64(Int64(cap))
+
+        case .formatValue:
+            let str = args[0].format(in: module) { ref in
+                (try? Self.readRefStatic(ref)) ?? .void
+            }
+            frame.registers[dstReg] = .string(str)
+
         case .builtinCompare:
             func unwrap(_ v: VMValue) throws -> VMValue {
                 if case .pointer(_, let target) = v {
@@ -1797,13 +1818,14 @@ public final class LilaVM: @unchecked Sendable {
                         let workerVM = LilaVM(
                             module: sharedModule,
                             mode: .runtime(output: outputHandler),
-                            globals: sharedGlobals
+                            globals: sharedGlobals,
+                            runtimeHost: self.runtimeHost
                         )
                         do {
                             let result = try await workerVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
                             if handleBox.finish(with: result) {
                                 // Handle was already detached: run a cleanup drop for the orphaned result!
-                                let cleanerVM = LilaVM(module: sharedModule, mode: .runtime(output: outputHandler), globals: sharedGlobals)
+                                let cleanerVM = LilaVM(module: sharedModule, mode: .runtime(output: outputHandler), globals: sharedGlobals, runtimeHost: self.runtimeHost)
                                 cleanerVM.dropStack.append(.dropValue(result))
                                 try cleanerVM.drainDrops()
                                 while !cleanerVM.callStack.isEmpty {
@@ -1844,8 +1866,59 @@ public final class LilaVM: @unchecked Sendable {
             }
             ptrBox.isCleanedUp = true
             return .joinThread(handleBox, dstReg)
+
+        default:
+            frame.registers[dstReg] = try executeScalarStdlibIntrinsic(op: op, args: args)
         }
         return nil
+    }
+
+    private func executeScalarStdlibIntrinsic(op: IRIntrinsic, args: [VMValue]) throws -> VMValue {
+        let scalarArgs: [LilaStdlibIntrinsics.ScalarValue] = args.map { arg in
+            switch arg {
+            case .void: return .void
+            case .bool(let b): return .bool(b)
+            case .int64(let n): return .int64(n)
+            case .uint64(let u): return .uint64(u)
+            case .float64(let d): return .float64(d)
+            case .string(let s): return .string(s)
+            default: return .void
+            }
+        }
+        let result: LilaStdlibIntrinsics.ScalarValue
+        do {
+            if let pureRes = try LilaStdlibIntrinsics.executePureScalarIntrinsic(name: op.rawValue, args: scalarArgs) {
+                result = pureRes
+            } else if mode.isComptime {
+                throw LilaCompileError.comptimeUnsupportedOperation("'\(op.rawValue)' cannot execute at compile time")
+            } else if let effRes = try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(
+                name: op.rawValue,
+                args: scalarArgs,
+                host: runtimeHost
+            ) {
+                result = effRes
+            } else {
+                throw LilaRuntimeError.undefinedFunction(op.rawValue)
+            }
+        } catch let trap as LilaIntrinsicTrap {
+            switch trap {
+            case .trapped(let msg):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeError(msg)
+                }
+                throw LilaRuntimeError.invalidControlFlow("runtime trap: \(msg)")
+            }
+        }
+        switch result {
+        case .void: return .void
+        case .bool(let b): return .bool(b)
+        case .int64(let n): return .int64(n)
+        case .uint64(let u): return .uint64(u)
+        case .float64(let d): return .float64(d)
+        case .string(let s): return .string(s)
+        case .stringBuffer(let items):
+            return .buffer(elements: items.map { VMValue.string($0) }, capacity: items.count)
+        }
     }
 
     private func runUntilSuspendStep() async throws -> VMValue {

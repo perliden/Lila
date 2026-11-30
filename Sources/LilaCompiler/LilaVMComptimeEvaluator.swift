@@ -69,8 +69,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         func isArrayLikeType(_ type: LilaType) -> Bool {
             switch type {
             case .buffer: return true
-            case .generic(let base, _): return base == "Collections.Array" || base == "Collections.FixedArray"
-            case .custom(let n): return n.hasPrefix("Collections.Array__mono<") || n.hasPrefix("Collections.FixedArray__mono<")
+            case .generic(let base, _): return base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray
+            case .custom(let n): return n.hasPrefix("\(LilaStdlibNames.array)__mono<") || n.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<")
             default: return false
             }
         }
@@ -79,9 +79,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             switch type {
             case .buffer(let elem):
                 return elem
-            case .generic(let base, let typeArgs) where (base == "Collections.Array" || base == "Collections.FixedArray") && !typeArgs.isEmpty:
+            case .generic(let base, let typeArgs) where (base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray) && !typeArgs.isEmpty:
                 return typeArgs[0]
-            case .custom(let n) where n.hasPrefix("Collections.Array__mono<") || n.hasPrefix("Collections.FixedArray__mono<"):
+            case .custom(let n) where n.hasPrefix("\(LilaStdlibNames.array)__mono<") || n.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"):
                 if let obj = typeEnv.lookupObject(n),
                    let storageField = obj.fields.first(where: { $0.name == "storage" }),
                    case .buffer(let elem) = storageField.type {
@@ -180,7 +180,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         }
 
         func makeArrayVMValue(_ items: [VMValue], elemType: LilaType) -> VMValue {
-            let typeName = LilaTypeChecker.mangleType(.generic(name: "Collections.Array", args: [elemType]))
+            let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
             var oid = module.objectIDByName[typeName]
             var activeModule = module
             if oid == nil, let lowerer {

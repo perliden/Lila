@@ -2456,13 +2456,39 @@ private final class FunctionLowerer {
             popPartialTemps(downTo: savedPartial)
             let resType: IRType
             switch op {
-            case .trap: resType = .void
-            case .bufAlloc, .bufSet, .bufClear: resType = .buffer(.any)
-            case .bufGet: resType = .any
-            case .builtinCompare: resType = .int64
-            case .builtinHash: resType = .uint64
-            case .executeInvocation, .joinThread: resType = .any
-            case .spawnUnchecked: resType = .pointer(.single(isMutable: false), .threadHandle)
+            case .trap, .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioFlush, .timeSleepMillis:
+                resType = .void
+            case .bufAlloc, .bufSet, .bufClear,
+                 .ioReadLine,
+                 .fsReadText, .fsWriteText, .fsAppendText, .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
+                 .envGet, .envArgs, .envCwd, .envSetCwd:
+                resType = .buffer(.any)
+            case .bufGet:
+                resType = .any
+            case .bufLen, .builtinCompare,
+                 .strLen, .strByteLen, .strCodePointAt, .strIndexOf, .strLastIndexOf,
+                 .timeNowUnixNanos, .timeMonotonicNanos:
+                resType = .int64
+            case .builtinHash, .rngNext, .rngMix, .randUInt64:
+                resType = .uint64
+            case .formatValue,
+                 .strCharAt, .strSlice, .strFromCodePoint, .strToLower, .strToUpper, .strTrim, .strTrimStart, .strTrimEnd,
+                 .floatToString:
+                resType = .string
+            case .parseFloatValue,
+                 .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan, .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
+                 .mathExp, .mathLn, .mathLog10, .mathLog2, .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
+                 .rngToUnitFloat:
+                resType = .float64
+            case .parseFloatValid,
+                 .mathIsNaN, .mathIsInfinite, .mathIsFinite,
+                 .fsExists, .fsIsFile, .fsIsDir,
+                 .envSet, .envUnset:
+                resType = .bool
+            case .executeInvocation, .joinThread:
+                resType = .any
+            case .spawnUnchecked:
+                resType = .pointer(.single(isMutable: false), .threadHandle)
             }
             let dst = allocReg(type: resType)
             emit(.intrinsic(dst: dst, op: op, args: argRegs))
@@ -2638,13 +2664,13 @@ private final class FunctionLowerer {
                  "hasAnnotation", "hasSideEffect", "callerPermitsSideEffect":
                 resType = .bool
             case "fields":
-                resType = lowerer.module.lowerType(.generic(name: "Collections.Array", args: [.reflectDescriptor(.fieldInfo)]))
+                resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.fieldInfo)]))
             case "variants":
-                resType = lowerer.module.lowerType(.generic(name: "Collections.Array", args: [.reflectDescriptor(.variantInfo)]))
+                resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.variantInfo)]))
             case "params", "args":
-                resType = lowerer.module.lowerType(.generic(name: "Collections.Array", args: [.reflectDescriptor(.paramInfo)]))
+                resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.paramInfo)]))
             case "getFuncSideEffects", "getObjSideEffects", "annotations", "sideEffects", "callerSideEffects":
-                resType = lowerer.module.lowerType(.generic(name: "Collections.Array", args: [.string]))
+                resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.string]))
             default:
                 resType = .any
             }

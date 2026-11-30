@@ -1,0 +1,227 @@
+module std.collections
+
+public typespec IndexedCollection = object {
+    type Element
+    func count() -> Int
+    func get(index: Int) -> Element
+}
+
+public object Array<T> implements IndexedCollection {
+    type Element = T
+
+    private var storage: __Buffer<T>
+    private var len: Int
+    private var cap: Int
+
+    @pure
+    public func init() {
+        self.storage := __bufAlloc<T>(4)
+        self.len := 0
+        self.cap := 4
+    }
+
+    @pure
+    public func count() -> Int {
+        return self.len
+    }
+
+    @pure
+    public func capacity() -> Int {
+        return self.cap
+    }
+
+    @pure
+    public func isEmpty() -> Bool {
+        return self.len == 0
+    }
+
+    @pure
+    public func get(index: Int) -> T {
+        if index < 0 || index >= self.len {
+            __trap("Array index out of bounds")
+        }
+        return __bufGet<T>(self.storage, index)
+    }
+
+    @pure
+    public func tryGet(index: Int) -> Optional<T> {
+        if index < 0 || index >= self.len {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, index))
+    }
+
+    @pure
+    public func first() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, 0))
+    }
+
+    @pure
+    public func last() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, self.len - 1))
+    }
+
+    public mutating func set(index: Int, value: T) {
+        if index < 0 || index >= self.len {
+            __trap("Array index out of bounds")
+        }
+        self.storage := __bufSet<T>(self.storage, index, value)
+    }
+
+    public mutating func reserve(minCapacity: Int) {
+        if minCapacity <= self.cap {
+            return
+        }
+        var newCap := self.cap
+        if newCap < 4 {
+            newCap := 4
+        }
+        while newCap < minCapacity {
+            newCap := newCap * 2
+        }
+        var newBuf := __bufAlloc<T>(newCap)
+        var i := 0
+        while i < self.len {
+            let elem := __bufGet<T>(self.storage, i)
+            newBuf := __bufSet<T>(newBuf, i, elem)
+            i := i + 1
+        }
+        self.storage := newBuf
+        self.cap := newCap
+    }
+
+    public mutating func add(value: T) {
+        if self.len >= self.cap {
+            self.reserve(self.len + 1)
+        }
+        self.storage := __bufSet<T>(self.storage, self.len, value)
+        self.len := self.len + 1
+    }
+
+    public mutating func pop() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        let lastIdx := self.len - 1
+        let val := __bufGet<T>(self.storage, lastIdx)
+        self.storage := __bufClear<T>(self.storage, lastIdx)
+        self.len := lastIdx
+        return Some(val)
+    }
+
+    public mutating func insert(at: Int, value: T) {
+        if at < 0 || at > self.len {
+            __trap("Array insert index out of bounds")
+        }
+        if self.len >= self.cap {
+            self.reserve(self.len + 1)
+        }
+        var i := self.len
+        while i > at {
+            let prev := __bufGet<T>(self.storage, i - 1)
+            self.storage := __bufSet<T>(self.storage, i, prev)
+            i := i - 1
+        }
+        self.storage := __bufSet<T>(self.storage, at, value)
+        self.len := self.len + 1
+    }
+
+    public mutating func remove(at: Int) -> T {
+        if at < 0 || at >= self.len {
+            __trap("Array remove index out of bounds")
+        }
+        let removed := __bufGet<T>(self.storage, at)
+        var i := at
+        while i + 1 < self.len {
+            let next := __bufGet<T>(self.storage, i + 1)
+            self.storage := __bufSet<T>(self.storage, i, next)
+            i := i + 1
+        }
+        self.len := self.len - 1
+        self.storage := __bufClear<T>(self.storage, self.len)
+        return removed
+    }
+
+    public mutating func swap(i: Int, j: Int) {
+        if i < 0 || i >= self.len || j < 0 || j >= self.len {
+            __trap("Array swap index out of bounds")
+        }
+        if i == j {
+            return
+        }
+        let a := __bufGet<T>(self.storage, i)
+        let b := __bufGet<T>(self.storage, j)
+        self.storage := __bufSet<T>(self.storage, i, b)
+        self.storage := __bufSet<T>(self.storage, j, a)
+    }
+
+    public mutating func reverse() {
+        var lo := 0
+        var hi := self.len - 1
+        while lo < hi {
+            self.swap(lo, hi)
+            lo := lo + 1
+            hi := hi - 1
+        }
+    }
+
+    public func slice(start: Int, end: Int) -> Array<T> {
+        if start < 0 || end < start || end > self.len {
+            __trap("Array slice range out of bounds")
+        }
+        var out := Array<T>()
+        out.reserve(end - start)
+        var i := start
+        while i < end {
+            out.add(__bufGet<T>(self.storage, i))
+            i := i + 1
+        }
+        return out
+    }
+
+    public mutating func appendAll(other: Array<T>) {
+        let needed := self.len + other.count()
+        self.reserve(needed)
+        var i := 0
+        while i < other.count() {
+            self.add(other.get(i))
+            i := i + 1
+        }
+    }
+
+    public func clone() -> Array<T> {
+        var out := Array<T>()
+        out.reserve(self.len)
+        var i := 0
+        while i < self.len {
+            out.add(__bufGet<T>(self.storage, i))
+            i := i + 1
+        }
+        return out
+    }
+
+    public mutating func clear() {
+        var i := 0
+        while i < self.len {
+            self.storage := __bufClear<T>(self.storage, i)
+            i := i + 1
+        }
+        self.len := 0
+    }
+}
+
+@sideEffects(none)
+public func arrayWithCapacity<T>(capacity: Int) -> Array<T> {
+    if capacity < 0 {
+        __trap("arrayWithCapacity cannot take negative capacity")
+    }
+    var arr := Array<T>()
+    arr.reserve(capacity)
+    return arr
+}

@@ -7,7 +7,7 @@
 // - @pure and comptime func with Result and `try`
 // - Deterministic reverse-order deinit cleanup when `try` exits early on Err
 
-open Collections
+open std.collections { Array }
 
 union AppError =
     | NotFound(id: Int)

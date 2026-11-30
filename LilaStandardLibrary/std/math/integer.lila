@@ -1,0 +1,84 @@
+module std.math
+
+@pure
+public func abs<T: SignedInt>(x: T) -> T {
+    let zero := x - x
+    if x < zero {
+        return zero - x
+    }
+    return x
+}
+
+@pure
+public func absFloat<T: FloatingPoint>(x: T) -> T {
+    let zero := x - x
+    if x < zero {
+        return zero - x
+    }
+    return x
+}
+
+@pure
+public func sign<T: SignedInt>(x: T) -> T {
+    let zero := x - x
+    if x == zero {
+        return zero
+    }
+    let one := x / x
+    if x > zero {
+        return one
+    }
+    return zero - one
+}
+
+@pure
+public func rem<T: Integer>(a: T, b: T) -> T {
+    let zero := b - b
+    if b == zero {
+        __trap("division by zero in rem")
+    }
+    return a - (a / b) * b
+}
+
+@pure
+public func powInt(base: Int, exp: Int) -> Int {
+    if exp < 0 {
+        __trap("powInt exponent cannot be negative")
+    }
+    var result := 1
+    var b := base
+    var e := exp
+    while e > 0 {
+        let half := e / 2
+        let odd := e - half * 2
+        if odd != 0 {
+            result := result * b
+        }
+        e := half
+        if e > 0 {
+            b := b * b
+        }
+    }
+    return result
+}
+
+@pure
+public func gcd(a: Int, b: Int) -> Int {
+    var x := abs<Int>(a)
+    var y := abs<Int>(b)
+    while y != 0 {
+        let t := x - (x / y) * y
+        x := y
+        y := t
+    }
+    return x
+}
+
+@pure
+public func lcm(a: Int, b: Int) -> Int {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    let g := gcd(a, b)
+    return abs<Int>((a / g) * b)
+}

@@ -93,7 +93,7 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         func failNow() -> Int {
-            __trap("boom")
+            panic("boom")
             return 0
         }
 
@@ -460,7 +460,7 @@ final class LilaConcurrencyTests: XCTestCase {
         try await assertEqualAsync(try await run(source), "3->Choice\n")
     }
 
-    // MARK: - 4. LiThreads.launch, LiThreadHandle<R>, LiThreads.join & Transferability
+    // MARK: - 4. std.threads.launch, LiThreadHandle<R>, std.threads.join & Transferability
 
     func testLiThreadLaunchJoinAndResourceTransfer() async throws {
         let source = """
@@ -482,14 +482,14 @@ final class LilaConcurrencyTests: XCTestCase {
 
         func main() {
             let inv1 := invocation compute(14)
-            let h1 := LiThreads.launch(takes inv1)
-            let h2 := LiThreads.launch(invocation logWorker("worker-log"))
+            let h1 := std.threads.launch(takes inv1)
+            let h2 := std.threads.launch(invocation logWorker("worker-log"))
             let pkt: single ptr Packet := Packet(id: 5)
-            let h3 := LiThreads.launch(invocation bump(takes pkt))
+            let h3 := std.threads.launch(invocation bump(takes pkt))
 
-            let r1 := LiThreads.join(takes h1)
-            LiThreads.join(takes h2)
-            let r3 := LiThreads.join(takes h3)
+            let r1 := std.threads.join(takes h1)
+            std.threads.join(takes h2)
+            let r3 := std.threads.join(takes h3)
 
             println(r1)
             println(r3.id)
@@ -524,7 +524,7 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         func spawnDetachedFast() {
-            let _ := LiThreads.launch(invocation makeResFast())
+            let _ := std.threads.launch(invocation makeResFast())
             var i := 0
             while i < 5000 {
                 i := i + 1
@@ -532,7 +532,7 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         func spawnDetachedSlow() {
-            let _ := LiThreads.launch(invocation makeResSlow())
+            let _ := std.threads.launch(invocation makeResSlow())
         }
 
         func main() {
@@ -555,7 +555,7 @@ final class LilaConcurrencyTests: XCTestCase {
         var counter := 0
         @sideEffects(State) func bump() { counter := counter + 1 }
         func main() {
-            let _ := LiThreads.launch(invocation bump())
+            let _ := std.threads.launch(invocation bump())
         }
         """
         await assertCompileError(stateRejected)
@@ -565,8 +565,8 @@ final class LilaConcurrencyTests: XCTestCase {
         func read(p: local ptr Box) -> Int { return p.val }
         func main() {
             let x := Box(val: 10)
-            let h := LiThreads.launch(invocation read(x))
-            println(LiThreads.join(takes h))
+            let h := std.threads.launch(invocation read(x))
+            println(std.threads.join(takes h))
         }
         """
         await assertCompileError(localRejected, containing: "local access cannot cross threads")
@@ -575,7 +575,7 @@ final class LilaConcurrencyTests: XCTestCase {
         func tweak(p: multiple mut ptr Int) { p := 1 }
         func main() {
             var p: multiple mut ptr Int := 0
-            let _ := LiThreads.launch(invocation tweak(mut p))
+            let _ := std.threads.launch(invocation tweak(mut p))
         }
         """
         await assertCompileError(mutableMulRejected, containing: "mutable multiple ptr cannot cross threads")
@@ -585,8 +585,8 @@ final class LilaConcurrencyTests: XCTestCase {
         func readMul(p: multiple ptr Box) -> Int { return p.val }
         func main() {
             let p: multiple ptr Box := Box(val: 88)
-            let h := LiThreads.launch(invocation readMul(p))
-            println(LiThreads.join(takes h))
+            let h := std.threads.launch(invocation readMul(p))
+            println(std.threads.join(takes h))
         }
         """
         try await assertEqualAsync(try await run(immutableMulAllowed), "88\n")
@@ -599,7 +599,7 @@ final class LilaConcurrencyTests: XCTestCase {
         func inspect(l: BadList) -> Int { return 1 }
 
         func main() {
-            let _ := LiThreads.launch(invocation inspect(BadList.Nil))
+            let _ := std.threads.launch(invocation inspect(BadList.Nil))
         }
         """
         await assertCompileError(cyclicUnionNonTransferable, containing: "cannot cross threads")
@@ -612,8 +612,8 @@ final class LilaConcurrencyTests: XCTestCase {
         func countNodes(l: GoodList) -> Int { return 2 }
 
         func main() {
-            let h := LiThreads.launch(invocation countNodes(GoodList.Cons(1, GoodList.Nil)))
-            println(LiThreads.join(takes h))
+            let h := std.threads.launch(invocation countNodes(GoodList.Cons(1, GoodList.Nil)))
+            println(std.threads.join(takes h))
         }
         """
         try await assertEqualAsync(try await run(cyclicUnionTransferable), "2\n")
@@ -621,7 +621,7 @@ final class LilaConcurrencyTests: XCTestCase {
         let pureCallerRejected = """
         @pure func worker() -> Int { return 1 }
         @pure func bad() -> single ptr LiThreadHandle<Int> {
-            return LiThreads.launch(invocation worker())
+            return std.threads.launch(invocation worker())
         }
         func main() {}
         """
@@ -630,7 +630,7 @@ final class LilaConcurrencyTests: XCTestCase {
         let smugglingIORejected = """
         @sideEffects(IO.Console) func talk() { println("hi") }
         @sideEffects(none) func smuggle() {
-            let _ := LiThreads.launch(invocation talk())
+            let _ := std.threads.launch(invocation talk())
         }
         func main() {}
         """
@@ -670,10 +670,10 @@ final class LilaConcurrencyTests: XCTestCase {
 
         @sideEffects(none)
         func acceptLoop(takes conn: single ptr Connection, logger: multiple ptr Logger) {
-            let handle := LiThreads.launch(
+            let handle := std.threads.launch(
                 invocation handleClient(takes conn, logger)
             )
-            LiThreads.join(takes handle)
+            std.threads.join(takes handle)
         }
 
         func main() {
@@ -699,7 +699,7 @@ final class LilaConcurrencyTests: XCTestCase {
 
         @sideEffects(none)
         func acceptLoop(takes conn: single ptr Connection, tag: multiple ptr String) -> single ptr LiThreadHandle<Int> {
-            return LiThreads.launch(
+            return std.threads.launch(
                 invocation handleClient(takes conn, tag)
             )
         }
@@ -708,7 +708,7 @@ final class LilaConcurrencyTests: XCTestCase {
             let tag: multiple ptr String := "tcp"
             let conn: single ptr Connection := Connection(id: 7)
             let handle := acceptLoop(takes conn, tag)
-            println(LiThreads.join(takes handle))
+            println(std.threads.join(takes handle))
         }
         """
         try await assertEqualAsync(try await run(workedValid), "7\n107\n")
@@ -729,10 +729,10 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         func main() {
-            let h1 := LiThreads.launch(invocation sumRange(1, 500))
-            let h2 := LiThreads.launch(invocation sumRange(501, 500))
-            let h3 := LiThreads.launch(invocation sumRange(1001, 500))
-            let total := LiThreads.join(takes h1) + LiThreads.join(takes h2) + LiThreads.join(takes h3)
+            let h1 := std.threads.launch(invocation sumRange(1, 500))
+            let h2 := std.threads.launch(invocation sumRange(501, 500))
+            let h3 := std.threads.launch(invocation sumRange(1001, 500))
+            let total := std.threads.join(takes h1) + std.threads.join(takes h2) + std.threads.join(takes h3)
             println(total)
         }
         """
@@ -741,13 +741,13 @@ final class LilaConcurrencyTests: XCTestCase {
 
         let joinedThreadTrap = """
         func failWorker() -> Int {
-            __trap("worker exploded")
+            panic("worker exploded")
             return 0
         }
 
         func main() {
-            let h := LiThreads.launch(invocation failWorker())
-            println(LiThreads.join(takes h))
+            let h := std.threads.launch(invocation failWorker())
+            println(std.threads.join(takes h))
         }
         """
         await assertThrowsAsync(try await run(joinedThreadTrap)) { err in
@@ -766,7 +766,7 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         func main() {
-            let _ := LiThreads.launch(invocation failSoon())
+            let _ := std.threads.launch(invocation failSoon())
             var i := 0
             while i < 10000 {
                 i := i + 1
@@ -786,9 +786,9 @@ final class LilaConcurrencyTests: XCTestCase {
     // MARK: - 7. LiThreads Stdlib Module, Caller Effects Reflection, & REPL
 
     func testLiThreadsModuleOpenCallerEffectsAndREPL() async throws {
-        // `open LiThreads` enables unqualified `launch` and `join`
+        // `open std.threads` enables unqualified `launch` and `join`
         let openModuleSource = """
-        open LiThreads
+        open std.threads
 
         @pure func work(x: Int) -> Int = x + 1
 
@@ -810,7 +810,7 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError("""
         @pure func work() -> Int = 1
         func main() {
-            let h := LiThreads.launch(invocation work())
+            let h := std.threads.launch(invocation work())
             let _ := join(takes h)
         }
         """)
@@ -818,15 +818,15 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError("""
         @pure func work() -> Int = 1
         func main() {
-            let h := LiThreads.launch(invocation work())
+            let h := std.threads.launch(invocation work())
             let _ := __joinThread(takes h)
         }
         """)
 
-        // `@pure` caller cannot call `LiThreads.join`
+        // `@pure` caller cannot call `std.threads.join`
         await assertCompileError("""
         @pure func waitFor(takes h: single ptr LiThreadHandle<Int>) -> Int {
-            return LiThreads.join(takes h)
+            return std.threads.join(takes h)
         }
         func main() {}
         """)
@@ -857,8 +857,8 @@ final class LilaConcurrencyTests: XCTestCase {
 
         @sideEffects(IO.Console)
         func allowedLauncher() {
-            let h := LiThreads.launch(invocation talk("allowed"))
-            LiThreads.join(takes h)
+            let h := std.threads.launch(invocation talk("allowed"))
+            std.threads.join(takes h)
         }
 
         func main() {
@@ -877,13 +877,13 @@ final class LilaConcurrencyTests: XCTestCase {
 
         @sideEffects(IO.Console)
         func okCaller() {
-            let h := LiThreads.launch(invocation talk("ok"))
-            LiThreads.join(takes h)
+            let h := std.threads.launch(invocation talk("ok"))
+            std.threads.join(takes h)
         }
 
         @sideEffects(none)
         func badCaller() {
-            let _ := LiThreads.launch(invocation talk("nope"))
+            let _ := std.threads.launch(invocation talk("nope"))
         }
 
         func main() {
@@ -893,7 +893,7 @@ final class LilaConcurrencyTests: XCTestCase {
         """
         await assertCompileError(mixedCallerEffects, containing: "IO.Console")
 
-        // Multi-turn REPL usage of LiThreads.launch and LiThreads.join
+        // Multi-turn REPL usage of std.threads.launch and std.threads.join
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "@pure func triple(n: Int) -> Int = n * 3",
@@ -901,8 +901,8 @@ final class LilaConcurrencyTests: XCTestCase {
         )
         let turn2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: """
-            let h := LiThreads.launch(invocation triple(14))
-            println(LiThreads.join(takes h))
+            let h := std.threads.launch(invocation triple(14))
+            println(std.threads.join(takes h))
             """,
             environment: env
         )

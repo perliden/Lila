@@ -1,0 +1,237 @@
+module std.collections
+
+public struct Entry<K, V> {
+    key: K
+    value: V
+}
+
+fileprivate union MapSlot<K, V> =
+    | Empty
+    | Occupied(key: K, value: V)
+    | Tombstone
+
+fileprivate func allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
+    var buf := __bufAlloc<MapSlot<K, V>>(cap)
+    var i := 0
+    while i < cap {
+        buf := __bufSet<MapSlot<K, V>>(buf, i, MapSlot<K, V>.Empty)
+        i := i + 1
+    }
+    return buf
+}
+
+fileprivate func mapBucketIndex(hashVal: UInt64, cap: Int) -> Int {
+    let ucap := UInt64(cap)
+    let rem := hashVal - (hashVal / ucap) * ucap
+    return Int(rem)
+}
+
+public object Map<K: Hashable & Equatable, V> {
+    private var buckets: __Buffer<MapSlot<K, V>>
+    private var cap: Int
+    private var len: Int
+    private var tombstones: Int
+
+    public func init() {
+        self.cap := 8
+        self.len := 0
+        self.tombstones := 0
+        self.buckets := allocEmptyMapSlots<K, V>(8)
+    }
+
+    public func count() -> Int {
+        return self.len
+    }
+
+    public func isEmpty() -> Bool {
+        return self.len == 0
+    }
+
+    private func findSlot(key: K) -> Int {
+        let start := mapBucketIndex(key.hash(), self.cap)
+        var idx := start
+        var _loopIdx1 := 0
+        while _loopIdx1 < self.cap {
+            let slot := __bufGet<MapSlot<K, V>>(self.buckets, idx)
+            match slot {
+                Empty => { return -1 }
+                Occupied(k, _) => {
+                    if k == key {
+                        return idx
+                    }
+                }
+                Tombstone => {}
+            }
+            idx := idx + 1
+            if idx >= self.cap {
+                idx := 0
+            }
+            _loopIdx1 := _loopIdx1 + 1
+        }
+        return -1
+    }
+
+    public func containsKey(key: K) -> Bool {
+        return self.findSlot(key) >= 0
+    }
+
+    public func get(key: K) -> Optional<V> {
+        let idx := self.findSlot(key)
+        if idx < 0 {
+            return None
+        }
+        let slot := __bufGet<MapSlot<K, V>>(self.buckets, idx)
+        match slot {
+            Occupied(_, v) => { return Some(v) }
+            _ => { return None }
+        }
+    }
+
+    private mutating func rehash(newCap: Int) {
+        let oldCap := self.cap
+        let oldBuckets := self.buckets
+        self.buckets := allocEmptyMapSlots<K, V>(newCap)
+        self.cap := newCap
+        self.len := 0
+        self.tombstones := 0
+        var i := 0
+        while i < oldCap {
+            let slot := __bufGet<MapSlot<K, V>>(oldBuckets, i)
+            match slot {
+                Occupied(k, v) => {
+                    let _ := self.set(k, v)
+                }
+                _ => {}
+            }
+            i := i + 1
+        }
+    }
+
+    public mutating func set(key: K, value: V) -> Optional<V> {
+        if (self.len + self.tombstones + 1) * 4 >= self.cap * 3 {
+            var nextCap := self.cap
+            if (self.len + 1) * 2 >= self.cap {
+                nextCap := self.cap * 2
+            }
+            self.rehash(nextCap)
+        }
+        let start := mapBucketIndex(key.hash(), self.cap)
+        var idx := start
+        var firstTombstone := -1
+        var _loopIdx2 := 0
+        while _loopIdx2 < self.cap {
+            let slot := __bufGet<MapSlot<K, V>>(self.buckets, idx)
+            match slot {
+                Empty => {
+                    var target := idx
+                    if firstTombstone >= 0 {
+                        target := firstTombstone
+                        self.tombstones := self.tombstones - 1
+                    }
+                    self.buckets := __bufSet<MapSlot<K, V>>(
+                        self.buckets,
+                        target,
+                        MapSlot<K, V>.Occupied(key, value)
+                    )
+                    self.len := self.len + 1
+                    return None
+                }
+                Tombstone => {
+                    if firstTombstone < 0 {
+                        firstTombstone := idx
+                    }
+                }
+                Occupied(k, oldVal) => {
+                    if k == key {
+                        self.buckets := __bufSet<MapSlot<K, V>>(
+                            self.buckets,
+                            idx,
+                            MapSlot<K, V>.Occupied(key, value)
+                        )
+                        return Some(oldVal)
+                    }
+                }
+            }
+            idx := idx + 1
+            if idx >= self.cap {
+                idx := 0
+            }
+            _loopIdx2 := _loopIdx2 + 1
+        }
+        if firstTombstone >= 0 {
+            self.tombstones := self.tombstones - 1
+            self.buckets := __bufSet<MapSlot<K, V>>(
+                self.buckets,
+                firstTombstone,
+                MapSlot<K, V>.Occupied(key, value)
+            )
+            self.len := self.len + 1
+            return None
+        }
+        self.rehash(self.cap * 2)
+        return self.set(key, value)
+    }
+
+    public mutating func remove(key: K) -> Optional<V> {
+        let idx := self.findSlot(key)
+        if idx < 0 {
+            return None
+        }
+        let slot := __bufGet<MapSlot<K, V>>(self.buckets, idx)
+        self.buckets := __bufSet<MapSlot<K, V>>(self.buckets, idx, MapSlot<K, V>.Tombstone)
+        self.len := self.len - 1
+        self.tombstones := self.tombstones + 1
+        match slot {
+            Occupied(_, v) => { return Some(v) }
+            _ => { return None }
+        }
+    }
+
+    public mutating func clear() {
+        self.buckets := allocEmptyMapSlots<K, V>(self.cap)
+        self.len := 0
+        self.tombstones := 0
+    }
+
+    public func keys() -> Array<K> {
+        var out := arrayWithCapacity<K>(self.len)
+        var i := 0
+        while i < self.cap {
+            let slot := __bufGet<MapSlot<K, V>>(self.buckets, i)
+            match slot {
+                Occupied(k, _) => { out.add(k) }
+                _ => {}
+            }
+            i := i + 1
+        }
+        return out
+    }
+
+    public func values() -> Array<V> {
+        var out := arrayWithCapacity<V>(self.len)
+        var i := 0
+        while i < self.cap {
+            let slot := __bufGet<MapSlot<K, V>>(self.buckets, i)
+            match slot {
+                Occupied(_, v) => { out.add(v) }
+                _ => {}
+            }
+            i := i + 1
+        }
+        return out
+    }
+
+    public func entries() -> Array<Entry<K, V>> {
+        var out := arrayWithCapacity<Entry<K, V>>(self.len)
+        var i := 0
+        while i < self.cap {
+            let slot := __bufGet<MapSlot<K, V>>(self.buckets, i)
+            match slot {
+                Occupied(k, v) => { out.add(Entry(key: k, value: v)) }
+                _ => {}
+            }
+            i := i + 1
+        }
+        return out
+    }
+}

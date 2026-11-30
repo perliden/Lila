@@ -1,11 +1,12 @@
-// Example demonstrating standard library Collections (Array<T> and FixedArray<T, N>) in LILA:
-// - Qualified access (Collections.Array, Collections.FixedArray) without open
-// - Top-level `open Collections` and block-scoped `open Collections`
+// Example demonstrating standard library collections (Array<T> and FixedArray<T, N>) in LILA:
+// - `Array` and `FixedArray` are auto-opened from `std.prelude`
+// - Qualified access (`std.collections.Array`, `std.collections.FixedArray`) without `open`
+// - Top-level `open std.collections` and block-scoped `open std.collections`
 // - FixedArray<T, comptime N: Int>: literals, empty FixedArray<T, 0>, count/isEmpty/get/set, subscripting, for..in, value semantics, ==/!=
 // - Array<T>: inferred literals, Array<T>(), add (positional and labeled), remove(at:), count/capacity/isEmpty/get/set, clear, for..in, value semantics, ==/!=
 // - Constructing and returning Array<T> / FixedArray<T, N> in comptime functions
 
-open Collections
+open std.collections
 
 func mutateFixedCopy(f: FixedArray<Int, 3>) -> Int {
     f[0] := 999
@@ -18,7 +19,7 @@ func mutateArrayCopy(arr: Array<Int>) -> Int {
 }
 
 func useBlockScopedOpen() -> Int {
-    open Collections
+    open std.collections
     let temp: Array<Int> := [5, 10, 15]
     return temp[1]
 }
@@ -47,9 +48,9 @@ comptime func buildSquares() -> FixedArray<Int, 4> {
 }
 
 func main() {
-    // Qualified access works even without `open Collections`
-    let qualifiedFixed: Collections.FixedArray<Int, 2> := [100, 200]
-    var qualifiedArr := Collections.Array<Int>()
+    // Qualified access works even without `open std.collections`
+    let qualifiedFixed: std.collections.FixedArray<Int, 2> := [100, 200]
+    var qualifiedArr := std.collections.Array<Int>()
     qualifiedArr.add(300)
     println(qualifiedFixed)
     println(qualifiedArr)

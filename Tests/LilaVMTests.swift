@@ -157,7 +157,7 @@ final class LilaVMTests: XCTestCase {
 
     func testDifferentialGenericsCollectionsWhereAndMatch() async throws {
         let source = """
-        open Collections
+        open std.collections
 
         func sumEvens(arr: Array<Int>) -> Int {
             return sumFiltered(arr)
@@ -233,7 +233,7 @@ final class LilaVMTests: XCTestCase {
 
     func testDifferentialComptimeReflectionThreadsAndSynchronizedObject() async throws {
         let source = """
-        open LiThreads
+        open std.threads
 
         @sideEffects(none)
         synchronized object SafeSum {

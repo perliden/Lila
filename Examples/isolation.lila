@@ -8,7 +8,7 @@
 // - Shared `multiple ptr` in `private` fields contrasted with `isolated`
 // - Generic `object` with an `isolated` field
 
-open Collections
+open std.collections
 
 struct Buffer {
     size: Int

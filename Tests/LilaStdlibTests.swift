@@ -40,8 +40,8 @@ final class LilaStdlibTests: XCTestCase {
 
     func testCollectionsOpenAndQualifiedAccess() async throws {
         let withOpen = """
-        open Collections
-        open Collections
+        open std.collections
+        open std.collections
 
         func main() {
             var a: Array<Int> := [1, 2, 3]
@@ -54,9 +54,9 @@ final class LilaStdlibTests: XCTestCase {
 
         let qualifiedWithoutOpen = """
         func main() {
-            var a: Collections.Array<Int> := [10, 20]
-            let f: Collections.FixedArray<Int, 2> := [30, 40]
-            let b := Collections.Array<Int>()
+            var a: std.collections.Array<Int> := [10, 20]
+            let f: std.collections.FixedArray<Int, 2> := [30, 40]
+            let b := std.collections.Array<Int>()
             println(a[1])
             println(f[0])
             println(b.count())
@@ -66,29 +66,43 @@ final class LilaStdlibTests: XCTestCase {
     }
 
     func testCollectionsRequireOpenOrQualification() async throws {
-        await assertCompileError("""
+        // Array and FixedArray are implicitly available via std.prelude
+        let preludeWorks = """
         func main() {
             var a: Array<Int> := [1, 2]
+            var b := [3, 4]
+            var f: FixedArray<Int, 2> := [5, 6]
+            println(a.count() + b.count() + f.count())
+        }
+        """
+        try await assertEqualAsync(try await run(preludeWorks), "6\n")
+
+        // Non-prelude stdlib symbols (Map, sqrt) still require open or qualification
+        await assertCompileError("""
+        func main() {
+            var m := Map<String, Int>()
         }
         """) { err in
-            XCTAssertEqual(err, .undefinedType("Array"))
+            XCTAssertEqual(err, .undefinedFunction("Map"))
         }
 
         await assertCompileError("""
         func main() {
-            var a := [1, 2]
+            let x := sqrt(4.0)
         }
         """) { err in
-            XCTAssertEqual(err, .undefinedType("Array"))
+            XCTAssertEqual(err, .undefinedFunction("sqrt"))
         }
 
-        await assertCompileError("""
+        // User-defined symbol cleanly shadows std.prelude
+        let userShadow = """
+        struct Array { tag: Int }
         func main() {
-            var f: FixedArray<Int, 2> := [1, 2]
+            let a := Array(tag: 42)
+            println(a.tag)
         }
-        """) { err in
-            XCTAssertEqual(err, .undefinedType("FixedArray"))
-        }
+        """
+        try await assertEqualAsync(try await run(userShadow), "42\n")
     }
 
     func testMissingModuleAndBlockScopedOpen() async throws {
@@ -101,7 +115,7 @@ final class LilaStdlibTests: XCTestCase {
 
         let blockOpen = """
         func main() {
-            open Collections
+            open std.collections
             var a := [10, 20]
             println(a[1])
         }
@@ -117,7 +131,7 @@ final class LilaStdlibTests: XCTestCase {
         )
         XCTAssertEqual(r1.output, "")
 
-        // Reflection works before opening Collections, while bare `Array` still requires `open Collections` or `Collections.Array`.
+        // Reflection and std.prelude Array work immediately, while Map requires `open std.collections` or qualification.
         let r2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: "comptime reflect.fields(Pt).count()",
             environment: env
@@ -125,18 +139,18 @@ final class LilaStdlibTests: XCTestCase {
         XCTAssertEqual(r2.output, "2\n")
 
         await assertThrowsAsync(try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "var bad: Array<Int> := []",
+            source: "var bad: Map<String, Int> := Map<String, Int>()",
             environment: env
         ))
 
         let rQualified = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "var q: Collections.Array<Int> := [1, 2]; q.count()",
+            source: "var q: std.collections.Array<Int> := [1, 2]; q.count()",
             environment: env
         )
         XCTAssertEqual(rQualified.output, "2\n")
 
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "open Collections",
+            source: "open std.collections",
             environment: env
         )
         let r3 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
@@ -150,7 +164,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testFixedArrayBasicsIndexingIterationAndValueSemantics() async throws {
         let source = """
-        open Collections
+        open std.collections
 
         struct Point { x: Int, y: Int }
 
@@ -201,7 +215,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testFixedArrayErrorsAndBounds() async throws {
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             let bad: FixedArray<Int, 3> := [1, 2]
         }
@@ -213,7 +227,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             let bad: FixedArray<Int, -1> := []
         }
@@ -225,7 +239,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         func takeNeg(x: FixedArray<Int, -2>) {}
         func main() {}
         """) { err in
@@ -236,7 +250,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             let f: FixedArray<Int, 2> := [1, 2]
             f[0] := 9
@@ -246,7 +260,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertRuntimeError("""
-        open Collections
+        open std.collections
         func main() {
             let f: FixedArray<Int, 2> := [1, 2]
             println(f[2])
@@ -263,7 +277,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testArrayAPILabeledArgsGrowthAndValueSemantics() async throws {
         let source = """
-        open Collections
+        open std.collections
 
         func mutateArg(arr: Array<Int>) -> Int {
             arr.add(99)
@@ -312,7 +326,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testArrayIterationBreakContinueAndComplexElementTypes() async throws {
         let source = """
-        open Collections
+        open std.collections
 
         struct Item { name: String, weight: Int32 }
 
@@ -380,7 +394,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testArrayErrorsAndBounds() async throws {
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             let bad := []
         }
@@ -392,7 +406,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             let a := [1, 2]
             a.add(3)
@@ -402,7 +416,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             var a := [1, 2]
             a.remove(wrongLabel: 0)
@@ -412,7 +426,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         func id(x: Int) -> Int { return x }
         func main() {
             let a := [id]
@@ -427,7 +441,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertRuntimeError("""
-        open Collections
+        open std.collections
         func main() {
             var a := [10]
             a.remove(at: 1)
@@ -444,7 +458,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testComptimeArraysAndReflectionReturningArrays() async throws {
         let source = """
-        open Collections
+        open std.collections
 
         struct User {
             id: Int
@@ -512,7 +526,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testComptimeArrayErrors() async throws {
         await assertCompileError("""
-        open Collections
+        open std.collections
         func main() {
             let x := comptime [1, 2][5]
         }
@@ -524,7 +538,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        open Collections
+        open std.collections
         struct S { a: Int }
         func main() {
             let fs := comptime reflect.fields(S)
@@ -539,7 +553,7 @@ final class LilaStdlibTests: XCTestCase {
 
     func testGenericArrayFunctionsImplicitReflectionAndNestedComptimeMutation() async throws {
         let genericSource = """
-        open Collections
+        open std.collections
 
         func countNonZero<T>(arr: Array<T>, zero: T) -> Int {
             var n := 0

@@ -1480,6 +1480,18 @@ enum LilaComptimeEvaluator {
             elems[Int(idx)] = nil
             return normalizeBuffer(elements: elems, capacity: cap)
 
+        case "__bufLen":
+            let bufVal = try evaluate(expr: args[0], in: env, state: state)
+            let (_, cap) = try extractBuffer(bufVal)
+            return .runtime(.int64(Int64(cap)))
+
+        case "__formatValue":
+            let val = try evaluate(expr: args[0], in: env, state: state)
+            if let rt = toRuntimeValue(val) {
+                return .runtime(.string(rt.description))
+            }
+            return .runtime(.string(val.typeName))
+
         case "__builtinCompare":
             let lhsVal = try evaluate(expr: args[0], in: env, state: state)
             let rhsVal = try evaluate(expr: args[1], in: env, state: state)
@@ -1498,6 +1510,44 @@ enum LilaComptimeEvaluator {
             return .runtime(.uint64(hash))
 
         default:
+            let evalArgs = try args.map { try evaluate(expr: $0, in: env, state: state) }
+            let scalarArgs: [LilaStdlibIntrinsics.ScalarValue] = evalArgs.map { val in
+                guard case .runtime(let rt) = val else { return .void }
+                switch rt {
+                case .void: return .void
+                case .boolean(let b): return .bool(b)
+                case .int64(let n): return .int64(n)
+                case .uint64(let u): return .uint64(u)
+                case .float64(let d): return .float64(d)
+                case .string(let s): return .string(s)
+                default: return .void
+                }
+            }
+            do {
+                if let res = try LilaStdlibIntrinsics.executePureScalarIntrinsic(name: name, args: scalarArgs) {
+                    switch res {
+                    case .void: return .runtime(.void)
+                    case .bool(let b): return .runtime(.boolean(b))
+                    case .int64(let n): return .runtime(.int64(n))
+                    case .uint64(let u): return .runtime(.uint64(u))
+                    case .float64(let d): return .runtime(.float64(d))
+                    case .string(let s): return .runtime(.string(s))
+                    case .stringBuffer(let items):
+                        return .runtime(.buffer(elements: items.map { LilaValue.string($0) }, capacity: items.count))
+                    }
+                }
+            } catch let trap as LilaIntrinsicTrap {
+                if case .trapped(let msg) = trap {
+                    throw LilaCompileError.comptimeError(msg)
+                }
+            }
+            if ["__ioWrite", "__ioWriteLine", "__ioWriteErr", "__ioWriteErrLine", "__ioReadLine", "__ioFlush",
+                "__fsReadText", "__fsWriteText", "__fsAppendText", "__fsExists", "__fsIsFile", "__fsIsDir",
+                "__fsRemoveFile", "__fsRemoveDir", "__fsCreateDirAll", "__fsListDir",
+                "__envGet", "__envSet", "__envUnset", "__envArgs", "__envCwd", "__envSetCwd",
+                "__timeNowUnixNanos", "__timeMonotonicNanos", "__timeSleepMillis", "__randUInt64"].contains(name) {
+                throw LilaCompileError.comptimeUnsupportedOperation("'\(name)' cannot execute at compile time")
+            }
             throw LilaCompileError.undefinedFunction(name)
         }
     }
@@ -1595,7 +1645,7 @@ enum LilaComptimeEvaluator {
     // MARK: - Reflection Evaluation
 
     private static func makeStringArrayValue(_ items: [String]) -> ComptimeValue {
-        let typeName = LilaTypeChecker.mangleType(.generic(name: "Collections.Array", args: [.string]))
+        let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.string]))
         let buf = LilaValue.buffer(elements: items.map { .string($0) }, capacity: items.count)
         return .runtime(.objectInstance(type: typeName, fields: [
             "storage": buf,
@@ -1605,7 +1655,7 @@ enum LilaComptimeEvaluator {
     }
 
     private static func makeComptimeArrayValue(_ items: [ComptimeValue], elemType: LilaType) -> ComptimeValue {
-        let typeName = LilaTypeChecker.mangleType(.generic(name: "Collections.Array", args: [elemType]))
+        let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
         return .comptimeObject(type: typeName, fields: [
             "storage": .buffer(elements: items.map { Optional($0) }, capacity: items.count),
             "len": .runtime(.int64(Int64(items.count))),
@@ -1669,8 +1719,8 @@ enum LilaComptimeEvaluator {
         func isArrayLikeType(_ type: LilaType) -> Bool {
             switch type {
             case .buffer: return true
-            case .generic(let base, _): return base == "Collections.Array" || base == "Collections.FixedArray"
-            case .custom(let n): return n.hasPrefix("Collections.Array__mono<") || n.hasPrefix("Collections.FixedArray__mono<")
+            case .generic(let base, _): return base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray
+            case .custom(let n): return n.hasPrefix("\(LilaStdlibNames.array)__mono<") || n.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<")
             default: return false
             }
         }
@@ -1679,9 +1729,9 @@ enum LilaComptimeEvaluator {
             switch type {
             case .buffer(let elem):
                 return elem
-            case .generic(let base, let typeArgs) where (base == "Collections.Array" || base == "Collections.FixedArray") && !typeArgs.isEmpty:
+            case .generic(let base, let typeArgs) where (base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray) && !typeArgs.isEmpty:
                 return typeArgs[0]
-            case .custom(let n) where n.hasPrefix("Collections.Array__mono<") || n.hasPrefix("Collections.FixedArray__mono<"):
+            case .custom(let n) where n.hasPrefix("\(LilaStdlibNames.array)__mono<") || n.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"):
                 if let obj = state.typeEnv.lookupObject(n),
                    let storageField = obj.fields.first(where: { $0.name == "storage" }),
                    case .buffer(let elem) = storageField.type {

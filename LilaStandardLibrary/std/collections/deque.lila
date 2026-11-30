@@ -1,0 +1,126 @@
+module std.collections
+
+public object Deque<T> implements IndexedCollection {
+    type Element = T
+
+    private var storage: __Buffer<T>
+    private var head: Int
+    private var len: Int
+    private var cap: Int
+
+    public func init() {
+        self.storage := __bufAlloc<T>(4)
+        self.head := 0
+        self.len := 0
+        self.cap := 4
+    }
+
+    public func count() -> Int {
+        return self.len
+    }
+
+    public func isEmpty() -> Bool {
+        return self.len == 0
+    }
+
+    private func physicalIndex(offset: Int) -> Int {
+        let raw := self.head + offset
+        if raw >= self.cap {
+            return raw - self.cap
+        }
+        return raw
+    }
+
+    private mutating func grow() {
+        let newCap := self.cap * 2
+        var newBuf := __bufAlloc<T>(newCap)
+        var i := 0
+        while i < self.len {
+            let val := __bufGet<T>(self.storage, self.physicalIndex(i))
+            newBuf := __bufSet<T>(newBuf, i, val)
+            i := i + 1
+        }
+        self.storage := newBuf
+        self.head := 0
+        self.cap := newCap
+    }
+
+    public func get(index: Int) -> T {
+        if index < 0 || index >= self.len {
+            __trap("Deque index out of bounds")
+        }
+        return __bufGet<T>(self.storage, self.physicalIndex(index))
+    }
+
+    public func peekFront() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, self.head))
+    }
+
+    public func peekBack() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        return Some(__bufGet<T>(self.storage, self.physicalIndex(self.len - 1)))
+    }
+
+    public mutating func pushFront(value: T) {
+        if self.len >= self.cap {
+            self.grow()
+        }
+        var nextHead := self.head - 1
+        if nextHead < 0 {
+            nextHead := self.cap - 1
+        }
+        self.head := nextHead
+        self.storage := __bufSet<T>(self.storage, self.head, value)
+        self.len := self.len + 1
+    }
+
+    public mutating func pushBack(value: T) {
+        if self.len >= self.cap {
+            self.grow()
+        }
+        let slot := self.physicalIndex(self.len)
+        self.storage := __bufSet<T>(self.storage, slot, value)
+        self.len := self.len + 1
+    }
+
+    public mutating func popFront() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        let val := __bufGet<T>(self.storage, self.head)
+        self.storage := __bufClear<T>(self.storage, self.head)
+        var nextHead := self.head + 1
+        if nextHead >= self.cap {
+            nextHead := 0
+        }
+        self.head := nextHead
+        self.len := self.len - 1
+        return Some(val)
+    }
+
+    public mutating func popBack() -> Optional<T> {
+        if self.len == 0 {
+            return None
+        }
+        let backSlot := self.physicalIndex(self.len - 1)
+        let val := __bufGet<T>(self.storage, backSlot)
+        self.storage := __bufClear<T>(self.storage, backSlot)
+        self.len := self.len - 1
+        return Some(val)
+    }
+
+    public mutating func clear() {
+        var i := 0
+        while i < self.len {
+            self.storage := __bufClear<T>(self.storage, self.physicalIndex(i))
+            i := i + 1
+        }
+        self.head := 0
+        self.len := 0
+    }
+}

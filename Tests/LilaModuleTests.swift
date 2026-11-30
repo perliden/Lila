@@ -494,8 +494,8 @@ final class LilaModuleTests: XCTestCase {
 
         func main() {
             let h := Math.Geo.SecretHolder()
-            let t := LiThreads.launch(invocation Math.Geo.doubleIt(h))
-            println(LiThreads.join(takes t))
+            let t := std.threads.launch(invocation Math.Geo.doubleIt(h))
+            println(std.threads.join(takes t))
         }
         """)
         try await assertEqualAsync(try await runFiles([mod, main]), "42\n")
@@ -1181,5 +1181,346 @@ final class LilaModuleTests: XCTestCase {
         """)]
         let stdOut = try await LilaInterpreter.runAndCaptureOutput(files: stdUser, stdlibPath: stdDir.path)
         XCTAssertEqual(stdOut, "21\n")
+    }
+
+    // MARK: - 11. Reserved `std`, Aliasing, Selective Open, Re-exports, Private Submodules, Fileprivate & Prelude
+
+    func testReservedStdNamespaceRejectedInUserCode() async throws {
+        await assertCompileError([
+            ("bad_std.lila", "module std\npublic func f() -> Int = 1"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .reservedModuleName("std"))
+        }
+
+        await assertCompileError([
+            ("bad_sub.lila", "module std.custom\npublic func f() -> Int = 1"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .reservedModuleName("std"))
+        }
+
+        await assertCompileError([
+            ("main.lila", "module std { public func f() -> Int = 1 }\nfunc main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .reservedModuleName("std"))
+        }
+    }
+
+    func testModuleAliasingAndSelectiveOpen() async throws {
+        let mod = ("tools.lila", """
+        module tools
+
+        public union Color =
+            | Red
+            | RGB(r: Int, g: Int, b: Int)
+
+        public func alpha() -> Int = 10
+        public func beta() -> Int = 20
+        func secret() -> Int = 99
+        """)
+
+        let mainAlias = ("main.lila", """
+        open std.string as str
+        open tools as tl
+
+        func checkLocal() -> Int {
+            open tools { alpha as a, beta }
+            return a() + beta()
+        }
+
+        func main() {
+            open tools { Color }
+            let c1 := Color.Red
+            let c2 := RGB(1, 2, 3)
+            match c1 {
+                Red => { println("red") }
+                RGB(_, _, _) => { println("rgb") }
+            }
+            match c2 {
+                Red => { println("0") }
+                RGB(r, g, b) => { println(r + g + b) }
+            }
+            println(str.trim("  hi  "))
+            println(tl.alpha() + checkLocal())
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([mod, mainAlias]), "red\n6\nhi\n40\n")
+
+        // Module alias must NOT import unqualified members
+        await assertCompileError([
+            mod,
+            ("main.lila", "open tools as tl\nfunc main() { println(alpha()) }"),
+        ]) { err in
+            XCTAssertEqual(err, .undefinedFunction("alpha"))
+        }
+
+        // Selective open excludes non-listed items and rejects missing/private items
+        await assertCompileError([
+            mod,
+            ("main.lila", "open tools { alpha }\nfunc main() { println(beta()) }"),
+        ]) { err in
+            XCTAssertEqual(err, .undefinedFunction("beta"))
+        }
+
+        await assertCompileError([
+            mod,
+            ("main.lila", "open tools { missingItem }\nfunc main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .invalidOpenItem(module: "tools", item: "missingItem"))
+        }
+
+        await assertCompileError([
+            mod,
+            ("main.lila", "open tools { secret }\nfunc main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .inaccessibleDeclaration("tools.secret"))
+        }
+    }
+
+    func testPublicOpenReexportsCyclesAndScopeRestrictions() async throws {
+        let core = ("core.lila", """
+        module core
+        public func addOne(x: Int) -> Int = x + 1
+        public func mulTwo(x: Int) -> Int = x * 2
+        func hiddenCore() -> Int = 7
+        """)
+        let facade = ("facade.lila", """
+        module facade
+        public open core { addOne as inc, mulTwo }
+        public open core as coreAlias
+        """)
+        let wrapper = ("wrapper.lila", """
+        module wrapper
+        public open core
+        """)
+        let entry = ("main.lila", """
+        func main() {
+            println(facade.inc(10))
+            println(facade.mulTwo(4))
+            println(facade.coreAlias.addOne(5))
+            println(wrapper.addOne(20))
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([core, facade, wrapper, entry]), "11\n8\n6\n21\n")
+
+        // Selective public open of a module-private or missing symbol fails
+        await assertCompileError([
+            core,
+            ("bad_facade.lila", "module bad_facade\npublic open core { hiddenCore }"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .inaccessibleDeclaration("core.hiddenCore"))
+        }
+
+        await assertCompileError([
+            core,
+            ("bad_facade2.lila", "module bad_facade2\npublic open core { missingFn }"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .invalidOpenItem(module: "core", item: "missingFn"))
+        }
+
+        // Circular `public open` detected cleanly
+        await assertCompileError([
+            ("a.lila", "module a\npublic open b"),
+            ("b.lila", "module b\npublic open a"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            guard case .circularReexport = err else {
+                XCTFail("expected circularReexport, got \(err)")
+                return
+            }
+        }
+
+        // `public open` forbidden inside block / `where`
+        await assertCompileError([
+            core,
+            ("main.lila", "func main() { public open core }"),
+        ]) { err in
+            XCTAssertEqual(err, .publicOpenNotAllowedInScope)
+        }
+        await assertCompileError([
+            core,
+            ("main.lila", """
+            func f(x: Int) -> Int = addOne(x)
+            where {
+                public open core
+            }
+            func main() {}
+            """),
+        ]) { err in
+            XCTAssertEqual(err, .whereDeclNotAllowed(kind: "visibility modifier 'public'"))
+        }
+    }
+
+    func testPrivateFileLevelSubmodulesAndFileprivateVisibility() async throws {
+        // 1. File-level `private module parent.child` is visible from `parent`, inaccessible outside
+        let parentFile = ("pkg/parent.lila", """
+        module pkg
+        public func compute(x: Int) -> Int = pkg.internalHelper.bump(x)
+        """)
+        let internalFile = ("pkg/internal.lila", """
+        private module pkg.internalHelper
+        public func bump(x: Int) -> Int = x + 100
+        """)
+        let mainOk = ("main.lila", """
+        func main() {
+            println(pkg.compute(5))
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([parentFile, internalFile, mainOk]), "105\n")
+
+        await assertCompileError([
+            parentFile,
+            internalFile,
+            ("main.lila", "func main() { println(pkg.internalHelper.bump(5)) }"),
+        ]) { err in
+            XCTAssertEqual(err, .inaccessibleModule("pkg.internalHelper"))
+        }
+
+        // Single-segment `private module foo` at file level still forbidden
+        await assertCompileError([
+            ("foo.lila", "private module foo\npublic func x() -> Int = 1"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .privateFileLevelModule("foo"))
+        }
+
+        // 2. `fileprivate` declarations & inline modules: isolated to their file, checked for signature leakage
+        let siblingA = ("lib/a.lila", """
+        module lib
+        fileprivate struct LocalToken {
+            code: Int
+        }
+        fileprivate func helperA(x: Int) -> Int {
+            let t := LocalToken(code: x + 1)
+            return t.code * 2
+        }
+        fileprivate module fileLocalMod {
+            public func ping() -> Int = 7
+        }
+        public func apiA(x: Int) -> Int = helperA(x) + fileLocalMod.ping()
+        """)
+        let siblingB = ("lib/b.lila", """
+        module lib
+        fileprivate func helperA(x: Int) -> Int = x + 50
+        public func apiB(x: Int) -> Int = helperA(x)
+        """)
+        let mainFp = ("main.lila", """
+        func main() {
+            println(lib.apiA(3))
+            println(lib.apiB(3))
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([siblingA, siblingB, mainFp]), "15\n53\n")
+
+        // Sibling file cannot call `helperA` or `fileLocalMod` from `a.lila`
+        await assertCompileError([
+            siblingA,
+            ("lib/c.lila", "module lib\npublic func bad() -> Int = helperA(1)"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .undefinedFunction("helperA"))
+        }
+
+        // `fileprivate` forbidden inside struct / object / typespec / where
+        await assertThrowsAsync(
+            try await runFiles([("main.lila", "struct Bad { fileprivate x: Int }\nfunc main() {}")])
+        ) { error in
+            guard let parseErr = error as? LilaParseError else {
+                XCTFail("expected LilaParseError, got \(error)")
+                return
+            }
+            XCTAssertTrue(parseErr.description.contains("fileprivate"))
+        }
+        await assertThrowsAsync(
+            try await runFiles([("main.lila", "object Bad { fileprivate let x: Int := 1 }\nfunc main() {}")])
+        ) { error in
+            guard let parseErr = error as? LilaParseError else {
+                XCTFail("expected LilaParseError, got \(error)")
+                return
+            }
+            XCTAssertTrue(parseErr.description.contains("fileprivate"))
+        }
+        await assertCompileError([
+            ("main.lila", "func f(x: Int) -> Int = g(x) where { fileprivate func g(y: Int) -> Int = y }\nfunc main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .whereDeclNotAllowed(kind: "visibility modifier 'fileprivate'"))
+        }
+
+        // Signature leakage: module-`private` or `public` func cannot expose a `fileprivate` type
+        await assertCompileError([
+            ("lib/leak.lila", """
+            module lib
+            fileprivate struct Hidden { val: Int }
+            func leakFromModulePrivate(h: Hidden) -> Int = h.val
+            """),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            guard case .publicSignatureExposesLessVisibleType = err else {
+                XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
+                return
+            }
+        }
+    }
+
+    func testStdlibTrustBoundaryPreludeAndDirectoryAlignment() async throws {
+        // 1. User code cannot use `__Buffer<T>` or `__*` intrinsics
+        await assertCompileError([
+            ("main.lila", "func main() { let b := __bufAlloc<Int>(2) }"),
+        ]) { err in
+            guard case .intrinsicRestrictedToStdlib = err else {
+                XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
+                return
+            }
+        }
+        await assertCompileError([
+            ("main.lila", "func main() { println(__strLen(\"abc\")) }"),
+        ]) { err in
+            guard case .intrinsicRestrictedToStdlib = err else {
+                XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
+                return
+            }
+        }
+        await assertCompileError([
+            ("main.lila", "func bad(b: __Buffer<Int>) {}\nfunc main() {}"),
+        ]) { err in
+            guard case .intrinsicRestrictedToStdlib = err else {
+                XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
+                return
+            }
+        }
+
+        // 2. `std.prelude` auto-opens Array, FixedArray, assert, assertEq, panic; user symbols shadow cleanly
+        let preludeShadow = """
+        func panic(msg: String) -> String = "user:" ++ msg
+        func main() {
+            let a := [10, 20]
+            assertEq(a.count(), 2)
+            assert(a[0] == 10, "ok")
+            println(panic("custom"))
+        }
+        """
+        try await assertEqualAsync(try await runFiles([("main.lila", preludeShadow)]), "user:custom\n")
+
+        // 3. Stdlib directory alignment check emits warning for misaligned `std.*` modules
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("LilaStdAlign-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let badFile = tempRoot.appendingPathComponent("std/right/wrong.lila")
+        try fm.createDirectory(at: badFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "module std.wrong\npublic func f() -> Int = 1\n".write(to: badFile, atomically: true, encoding: .utf8)
+
+        let alignResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+            files: [LilaSourceFile(name: "main.lila", source: "func main() { println(std.wrong.f()) }")],
+            stdlibPath: tempRoot.path
+        )
+        XCTAssertEqual(alignResult.output, "1\n")
+        XCTAssertEqual(alignResult.warnings.count, 1)
+        XCTAssertTrue(alignResult.warnings[0].message.contains("std.wrong"))
+        XCTAssertTrue(alignResult.warnings[0].message.contains("std/right/wrong.lila"))
     }
 }

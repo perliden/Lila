@@ -305,11 +305,97 @@ public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
     case bufGet = "__bufGet"
     case bufSet = "__bufSet"
     case bufClear = "__bufClear"
+    case bufLen = "__bufLen"
+    case formatValue = "__formatValue"
     case builtinCompare = "__builtinCompare"
     case builtinHash = "__builtinHash"
     case executeInvocation = "__executeInvocation"
     case spawnUnchecked = "__spawnUnchecked"
     case joinThread = "__joinThread"
+
+    // String (Unicode scalar semantics)
+    case strLen = "__strLen"
+    case strByteLen = "__strByteLen"
+    case strCharAt = "__strCharAt"
+    case strSlice = "__strSlice"
+    case strCodePointAt = "__strCodePointAt"
+    case strFromCodePoint = "__strFromCodePoint"
+    case strIndexOf = "__strIndexOf"
+    case strLastIndexOf = "__strLastIndexOf"
+    case strToLower = "__strToLower"
+    case strToUpper = "__strToUpper"
+    case strTrim = "__strTrim"
+    case strTrimStart = "__strTrimStart"
+    case strTrimEnd = "__strTrimEnd"
+
+    // Float parsing / formatting
+    case floatToString = "__floatToString"
+    case parseFloatValid = "__parseFloatValid"
+    case parseFloatValue = "__parseFloatValue"
+
+    // Math (Float64)
+    case mathSqrt = "__mathSqrt"
+    case mathCbrt = "__mathCbrt"
+    case mathPow = "__mathPow"
+    case mathSin = "__mathSin"
+    case mathCos = "__mathCos"
+    case mathTan = "__mathTan"
+    case mathAsin = "__mathAsin"
+    case mathAcos = "__mathAcos"
+    case mathAtan = "__mathAtan"
+    case mathAtan2 = "__mathAtan2"
+    case mathHypot = "__mathHypot"
+    case mathExp = "__mathExp"
+    case mathLn = "__mathLn"
+    case mathLog10 = "__mathLog10"
+    case mathLog2 = "__mathLog2"
+    case mathFloor = "__mathFloor"
+    case mathCeil = "__mathCeil"
+    case mathRound = "__mathRound"
+    case mathTrunc = "__mathTrunc"
+    case mathFmod = "__mathFmod"
+    case mathIsNaN = "__mathIsNaN"
+    case mathIsInfinite = "__mathIsInfinite"
+    case mathIsFinite = "__mathIsFinite"
+
+    // Deterministic PRNG (SplitMix64)
+    case rngNext = "__rngNext"
+    case rngMix = "__rngMix"
+    case rngToUnitFloat = "__rngToUnitFloat"
+
+    // Console I/O
+    case ioWrite = "__ioWrite"
+    case ioWriteLine = "__ioWriteLine"
+    case ioWriteErr = "__ioWriteErr"
+    case ioWriteErrLine = "__ioWriteErrLine"
+    case ioReadLine = "__ioReadLine"
+    case ioFlush = "__ioFlush"
+
+    // File System
+    case fsReadText = "__fsReadText"
+    case fsWriteText = "__fsWriteText"
+    case fsAppendText = "__fsAppendText"
+    case fsExists = "__fsExists"
+    case fsIsFile = "__fsIsFile"
+    case fsIsDir = "__fsIsDir"
+    case fsRemoveFile = "__fsRemoveFile"
+    case fsRemoveDir = "__fsRemoveDir"
+    case fsCreateDirAll = "__fsCreateDirAll"
+    case fsListDir = "__fsListDir"
+
+    // Environment & Process
+    case envGet = "__envGet"
+    case envSet = "__envSet"
+    case envUnset = "__envUnset"
+    case envArgs = "__envArgs"
+    case envCwd = "__envCwd"
+    case envSetCwd = "__envSetCwd"
+
+    // Time & System Random
+    case timeNowUnixNanos = "__timeNowUnixNanos"
+    case timeMonotonicNanos = "__timeMonotonicNanos"
+    case timeSleepMillis = "__timeSleepMillis"
+    case randUInt64 = "__randUInt64"
 }
 
 // MARK: - Function & CFG Representation

@@ -291,7 +291,7 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return t1 == t2 && f1 == f2
         case (.objectInstance(let t1, let f1), .objectInstance(let t2, let f2)):
             guard t1 == t2 else { return false }
-            if t1.hasPrefix("Collections.Array__mono<"),
+            if t1.hasPrefix("\(LilaStdlibNames.array)__mono<"),
                case .int64(let len1)? = f1["len"],
                case .int64(let len2)? = f2["len"],
                case .buffer(let e1, _)? = f1["storage"],
@@ -345,14 +345,14 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             let fieldStrs = sortedFields.map { "\($0.key): \($0.value.description)" }
             return "\(type)(\(fieldStrs.joined(separator: ", ")))"
         case .objectInstance(let type, let fields):
-            if type.hasPrefix("Collections.Array__mono<"),
+            if type.hasPrefix("\(LilaStdlibNames.array)__mono<"),
                case .int64(let len)? = fields["len"],
                case .buffer(let elems, _)? = fields["storage"] {
                 let count = max(0, min(Int(len), elems.count))
                 let parts = (0..<count).map { elems[$0]?.description ?? "<uninit>" }
                 return "[\(parts.joined(separator: ", "))]"
             }
-            if type.hasPrefix("Collections.FixedArray__mono<"),
+            if type.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"),
                case .buffer(let elems, _)? = fields["storage"] {
                 let parts = elems.map { $0?.description ?? "<uninit>" }
                 return "[\(parts.joined(separator: ", "))]"
@@ -639,6 +639,11 @@ private enum StmtOutcome {
 
 extension LilaType {
     /// Checks whether a runtime value matches this declared type.
+    private func runtimeEquivalent(_ other: LilaType) -> Bool {
+        if self == other { return true }
+        return LilaTypeChecker.mangleType(self) == LilaTypeChecker.mangleType(other)
+    }
+
     public func matches(value: LilaValue) -> Bool {
         switch (self, value) {
         case (.int16, .int16),
@@ -658,19 +663,25 @@ extension LilaType {
              (.custom(let expectedName), .synchronizedObject(let actualName, _)),
              (.custom(let expectedName), .unionInstance(let actualName, _, _, _)):
             return expectedName == actualName
+        case (.generic, .structInstance(let actualName, _)),
+             (.generic, .objectInstance(let actualName, _)),
+             (.generic, .synchronizedObject(let actualName, _)),
+             (.generic, .unionInstance(let actualName, _, _, _)):
+            return LilaTypeChecker.mangleType(self) == actualName
         case (.buffer, .buffer):
             return true
         case (.function(let expParams, let expRet, let expEffects, let expPure), .function(let fn)):
-            return expParams == fn.params.map(\.type)
-                && expRet == fn.returnType
+            return expParams.count == fn.params.count
+                && zip(expParams, fn.params.map(\.type)).allSatisfy { $0.runtimeEquivalent($1) }
+                && expRet.runtimeEquivalent(fn.returnType)
                 && fn.effects.isSubset(of: expEffects)
                 && (!expPure || fn.isPure)
         case (.invocation(let expRet, let expEffects, let expPure), .invocation(let box)):
-            return expRet == box.returnType
+            return expRet.runtimeEquivalent(box.returnType)
                 && box.effects.isSubset(of: expEffects)
                 && (!expPure || box.isPure)
         case (.threadHandle(let expRet), .threadHandle(let box)):
-            return expRet == box.returnType
+            return expRet.runtimeEquivalent(box.returnType)
         case (.pointer(let expKind, let expPointee), .pointer(let actKind, let box)):
             switch expKind {
             case .local(_, let expMut):
@@ -1368,6 +1379,7 @@ public final class LilaInterpreter: Sendable {
     private let outputHandler: OutputHandler
     private let warningHandler: WarningHandler
     public let backend: LilaExecutionBackend
+    public let runtimeHost: LilaRuntimeHost
 
     public init(
         backend: LilaExecutionBackend = .vm,
@@ -1376,6 +1388,18 @@ public final class LilaInterpreter: Sendable {
     ) {
         self.backend = backend
         self.outputHandler = output
+        self.warningHandler = warningHandler
+        self.runtimeHost = LilaRuntimeHost(output: output)
+    }
+
+    public init(
+        backend: LilaExecutionBackend = .vm,
+        runtimeHost: LilaRuntimeHost,
+        warningHandler: @escaping WarningHandler = { _ in }
+    ) {
+        self.backend = backend
+        self.runtimeHost = runtimeHost
+        self.outputHandler = runtimeHost.output
         self.warningHandler = warningHandler
     }
 
@@ -1942,6 +1966,17 @@ public final class LilaInterpreter: Sendable {
             elems[Int(idx)] = nil
             return .buffer(elements: elems, capacity: cap)
 
+        case "__bufLen":
+            let bufVal = try await evaluate(expr: args[0], in: env)
+            guard case .buffer(_, let cap) = bufVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName)
+            }
+            return .int64(Int64(cap))
+
+        case "__formatValue":
+            let val = try await evaluate(expr: args[0], in: env)
+            return .string(val.description)
+
         case "__builtinCompare":
             func unwrap(_ v: LilaValue) -> LilaValue {
                 if case .pointer(_, let box) = v { return box.value }
@@ -2060,7 +2095,49 @@ public final class LilaInterpreter: Sendable {
             }
 
         default:
-            throw LilaRuntimeError.undefinedFunction(name)
+            var scalarArgs: [LilaStdlibIntrinsics.ScalarValue] = []
+            scalarArgs.reserveCapacity(args.count)
+            for argExpr in args {
+                let evaluated = try await evaluate(expr: argExpr, in: env)
+                switch evaluated {
+                case .void: scalarArgs.append(.void)
+                case .boolean(let b): scalarArgs.append(.bool(b))
+                case .int64(let n): scalarArgs.append(.int64(n))
+                case .uint64(let u): scalarArgs.append(.uint64(u))
+                case .float64(let d): scalarArgs.append(.float64(d))
+                case .string(let s): scalarArgs.append(.string(s))
+                default: scalarArgs.append(.void)
+                }
+            }
+            let result: LilaStdlibIntrinsics.ScalarValue
+            do {
+                if let pureRes = try LilaStdlibIntrinsics.executePureScalarIntrinsic(name: name, args: scalarArgs) {
+                    result = pureRes
+                } else if let effRes = try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(
+                    name: name,
+                    args: scalarArgs,
+                    host: runtimeHost
+                ) {
+                    result = effRes
+                } else {
+                    throw LilaRuntimeError.undefinedFunction(name)
+                }
+            } catch let trap as LilaIntrinsicTrap {
+                switch trap {
+                case .trapped(let msg):
+                    throw LilaRuntimeError.trap(msg)
+                }
+            }
+            switch result {
+            case .void: return .void
+            case .bool(let b): return .boolean(b)
+            case .int64(let n): return .int64(n)
+            case .uint64(let u): return .uint64(u)
+            case .float64(let d): return .float64(d)
+            case .string(let s): return .string(s)
+            case .stringBuffer(let items):
+                return .buffer(elements: items.map { LilaValue.string($0) }, capacity: items.count)
+            }
         }
     }
 
@@ -3278,7 +3355,7 @@ public final class LilaInterpreter: Sendable {
                     if backend == .vm {
                         let irModule = try LilaIRLowerer.lowerProgram(statements: statements, mainName: mainName)
                         let bcModule = LilaBytecodeCompiler.compile(irModule)
-                        let vm = LilaVM(module: bcModule, mode: .runtime(output: outputHandler))
+                        let vm = LilaVM(module: bcModule, mode: .runtime(output: outputHandler), runtimeHost: runtimeHost)
                         return try await vm.runProgram()
                     }
 
@@ -3405,7 +3482,8 @@ public final class LilaInterpreter: Sendable {
                                 let vm = LilaVM(
                                     module: state.bytecode,
                                     mode: .runtime(output: outputHandler),
-                                    globals: state.globals
+                                    globals: state.globals,
+                                    runtimeHost: runtimeHost
                                 )
                                 let val = try await vm.runAsync(funcID: entryID)
                                 if turn.printsLastExpr {
@@ -3484,6 +3562,72 @@ public final class LilaInterpreter: Sendable {
             lock.lock()
             defer { lock.unlock() }
             warnings.append(warning)
+        }
+    }
+
+    /// Convenience utility to run a program and capture stdout, stderr, and mocked stdin/args.
+    public static func runAndCaptureIO(
+        source: String,
+        stdinLines: [String] = [],
+        programArgs: [String] = [],
+        environment: LilaEnvironment = LilaEnvironment(),
+        backend: LilaExecutionBackend = .vm
+    ) async throws -> (stdout: String, stderr: String) {
+        try await runAndCaptureIO(
+            files: [LilaSourceFile(name: "main.lila", source: source)],
+            stdinLines: stdinLines,
+            programArgs: programArgs,
+            environment: environment,
+            backend: backend
+        )
+    }
+
+    /// Convenience utility to run multi-file programs and capture stdout, stderr, and mocked stdin/args.
+    public static func runAndCaptureIO(
+        files: [LilaSourceFile],
+        stdinLines: [String] = [],
+        programArgs: [String] = [],
+        environment: LilaEnvironment = LilaEnvironment(),
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
+        backend: LilaExecutionBackend = .vm
+    ) async throws -> (stdout: String, stderr: String) {
+        let outCollector = OutputCollector()
+        let errCollector = OutputCollector()
+        let stdinBox = StdinLineFeed(lines: stdinLines)
+        let host = LilaRuntimeHost(
+            output: { outCollector.append($0) },
+            errorOutput: { errCollector.append($0) },
+            readLineHandler: { stdinBox.nextLine() },
+            flushHandler: {},
+            programArgs: programArgs
+        )
+        let interpreter = LilaInterpreter(backend: backend, runtimeHost: host)
+        _ = try await interpreter.run(
+            files: files,
+            environment: environment,
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot
+        )
+        return (outCollector.buffer, errCollector.buffer)
+    }
+
+    private final class StdinLineFeed: @unchecked Sendable {
+        private var lines: [String]
+        private var index: Int = 0
+        private let lock = NSLock()
+
+        init(lines: [String]) {
+            self.lines = lines
+        }
+
+        func nextLine() -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard index < lines.count else { return nil }
+            let line = lines[index]
+            index += 1
+            return line
         }
     }
 

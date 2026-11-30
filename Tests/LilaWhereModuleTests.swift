@@ -103,7 +103,7 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testPermittedDeclarationsAndConstantOrdering() async throws {
         let source = """
-        open Collections
+        open std.collections
 
         func runDemo() -> Int {
             let pair := Boxed(first: OFFSET, second: comptime scaled(BASE))
@@ -558,8 +558,8 @@ final class LilaWhereModuleTests: XCTestCase {
             let fn := makeAdder()
             println(fn(5))
 
-            let handle := LiThreads.launch(invocation worker(21))
-            println(LiThreads.join(takes handle))
+            let handle := std.threads.launch(invocation worker(21))
+            println(std.threads.join(takes handle))
         }
         """
         try await assertEqualAsync(try await runOutput(source), "15\n42\n")

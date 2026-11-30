@@ -1,0 +1,272 @@
+module std.collections
+
+public struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+@sideEffects(none)
+public func contains<T: Equatable>(items: Array<T>, target: T) -> Bool {
+    var i := 0
+    while i < items.count() {
+        if items.get(i) == target {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+@sideEffects(none)
+public func indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
+    var i := 0
+    while i < items.count() {
+        if items.get(i) == target {
+            return Some(i)
+        }
+        i := i + 1
+    }
+    return None
+}
+
+@sideEffects(none)
+public func map<T, U>(items: Array<T>, f: @pure (T) -> U) -> Array<U> {
+    var out := arrayWithCapacity<U>(items.count())
+    var i := 0
+    while i < items.count() {
+        out.add(f(items.get(i)))
+        i := i + 1
+    }
+    return out
+}
+
+@sideEffects(none)
+public func filter<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Array<T> {
+    var out := Array<T>()
+    var i := 0
+    while i < items.count() {
+        let item := items.get(i)
+        if pred(item) {
+            out.add(item)
+        }
+        i := i + 1
+    }
+    return out
+}
+
+@pure
+public func fold<T, Acc>(items: Array<T>, initial: Acc, combine: @pure (Acc, T) -> Acc) -> Acc {
+    var acc := initial
+    var i := 0
+    while i < items.count() {
+        acc := combine(acc, items.get(i))
+        i := i + 1
+    }
+    return acc
+}
+
+@pure
+public func any<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
+    var i := 0
+    while i < items.count() {
+        if pred(items.get(i)) {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+@pure
+public func all<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
+    var i := 0
+    while i < items.count() {
+        if !pred(items.get(i)) {
+            return false
+        }
+        i := i + 1
+    }
+    return true
+}
+
+@pure
+public func find<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Optional<T> {
+    var i := 0
+    while i < items.count() {
+        let item := items.get(i)
+        if pred(item) {
+            return Some(item)
+        }
+        i := i + 1
+    }
+    return None
+}
+
+@pure
+public func countWhere<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Int {
+    var n := 0
+    var i := 0
+    while i < items.count() {
+        if pred(items.get(i)) {
+            n := n + 1
+        }
+        i := i + 1
+    }
+    return n
+}
+
+@sideEffects(none)
+public func sort<T: Comparable>(items: Array<T>) -> Array<T> {
+    var arr := items.clone()
+    let n := arr.count()
+    if n <= 1 {
+        return arr
+    }
+    // Build max-heap
+    var start := n / 2 - 1
+    while start >= 0 {
+        var root := start
+        while root * 2 + 1 < n {
+            let left := root * 2 + 1
+            var swapIdx := root
+            if arr.get(swapIdx).compare(arr.get(left)) < 0 {
+                swapIdx := left
+            }
+            let right := left + 1
+            if right < n && arr.get(swapIdx).compare(arr.get(right)) < 0 {
+                swapIdx := right
+            }
+            if swapIdx == root {
+                break
+            }
+            arr.swap(root, swapIdx)
+            root := swapIdx
+        }
+        start := start - 1
+    }
+    // Extract max elements
+    var end := n - 1
+    while end > 0 {
+        arr.swap(0, end)
+        var root := 0
+        while root * 2 + 1 < end {
+            let left := root * 2 + 1
+            var swapIdx := root
+            if arr.get(swapIdx).compare(arr.get(left)) < 0 {
+                swapIdx := left
+            }
+            let right := left + 1
+            if right < end && arr.get(swapIdx).compare(arr.get(right)) < 0 {
+                swapIdx := right
+            }
+            if swapIdx == root {
+                break
+            }
+            arr.swap(root, swapIdx)
+            root := swapIdx
+        }
+        end := end - 1
+    }
+    return arr
+}
+
+@sideEffects(none)
+public func sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
+    var arr := items.clone()
+    let n := arr.count()
+    if n <= 1 {
+        return arr
+    }
+    var start := n / 2 - 1
+    while start >= 0 {
+        var root := start
+        while root * 2 + 1 < n {
+            let left := root * 2 + 1
+            var swapIdx := root
+            if cmp(arr.get(swapIdx), arr.get(left)) < 0 {
+                swapIdx := left
+            }
+            let right := left + 1
+            if right < n && cmp(arr.get(swapIdx), arr.get(right)) < 0 {
+                swapIdx := right
+            }
+            if swapIdx == root {
+                break
+            }
+            arr.swap(root, swapIdx)
+            root := swapIdx
+        }
+        start := start - 1
+    }
+    var end := n - 1
+    while end > 0 {
+        arr.swap(0, end)
+        var root := 0
+        while root * 2 + 1 < end {
+            let left := root * 2 + 1
+            var swapIdx := root
+            if cmp(arr.get(swapIdx), arr.get(left)) < 0 {
+                swapIdx := left
+            }
+            let right := left + 1
+            if right < end && cmp(arr.get(swapIdx), arr.get(right)) < 0 {
+                swapIdx := right
+            }
+            if swapIdx == root {
+                break
+            }
+            arr.swap(root, swapIdx)
+            root := swapIdx
+        }
+        end := end - 1
+    }
+    return arr
+}
+
+@sideEffects(none)
+public func binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Optional<Int> {
+    var lo := 0
+    var hi := sortedItems.count()
+    while lo < hi {
+        let mid := lo + (hi - lo) / 2
+        let c := sortedItems.get(mid).compare(target)
+        if c == 0 {
+            return Some(mid)
+        }
+        if c < 0 {
+            lo := mid + 1
+        } else {
+            hi := mid
+        }
+    }
+    return None
+}
+
+@sideEffects(none)
+public func zip<A, B>(a: Array<A>, b: Array<B>) -> Array<Pair<A, B>> {
+    var n := a.count()
+    if b.count() < n {
+        n := b.count()
+    }
+    var out := arrayWithCapacity<Pair<A, B>>(n)
+    var i := 0
+    while i < n {
+        out.add(Pair(first: a.get(i), second: b.get(i)))
+        i := i + 1
+    }
+    return out
+}
+
+@sideEffects(none)
+public func range(start: Int, end: Int) -> Array<Int> {
+    if start >= end {
+        return Array<Int>()
+    }
+    var out := arrayWithCapacity<Int>(end - start)
+    var i := start
+    while i < end {
+        out.add(i)
+        i := i + 1
+    }
+    return out
+}

@@ -65,7 +65,7 @@ enum LilaLexicon {
     static let keywords: Set<String> = [
         "let", "var", "if", "else", "print", "println", "true", "false",
         "while", "for", "in", "break", "continue", "func", "return", "struct",
-        "object", "public", "private", "isolated", "mutating", "self", "init",
+        "object", "public", "private", "fileprivate", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
         "union", "match", "compileError", "module", "open", "invocation", "try", "where",
         "synchronized",
@@ -1290,9 +1290,12 @@ struct TypespecBodyParser: Parser {
             }
 
             if let (firstWord, rest) = LilaLexicon.peekWord(input),
-               firstWord == "public" || firstWord == "private" || firstWord == "isolated" {
+               firstWord == "public" || firstWord == "private" || firstWord == "fileprivate" || firstWord == "isolated" {
                 if firstWord == "private" {
                     throw LilaSyntaxError("typespec requirements cannot be marked 'private'", at: input)
+                }
+                if firstWord == "fileprivate" {
+                    throw LilaSyntaxError("typespec requirements cannot be marked 'fileprivate'", at: input)
                 }
                 if firstWord == "isolated" {
                     throw LilaSyntaxError("typespec requirements cannot be marked 'isolated'", at: input)
@@ -2202,14 +2205,84 @@ private func parseDottedModulePath(_ input: inout Substring, role: String = "mod
     return segments
 }
 
-/// `open Module[.Submodule...]`
+/// `[public] open Module[.Submodule...] [as Alias | { item1 [as alias1], ... }]`
 struct OpenDeclarationParser: Parser {
+    var isPublic: Bool = false
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("open").parse(&input)
         try Spaces(includesLineBreaks: false).parse(&input)
         let segments = try parseDottedModulePath(&input)
-        return .openDecl(path: segments)
+
+        var sameLineProbe = input
+        try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
+
+        if let (nextWord, afterWord) = LilaLexicon.peekWord(sameLineProbe), nextWord == "as" {
+            var afterAs = afterWord
+            let beforeSpace = afterAs.startIndex
+            try Spaces(includesLineBreaks: false).parse(&afterAs)
+            guard afterAs.startIndex > beforeSpace else {
+                throw LilaSyntaxError("expected whitespace and module alias after 'as'", at: sameLineProbe)
+            }
+            let aliasName = try Name(role: "module alias").parse(&afterAs)
+            input = afterAs
+            return .openDecl(isPublic: isPublic, path: segments, kind: .moduleAlias(aliasName))
+        }
+
+        if sameLineProbe.first == LilaLexicon.blockOpen {
+            input = sameLineProbe.dropFirst()
+            var items: [LilaOpenItem] = []
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == LilaLexicon.blockClose {
+                throw LilaSyntaxError("selective 'open' list cannot be empty", at: input)
+            }
+            while true {
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == LilaLexicon.blockClose {
+                    break
+                }
+                let itemName = try Name(role: "imported symbol").parse(&input)
+                var itemAlias: String? = nil
+                var aliasProbe = input
+                try Spaces(includesLineBreaks: false).parse(&aliasProbe)
+                if let (word, afterWord) = LilaLexicon.peekWord(aliasProbe), word == "as" {
+                    var afterAs = afterWord
+                    let beforeSpace = afterAs.startIndex
+                    try Spaces(includesLineBreaks: false).parse(&afterAs)
+                    guard afterAs.startIndex > beforeSpace else {
+                        throw LilaSyntaxError("expected whitespace and symbol alias after 'as'", at: aliasProbe)
+                    }
+                    itemAlias = try Name(role: "symbol alias").parse(&afterAs)
+                    input = afterAs
+                }
+                items.append(LilaOpenItem(name: itemName, alias: itemAlias))
+                try Spaces(includesLineBreaks: true).parse(&input)
+                if input.first == "," {
+                    input = input.dropFirst()
+                    try Spaces(includesLineBreaks: true).parse(&input)
+                    if input.first == LilaLexicon.blockClose {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+            try BlockClose().parse(&input)
+            return .openDecl(isPublic: isPublic, path: segments, kind: .selective(items))
+        }
+
+        var nextLineProbe = sameLineProbe
+        try Spaces(includesLineBreaks: true).parse(&nextLineProbe)
+        if nextLineProbe.first == LilaLexicon.blockOpen {
+            throw LilaSyntaxError(
+                "opening '{' of selective 'open' must be on the same line as 'open \(segments.joined(separator: "."))'",
+                at: nextLineProbe
+            )
+        }
+
+        input = sameLineProbe
+        return .openDecl(isPublic: isPublic, path: segments, kind: .all)
     }
 }
 
@@ -2420,7 +2493,7 @@ struct WhereDeclarationParser: Parser {
             let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
             input = probe
             if let (visWord, _) = LilaLexicon.peekWord(input),
-               visWord == "public" || visWord == "private" || visWord == "isolated" {
+               visWord == "public" || visWord == "private" || visWord == "fileprivate" || visWord == "isolated" {
                 throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier '\(visWord)'")
             }
             guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
@@ -2449,7 +2522,7 @@ struct WhereDeclarationParser: Parser {
         if LilaLexicon.isIdentifierStart(first) {
             var wordProbe = probe
             let word = try Word().parse(&wordProbe)
-            if word == "public" || word == "private" || word == "isolated" {
+            if word == "public" || word == "private" || word == "fileprivate" || word == "isolated" {
                 throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier '\(word)'")
             }
             switch word {
@@ -2589,11 +2662,14 @@ struct StructDeclarationParser: Parser {
                     }
                     throw LilaSyntaxError("'isolated' can only be used on object fields, not struct fields", at: fieldPos)
                 }
-                if word == "public" || word == "private" || word == "mutating" {
+                if word == "public" || word == "private" || word == "fileprivate" || word == "mutating" {
                     var afterMod = afterWord
                     try Spaces().parse(&afterMod)
                     if LilaLexicon.peekWord(afterMod)?.word == "deinit" {
                         throw LilaSyntaxError("'deinit' cannot be marked '\(word)'", at: fieldPos)
+                    }
+                    if word == "fileprivate" {
+                        throw LilaSyntaxError("'fileprivate' can only be used on module-level declarations, not struct fields", at: fieldPos)
                     }
                 }
             }
@@ -2664,11 +2740,13 @@ struct ObjectDeclarationParser: Parser {
             var explicitVisibility: LilaVisibility? = nil
             var visPos = input
             if let (firstWord, rest) = LilaLexicon.peekWord(input),
-               firstWord == "public" || firstWord == "private" || firstWord == "isolated" {
+               firstWord == "public" || firstWord == "private" || firstWord == "fileprivate" || firstWord == "isolated" {
                 visPos = input
                 switch firstWord {
                 case "public": explicitVisibility = .public
                 case "private": explicitVisibility = .private
+                case "fileprivate":
+                    throw LilaSyntaxError("'fileprivate' can only be used on module-level declarations, not object members", at: input)
                 case "isolated": explicitVisibility = .isolated
                 default: break
                 }
@@ -3299,7 +3377,7 @@ private func parseAfterSynchronizedKeyword(
         throw LilaSyntaxError("'synchronized' can only modify 'object'", at: input)
     }
     switch nextWord {
-    case "public", "private":
+    case "public", "private", "fileprivate":
         throw LilaSyntaxError("'\(nextWord)' must appear before 'synchronized' (e.g. '@sideEffects(none) \(nextWord) synchronized object ...')", at: input)
     case "object":
         return try ObjectDeclarationParser(visibility: visibility, annotations: annotations, isSynchronized: true).parse(&input)
@@ -3322,8 +3400,13 @@ struct StatementParser: Parser {
             input = probe
             var visibility: LilaVisibility = .private
             if let (visWord, afterVis) = LilaLexicon.peekWord(input),
-               visWord == "public" || visWord == "private" {
-                visibility = (visWord == "public") ? .public : .private
+               visWord == "public" || visWord == "private" || visWord == "fileprivate" {
+                switch visWord {
+                case "public": visibility = .public
+                case "private": visibility = .private
+                case "fileprivate": visibility = .fileprivate
+                default: break
+                }
                 input = afterVis
                 try Spaces().parse(&input)
             }
@@ -3354,8 +3437,13 @@ struct StatementParser: Parser {
             var wordProbe = probe
             let word = try Word().parse(&wordProbe)
 
-            if word == "public" || word == "private" {
-                let visibility: LilaVisibility = (word == "public") ? .public : .private
+            if word == "public" || word == "private" || word == "fileprivate" {
+                let visibility: LilaVisibility
+                switch word {
+                case "public": visibility = .public
+                case "fileprivate": visibility = .fileprivate
+                default: visibility = .private
+                }
                 input = wordProbe
                 try Spaces().parse(&input)
                 if input.first == "@" {
@@ -3367,8 +3455,13 @@ struct StatementParser: Parser {
                 var targetProbe = input
                 let targetWord = try Word().parse(&targetProbe)
                 switch targetWord {
-                case "public", "private", "isolated":
+                case "public", "private", "fileprivate", "isolated":
                     throw LilaSyntaxError("duplicate or conflicting visibility modifier '\(targetWord)'", at: input)
+                case "open":
+                    guard visibility == .public else {
+                        throw LilaSyntaxError("'open' cannot be marked '\(word)'", at: input)
+                    }
+                    return try OpenDeclarationParser(isPublic: true).parse(&input)
                 case "let":
                     return try LetDeclaration(visibility: visibility).parse(&input)
                 case "func":

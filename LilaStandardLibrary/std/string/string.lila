@@ -1,0 +1,227 @@
+module std.string
+
+open std.collections { Array, arrayWithCapacity }
+
+@pure
+public func length(s: String) -> Int {
+    return __strLen(s)
+}
+
+@pure
+public func byteLength(s: String) -> Int {
+    return __strByteLen(s)
+}
+
+@pure
+public func isEmpty(s: String) -> Bool {
+    return __strByteLen(s) == 0
+}
+
+@pure
+public func charAt(s: String, index: Int) -> Optional<String> {
+    let len := __strLen(s)
+    if index < 0 || index >= len {
+        return None
+    }
+    return Some(__strCharAt(s, index))
+}
+
+@pure
+public func slice(s: String, start: Int, end: Int) -> Optional<String> {
+    let len := __strLen(s)
+    if start < 0 || end < start || end > len {
+        return None
+    }
+    return Some(__strSlice(s, start, end))
+}
+
+@pure
+public func indexOf(s: String, needle: String) -> Optional<Int> {
+    let idx := __strIndexOf(s, needle, 0)
+    if idx < 0 {
+        return None
+    }
+    return Some(idx)
+}
+
+@pure
+public func lastIndexOf(s: String, needle: String) -> Optional<Int> {
+    let idx := __strLastIndexOf(s, needle)
+    if idx < 0 {
+        return None
+    }
+    return Some(idx)
+}
+
+@pure
+public func contains(s: String, needle: String) -> Bool {
+    return __strIndexOf(s, needle, 0) >= 0
+}
+
+@pure
+public func startsWith(s: String, prefix: String) -> Bool {
+    let sLen := __strLen(s)
+    let pLen := __strLen(prefix)
+    if pLen > sLen {
+        return false
+    }
+    if pLen == 0 {
+        return true
+    }
+    return __strSlice(s, 0, pLen) == prefix
+}
+
+@pure
+public func endsWith(s: String, suffix: String) -> Bool {
+    let sLen := __strLen(s)
+    let sufLen := __strLen(suffix)
+    if sufLen > sLen {
+        return false
+    }
+    if sufLen == 0 {
+        return true
+    }
+    return __strSlice(s, sLen - sufLen, sLen) == suffix
+}
+
+@pure
+public func trim(s: String) -> String {
+    return __strTrim(s)
+}
+
+@pure
+public func trimStart(s: String) -> String {
+    return __strTrimStart(s)
+}
+
+@pure
+public func trimEnd(s: String) -> String {
+    return __strTrimEnd(s)
+}
+
+@pure
+public func toLower(s: String) -> String {
+    return __strToLower(s)
+}
+
+@pure
+public func toUpper(s: String) -> String {
+    return __strToUpper(s)
+}
+
+@sideEffects(none)
+public func replace(s: String, from: String, to: String) -> String {
+    let fromLen := __strLen(from)
+    if fromLen == 0 {
+        return s
+    }
+    let sLen := __strLen(s)
+    var sb := StringBuilder()
+    var pos := 0
+    while pos <= sLen {
+        let found := __strIndexOf(s, from, pos)
+        if found < 0 {
+            if pos < sLen {
+                sb.append(__strSlice(s, pos, sLen))
+            }
+            break
+        }
+        if found > pos {
+            sb.append(__strSlice(s, pos, found))
+        }
+        sb.append(to)
+        pos := found + fromLen
+    }
+    return sb.toString()
+}
+
+@sideEffects(none)
+public func repeat(s: String, count: Int) -> String {
+    if count < 0 {
+        __trap("std.string.repeat count cannot be negative")
+    }
+    if count == 0 || __strByteLen(s) == 0 {
+        return ""
+    }
+    var sb := StringBuilder()
+    var _loopIdx1 := 0
+    while _loopIdx1 < count {
+        sb.append(s)
+        _loopIdx1 := _loopIdx1 + 1
+    }
+    return sb.toString()
+}
+
+@sideEffects(none)
+public func chars(s: String) -> Array<String> {
+    let n := __strLen(s)
+    var out := arrayWithCapacity<String>(n)
+    var i := 0
+    while i < n {
+        out.add(__strCharAt(s, i))
+        i := i + 1
+    }
+    return out
+}
+
+@sideEffects(none)
+public func split(s: String, sep: String) -> Array<String> {
+    let sepLen := __strLen(sep)
+    if sepLen == 0 {
+        return chars(s)
+    }
+    let sLen := __strLen(s)
+    var out := Array<String>()
+    var pos := 0
+    while true {
+        let found := __strIndexOf(s, sep, pos)
+        if found < 0 {
+            out.add(__strSlice(s, pos, sLen))
+            break
+        }
+        out.add(__strSlice(s, pos, found))
+        pos := found + sepLen
+    }
+    return out
+}
+
+@sideEffects(none)
+public func lines(s: String) -> Array<String> {
+    if __strByteLen(s) == 0 {
+        return Array<String>()
+    }
+    let raw := split(s, "\n")
+    var limit := raw.count()
+    if limit > 0 && __strByteLen(raw.get(limit - 1)) == 0 {
+        limit := limit - 1
+    }
+    var out := arrayWithCapacity<String>(limit)
+    var i := 0
+    while i < limit {
+        var line := raw.get(i)
+        if endsWith(line, "\r") {
+            line := __strSlice(line, 0, __strLen(line) - 1)
+        }
+        out.add(line)
+        i := i + 1
+    }
+    return out
+}
+
+@sideEffects(none)
+public func join(parts: Array<String>, sep: String) -> String {
+    let n := parts.count()
+    if n == 0 {
+        return ""
+    }
+    var sb := StringBuilder()
+    var i := 0
+    while i < n {
+        if i > 0 {
+            sb.append(sep)
+        }
+        sb.append(parts.get(i))
+        i := i + 1
+    }
+    return sb.toString()
+}

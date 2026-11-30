@@ -643,7 +643,7 @@ extension LilaTypeChecker {
                 let tSlot = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 _ = try inferWalkExpr(index, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 var elemExp: WhereSlotState = .unknown
-                if case .concrete(.generic(name: "Collections.Array", args: let args)) = tSlot, let el = args.first {
+                if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = tSlot, let el = args.first {
                     elemExp = .concrete(el)
                 }
                 _ = try inferWalkExpr(val, expected: elemExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -676,7 +676,7 @@ extension LilaTypeChecker {
             case .forEachLoop(let varName, let coll, let body):
                 let cSlot = try inferWalkExpr(coll, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 var bodyLocals = localVars
-                if case .concrete(.generic(name: "Collections.Array", args: let args)) = cSlot, let el = args.first {
+                if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = cSlot, let el = args.first {
                     bodyLocals[varName] = .concrete(el)
                 }
                 try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -1236,7 +1236,7 @@ extension LilaTypeChecker {
 
         case .arrayLiteral(let elems), .unopenedArrayLiteral(let elems):
             var elemExp: WhereSlotState = .unknown
-            if case .concrete(.generic(name: "Collections.Array", args: let args)) = expected, let el = args.first {
+            if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = expected, let el = args.first {
                 elemExp = .concrete(el)
             }
             var foundElem: WhereSlotState = elemExp
@@ -1247,14 +1247,14 @@ extension LilaTypeChecker {
                 }
             }
             if case .concrete(let elT) = foundElem {
-                return .concrete(.generic(name: "Collections.Array", args: [elT]))
+                return .concrete(.generic(name: LilaStdlibNames.array, args: [elT]))
             }
             return .unknown
 
         case .subscriptAccess(let target, let index):
             let tSlot = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             _ = try inferWalkExpr(index, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            if case .concrete(.generic(name: "Collections.Array", args: let args)) = tSlot, let el = args.first {
+            if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = tSlot, let el = args.first {
                 return .concrete(el)
             }
             return .unknown

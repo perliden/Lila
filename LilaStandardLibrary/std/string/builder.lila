@@ -1,0 +1,53 @@
+module std.string
+
+open std.collections { Array }
+
+public object StringBuilder {
+    private var chunks: Array<String>
+    private var totalScalarLen: Int
+
+    public func init() {
+        self.chunks := Array<String>()
+        self.totalScalarLen := 0
+    }
+
+    public func count() -> Int {
+        return self.totalScalarLen
+    }
+
+    public func isEmpty() -> Bool {
+        return self.totalScalarLen == 0
+    }
+
+    public mutating func append(s: String) {
+        if __strByteLen(s) == 0 {
+            return
+        }
+        self.chunks.add(s)
+        self.totalScalarLen := self.totalScalarLen + __strLen(s)
+    }
+
+    public mutating func appendLine(s: String) {
+        if __strByteLen(s) > 0 {
+            self.chunks.add(s)
+        }
+        self.chunks.add("\n")
+        self.totalScalarLen := self.totalScalarLen + __strLen(s) + 1
+    }
+
+    public func toString() -> String {
+        let n := self.chunks.count()
+        var out := ""
+        var i := 0
+        while i < n {
+            out := out ++ self.chunks.get(i)
+            i := i + 1
+        }
+        return out
+    }
+
+    public mutating func clear() {
+        self.chunks.clear()
+        self.totalScalarLen := 0
+    }
+}

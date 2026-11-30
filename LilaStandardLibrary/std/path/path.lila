@@ -1,0 +1,164 @@
+module std.path
+
+open std.collections { Array }
+open std.string {
+    startsWith,
+    endsWith,
+    split,
+    join as strJoin,
+    lastIndexOf
+}
+
+@pure
+public func isAbsolute(p: String) -> Bool {
+    return startsWith(p, "/")
+}
+
+@pure
+public func join(a: String, b: String) -> String {
+    if __strByteLen(b) == 0 {
+        return a
+    }
+    if isAbsolute(b) || __strByteLen(a) == 0 {
+        return b
+    }
+    if endsWith(a, "/") {
+        return a ++ b
+    }
+    return a ++ "/" ++ b
+}
+
+@pure
+fileprivate func trimTrailingSlashes(p: String) -> String {
+    var end := __strLen(p)
+    while end > 0 && __strCharAt(p, end - 1) == "/" {
+        end := end - 1
+    }
+    if end == 0 {
+        if isAbsolute(p) {
+            return "/"
+        }
+        return ""
+    }
+    return __strSlice(p, 0, end)
+}
+
+@pure
+public func dirname(p: String) -> String {
+    if __strByteLen(p) == 0 {
+        return "."
+    }
+    let cleaned := trimTrailingSlashes(p)
+    if cleaned == "/" {
+        return "/"
+    }
+    if __strByteLen(cleaned) == 0 {
+        return "."
+    }
+    let slash := lastIndexOf(cleaned, "/")
+    match slash {
+        None => { return "." }
+        Some(idx) => {
+            if idx == 0 {
+                return "/"
+            }
+            return __strSlice(cleaned, 0, idx)
+        }
+    }
+}
+
+@pure
+public func basename(p: String) -> String {
+    if __strByteLen(p) == 0 {
+        return ""
+    }
+    let cleaned := trimTrailingSlashes(p)
+    if cleaned == "/" {
+        return "/"
+    }
+    if __strByteLen(cleaned) == 0 {
+        return ""
+    }
+    let slash := lastIndexOf(cleaned, "/")
+    match slash {
+        None => { return cleaned }
+        Some(idx) => {
+            return __strSlice(cleaned, idx + 1, __strLen(cleaned))
+        }
+    }
+}
+
+@pure
+public func extension(p: String) -> Optional<String> {
+    let base := basename(p)
+    if __strByteLen(base) == 0 || base == "/" || base == "." || base == ".." {
+        return None
+    }
+    let dot := lastIndexOf(base, ".")
+    match dot {
+        None => { return None }
+        Some(idx) => {
+            let len := __strLen(base)
+            if idx == 0 || idx + 1 >= len {
+                return None
+            }
+            return Some(__strSlice(base, idx + 1, len))
+        }
+    }
+}
+
+@pure
+public func stem(p: String) -> String {
+    let base := basename(p)
+    if __strByteLen(base) == 0 || base == "/" || base == "." || base == ".." {
+        return base
+    }
+    let dot := lastIndexOf(base, ".")
+    match dot {
+        None => { return base }
+        Some(idx) => {
+            if idx == 0 {
+                return base
+            }
+            return __strSlice(base, 0, idx)
+        }
+    }
+}
+
+@sideEffects(none)
+public func normalize(p: String) -> String {
+    if __strByteLen(p) == 0 {
+        return "."
+    }
+    let abs := isAbsolute(p)
+    let parts := split(p, "/")
+    var stack := Array<String>()
+    var i := 0
+    while i < parts.count() {
+        let seg := parts.get(i)
+        i := i + 1
+        if __strByteLen(seg) == 0 || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            let n := stack.count()
+            if n > 0 && stack.get(n - 1) != ".." {
+                let _ := stack.pop()
+            } else {
+                if !abs {
+                    stack.add("..")
+                }
+            }
+        } else {
+            stack.add(seg)
+        }
+    }
+    let joined := strJoin(stack, "/")
+    if abs {
+        return "/" ++ joined
+    }
+    if __strByteLen(joined) == 0 {
+        return "."
+    }
+    return joined
+}

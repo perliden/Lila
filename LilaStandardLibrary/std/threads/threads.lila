@@ -1,0 +1,107 @@
+module std.threads
+
+open std.collections { Array }
+
+fileprivate comptime func arrayContainsString(items: Array<String>, target: String) -> Bool {
+    var i := 0
+    while i < items.count() {
+        if items.get(i) == target {
+            return true
+        }
+        i := i + 1
+    }
+    return false
+}
+
+fileprivate comptime func cloneAndAppend(items: Array<String>, extra: String) -> Array<String> {
+    var next := Array<String>()
+    var i := 0
+    while i < items.count() {
+        next.add(items.get(i))
+        i := i + 1
+    }
+    next.add(extra)
+    return next
+}
+
+fileprivate comptime func checkTypeTransferable(t: ReflectType, visited: Array<String>) -> Void {
+    let tName := t.name()
+    if arrayContainsString(visited, tName) {
+        return
+    }
+    if reflect.isPointer(t) {
+        let acc := reflect.pointerAccess(t)
+        if acc == "local" {
+            compileError("type '" ++ tName ++ "' cannot cross threads: local access cannot cross threads")
+        }
+        if acc == "multiple" && reflect.isPointerMutable(t) {
+            compileError("type '" ++ tName ++ "' cannot cross threads: mutable multiple ptr cannot cross threads")
+        }
+        let nextVisited := cloneAndAppend(visited, tName)
+        checkTypeTransferable(reflect.pointee(t), nextVisited)
+        return
+    }
+    if reflect.isArray(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        checkTypeTransferable(reflect.elementType(t), nextVisited)
+        return
+    }
+    if reflect.isNewtype(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        checkTypeTransferable(reflect.underlyingType(t), nextVisited)
+        return
+    }
+    if reflect.isStruct(t) || reflect.isObject(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        let fields := reflect.fields(t)
+        var i := 0
+        while i < fields.count() {
+            checkTypeTransferable(fields[i].type(), nextVisited)
+            i := i + 1
+        }
+        return
+    }
+    if reflect.isUnion(t) {
+        let nextVisited := cloneAndAppend(visited, tName)
+        let variants := reflect.variants(t)
+        var i := 0
+        while i < variants.count() {
+            let v := variants[i]
+            var j := 0
+            while j < v.fieldCount() {
+                checkTypeTransferable(v.fieldTypeHandle(j), nextVisited)
+                j := j + 1
+            }
+            i := i + 1
+        }
+        return
+    }
+}
+
+public func launch<R>(
+    takes comptime function: single ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>
+) -> single ptr LiThreadHandle<R> {
+    comptime {
+        let effs := reflect.sideEffects(function)
+        var i := 0
+        while i < effs.count() {
+            let eff := effs[i]
+            if !reflect.callerPermitsSideEffect(eff) {
+                compileError("thread worker requires side effect '" ++ eff ++ "' not permitted by caller")
+            }
+            i := i + 1
+        }
+        let params := reflect.params(function)
+        var j := 0
+        while j < params.count() {
+            checkTypeTransferable(params[j].type(), Array<String>())
+            j := j + 1
+        }
+        checkTypeTransferable(reflect.returnType(function), Array<String>())
+    }
+    return __spawnUnchecked(takes function)
+}
+
+public func join<R>(takes handle: single ptr LiThreadHandle<R>) -> R {
+    return __joinThread(takes handle)
+}
