@@ -3178,13 +3178,17 @@ public final class LilaInterpreter: Sendable {
     public func run(
         files: [LilaSourceFile],
         environment: LilaEnvironment = LilaEnvironment(),
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil
     ) async throws -> Int32 {
-        let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
+        let parsedFiles = try files.map {
+            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
+        }
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
             files: parsedFiles,
             requireEntryFile: true,
             stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
             comptimeBackend: backend
         )
         for warning in checked.warnings {
@@ -3200,22 +3204,27 @@ public final class LilaInterpreter: Sendable {
     public static func checkOnly(
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm
     ) throws {
-        _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath, backend: backend)
+        _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath, sourceRoot: sourceRoot, backend: backend)
     }
 
     /// Parses and type-checks a set of LILA files without executing `main()`, returning compile warnings.
     public static func checkOnlyWithWarnings(
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm
     ) throws -> [LilaCompileWarning] {
-        let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
+        let parsedFiles = try files.map {
+            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
+        }
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
             files: parsedFiles,
             requireEntryFile: false,
             stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
             comptimeBackend: backend
         )
         return checked.warnings
@@ -3225,13 +3234,17 @@ public final class LilaInterpreter: Sendable {
     public static func dumpIR(
         files: [LilaSourceFile],
         includeBytecode: Bool = false,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil
     ) throws -> String {
-        let parsedFiles = try files.map { LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source)) }
+        let parsedFiles = try files.map {
+            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
+        }
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
             files: parsedFiles,
             requireEntryFile: false,
             stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
             comptimeBackend: .vm
         )
         let irModule = try LilaIRLowerer.lowerProgram(statements: checked.statements, mainName: checked.mainName)
@@ -3318,14 +3331,44 @@ public final class LilaInterpreter: Sendable {
         files: [LilaSourceFile],
         environment: LilaEnvironment = LilaEnvironment(),
         stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm
     ) async throws -> String {
+        try await runAndCaptureOutputWithWarnings(
+            files: files,
+            environment: environment,
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
+            backend: backend
+        ).output
+    }
+
+    /// Convenience utility to run a multi-file program and capture both stdout output and compile warnings.
+    public static func runAndCaptureOutputWithWarnings(
+        files: [LilaSourceFile],
+        environment: LilaEnvironment = LilaEnvironment(),
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
+        backend: LilaExecutionBackend = .vm
+    ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = OutputCollector()
-        let interpreter = LilaInterpreter(backend: backend) { text in
-            collector.append(text)
-        }
-        _ = try await interpreter.run(files: files, environment: environment, stdlibPath: stdlibPath)
-        return collector.buffer
+        let warningCollector = WarningCollector()
+        let interpreter = LilaInterpreter(
+            backend: backend,
+            output: { text in
+                collector.append(text)
+            },
+            warningHandler: { warning in
+                warningCollector.append(warning)
+            }
+        )
+        _ = try await interpreter.run(
+            files: files,
+            environment: environment,
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot
+        )
+        return (collector.buffer, warningCollector.warnings)
     }
 
     /// Interactive REPL execution: executes statements and expressions directly without requiring `func main()`.

@@ -6,7 +6,24 @@
 
 import Foundation
 
-// MARK: - Standard Library Locator
+// MARK: - Standard Library & Source Discovery
+
+public enum LilaSourceLoadError: Error, Equatable, Sendable, CustomStringConvertible {
+    case pathNotFound(String)
+    case unreadableFile(String)
+    case noLilaFilesInDirectory(String)
+
+    public var description: String {
+        switch self {
+        case .pathNotFound(let path):
+            return "Error: Path not found '\(path)'"
+        case .unreadableFile(let path):
+            return "Error: Could not read file at '\(path)'"
+        case .noLilaFilesInDirectory(let path):
+            return "Error: No '.lila' source files found in directory '\(path)'"
+        }
+    }
+}
 
 public enum LilaModuleLoader {
     /// Locates the `LilaStandardLibrary` directory.
@@ -62,11 +79,88 @@ public enum LilaModuleLoader {
 
         return nil
     }
+
+    /// Recursively discovers all `.lila` files in `directoryURL`, sorted deterministically by standardized path.
+    public static func discoverLilaFiles(in directoryURL: URL) -> [URL] {
+        let fm = FileManager.default
+        let rootURL = directoryURL.standardizedFileURL
+        guard let enumerator = fm.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var found: [URL] = []
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "lila" else { continue }
+            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+            if values?.isRegularFile == true {
+                found.append(fileURL.standardizedFileURL)
+            }
+        }
+        return found.sorted { $0.path < $1.path }
+    }
+
+    /// Loads `.lila` source files from file and/or directory paths (scanning directories recursively).
+    public static func loadSourceFiles(from paths: [String]) throws -> (files: [LilaSourceFile], sourceRoot: String?) {
+        let fm = FileManager.default
+        var files: [LilaSourceFile] = []
+        var seenPaths: Set<String> = []
+        var singleDirRoot: String? = nil
+
+        for (index, path) in paths.enumerated() {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
+                throw LilaSourceLoadError.pathNotFound(path)
+            }
+            let baseURL = URL(fileURLWithPath: path).standardizedFileURL
+            if isDir.boolValue {
+                if paths.count == 1 && index == 0 {
+                    singleDirRoot = baseURL.path
+                }
+                let discovered = discoverLilaFiles(in: baseURL)
+                if discovered.isEmpty {
+                    throw LilaSourceLoadError.noLilaFilesInDirectory(path)
+                }
+                for url in discovered {
+                    let stdPath = url.path
+                    guard seenPaths.insert(stdPath).inserted else { continue }
+                    guard let data = try? Data(contentsOf: url),
+                          let source = String(data: data, encoding: .utf8) else {
+                        throw LilaSourceLoadError.unreadableFile(url.path)
+                    }
+                    files.append(LilaSourceFile(name: url.path, source: source, filePath: stdPath))
+                }
+            } else {
+                let stdPath = baseURL.path
+                guard seenPaths.insert(stdPath).inserted else { continue }
+                guard let data = try? Data(contentsOf: baseURL),
+                      let source = String(data: data, encoding: .utf8) else {
+                    throw LilaSourceLoadError.unreadableFile(path)
+                }
+                files.append(LilaSourceFile(name: path, source: source, filePath: stdPath))
+            }
+        }
+
+        return (files, singleDirRoot)
+    }
 }
 
 // MARK: - Logical Module Tree Model
 
 public typealias ModuleID = Int
+public typealias OpenScopeID = Int
+
+public struct LilaOpenScope: Equatable, Sendable {
+    public let id: OpenScopeID
+    public let moduleID: ModuleID
+    public let parent: OpenScopeID?
+    public var rawOpens: [[String]] = []
+    public var resolvedOpens: [ModuleID] = []
+    public var declaredNames: Set<String> = []
+    public var inlineChildModules: [String: ModuleID] = [:]
+}
 
 public enum ModuleDeclKind: Equatable, Sendable {
     case funcDecl
@@ -99,16 +193,15 @@ public struct LilaModuleNode: Equatable, Sendable {
     public let visibility: LilaVisibility
     public let parent: ModuleID?
     public let isEntry: Bool
+    public var hasInlineDeclaration: Bool = false
+    public var hasFileLevelContribution: Bool = false
     public var childModules: [String: ModuleID] = [:]
     public var declarations: [String: ModuleDeclEntry] = [:]
-    public var rawOpens: [[String]] = []
-    public var resolvedOpens: [ModuleID] = []
-    public var bodyStatements: [LilaStmt] = []
     public var childDeclOrder: [ModuleBodyItem] = []
 }
 
 public enum ModuleBodyItem: Equatable, Sendable {
-    case statement(LilaStmt)
+    case statement(LilaStmt, openScopeID: OpenScopeID)
     case submodule(ModuleID)
 }
 
@@ -125,10 +218,13 @@ public struct DeclVisibilityInfo: Equatable, Sendable {
 
 public struct LilaModuleTree: Equatable, Sendable {
     public var nodes: [LilaModuleNode]
+    public var openScopes: [LilaOpenScope] = []
     public let rootID: ModuleID = 0
     public var entryModuleID: ModuleID?
+    public var entryOpenScopeID: OpenScopeID?
     public var declVisibilityMap: [String: DeclVisibilityInfo] = [:]
     public var loadedStdlibFiles: Set<String> = []
+    public var buildWarnings: [LilaCompileWarning] = []
 
     public init() {
         self.nodes = [
@@ -142,6 +238,12 @@ public struct LilaModuleTree: Equatable, Sendable {
                 isEntry: false
             )
         ]
+    }
+
+    public mutating func createOpenScope(moduleID: ModuleID, parent: OpenScopeID?) -> OpenScopeID {
+        let id = openScopes.count
+        openScopes.append(LilaOpenScope(id: id, moduleID: moduleID, parent: parent))
+        return id
     }
 
     public func isDescendant(_ candidate: ModuleID, of ancestor: ModuleID) -> Bool {
@@ -240,23 +342,15 @@ public struct ResolvedProgram: Sendable {
 public enum LilaModuleSystem {
     private static func loadStandardLibraryParsedFiles(
         stdlibPath: String?,
-        existingFileNames: [String]
+        existingFiles: [LilaParsedFile]
     ) throws -> [LilaParsedFile] {
         guard let root = LilaModuleLoader.locateStandardLibrary(explicitPath: stdlibPath) else {
             return []
         }
-        let fm = FileManager.default
-        let existingPaths = Set(existingFileNames.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
-        guard let urls = try? fm.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-        let lilaURLs = urls
-            .filter { $0.pathExtension == "lila" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let existingPaths = Set(existingFiles.map {
+            URL(fileURLWithPath: $0.filePath ?? $0.name).standardizedFileURL.path
+        })
+        let lilaURLs = LilaModuleLoader.discoverLilaFiles(in: root)
         var parsedFiles: [LilaParsedFile] = []
         for url in lilaURLs {
             let stdPath = url.standardizedFileURL.path
@@ -268,7 +362,7 @@ public enum LilaModuleSystem {
                 continue
             }
             let stmts = try parseLila(source: source)
-            parsedFiles.append(LilaParsedFile(name: url.path, statements: stmts))
+            parsedFiles.append(LilaParsedFile(name: url.path, statements: stmts, filePath: stdPath))
         }
         return parsedFiles
     }
@@ -278,16 +372,18 @@ public enum LilaModuleSystem {
         _ files: [LilaParsedFile],
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
         isInteractiveRoot: Bool = false
     ) throws -> ResolvedProgram {
         let stdFiles = try loadStandardLibraryParsedFiles(
             stdlibPath: stdlibPath,
-            existingFileNames: files.map(\.name)
+            existingFiles: files
         )
         var tree = try buildModuleTree(
             userFiles: files,
             stdlibFiles: stdFiles,
             requireEntryFile: requireEntryFile,
+            sourceRoot: sourceRoot,
             isInteractiveRoot: isInteractiveRoot
         )
         return try resolveAndFlatten(tree: &tree, isInteractiveRoot: isInteractiveRoot)
@@ -309,7 +405,7 @@ public enum LilaModuleSystem {
         if let existingTree {
             tree = existingTree
         } else {
-            let stdFiles = try loadStandardLibraryParsedFiles(stdlibPath: stdlibPath, existingFileNames: [])
+            let stdFiles = try loadStandardLibraryParsedFiles(stdlibPath: stdlibPath, existingFiles: [])
             var initTree = try buildModuleTree(
                 userFiles: [LilaParsedFile(name: "<repl>", statements: [])],
                 stdlibFiles: stdFiles,
@@ -320,13 +416,18 @@ public enum LilaModuleSystem {
             tree = initTree
         }
 
-        guard let entryID = tree.entryModuleID else {
+        guard let entryID = tree.entryModuleID, let entryOpenScopeID = tree.entryOpenScopeID else {
             throw LilaCompileError.noEntryFile
         }
         let priorCount = tree.nodes[entryID].childDeclOrder.count
         let savedNodeCount = tree.nodes.count
-        let savedEntryNode = tree.nodes[entryID]
-        try collectStatements(statements, into: entryID, tree: &tree, isInteractiveRoot: true)
+        try collectStatements(
+            statements,
+            into: entryID,
+            openScopeID: entryOpenScopeID,
+            tree: &tree,
+            isInteractiveRoot: true
+        )
         try resolveAllModuleOpens(in: &tree)
         try validatePostOpenModuleShadowing(in: tree)
 
@@ -336,32 +437,71 @@ public enum LilaModuleSystem {
             onlyNewEntryItemsFrom: priorCount,
             newSubmoduleStartID: savedNodeCount
         )
-        _ = savedEntryNode
         return (preludeProgram, turnProgram)
     }
 
     // MARK: - Pass 1: Module Tree Construction
 
+    private static func checkDirectoryModuleAlignment(
+        moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], isStdlib: Bool)],
+        entryFile: LilaParsedFile?,
+        sourceRoot: String?,
+        into warnings: inout [LilaCompileWarning]
+    ) {
+        let rootURL: URL
+        if let sourceRoot, !sourceRoot.isEmpty {
+            rootURL = URL(fileURLWithPath: sourceRoot).standardizedFileURL
+        } else if let entryPath = entryFile?.filePath, !entryPath.isEmpty {
+            rootURL = URL(fileURLWithPath: entryPath).standardizedFileURL.deletingLastPathComponent()
+        } else {
+            rootURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL
+        }
+        let rootComponents = rootURL.pathComponents
+
+        for mf in moduleFiles where !mf.isStdlib {
+            guard let filePath = mf.file.filePath, !filePath.isEmpty else { continue }
+            let fileURL = URL(fileURLWithPath: filePath).standardizedFileURL
+            let fileComponents = fileURL.pathComponents
+            guard fileComponents.starts(with: rootComponents),
+                  fileComponents.count > rootComponents.count else {
+                continue
+            }
+            let relativeComponents = Array(fileComponents.dropFirst(rootComponents.count))
+            let dirSegments = Array(relativeComponents.dropLast())
+            if dirSegments != mf.path {
+                let declared = mf.path.joined(separator: ".")
+                let actualRel = relativeComponents.joined(separator: "/")
+                let expectedDir = mf.path.joined(separator: "/") + "/"
+                warnings.append(
+                    LilaCompileWarning(
+                        message: "module '\(declared)' is declared in '\(actualRel)' (expected directory '\(expectedDir)')"
+                    )
+                )
+            }
+        }
+    }
+
     public static func buildModuleTree(
         userFiles: [LilaParsedFile],
         stdlibFiles: [LilaParsedFile],
         requireEntryFile: Bool,
+        sourceRoot: String? = nil,
         isInteractiveRoot: Bool = false
     ) throws -> LilaModuleTree {
         var tree = LilaModuleTree()
 
         var entryCandidates: [LilaParsedFile] = []
-        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt])] = []
+        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], isStdlib: Bool)] = []
 
         for file in stdlibFiles {
             if case .moduleHeader(let vis, let path)? = file.statements.first {
-                moduleFiles.append((file, vis, path, Array(file.statements.dropFirst())))
+                moduleFiles.append((file, vis, path, Array(file.statements.dropFirst()), true))
             }
         }
 
         for file in userFiles {
             if case .moduleHeader(let vis, let path)? = file.statements.first {
-                moduleFiles.append((file, vis, path, Array(file.statements.dropFirst())))
+                moduleFiles.append((file, vis, path, Array(file.statements.dropFirst()), false))
             } else {
                 entryCandidates.append(file)
             }
@@ -374,8 +514,15 @@ public enum LilaModuleSystem {
             throw LilaCompileError.noEntryFile
         }
 
-        // First, register all top-level file module headers (checking uniqueness & modifiers).
-        var pendingModuleBodies: [(moduleID: ModuleID, statements: [LilaStmt])] = []
+        checkDirectoryModuleAlignment(
+            moduleFiles: moduleFiles,
+            entryFile: entryCandidates.first,
+            sourceRoot: sourceRoot,
+            into: &tree.buildWarnings
+        )
+
+        // First, register all file-level module headers (merging shared paths & creating implicit parents).
+        var pendingModuleBodies: [(moduleID: ModuleID, openScopeID: OpenScopeID, statements: [LilaStmt])] = []
         for mf in moduleFiles {
             if mf.visibility == .private {
                 throw LilaCompileError.privateFileLevelModule(mf.path.joined(separator: "."))
@@ -383,32 +530,42 @@ public enum LilaModuleSystem {
             for seg in mf.path {
                 try validateModuleSegmentName(seg)
             }
-            let topName = mf.path[0]
-            if tree.nodes[tree.rootID].childModules[topName] != nil {
-                throw LilaCompileError.duplicateTopLevelModule(topName)
-            }
 
             var parentID = tree.rootID
             var curPath: [String] = []
             for seg in mf.path {
+                if let ancestorCollision = findAncestorNamed(seg, from: parentID, in: tree) {
+                    throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
+                }
                 curPath.append(seg)
-                let newID = tree.nodes.count
-                let prefix = curPath.joined(separator: ".")
-                let node = LilaModuleNode(
-                    id: newID,
-                    name: seg,
-                    path: curPath,
-                    canonicalPrefix: prefix,
-                    visibility: .public,
-                    parent: parentID,
-                    isEntry: false
-                )
-                tree.nodes.append(node)
-                tree.nodes[parentID].childModules[seg] = newID
-                tree.nodes[parentID].childDeclOrder.append(.submodule(newID))
-                parentID = newID
+                if let existingID = tree.nodes[parentID].childModules[seg] {
+                    if tree.nodes[existingID].visibility != .public {
+                        throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
+                    }
+                    tree.nodes[existingID].hasFileLevelContribution = true
+                    parentID = existingID
+                } else {
+                    let newID = tree.nodes.count
+                    let prefix = curPath.joined(separator: ".")
+                    let node = LilaModuleNode(
+                        id: newID,
+                        name: seg,
+                        path: curPath,
+                        canonicalPrefix: prefix,
+                        visibility: .public,
+                        parent: parentID,
+                        isEntry: false,
+                        hasInlineDeclaration: false,
+                        hasFileLevelContribution: true
+                    )
+                    tree.nodes.append(node)
+                    tree.nodes[parentID].childModules[seg] = newID
+                    tree.nodes[parentID].childDeclOrder.append(.submodule(newID))
+                    parentID = newID
+                }
             }
-            pendingModuleBodies.append((parentID, mf.body))
+            let fileOpenScopeID = tree.createOpenScope(moduleID: parentID, parent: nil)
+            pendingModuleBodies.append((parentID, fileOpenScopeID, mf.body))
         }
 
         // Create the entry module if present.
@@ -425,7 +582,9 @@ public enum LilaModuleSystem {
             )
             tree.nodes.append(entryNode)
             tree.entryModuleID = entryID
-            pendingModuleBodies.append((entryID, entryFile.statements))
+            let entryOpenScopeID = tree.createOpenScope(moduleID: entryID, parent: nil)
+            tree.entryOpenScopeID = entryOpenScopeID
+            pendingModuleBodies.append((entryID, entryOpenScopeID, entryFile.statements))
         }
 
         // Collect all declarations and nested modules within every file module and entry module.
@@ -433,6 +592,7 @@ public enum LilaModuleSystem {
             try collectStatements(
                 item.statements,
                 into: item.moduleID,
+                openScopeID: item.openScopeID,
                 tree: &tree,
                 isInteractiveRoot: isInteractiveRoot && (item.moduleID == tree.entryModuleID)
             )
@@ -477,6 +637,7 @@ public enum LilaModuleSystem {
     static func collectStatements(
         _ statements: [LilaStmt],
         into moduleID: ModuleID,
+        openScopeID: OpenScopeID,
         tree: inout LilaModuleTree,
         isInteractiveRoot: Bool
     ) throws {
@@ -487,47 +648,64 @@ public enum LilaModuleSystem {
                 break
 
             case .openDecl(let path):
-                tree.nodes[moduleID].rawOpens.append(path)
+                tree.openScopes[openScopeID].rawOpens.append(path)
 
             case .moduleDecl(let visibility, let path, let body):
                 for seg in path {
                     try validateModuleSegmentName(seg)
                 }
                 var curParent = moduleID
+                var curOpenScope = openScopeID
                 for seg in path {
-                    if tree.nodes[curParent].declarations[seg] != nil || tree.nodes[curParent].childModules[seg] != nil {
+                    if tree.nodes[curParent].declarations[seg] != nil {
                         throw LilaCompileError.duplicateDeclaration(seg)
                     }
-                    if tree.nodes[curParent].isEntry, tree.nodes[tree.rootID].childModules[seg] != nil {
-                        throw LilaCompileError.nameShadowsModule(name: seg, module: seg)
-                    }
-                    // §2.3: cannot share name with any ancestor, top-level, or outer visible module.
-                    if let ancestorCollision = findAncestorNamed(seg, from: curParent, in: tree) {
-                        throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
-                    }
-                    for (visName, _) in lexicallyVisibleModules(from: curParent, in: tree) where visName == seg {
-                        throw LilaCompileError.nameShadowsModule(name: seg, module: visName)
-                    }
+                    if let existingID = tree.nodes[curParent].childModules[seg] {
+                        if tree.nodes[existingID].hasInlineDeclaration {
+                            throw LilaCompileError.duplicateDeclaration(seg)
+                        }
+                        if tree.nodes[existingID].visibility != visibility {
+                            throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
+                        }
+                        tree.nodes[existingID].hasInlineDeclaration = true
+                        tree.openScopes[curOpenScope].inlineChildModules[seg] = existingID
+                        curOpenScope = tree.createOpenScope(moduleID: existingID, parent: curOpenScope)
+                        curParent = existingID
+                    } else {
+                        if tree.nodes[curParent].isEntry, tree.nodes[tree.rootID].childModules[seg] != nil {
+                            throw LilaCompileError.nameShadowsModule(name: seg, module: seg)
+                        }
+                        if let ancestorCollision = findAncestorNamed(seg, from: curParent, in: tree) {
+                            throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
+                        }
+                        for (visName, _) in lexicallyVisibleModules(from: curParent, in: tree) where visName == seg {
+                            throw LilaCompileError.nameShadowsModule(name: seg, module: visName)
+                        }
 
-                    let newID = tree.nodes.count
-                    let prefix = tree.nodes[curParent].canonicalPrefix.isEmpty
-                        ? seg
-                        : "\(tree.nodes[curParent].canonicalPrefix).\(seg)"
-                    let node = LilaModuleNode(
-                        id: newID,
-                        name: seg,
-                        path: tree.nodes[curParent].path + [seg],
-                        canonicalPrefix: prefix,
-                        visibility: visibility,
-                        parent: curParent,
-                        isEntry: false
-                    )
-                    tree.nodes.append(node)
-                    tree.nodes[curParent].childModules[seg] = newID
-                    tree.nodes[curParent].childDeclOrder.append(.submodule(newID))
-                    curParent = newID
+                        let newID = tree.nodes.count
+                        let prefix = tree.nodes[curParent].canonicalPrefix.isEmpty
+                            ? seg
+                            : "\(tree.nodes[curParent].canonicalPrefix).\(seg)"
+                        let node = LilaModuleNode(
+                            id: newID,
+                            name: seg,
+                            path: tree.nodes[curParent].path + [seg],
+                            canonicalPrefix: prefix,
+                            visibility: visibility,
+                            parent: curParent,
+                            isEntry: false,
+                            hasInlineDeclaration: true,
+                            hasFileLevelContribution: false
+                        )
+                        tree.nodes.append(node)
+                        tree.nodes[curParent].childModules[seg] = newID
+                        tree.nodes[curParent].childDeclOrder.append(.submodule(newID))
+                        tree.openScopes[curOpenScope].inlineChildModules[seg] = newID
+                        curOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope)
+                        curParent = newID
+                    }
                 }
-                try collectStatements(body, into: curParent, tree: &tree, isInteractiveRoot: false)
+                try collectStatements(body, into: curParent, openScopeID: curOpenScope, tree: &tree, isInteractiveRoot: false)
 
             case .varDecl(let name, _, _):
                 guard tree.nodes[moduleID].isEntry else {
@@ -540,9 +718,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .letDecl(let vis, let name, _, _):
                 try registerModuleDeclaration(
@@ -552,9 +731,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _, _):
                 try registerModuleDeclaration(
@@ -564,9 +744,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: isComptime,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .structDecl(let vis, let name, _, _, _, _):
                 try registerModuleDeclaration(
@@ -576,9 +757,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .unionDecl(let vis, let name, _, _, let variants):
                 try registerModuleDeclaration(
@@ -588,9 +770,10 @@ public enum LilaModuleSystem {
                     unionVariants: variants.map(\.name),
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .objectDecl(let vis, _, _, let name, _, _, _, _, _, _, _, _):
                 try registerModuleDeclaration(
@@ -600,9 +783,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .newtypeDecl(let vis, let name, _, _):
                 try registerModuleDeclaration(
@@ -612,9 +796,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .aliasDecl(let vis, let name, _),
                  .aliasTypeDecl(let vis, let name, _),
@@ -626,9 +811,10 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .typespecDecl(let vis, let name, _, _, _, _):
                 try registerModuleDeclaration(
@@ -638,48 +824,49 @@ public enum LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     into: moduleID,
+                    openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .comptimeBlock:
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt))
+                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .ifElse:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("if") }
             case .matchStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("match") }
             case .whileLoop:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("while") }
             case .forLoop, .forEachLoop:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("for") }
             case .breakStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("break") }
             case .continueStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("continue") }
             case .returnStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("return") }
             case .assignment(let name, _):
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("assignment to '\(name)'") }
             case .memberAssignment:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("member assignment") }
             case .subscriptAssignment:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("subscript assignment") }
             case .builtInCall(let name, _):
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("call to '\(name)'") }
             case .expr:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt)) }
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("expression statement") }
             }
         }
@@ -703,6 +890,7 @@ public enum LilaModuleSystem {
         unionVariants: [String],
         isComptimeFunc: Bool,
         into moduleID: ModuleID,
+        openScopeID: OpenScopeID,
         tree: inout LilaModuleTree
     ) throws {
         if LilaType.builtInTypeNames.contains(name) {
@@ -734,6 +922,7 @@ public enum LilaModuleSystem {
             isComptimeFunc: isComptimeFunc
         )
         tree.nodes[moduleID].declarations[name] = entry
+        tree.openScopes[openScopeID].declaredNames.insert(name)
         tree.declVisibilityMap[canonical] = DeclVisibilityInfo(
             ownerModule: moduleID,
             visibility: visibility,
@@ -787,21 +976,22 @@ public enum LilaModuleSystem {
     }
 
     static func resolveAllModuleOpens(in tree: inout LilaModuleTree) throws {
-        for idx in 1..<tree.nodes.count {
+        for idx in 0..<tree.openScopes.count {
+            let modID = tree.openScopes[idx].moduleID
             var resolved: [ModuleID] = []
-            for path in tree.nodes[idx].rawOpens {
-                let targetID = try resolveOpenPath(path, from: idx, in: tree)
+            for path in tree.openScopes[idx].rawOpens {
+                let targetID = try resolveOpenPath(path, from: modID, in: tree)
                 if !resolved.contains(targetID) {
                     resolved.append(targetID)
                 }
             }
-            tree.nodes[idx].resolvedOpens = resolved
+            tree.openScopes[idx].resolvedOpens = resolved
         }
     }
 
     static func validatePostOpenModuleShadowing(in tree: LilaModuleTree) throws {
         for idx in 1..<tree.nodes.count {
-            let visible = allVisibleModulesMap(in: idx, localScopes: [], tree: tree)
+            let visible = allVisibleModulesMap(in: idx, openScopeID: nil, localScopes: [], tree: tree)
             for (name, _) in tree.nodes[idx].declarations {
                 if visible[name] != nil {
                     throw LilaCompileError.nameShadowsModule(name: name, module: name)
@@ -813,12 +1003,26 @@ public enum LilaModuleSystem {
                 }
             }
         }
+        for scope in tree.openScopes {
+            let visible = allVisibleModulesMap(in: scope.moduleID, openScopeID: scope.id, localScopes: [], tree: tree)
+            for name in scope.declaredNames {
+                if visible[name] != nil {
+                    throw LilaCompileError.nameShadowsModule(name: name, module: name)
+                }
+            }
+            for (childName, childID) in scope.inlineChildModules {
+                if let collidingMods = visible[childName], collidingMods.contains(where: { $0 != childID }) {
+                    throw LilaCompileError.nameShadowsModule(name: childName, module: childName)
+                }
+            }
+        }
     }
 
     // MARK: - Lexical & Opened Name Lookup
 
     private struct LocalScope {
-        var locals: Set<String> = []
+        var valueLocals: Set<String> = []
+        var typeLocals: Set<String> = []
         var openedModules: [ModuleID] = []
         var whereDecls: [String: ModuleDeclEntry] = [:]
     }
@@ -923,13 +1127,15 @@ public enum LilaModuleSystem {
     private static func lookupUnqualified(
         _ name: String,
         in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
+        ignoreValueLocals: Bool = false,
         tree: LilaModuleTree
     ) throws -> LookupResult {
         // 1. Local scopes (innermost to outermost)
         for scope in localScopes.reversed() {
             var candidates: [ResolvedEntity] = []
-            if scope.locals.contains(name) {
+            if (!ignoreValueLocals && scope.valueLocals.contains(name)) || scope.typeLocals.contains(name) {
                 addUnique(.localBinding(name: name), to: &candidates)
             }
             if let whereEntry = scope.whereDecls[name] {
@@ -953,6 +1159,7 @@ public enum LilaModuleSystem {
 
         // 2. Enclosing modules (innermost to outermost)
         var cur: ModuleID? = moduleID
+        var curOpenScope: OpenScopeID? = openScopeID
         while let id = cur {
             let node = tree.nodes[id]
             var candidates: [ResolvedEntity] = []
@@ -973,8 +1180,11 @@ public enum LilaModuleSystem {
                     )
                 }
             }
-            for openMod in node.resolvedOpens {
-                collectFromOpenedModule(openMod, name: name, viewerModule: moduleID, into: &candidates, tree: tree)
+            while let sID = curOpenScope, tree.openScopes[sID].moduleID == id {
+                for openMod in tree.openScopes[sID].resolvedOpens {
+                    collectFromOpenedModule(openMod, name: name, viewerModule: moduleID, into: &candidates, tree: tree)
+                }
+                curOpenScope = tree.openScopes[sID].parent
             }
             // §1.2: Entry file shares one lookup scope with the top-level module names.
             if node.isEntry, let topID = tree.nodes[tree.rootID].childModules[name] {
@@ -998,6 +1208,7 @@ public enum LilaModuleSystem {
 
     private static func allVisibleModulesMap(
         in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         tree: LilaModuleTree
     ) -> [String: Set<ModuleID>] {
@@ -1015,17 +1226,21 @@ public enum LilaModuleSystem {
             }
         }
         var cur: ModuleID? = moduleID
+        var curOpenScope: OpenScopeID? = openScopeID
         while let id = cur {
             let node = tree.nodes[id]
             for (name, childID) in node.childModules where tree.isModuleVisible(childID, from: moduleID) {
                 record(name, childID)
             }
-            for openMod in node.resolvedOpens {
-                for (name, childID) in tree.nodes[openMod].childModules {
-                    if tree.isModuleVisible(childID, from: moduleID) {
-                        record(name, childID)
+            while let sID = curOpenScope, tree.openScopes[sID].moduleID == id {
+                for openMod in tree.openScopes[sID].resolvedOpens {
+                    for (name, childID) in tree.nodes[openMod].childModules {
+                        if tree.isModuleVisible(childID, from: moduleID) {
+                            record(name, childID)
+                        }
                     }
                 }
+                curOpenScope = tree.openScopes[sID].parent
             }
             cur = node.parent
         }
@@ -1038,10 +1253,11 @@ public enum LilaModuleSystem {
     private static func checkLocalBindingDoesNotShadowVisibleModule(
         _ name: String,
         in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         tree: LilaModuleTree
     ) throws {
-        let visible = allVisibleModulesMap(in: moduleID, localScopes: localScopes, tree: tree)
+        let visible = allVisibleModulesMap(in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree)
         if visible[name] != nil {
             throw LilaCompileError.nameShadowsModule(name: name, module: name)
         }
@@ -1060,7 +1276,7 @@ public enum LilaModuleSystem {
         var otherDeclStmts: [LilaStmt] = []
         var canonicalAliasTargets: [String: String] = [:]
         var funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
-        var warnings: [LilaCompileWarning] = []
+        var warnings: [LilaCompileWarning] = (entryStartIndex == nil) ? tree.buildWarnings : []
         var usedWherePrefixes: Set<String> = []
 
         func allocateWherePrefix(forEnclosing canonicalName: String) -> String {
@@ -1081,6 +1297,7 @@ public enum LilaModuleSystem {
         func resolveType(
             _ type: LilaType,
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             activeTypeParams: Set<String>,
             assocNames: Set<String>
@@ -1091,10 +1308,10 @@ public enum LilaModuleSystem {
                 return type
 
             case .buffer(let elem):
-                return .buffer(try resolveType(elem, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
+                return .buffer(try resolveType(elem, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
             case .pointer(let kind, let pointee):
-                return .pointer(kind, try resolveType(pointee, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
+                return .pointer(kind, try resolveType(pointee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
             case .custom(let name):
                 if activeTypeParams.contains(name) || assocNames.contains(name) {
@@ -1103,7 +1320,7 @@ public enum LilaModuleSystem {
                 if LilaType.builtInTypeNames.contains(name) || LilaType.builtInTypespecNames.contains(name) {
                     return type
                 }
-                switch try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                 case .module:
                     throw LilaCompileError.moduleUsedAsType(name)
                 case .declaration(let decl):
@@ -1114,20 +1331,20 @@ public enum LilaModuleSystem {
 
             case .generic(let name, let args):
                 let resolvedArgs = try args.map {
-                    try resolveGenericTypeArg($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                    try resolveGenericTypeArg($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 }
                 if name == "__Buffer" {
                     return .generic(name: name, args: resolvedArgs)
                 }
                 if name.contains(".") {
                     let parts = name.split(separator: ".").map(String.init)
-                    let resolvedName = try resolveDottedTypeOrTypespecName(parts, in: moduleID, localScopes: localScopes, tree: tree)
+                    let resolvedName = try resolveDottedTypeOrTypespecName(parts, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree)
                     return .generic(name: resolvedName, args: resolvedArgs)
                 }
                 if activeTypeParams.contains(name) || assocNames.contains(name) {
                     return .generic(name: name, args: resolvedArgs)
                 }
-                switch try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                 case .module:
                     throw LilaCompileError.moduleUsedAsType(name)
                 case .declaration(let decl):
@@ -1142,7 +1359,7 @@ public enum LilaModuleSystem {
                        !activeTypeParams.contains(first),
                        !assocNames.contains(first),
                        first != "Self" {
-                        if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, localScopes: localScopes, tree: tree) {
+                        if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                             let (decl, remaining) = try walkModulePathToDecl(
                                 Array(chain.dropFirst()),
                                 startModule: startMod,
@@ -1159,27 +1376,27 @@ public enum LilaModuleSystem {
                         }
                     }
                 }
-                let resolvedBase = try resolveType(base, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                let resolvedBase = try resolveType(base, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 return .associated(base: resolvedBase, member: member)
 
             case .function(let params, let ret, let effects, let isPure):
                 return .function(
-                    params: try params.map { try resolveType($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
-                    returnType: try resolveType(ret, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                    params: try params.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
+                    returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                     effects: effects,
                     isPure: isPure
                 )
 
             case .invocation(let ret, let effects, let isPure):
                 return .invocation(
-                    returnType: try resolveType(ret, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                    returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                     effects: effects,
                     isPure: isPure
                 )
 
             case .threadHandle(let ret):
                 return .threadHandle(
-                    returnType: try resolveType(ret, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                    returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                 )
             }
         }
@@ -1187,13 +1404,14 @@ public enum LilaModuleSystem {
         func resolveGenericTypeArg(
             _ arg: LilaType,
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             activeTypeParams: Set<String>,
             assocNames: Set<String>
         ) throws -> LilaType {
             if let chain = extractDottedCustomChain(arg), chain.count >= 2,
                !activeTypeParams.contains(chain[0]), !assocNames.contains(chain[0]), chain[0] != "Self" {
-                if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, localScopes: localScopes, tree: tree) {
+                if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                     let (decl, remaining) = try walkModulePathToDecl(
                         Array(chain.dropFirst()),
                         startModule: startMod,
@@ -1209,32 +1427,32 @@ public enum LilaModuleSystem {
                     return result
                 }
             }
-            return try resolveType(arg, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            return try resolveType(arg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         }
 
         func resolveTypeParams(
             _ typeParams: [LilaTypeParam],
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             outerTypeParams: Set<String>
         ) throws -> ([LilaTypeParam], Set<String>) {
             var innerTypeParams = outerTypeParams
             for tp in typeParams {
-                try checkLocalBindingDoesNotShadowVisibleModule(tp.name, in: moduleID, localScopes: localScopes, tree: tree)
                 innerTypeParams.insert(tp.name)
             }
             let resolved = try typeParams.map { tp -> LilaTypeParam in
                 switch tp.kind {
                 case .type:
                     let resC = try tp.constraint.map {
-                        try resolveTypespecExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: innerTypeParams)
+                        try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams)
                     }
                     return LilaTypeParam(name: tp.name, constraint: resC, kind: .type)
                 case .comptimeValue(let declared):
-                    let rt = try resolveType(declared, in: moduleID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
+                    let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
                     return LilaTypeParam(name: tp.name, kind: .comptimeValue(rt))
                 case .comptimeFunction(let declared):
-                    let rt = try resolveType(declared, in: moduleID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
+                    let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
                     return LilaTypeParam(name: tp.name, kind: .comptimeFunction(rt))
                 }
             }
@@ -1244,6 +1462,7 @@ public enum LilaModuleSystem {
         func resolveTypespecExpr(
             _ expr: LilaTypespecExpr,
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             activeTypeParams: Set<String>
         ) throws -> LilaTypespecExpr {
@@ -1254,18 +1473,19 @@ public enum LilaModuleSystem {
                     resolvedName = try resolveDottedTypeOrTypespecName(
                         name.split(separator: ".").map(String.init),
                         in: moduleID,
+                        openScopeID: openScopeID,
                         localScopes: localScopes,
                         tree: tree
                     )
-                } else if case .declaration(let decl) = try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                } else if case .declaration(let decl) = try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                     resolvedName = decl.canonicalName
-                } else if case .module = try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                } else if case .module = try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                     throw LilaCompileError.moduleUsedAsType(name)
                 } else {
                     resolvedName = name
                 }
                 let resolvedArgs = try args.map {
-                    try resolveGenericTypeArg($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    try resolveGenericTypeArg($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
                 }
                 return .named(name: resolvedName, typeArgs: resolvedArgs)
 
@@ -1279,35 +1499,35 @@ public enum LilaModuleSystem {
                     case .associatedType(let aName, let c):
                         return .associatedType(
                             name: aName,
-                            constraint: try c.map { try resolveTypespecExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
+                            constraint: try c.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
                         )
                     case .field(let isMut, let fName, let fType):
                         return .field(
                             isMutable: isMut,
                             name: fName,
-                            type: try resolveType(fType, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                            type: try resolveType(fType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                         )
                     case .method(let ann, let isMut, let mName, let params, let ret):
                         let resP = try params.map {
                             LilaParam(
                                 name: $0.name,
-                                type: try resolveType($0.type, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                                type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                                 isTakes: $0.isTakes,
                                 isComptime: $0.isComptime
                             )
                         }
-                        let resR = try resolveType(ret, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                        let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                         return .method(annotations: ann, isMutating: isMut, name: mName, params: resP, returnType: resR)
                     case .operatorReq(let ann, let op, let params, let ret):
                         let resP = try params.map {
                             LilaParam(
                                 name: $0.name,
-                                type: try resolveType($0.type, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                                type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                                 isTakes: $0.isTakes,
                                 isComptime: $0.isComptime
                             )
                         }
-                        let resR = try resolveType(ret, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                        let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
                         return .operatorReq(annotations: ann, op: op, params: resP, returnType: resR)
                     }
                 }
@@ -1315,14 +1535,14 @@ public enum LilaModuleSystem {
 
             case .intersection(let l, let r):
                 return .intersection(
-                    try resolveTypespecExpr(l, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                    try resolveTypespecExpr(r, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 )
 
             case .union(let l, let r):
                 return .union(
-                    try resolveTypespecExpr(l, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                    try resolveTypespecExpr(r, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 )
             }
         }
@@ -1330,6 +1550,7 @@ public enum LilaModuleSystem {
         func resolveConformances(
             _ refs: [LilaTypespecRef],
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             activeTypeParams: Set<String>
         ) throws -> [LilaTypespecRef] {
@@ -1339,18 +1560,19 @@ public enum LilaModuleSystem {
                     resolvedName = try resolveDottedTypeOrTypespecName(
                         ref.name.split(separator: ".").map(String.init),
                         in: moduleID,
+                        openScopeID: openScopeID,
                         localScopes: localScopes,
                         tree: tree
                     )
-                } else if case .declaration(let decl) = try lookupUnqualified(ref.name, in: moduleID, localScopes: localScopes, tree: tree) {
+                } else if case .declaration(let decl) = try lookupUnqualified(ref.name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                     resolvedName = decl.canonicalName
-                } else if case .module = try lookupUnqualified(ref.name, in: moduleID, localScopes: localScopes, tree: tree) {
+                } else if case .module = try lookupUnqualified(ref.name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                     throw LilaCompileError.moduleUsedAsType(ref.name)
                 } else {
                     resolvedName = ref.name
                 }
                 let resolvedArgs = try ref.typeArgs.map {
-                    try resolveGenericTypeArg($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    try resolveGenericTypeArg($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
                 }
                 return LilaTypespecRef(name: resolvedName, typeArgs: resolvedArgs)
             }
@@ -1359,6 +1581,7 @@ public enum LilaModuleSystem {
         func resolveExpr(
             _ expr: LilaExpr,
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             activeTypeParams: Set<String>
         ) throws -> LilaExpr {
@@ -1370,12 +1593,12 @@ public enum LilaModuleSystem {
 
             case .numericConvert(let target, let inner):
                 return .numericConvert(
-                    target: try resolveType(target, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: []),
-                    expr: try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    target: try resolveType(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: []),
+                    expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 )
 
             case .variable(let name):
-                switch try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
                 case .localBinding:
                     return .variable(name)
                 case .module:
@@ -1398,23 +1621,23 @@ public enum LilaModuleSystem {
                 }
 
             case .unary(let op, let inner):
-                return .unary(op: op, expr: try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .unary(op: op, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .binary(let op, let lhs, let rhs):
                 return .binary(
                     op: op,
-                    lhs: try resolveExpr(lhs, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                    rhs: try resolveExpr(rhs, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    lhs: try resolveExpr(lhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    rhs: try resolveExpr(rhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 )
 
             case .call(let name, let args):
                 let resArgs = try args.map {
-                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
                 }
                 if name == "print" || name == "println" {
                     return .call(name: name, args: resArgs)
                 }
-                switch try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
                 case .localBinding:
                     return .call(name: name, args: resArgs)
                 case .module:
@@ -1438,21 +1661,22 @@ public enum LilaModuleSystem {
 
             case .genericCall(let name, let typeArgs, let args):
                 let resTypeArgs = try typeArgs.map {
-                    try resolveGenericTypeArg($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    try resolveGenericTypeArg($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
                 }
                 let resArgs = try args.map {
-                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
                 }
                 let resolvedName: String
                 if name.contains(".") {
                     resolvedName = try resolveDottedExprCalleeName(
                         name.split(separator: ".").map(String.init),
                         in: moduleID,
+                        openScopeID: openScopeID,
                         localScopes: localScopes,
                         tree: tree
                     )
                 } else {
-                    switch try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+                    switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
                     case .module:
                         throw LilaCompileError.moduleUsedAsValue(name)
                     case .declaration(let decl):
@@ -1465,21 +1689,22 @@ public enum LilaModuleSystem {
 
             case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
                 let resTypeArgs = try typeArgs.map {
-                    try resolveGenericTypeArg($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    try resolveGenericTypeArg($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
                 }
                 let resArgs = try args?.map {
-                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
                 }
                 let resolvedUnion: String
                 if typeName.contains(".") {
                     resolvedUnion = try resolveDottedTypeOrTypespecName(
                         typeName.split(separator: ".").map(String.init),
                         in: moduleID,
+                        openScopeID: openScopeID,
                         localScopes: localScopes,
                         tree: tree
                     )
                 } else {
-                    switch try lookupUnqualified(typeName, in: moduleID, localScopes: localScopes, tree: tree) {
+                    switch try lookupUnqualified(typeName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                     case .module:
                         throw LilaCompileError.moduleUsedAsType(typeName)
                     case .declaration(let decl):
@@ -1494,7 +1719,7 @@ public enum LilaModuleSystem {
                 if let chain = extractDottedExprChain(expr),
                    let first = chain.first,
                    first != "reflect", first != "self" {
-                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, localScopes: localScopes, tree: tree) {
+                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
                         let (decl, remaining) = try walkModulePathToDecl(
                             Array(chain.dropFirst()),
                             startModule: startMod,
@@ -1512,18 +1737,18 @@ public enum LilaModuleSystem {
                 }
                 guard case .memberAccess(let target, let member) = expr else { return expr }
                 return .memberAccess(
-                    target: try resolveExpr(target, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
                     member: member
                 )
 
             case .methodCall(let target, let method, let args):
                 let resArgs = try args.map {
-                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
                 }
                 if let prefixChain = extractDottedExprChain(target),
                    let first = prefixChain.first,
                    first != "reflect", first != "self" {
-                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, localScopes: localScopes, tree: tree) {
+                    if case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
                         let fullChain = prefixChain + [method]
                         let (decl, remaining) = try walkModulePathToDecl(
                             Array(fullChain.dropFirst()),
@@ -1544,24 +1769,24 @@ public enum LilaModuleSystem {
                     }
                 }
                 return .methodCall(
-                    target: try resolveExpr(target, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
                     method: method,
                     args: resArgs
                 )
 
             case .callValue(let callee, let args):
                 return .callValue(
-                    callee: try resolveExpr(callee, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    callee: try resolveExpr(callee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
                     args: try args.map {
-                        LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                        LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
                     }
                 )
 
             case .arrayLiteral(let elems):
                 let resElems = try elems.map {
-                    try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 }
-                if case .declaration(let decl) = try lookupUnqualified("Array", in: moduleID, localScopes: localScopes, tree: tree),
+                if case .declaration(let decl) = try lookupUnqualified("Array", in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree),
                    decl.canonicalName == "Collections.Array" {
                     return .arrayLiteral(resElems)
                 }
@@ -1569,39 +1794,39 @@ public enum LilaModuleSystem {
 
             case .unopenedArrayLiteral(let elems):
                 return .unopenedArrayLiteral(try elems.map {
-                    try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 })
 
             case .subscriptAccess(let target, let index):
                 return .subscriptAccess(
-                    target: try resolveExpr(target, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                    index: try resolveExpr(index, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    index: try resolveExpr(index, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 )
 
             case .intrinsicCall(let name, let typeArgs, let args):
                 return .intrinsicCall(
                     name: name,
-                    typeArgs: try typeArgs.map { try resolveType($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: []) },
-                    args: try args.map { try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
+                    typeArgs: try typeArgs.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: []) },
+                    args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
                 )
 
             case .constructBuffer(let elems, let cap):
                 return .constructBuffer(
-                    elements: try elems.map { try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                    elements: try elems.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
                     capacity: cap
                 )
 
             case .comptimeExpr(let inner):
-                return .comptimeExpr(try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .comptimeExpr(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .compileError(let msg):
-                return .compileError(try resolveExpr(msg, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .compileError(try resolveExpr(msg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .reflectCall(let method, let rawTargetType, let args):
                 let resTarget = try rawTargetType.map { t -> LilaType in
                     if let chain = extractDottedCustomChain(t), chain.count >= 2,
                        !activeTypeParams.contains(chain[0]), chain[0] != "Self" {
-                        if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, localScopes: localScopes, tree: tree) {
+                        if case .module(let startMod) = try lookupUnqualified(chain[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                             let (decl, remaining) = try walkModulePathToDecl(
                                 Array(chain.dropFirst()),
                                 startModule: startMod,
@@ -1617,35 +1842,35 @@ public enum LilaModuleSystem {
                             return result
                         }
                     }
-                    return try resolveType(t, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    return try resolveType(t, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
                 }
                 let resArgs = try args.map {
-                    try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                    try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 }
                 return .reflectCall(method: method, targetType: resTarget, args: resArgs)
 
             case .takes(let inner):
-                return .takes(try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .takes(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .allocPointer(let kind, let val):
-                return .allocPointer(kind: kind, value: try resolveExpr(val, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .allocPointer(kind: kind, value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .convertPointer(let kind, let inner):
-                return .convertPointer(kind: kind, expr: try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .convertPointer(kind: kind, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .invocation(let inner):
-                return .invocation(try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+                return .invocation(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
             case .createInvocation(let fnName, let args, let movedVars):
                 return .createInvocation(
                     functionName: fnName,
-                    args: try args.map { try resolveExpr($0, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                    args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
                     movedVars: movedVars
                 )
 
             case .tryExpr(let inner, let targetResultType):
                 return .tryExpr(
-                    try resolveExpr(inner, in: moduleID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
                     targetResultType: targetResultType
                 )
             }
@@ -1654,6 +1879,7 @@ public enum LilaModuleSystem {
         func resolvePattern(
             _ pattern: LilaPattern,
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             boundNames: inout Set<String>
         ) throws -> LilaPattern {
@@ -1661,17 +1887,9 @@ public enum LilaModuleSystem {
             case .wildcard:
                 return .wildcard
             case .identifier(let name):
-                // Might be a variant name or a variable binding. Only check shadowing against visible modules
-                // if it isn't a known variant (Wait: a visible module name can never be a variant binding anyway;
-                // if `name` is a visible module name, it wouldn't be valid as a local binding either!).
-                // Note: if `name` is a variant of an in-scope union, we shouldn't falsely reject it unless it's a variable binding,
-                // which LilaTypeChecker checks via visibleModuleNames when binding. Wait: if `name` is a visible module,
-                // could a union variant have the same name as a visible module? Checking in LilaTypeChecker when binding
-                // guarantees zero false positives on variant names!
                 boundNames.insert(name)
                 return .identifier(name)
             case .binding(let name):
-                try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: localScopes, tree: tree)
                 boundNames.insert(name)
                 return .binding(name)
             case .variant(let rawTypeName, let variantName, let subs):
@@ -1681,11 +1899,12 @@ public enum LilaModuleSystem {
                         resTypeName = try resolveDottedTypeOrTypespecName(
                             tn.split(separator: ".").map(String.init),
                             in: moduleID,
+                            openScopeID: openScopeID,
                             localScopes: localScopes,
                             tree: tree
                         )
                     } else {
-                        switch try lookupUnqualified(tn, in: moduleID, localScopes: localScopes, tree: tree) {
+                        switch try lookupUnqualified(tn, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
                         case .module:
                             throw LilaCompileError.moduleUsedAsType(tn)
                         case .declaration(let decl):
@@ -1698,7 +1917,7 @@ public enum LilaModuleSystem {
                     resTypeName = nil
                 }
                 let resSubs = try subs.map {
-                    try resolvePattern($0, in: moduleID, localScopes: localScopes, boundNames: &boundNames)
+                    try resolvePattern($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, boundNames: &boundNames)
                 }
                 return .variant(typeName: resTypeName, name: variantName, subpatterns: resSubs)
             }
@@ -1707,6 +1926,7 @@ public enum LilaModuleSystem {
         func resolveBlockStatements(
             _ stmts: [LilaStmt],
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             activeTypeParams: Set<String>
         ) throws -> [LilaStmt] {
@@ -1715,16 +1935,19 @@ public enum LilaModuleSystem {
             // Pre-populate block-local declarations so forward-referenced/mutually-recursive local decls shadow outer opens.
             for stmt in stmts {
                 switch stmt {
-                case .funcDecl(_, _, _, let name, _, _, _, _, _),
-                     .structDecl(_, let name, _, _, _, _),
+                case .funcDecl(_, _, _, let name, _, _, _, _, _):
+                    scopes[scopes.count - 1].valueLocals.insert(name)
+                case .structDecl(_, let name, _, _, _, _),
                      .unionDecl(_, let name, _, _, _),
                      .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _),
                      .newtypeDecl(_, let name, _, _),
-                     .aliasDecl(_, let name, _),
                      .aliasTypeDecl(_, let name, _),
                      .genericAliasDecl(_, let name, _, _),
                      .typespecDecl(_, let name, _, _, _, _):
-                    scopes[scopes.count - 1].locals.insert(name)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
+                case .aliasDecl(_, let name, _):
+                    scopes[scopes.count - 1].valueLocals.insert(name)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                 default:
                     break
                 }
@@ -1743,33 +1966,25 @@ public enum LilaModuleSystem {
                     if !scopes[scopes.count - 1].openedModules.contains(targetID) {
                         scopes[scopes.count - 1].openedModules.append(targetID)
                     }
-                    // §4.1: check existing locals in same scope don't collide with newly opened child modules
-                    for (childName, childID) in tree.nodes[targetID].childModules where tree.isModuleVisible(childID, from: moduleID) {
-                        if scopes[scopes.count - 1].locals.contains(childName) {
-                            throw LilaCompileError.nameShadowsModule(name: childName, module: childName)
-                        }
-                    }
 
                 case .letDecl(let vis, let name, let rawType, let val):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier in function/block body")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let resType = try rawType.map { try resolveType($0, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: []) }
-                    let resVal = try resolveExpr(val, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: []) }
+                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    scopes[scopes.count - 1].valueLocals.insert(name)
                     out.append(.letDecl(visibility: .private, name: name, type: resType, value: resVal))
 
                 case .varDecl(let name, let rawType, let val):
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let resType = try rawType.map { try resolveType($0, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: []) }
-                    let resVal = try resolveExpr(val, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: []) }
+                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    scopes[scopes.count - 1].valueLocals.insert(name)
                     out.append(.varDecl(name: name, type: resType, value: resVal))
 
                 case .assignment(let name, let val):
-                    let resVal = try resolveExpr(val, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    switch try lookupUnqualified(name, in: moduleID, localScopes: scopes, tree: tree) {
+                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: scopes, tree: tree) {
                     case .localBinding:
                         out.append(.assignment(name: name, value: resVal))
                     case .module:
@@ -1781,11 +1996,11 @@ public enum LilaModuleSystem {
                     }
 
                 case .memberAssignment(let target, let member, let val):
-                    let resVal = try resolveExpr(val, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     if let prefixChain = extractDottedExprChain(target),
                        let first = prefixChain.first,
                        first != "reflect", first != "self",
-                       case .module(let startMod) = try lookupUnqualified(first, in: moduleID, localScopes: scopes, tree: tree) {
+                       case .module(let startMod) = try lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: scopes, tree: tree) {
                         let fullChain = prefixChain + [member]
                         let (decl, remaining) = try walkModulePathToDecl(
                             Array(fullChain.dropFirst()),
@@ -1806,51 +2021,49 @@ public enum LilaModuleSystem {
                         out.append(.memberAssignment(target: current, member: remaining.last!, value: resVal))
                         break
                     }
-                    let resTarget = try resolveExpr(target, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resTarget = try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     out.append(.memberAssignment(target: resTarget, member: member, value: resVal))
 
                 case .subscriptAssignment(let target, let index, let val):
                     out.append(.subscriptAssignment(
-                        target: try resolveExpr(target, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams),
-                        index: try resolveExpr(index, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams),
-                        value: try resolveExpr(val, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams),
+                        index: try resolveExpr(index, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams),
+                        value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     ))
 
                 case .builtInCall(let name, let arg):
                     out.append(.builtInCall(
                         name: name,
-                        arg: try resolveExpr(arg, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        arg: try resolveExpr(arg, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     ))
 
                 case .ifElse(let cond, let thenB, let elseB):
-                    let resCond = try resolveExpr(cond, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    let resThen = try resolveBlockStatements(thenB, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resCond = try resolveExpr(cond, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resThen = try resolveBlockStatements(thenB, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     let resElse = try elseB.map {
-                        try resolveBlockStatements($0, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     }
                     out.append(.ifElse(cond: resCond, thenBranch: resThen, elseBranch: resElse))
 
                 case .whileLoop(let cond, let body):
                     out.append(.whileLoop(
-                        cond: try resolveExpr(cond, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams),
-                        body: try resolveBlockStatements(body, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        cond: try resolveExpr(cond, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams),
+                        body: try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     ))
 
                 case .forLoop(let varName, let start, let end, let body):
-                    try checkLocalBindingDoesNotShadowVisibleModule(varName, in: moduleID, localScopes: scopes, tree: tree)
-                    let resStart = try resolveExpr(start, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    let resEnd = try resolveExpr(end, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resStart = try resolveExpr(start, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resEnd = try resolveExpr(end, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     var bodyScopes = scopes
-                    bodyScopes.append(LocalScope(locals: [varName], openedModules: []))
-                    let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: bodyScopes, activeTypeParams: activeTypeParams)
+                    bodyScopes.append(LocalScope(valueLocals: [varName]))
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams)
                     out.append(.forLoop(varName: varName, start: resStart, end: resEnd, body: resBody))
 
                 case .forEachLoop(let varName, let coll, let body):
-                    try checkLocalBindingDoesNotShadowVisibleModule(varName, in: moduleID, localScopes: scopes, tree: tree)
-                    let resColl = try resolveExpr(coll, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resColl = try resolveExpr(coll, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     var bodyScopes = scopes
-                    bodyScopes.append(LocalScope(locals: [varName], openedModules: []))
-                    let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: bodyScopes, activeTypeParams: activeTypeParams)
+                    bodyScopes.append(LocalScope(valueLocals: [varName]))
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams)
                     out.append(.forEachLoop(varName: varName, collection: resColl, body: resBody))
 
                 case .breakStmt, .continueStmt:
@@ -1858,19 +2071,18 @@ public enum LilaModuleSystem {
 
                 case .returnStmt(let expr):
                     out.append(.returnStmt(try expr.map {
-                        try resolveExpr($0, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                        try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     }))
 
                 case .matchStmt(let subject, let arms):
-                    let resSub = try resolveExpr(subject, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resSub = try resolveExpr(subject, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     let resArms: [LilaMatchArm] = try arms.map { arm in
                         var bound = Set<String>()
-                        let resPat = try resolvePattern(arm.pattern, in: moduleID, localScopes: scopes, boundNames: &bound)
+                        let resPat = try resolvePattern(arm.pattern, in: moduleID, openScopeID: openScopeID, localScopes: scopes, boundNames: &bound)
                         var armScopes = scopes
-                        armScopes.append(LocalScope(locals: bound, openedModules: []))
-                        let resBody = try resolveBlockStatements(arm.body, in: moduleID, localScopes: armScopes, activeTypeParams: activeTypeParams)
-                        let visibleModNames = Set(allVisibleModulesMap(in: moduleID, localScopes: scopes, tree: tree).keys)
-                        return LilaMatchArm(pattern: resPat, body: resBody, visibleModuleNames: visibleModNames)
+                        armScopes.append(LocalScope(valueLocals: bound))
+                        let resBody = try resolveBlockStatements(arm.body, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams)
+                        return LilaMatchArm(pattern: resPat, body: resBody, visibleModuleNames: [])
                     }
                     out.append(.matchStmt(subject: resSub, arms: resArms))
 
@@ -1878,21 +2090,17 @@ public enum LilaModuleSystem {
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local function '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    for p in params {
-                        try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: scopes, tree: tree)
-                    }
+                    let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
                     let resParams = try params.map {
                         LilaParam(
                             name: $0.name,
-                            type: try resolveType($0.type, in: moduleID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: []),
+                            type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: []),
                             isTakes: $0.isTakes,
                             isComptime: $0.isComptime
                         )
                     }
-                    let resRet = try resolveType(ret, in: moduleID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: [])
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let resRet = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: [])
+                    scopes[scopes.count - 1].valueLocals.insert(name)
                     let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
                     let fnLocals = Set(params.map(\.name)).union(fnComptimes)
                     if !whereDecls.isEmpty {
@@ -1908,13 +2116,14 @@ public enum LilaModuleSystem {
                             enclosingAssocNames: [],
                             enclosingBody: body,
                             outerScopes: scopes,
-                            in: moduleID
+                            in: moduleID,
+                            openScopeID: openScopeID
                         )
                         out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere))
                     } else {
                         var fnScopes = scopes
-                        fnScopes.append(LocalScope(locals: fnLocals, openedModules: []))
-                        let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        fnScopes.append(LocalScope(valueLocals: fnLocals))
+                        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
                         out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: []))
                     }
 
@@ -1922,123 +2131,118 @@ public enum LilaModuleSystem {
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local alias '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let resolvedTarget = try resolveAliasTargetName(target, in: moduleID, localScopes: scopes)
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let resolvedTarget = try resolveAliasTargetName(target, in: moduleID, openScopeID: openScopeID, localScopes: scopes)
+                    scopes[scopes.count - 1].valueLocals.insert(name)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.aliasDecl(visibility: .private, name: name, target: resolvedTarget))
 
                 case .aliasTypeDecl(let vis, let name, let targetType):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local alias '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let resTarget = try resolveType(targetType, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.aliasTypeDecl(visibility: .private, name: name, targetType: resTarget))
 
                 case .genericAliasDecl(let vis, let name, let tp, let targetType):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local alias '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    let resTarget = try resolveType(targetType, in: moduleID, localScopes: scopes, activeTypeParams: gaParams, assocNames: [])
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
+                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: gaParams, assocNames: [])
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.genericAliasDecl(visibility: .private, name: name, typeParams: resTp, targetType: resTarget))
 
                 case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local struct '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: scopes, activeTypeParams: stParams)
+                    let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
+                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: stParams)
                     let resFields = try fields.map {
-                        LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, localScopes: scopes, activeTypeParams: stParams, assocNames: []))
+                        LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: stParams, assocNames: []))
                     }
                     var deinitScopes = scopes
-                    deinitScopes.append(LocalScope(locals: Set(resFields.map(\.name)), openedModules: []))
+                    deinitScopes.append(LocalScope(valueLocals: Set(resFields.map(\.name))))
                     let resDeinit = try deinitBody.map {
-                        try resolveBlockStatements($0, in: moduleID, localScopes: deinitScopes, activeTypeParams: stParams)
+                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: deinitScopes, activeTypeParams: stParams)
                     }
-                    scopes[scopes.count - 1].locals.insert(name)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.structDecl(visibility: .private, name: name, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
 
                 case .unionDecl(let vis, let name, let tp, let conf, let variants):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local union '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: scopes, activeTypeParams: uParams)
+                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
+                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: uParams)
                     let resVariants = try variants.map { v in
                         LilaUnionVariant(
                             name: v.name,
                             fields: try v.fields.map {
-                                LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, localScopes: scopes, activeTypeParams: uParams, assocNames: []))
+                                LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: uParams, assocNames: []))
                             }
                         )
                     }
-                    scopes[scopes.count - 1].locals.insert(name)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.unionDecl(visibility: .private, name: name, typeParams: resTp, conformances: resConf, variants: resVariants))
 
                 case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local object '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
                     let resolved = try resolveObjectDeclBody(
                         visibility: .private, annotations: ann, isSynchronized: isSync, canonicalName: name,
                         typeParams: tp, conformances: conf, associatedTypes: assoc,
                         fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                         methods: methods, operators: ops,
-                        in: moduleID, localScopes: scopes, outerTypeParams: activeTypeParams
+                        in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams
                     )
-                    scopes[scopes.count - 1].locals.insert(name)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(resolved)
 
                 case .newtypeDecl(let vis, let name, let underlying, let conf):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local newtype '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let resU = try resolveType(underlying, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
-                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let resU = try resolveType(underlying, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.newtypeDecl(visibility: .private, name: name, underlyingType: resU, conformances: resConf))
 
                 case .typespecDecl(let vis, let name, let isSealed, let tp, let permitted, let body):
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local typespec '\(name)'")
                     }
-                    try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: scopes, tree: tree)
-                    let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, localScopes: scopes) }
-                    let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, localScopes: scopes, activeTypeParams: tsParams) }
-                    scopes[scopes.count - 1].locals.insert(name)
+                    let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
+                    let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes) }
+                    let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: tsParams) }
+                    scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.typespecDecl(visibility: .private, name: name, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
 
                 case .comptimeBlock(let body):
-                    let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     out.append(.comptimeBlock(resBody))
 
                 case .expr(let e):
-                    out.append(.expr(try resolveExpr(e, in: moduleID, localScopes: scopes, activeTypeParams: activeTypeParams)))
+                    out.append(.expr(try resolveExpr(e, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)))
                 }
             }
             return out
         }
 
-        func resolveAliasTargetName(_ target: String, in moduleID: ModuleID, localScopes: [LocalScope]) throws -> String {
+        func resolveAliasTargetName(_ target: String, in moduleID: ModuleID, openScopeID: OpenScopeID?, localScopes: [LocalScope]) throws -> String {
             if target.contains(".") {
                 return try resolveDottedExprCalleeName(
                     target.split(separator: ".").map(String.init),
                     in: moduleID,
+                    openScopeID: openScopeID,
                     localScopes: localScopes,
+                    ignoreValueLocals: true,
                     tree: tree
                 )
             }
-            switch try lookupUnqualified(target, in: moduleID, localScopes: localScopes, tree: tree) {
+            switch try lookupUnqualified(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree) {
             case .module:
                 throw LilaCompileError.moduleUsedAsType(target)
             case .declaration(let decl):
@@ -2048,16 +2252,17 @@ public enum LilaModuleSystem {
             }
         }
 
-        func resolvePermittedTypeName(_ name: String, in moduleID: ModuleID, localScopes: [LocalScope]) throws -> String {
+        func resolvePermittedTypeName(_ name: String, in moduleID: ModuleID, openScopeID: OpenScopeID?, localScopes: [LocalScope]) throws -> String {
             if name.contains(".") {
                 return try resolveDottedTypeOrTypespecName(
                     name.split(separator: ".").map(String.init),
                     in: moduleID,
+                    openScopeID: openScopeID,
                     localScopes: localScopes,
                     tree: tree
                 )
             }
-            switch try lookupUnqualified(name, in: moduleID, localScopes: localScopes, tree: tree) {
+            switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) {
             case .module:
                 throw LilaCompileError.moduleUsedAsType(name)
             case .declaration(let decl):
@@ -2081,21 +2286,22 @@ public enum LilaModuleSystem {
             methods: [LilaObjectMethod],
             operators: [LilaOperatorDecl],
             in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
             localScopes: [LocalScope],
             outerTypeParams: Set<String>
         ) throws -> LilaStmt {
-            let (resTp, objTypeParams) = try resolveTypeParams(typeParams, in: moduleID, localScopes: localScopes, outerTypeParams: outerTypeParams)
+            let (resTp, objTypeParams) = try resolveTypeParams(typeParams, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, outerTypeParams: outerTypeParams)
             let objComptimeNames = Set(resTp.filter(\.isComptime).map(\.name))
             var objBaseScopes = localScopes
             if !objComptimeNames.isEmpty {
-                objBaseScopes.append(LocalScope(locals: objComptimeNames, openedModules: []))
+                objBaseScopes.append(LocalScope(valueLocals: objComptimeNames))
             }
             let assocNames = Set(associatedTypes.map(\.name))
-            let resConf = try resolveConformances(conformances, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
+            let resConf = try resolveConformances(conformances, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
             let resAssoc = try associatedTypes.map {
                 LilaAssociatedTypeBinding(
                     name: $0.name,
-                    type: try resolveType($0.type, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                    type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
                 )
             }
             let resFields = try fields.map { f in
@@ -2103,20 +2309,17 @@ public enum LilaModuleSystem {
                     visibility: f.visibility,
                     isMutable: f.isMutable,
                     name: f.name,
-                    type: try resolveType(f.type, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                    type: try resolveType(f.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
                     defaultValue: try f.defaultValue.map {
-                        try resolveExpr($0, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
+                        try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
                     }
                 )
             }
             let resInit = try initializer.map { initDef -> LilaObjectInit in
-                for p in initDef.params {
-                    try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: objBaseScopes, tree: tree)
-                }
                 let resParams = try initDef.params.map {
                     LilaParam(
                         name: $0.name,
-                        type: try resolveType($0.type, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
                         isTakes: $0.isTakes,
                         isComptime: $0.isComptime
                     )
@@ -2132,13 +2335,14 @@ public enum LilaModuleSystem {
                         enclosingAssocNames: assocNames,
                         enclosingBody: initDef.body,
                         outerScopes: localScopes,
-                        in: moduleID
+                        in: moduleID,
+                        openScopeID: openScopeID
                     )
                     return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody, whereDecls: resWhere)
                 }
                 var initScopes = objBaseScopes
-                initScopes.append(LocalScope(locals: Set(initDef.params.map(\.name)), openedModules: []))
-                let resBody = try resolveBlockStatements(initDef.body, in: moduleID, localScopes: initScopes, activeTypeParams: objTypeParams)
+                initScopes.append(LocalScope(valueLocals: Set(initDef.params.map(\.name))))
+                let resBody = try resolveBlockStatements(initDef.body, in: moduleID, openScopeID: openScopeID, localScopes: initScopes, activeTypeParams: objTypeParams)
                 return LilaObjectInit(annotations: initDef.annotations, visibility: initDef.visibility, params: resParams, body: resBody)
             }
             let resDeinit = try deinitDecl.map { d -> LilaObjectDeinit in
@@ -2153,26 +2357,24 @@ public enum LilaModuleSystem {
                         enclosingAssocNames: assocNames,
                         enclosingBody: d.body,
                         outerScopes: localScopes,
-                        in: moduleID
+                        in: moduleID,
+                        openScopeID: openScopeID
                     )
                     return LilaObjectDeinit(annotations: d.annotations, body: resBody, whereDecls: resWhere)
                 }
-                let resBody = try resolveBlockStatements(d.body, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
+                let resBody = try resolveBlockStatements(d.body, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
                 return LilaObjectDeinit(annotations: d.annotations, body: resBody)
             }
             let resMethods = try methods.map { m -> LilaObjectMethod in
-                for p in m.params {
-                    try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: objBaseScopes, tree: tree)
-                }
                 let resParams = try m.params.map {
                     LilaParam(
                         name: $0.name,
-                        type: try resolveType($0.type, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
                         isTakes: $0.isTakes,
                         isComptime: $0.isComptime
                     )
                 }
-                let resRet = try resolveType(m.returnType, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
                 if !m.whereDecls.isEmpty {
                     let (resWhere, resBody) = try resolveWhereModule(
                         whereDecls: m.whereDecls,
@@ -2184,28 +2386,26 @@ public enum LilaModuleSystem {
                         enclosingAssocNames: assocNames,
                         enclosingBody: m.body,
                         outerScopes: localScopes,
-                        in: moduleID
+                        in: moduleID,
+                        openScopeID: openScopeID
                     )
                     return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)
                 }
                 var mScopes = objBaseScopes
-                mScopes.append(LocalScope(locals: Set(m.params.map(\.name)), openedModules: []))
-                let resBody = try resolveBlockStatements(m.body, in: moduleID, localScopes: mScopes, activeTypeParams: objTypeParams)
+                mScopes.append(LocalScope(valueLocals: Set(m.params.map(\.name))))
+                let resBody = try resolveBlockStatements(m.body, in: moduleID, openScopeID: openScopeID, localScopes: mScopes, activeTypeParams: objTypeParams)
                 return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody)
             }
             let resOps = try operators.map { op -> LilaOperatorDecl in
-                for p in op.params {
-                    try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: objBaseScopes, tree: tree)
-                }
                 let resParams = try op.params.map {
                     LilaParam(
                         name: $0.name,
-                        type: try resolveType($0.type, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
                         isTakes: $0.isTakes,
                         isComptime: $0.isComptime
                     )
                 }
-                let resRet = try resolveType(op.returnType, in: moduleID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                let resRet = try resolveType(op.returnType, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
                 if !op.whereDecls.isEmpty {
                     let (resWhere, resBody) = try resolveWhereModule(
                         whereDecls: op.whereDecls,
@@ -2217,13 +2417,14 @@ public enum LilaModuleSystem {
                         enclosingAssocNames: assocNames,
                         enclosingBody: op.body,
                         outerScopes: localScopes,
-                        in: moduleID
+                        in: moduleID,
+                        openScopeID: openScopeID
                     )
                     return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)
                 }
                 var opScopes = objBaseScopes
-                opScopes.append(LocalScope(locals: Set(op.params.map(\.name)), openedModules: []))
-                let resBody = try resolveBlockStatements(op.body, in: moduleID, localScopes: opScopes, activeTypeParams: objTypeParams)
+                opScopes.append(LocalScope(valueLocals: Set(op.params.map(\.name))))
+                let resBody = try resolveBlockStatements(op.body, in: moduleID, openScopeID: openScopeID, localScopes: opScopes, activeTypeParams: objTypeParams)
                 return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody)
             }
             return .objectDecl(
@@ -2252,7 +2453,8 @@ public enum LilaModuleSystem {
             enclosingAssocNames: Set<String>,
             enclosingBody: [LilaStmt],
             outerScopes: [LocalScope],
-            in moduleID: ModuleID
+            in moduleID: ModuleID,
+            openScopeID: OpenScopeID?
         ) throws -> (resolvedWhere: [LilaStmt], resolvedBody: [LilaStmt]) {
             // 1. Validate permitted constructs and collect `open` directives + declared entries.
             var whereOpens: [ModuleID] = []
@@ -2327,11 +2529,11 @@ public enum LilaModuleSystem {
             // 2. Check module collisions and emit shadowing warnings against outer declarations.
             var checkOuterScopes = outerScopes
             if !whereOpens.isEmpty {
-                checkOuterScopes.append(LocalScope(locals: [], openedModules: whereOpens, whereDecls: [:]))
+                checkOuterScopes.append(LocalScope(openedModules: whereOpens))
             }
             for (name, _) in declaredOrder {
-                try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, localScopes: checkOuterScopes, tree: tree)
-                if let outerLookup = try? lookupUnqualified(name, in: moduleID, localScopes: checkOuterScopes, tree: tree) {
+                try checkLocalBindingDoesNotShadowVisibleModule(name, in: moduleID, openScopeID: openScopeID, localScopes: checkOuterScopes, tree: tree)
+                if let outerLookup = try? lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: checkOuterScopes, tree: tree) {
                     switch outerLookup {
                     case .localBinding, .declaration, .unionVariants:
                         warnings.append(
@@ -2349,12 +2551,12 @@ public enum LilaModuleSystem {
             // (`whereOpens` stays strictly inside `whereInnerScopes` and never enters `bodyScopes`).
             var whereInnerScopes = outerScopes
             if !enclosingComptimeNames.isEmpty {
-                whereInnerScopes.append(LocalScope(locals: enclosingComptimeNames))
+                whereInnerScopes.append(LocalScope(valueLocals: enclosingComptimeNames))
             }
             if !whereOpens.isEmpty {
-                whereInnerScopes.append(LocalScope(locals: [], openedModules: whereOpens, whereDecls: [:]))
+                whereInnerScopes.append(LocalScope(openedModules: whereOpens))
             }
-            whereInnerScopes.append(LocalScope(locals: [], openedModules: [], whereDecls: whereEntries))
+            whereInnerScopes.append(LocalScope(whereDecls: whereEntries))
 
             var whereConsts: [(canonicalName: String, stmt: LilaStmt)] = []
             var whereOtherDecls: [LilaStmt] = []
@@ -2368,9 +2570,9 @@ public enum LilaModuleSystem {
                 case .letDecl(_, let name, let rawType, let val):
                     let canon = whereEntries[name]!.canonicalName
                     let resType = try rawType.map {
-                        try resolveType($0, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                        try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
                     }
-                    let resVal = try resolveExpr(val, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
                     let wrappedVal: LilaExpr
                     if case .comptimeExpr = resVal {
                         wrappedVal = resVal
@@ -2381,19 +2583,16 @@ public enum LilaModuleSystem {
 
                 case .funcDecl(_, let ann, let isCt, let name, let tp, let params, let ret, let body, let nestedWhere):
                     let canon = whereEntries[name]!.canonicalName
-                    let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    for p in params {
-                        try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: whereInnerScopes, tree: tree)
-                    }
+                    let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
                     let resParams = try params.map {
                         LilaParam(
                             name: $0.name,
-                            type: try resolveType($0.type, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames),
+                            type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames),
                             isTakes: $0.isTakes,
                             isComptime: $0.isComptime
                         )
                     }
-                    let resRet = try resolveType(ret, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames)
+                    let resRet = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames)
                     let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
                     let fnLocals = Set(params.map(\.name)).union(fnComptimes)
                     let resNestedWhere: [LilaStmt]
@@ -2409,13 +2608,14 @@ public enum LilaModuleSystem {
                             enclosingAssocNames: enclosingAssocNames,
                             enclosingBody: body,
                             outerScopes: whereInnerScopes,
-                            in: moduleID
+                            in: moduleID,
+                            openScopeID: openScopeID
                         )
                     } else {
                         resNestedWhere = []
                         var fnScopes = whereInnerScopes
-                        fnScopes.append(LocalScope(locals: fnLocals, openedModules: []))
-                        resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                        fnScopes.append(LocalScope(valueLocals: fnLocals))
+                        resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
                     }
                     var refs = (vars: Set<String>(), calls: Set<String>())
                     collectExprReferences(in: resBody, into: &refs)
@@ -2426,32 +2626,32 @@ public enum LilaModuleSystem {
 
                 case .structDecl(_, let name, let tp, let conf, let fields, let deinitBody):
                     let canon = whereEntries[name]!.canonicalName
-                    let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: stParams)
+                    let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: stParams)
                     let resFields = try fields.map {
                         LilaStructField(
                             name: $0.name,
-                            type: try resolveType($0.type, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: stParams, assocNames: enclosingAssocNames)
+                            type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: stParams, assocNames: enclosingAssocNames)
                         )
                     }
                     var deinitScopes = whereInnerScopes
-                    deinitScopes.append(LocalScope(locals: Set(resFields.map(\.name)), openedModules: []))
+                    deinitScopes.append(LocalScope(valueLocals: Set(resFields.map(\.name))))
                     let resDeinit = try deinitBody.map {
-                        try resolveBlockStatements($0, in: moduleID, localScopes: deinitScopes, activeTypeParams: stParams)
+                        try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: deinitScopes, activeTypeParams: stParams)
                     }
                     whereOtherDecls.append(.structDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
 
                 case .unionDecl(_, let name, let tp, let conf, let variants):
                     let canon = whereEntries[name]!.canonicalName
-                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: uParams)
+                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: uParams)
                     let resVariants = try variants.map { v in
                         LilaUnionVariant(
                             name: v.name,
                             fields: try v.fields.map {
                                 LilaStructField(
                                     name: $0.name,
-                                    type: try resolveType($0.type, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: uParams, assocNames: enclosingAssocNames)
+                                    type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: uParams, assocNames: enclosingAssocNames)
                                 )
                             }
                         )
@@ -2474,42 +2674,43 @@ public enum LilaModuleSystem {
                         methods: methods,
                         operators: ops,
                         in: moduleID,
+                        openScopeID: openScopeID,
                         localScopes: whereInnerScopes,
                         outerTypeParams: enclosingTypeParamNames
                     ))
 
                 case .newtypeDecl(_, let name, let underlying, let conf):
                     let canon = whereEntries[name]!.canonicalName
-                    let resU = try resolveType(underlying, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
-                    let resConf = try resolveConformances(conf, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    let resU = try resolveType(underlying, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
                     whereOtherDecls.append(.newtypeDecl(visibility: .private, name: canon, underlyingType: resU, conformances: resConf))
 
                 case .aliasDecl(_, let name, let target):
                     let canon = whereEntries[name]!.canonicalName
-                    let resTarget = try resolveAliasTargetName(target, in: moduleID, localScopes: whereInnerScopes)
+                    let resTarget = try resolveAliasTargetName(target, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes)
                     canonicalAliasTargets[canon] = resTarget
                     whereOtherDecls.append(.aliasDecl(visibility: .private, name: canon, target: resTarget))
 
                 case .aliasTypeDecl(_, let name, let targetType):
                     let canon = whereEntries[name]!.canonicalName
-                    let resTarget = try resolveType(targetType, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
                     whereOtherDecls.append(.aliasTypeDecl(visibility: .private, name: canon, targetType: resTarget))
 
                 case .genericAliasDecl(_, let name, let tp, let targetType):
                     let canon = whereEntries[name]!.canonicalName
-                    let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    let resTarget = try resolveType(targetType, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: gaParams, assocNames: enclosingAssocNames)
+                    let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: gaParams, assocNames: enclosingAssocNames)
                     whereOtherDecls.append(.genericAliasDecl(visibility: .private, name: canon, typeParams: resTp, targetType: resTarget))
 
                 case .typespecDecl(_, let name, let isSealed, let tp, let permitted, let body):
                     let canon = whereEntries[name]!.canonicalName
-                    let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, localScopes: whereInnerScopes) }
-                    let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: tsParams) }
+                    let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
+                    let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes) }
+                    let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: tsParams) }
                     whereOtherDecls.append(.typespecDecl(visibility: .private, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
 
                 case .comptimeBlock(let body):
-                    let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames)
                     whereOtherDecls.append(.comptimeBlock(resBody))
 
                 default:
@@ -2526,12 +2727,12 @@ public enum LilaModuleSystem {
             // 4. Resolve enclosing body: inner locals -> params -> `where` decls -> outer scopes.
             // Notice `whereOpens` is omitted so `open` in `where` does not leak into enclosingBody.
             var bodyScopes = outerScopes
-            bodyScopes.append(LocalScope(locals: [], openedModules: [], whereDecls: whereEntries))
+            bodyScopes.append(LocalScope(whereDecls: whereEntries))
             let bodyLocals = enclosingParamNames.union(enclosingComptimeNames)
             if !bodyLocals.isEmpty {
-                bodyScopes.append(LocalScope(locals: bodyLocals, openedModules: []))
+                bodyScopes.append(LocalScope(valueLocals: bodyLocals))
             }
-            let resolvedBody = try resolveBlockStatements(enclosingBody, in: moduleID, localScopes: bodyScopes, activeTypeParams: enclosingTypeParamNames)
+            let resolvedBody = try resolveBlockStatements(enclosingBody, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: enclosingTypeParamNames)
             return (resolvedWhereDecls, resolvedBody)
         }
 
@@ -2547,12 +2748,12 @@ public enum LilaModuleSystem {
                 case .submodule(let childID):
                     try resolveModule(childID)
 
-                case .statement(let stmt):
+                case .statement(let stmt, let stmtOpenScopeID):
                     switch stmt {
                     case .letDecl(let vis, let name, let rawType, let val):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let resType = try rawType.map { try resolveType($0, in: moduleID, localScopes: [], activeTypeParams: [], assocNames: []) }
-                        let resVal = try resolveExpr(val, in: moduleID, localScopes: [], activeTypeParams: [])
+                        let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
+                        let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                         if node.isEntry {
                             entryGlobalStmts.append(.letDecl(visibility: vis, name: canon, type: resType, value: resVal))
                         } else {
@@ -2567,25 +2768,22 @@ public enum LilaModuleSystem {
 
                     case .varDecl(let name, let rawType, let val):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let resType = try rawType.map { try resolveType($0, in: moduleID, localScopes: [], activeTypeParams: [], assocNames: []) }
-                        let resVal = try resolveExpr(val, in: moduleID, localScopes: [], activeTypeParams: [])
+                        let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
+                        let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                         entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
 
                     case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, localScopes: [], outerTypeParams: [])
-                        for p in params {
-                            try checkLocalBindingDoesNotShadowVisibleModule(p.name, in: moduleID, localScopes: [], tree: tree)
-                        }
+                        let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
                         let resParams = try params.map {
                             LilaParam(
                                 name: $0.name,
-                                type: try resolveType($0.type, in: moduleID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: []),
+                                type: try resolveType($0.type, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: []),
                                 isTakes: $0.isTakes,
                                 isComptime: $0.isComptime
                             )
                         }
-                        let resRet = try resolveType(ret, in: moduleID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
+                        let resRet = try resolveType(ret, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
                         let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
                         let fnLocals = Set(params.map(\.name)).union(fnComptimes)
                         let resWhere: [LilaStmt]
@@ -2601,12 +2799,13 @@ public enum LilaModuleSystem {
                                 enclosingAssocNames: [],
                                 enclosingBody: body,
                                 outerScopes: [],
-                                in: moduleID
+                                in: moduleID,
+                                openScopeID: stmtOpenScopeID
                             )
                         } else {
                             resWhere = []
-                            let fnScopes = [LocalScope(locals: fnLocals, openedModules: [])]
-                            resBody = try resolveBlockStatements(body, in: moduleID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
+                            let fnScopes = [LocalScope(valueLocals: fnLocals)]
+                            resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams)
                         }
                         var refs = (vars: Set<String>(), calls: Set<String>())
                         collectExprReferences(in: resBody, into: &refs)
@@ -2616,26 +2815,26 @@ public enum LilaModuleSystem {
 
                     case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, localScopes: [], outerTypeParams: [])
-                        let resConf = try resolveConformances(conf, in: moduleID, localScopes: [], activeTypeParams: stParams)
+                        let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
+                        let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: stParams)
                         let resFields = try fields.map {
-                            LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, localScopes: [], activeTypeParams: stParams, assocNames: []))
+                            LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: stParams, assocNames: []))
                         }
-                        let deinitScopes = [LocalScope(locals: Set(resFields.map(\.name)), openedModules: [])]
+                        let deinitScopes = [LocalScope(valueLocals: Set(resFields.map(\.name)))]
                         let resDeinit = try deinitBody.map {
-                            try resolveBlockStatements($0, in: moduleID, localScopes: deinitScopes, activeTypeParams: stParams)
+                            try resolveBlockStatements($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: deinitScopes, activeTypeParams: stParams)
                         }
                         otherDeclStmts.append(.structDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
 
                     case .unionDecl(let vis, let name, let tp, let conf, let variants):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, localScopes: [], outerTypeParams: [])
-                        let resConf = try resolveConformances(conf, in: moduleID, localScopes: [], activeTypeParams: uParams)
+                        let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
+                        let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: uParams)
                         let resVariants = try variants.map { v in
                             LilaUnionVariant(
                                 name: v.name,
                                 fields: try v.fields.map {
-                                    LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, localScopes: [], activeTypeParams: uParams, assocNames: []))
+                                    LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: uParams, assocNames: []))
                                 }
                             )
                         }
@@ -2648,46 +2847,46 @@ public enum LilaModuleSystem {
                             typeParams: tp, conformances: conf, associatedTypes: assoc,
                             fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                             methods: methods, operators: ops,
-                            in: moduleID, localScopes: [], outerTypeParams: []
+                            in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: []
                         ))
 
                     case .newtypeDecl(let vis, let name, let underlying, let conf):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let resU = try resolveType(underlying, in: moduleID, localScopes: [], activeTypeParams: [], assocNames: [])
-                        let resConf = try resolveConformances(conf, in: moduleID, localScopes: [], activeTypeParams: [])
+                        let resU = try resolveType(underlying, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
+                        let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                         otherDeclStmts.append(.newtypeDecl(visibility: vis, name: canon, underlyingType: resU, conformances: resConf))
 
                     case .aliasDecl(let vis, let name, let target):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let resTarget = try resolveAliasTargetName(target, in: moduleID, localScopes: [])
+                        let resTarget = try resolveAliasTargetName(target, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [])
                         canonicalAliasTargets[canon] = resTarget
                         otherDeclStmts.append(.aliasDecl(visibility: vis, name: canon, target: resTarget))
 
                     case .aliasTypeDecl(let vis, let name, let targetType):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let resTarget = try resolveType(targetType, in: moduleID, localScopes: [], activeTypeParams: [], assocNames: [])
+                        let resTarget = try resolveType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
                         otherDeclStmts.append(.aliasTypeDecl(visibility: vis, name: canon, targetType: resTarget))
 
                     case .genericAliasDecl(let vis, let name, let tp, let targetType):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, localScopes: [], outerTypeParams: [])
-                        let resTarget = try resolveType(targetType, in: moduleID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
+                        let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
+                        let resTarget = try resolveType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
                         otherDeclStmts.append(.genericAliasDecl(visibility: vis, name: canon, typeParams: resTp, targetType: resTarget))
 
                     case .typespecDecl(let vis, let name, let isSealed, let tp, let permitted, let body):
                         let canon = canonicalName(for: name, in: moduleID)
-                        let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, localScopes: [], outerTypeParams: [])
-                        let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, localScopes: []) }
-                        let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, localScopes: [], activeTypeParams: tsParams) }
+                        let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
+                        let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: []) }
+                        let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: tsParams) }
                         otherDeclStmts.append(.typespecDecl(visibility: vis, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody))
 
                     case .comptimeBlock(let body):
-                        let resBody = try resolveBlockStatements(body, in: moduleID, localScopes: [], activeTypeParams: [])
+                        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                         otherDeclStmts.append(.comptimeBlock(resBody))
 
                     default:
                         if isInteractiveRoot && node.isEntry {
-                            let resolved = try resolveBlockStatements([stmt], in: moduleID, localScopes: [], activeTypeParams: [])
+                            let resolved = try resolveBlockStatements([stmt], in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                             otherDeclStmts.append(contentsOf: resolved)
                         }
                     }
@@ -2800,13 +2999,14 @@ public enum LilaModuleSystem {
     private static func resolveDottedTypeOrTypespecName(
         _ parts: [String],
         in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         tree: LilaModuleTree
     ) throws -> String {
         guard parts.count >= 2 else {
             return parts.first ?? ""
         }
-        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, localScopes: localScopes, tree: tree) else {
+        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree) else {
             throw LilaCompileError.undefinedType(parts.joined(separator: "."))
         }
         let (decl, remaining) = try walkModulePathToDecl(
@@ -2826,13 +3026,15 @@ public enum LilaModuleSystem {
     private static func resolveDottedExprCalleeName(
         _ parts: [String],
         in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
+        ignoreValueLocals: Bool = false,
         tree: LilaModuleTree
     ) throws -> String {
         guard parts.count >= 2 else {
             return parts.first ?? ""
         }
-        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, localScopes: localScopes, tree: tree) else {
+        guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: ignoreValueLocals, tree: tree) else {
             throw LilaCompileError.undefinedFunction(parts.joined(separator: "."))
         }
         let (decl, remaining) = try walkModulePathToDecl(

@@ -881,10 +881,12 @@ public indirect enum LilaExpr: Equatable, Sendable {
 public struct LilaSourceFile: Equatable, Sendable {
     public let name: String
     public let source: String
+    public let filePath: String?
 
-    public init(name: String, source: String) {
+    public init(name: String, source: String, filePath: String? = nil) {
         self.name = name
         self.source = source
+        self.filePath = filePath
     }
 }
 
@@ -892,10 +894,12 @@ public struct LilaSourceFile: Equatable, Sendable {
 public struct LilaParsedFile: Equatable, Sendable {
     public let name: String
     public let statements: [LilaStmt]
+    public let filePath: String?
 
-    public init(name: String, statements: [LilaStmt]) {
+    public init(name: String, statements: [LilaStmt], filePath: String? = nil) {
         self.name = name
         self.statements = statements
+        self.filePath = filePath
     }
 }
 

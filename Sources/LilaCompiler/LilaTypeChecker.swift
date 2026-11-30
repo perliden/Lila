@@ -114,7 +114,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case multipleEntryFiles([String])
     case noEntryFile
     case privateFileLevelModule(String)
-    case duplicateTopLevelModule(String)
+    case moduleVisibilityConflict(module: String)
     case nameShadowsModule(name: String, module: String)
     case invalidOpenPath(String)
     case inaccessibleModule(String)
@@ -323,8 +323,8 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: no entry file (every file has a module header)"
         case .privateFileLevelModule(let name):
             return "compile error: file-level module '\(name)' cannot be declared 'private'"
-        case .duplicateTopLevelModule(let name):
-            return "compile error: top-level module '\(name)' is declared in multiple files"
+        case .moduleVisibilityConflict(let module):
+            return "compile error: module '\(module)' is declared with conflicting visibility (public file-level module conflicts with private nested module)"
         case .nameShadowsModule(let name, let module):
             return "compile error: declaration or binding '\(name)' cannot share the name of visible module '\(module)'"
         case .invalidOpenPath(let path):
@@ -1684,12 +1684,14 @@ public enum LilaTypeChecker {
         files: [LilaParsedFile],
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
         comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType) {
         let checked = try checkProgramWithWarnings(
             files: files,
             requireEntryFile: requireEntryFile,
             stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
             comptimeBackend: comptimeBackend
         )
         return (checked.statements, checked.mainName, checked.mainReturnType)
@@ -1699,12 +1701,14 @@ public enum LilaTypeChecker {
         files: [LilaParsedFile],
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
         comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let resolved = try LilaModuleSystem.compileFiles(
             files,
             requireEntryFile: requireEntryFile,
-            stdlibPath: stdlibPath
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot
         )
 
         var env = LilaTypeEnv()
@@ -11195,9 +11199,6 @@ public enum LilaTypeChecker {
                 }
                 if seenBindings.contains(name) {
                     throw LilaCompileError.duplicateVariable(name)
-                }
-                if ctx.currentMatchVisibleModuleNames.contains(name) {
-                    throw LilaCompileError.nameShadowsModule(name: name, module: name)
                 }
                 seenBindings.insert(name)
                 return (.binding(name), [(name, expectedType)])

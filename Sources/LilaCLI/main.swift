@@ -7,25 +7,20 @@ func printError(_ message: String) {
     }
 }
 
-func loadSourceFiles(paths: [String]) -> [LilaSourceFile] {
-    var files: [LilaSourceFile] = []
-    for path in paths {
-        let fileURL = URL(fileURLWithPath: path)
-        guard let data = try? Data(contentsOf: fileURL),
-              let source = String(data: data, encoding: .utf8) else {
-            printError("Error: Could not read file at '\(path)'")
-            exit(1)
-        }
-        files.append(LilaSourceFile(name: path, source: source))
+func loadSourceFiles(paths: [String]) -> (files: [LilaSourceFile], sourceRoot: String?) {
+    do {
+        return try LilaModuleLoader.loadSourceFiles(from: paths)
+    } catch {
+        printError("\(error)")
+        exit(1)
     }
-    return files
 }
 
 func runFiles(paths: [String], backend: LilaExecutionBackend) async {
-    let files = loadSourceFiles(paths: paths)
+    let loaded = loadSourceFiles(paths: paths)
     let interpreter = LilaInterpreter(backend: backend, warningHandler: { printError($0.description) })
     do {
-        let exitCode = try await interpreter.run(files: files)
+        let exitCode = try await interpreter.run(files: loaded.files, sourceRoot: loaded.sourceRoot)
         if exitCode != 0 {
             exit(exitCode)
         }
@@ -45,9 +40,13 @@ func runFiles(paths: [String], backend: LilaExecutionBackend) async {
 }
 
 func checkFiles(paths: [String], backend: LilaExecutionBackend) {
-    let files = loadSourceFiles(paths: paths)
+    let loaded = loadSourceFiles(paths: paths)
     do {
-        let warnings = try LilaInterpreter.checkOnlyWithWarnings(files: files, backend: backend)
+        let warnings = try LilaInterpreter.checkOnlyWithWarnings(
+            files: loaded.files,
+            sourceRoot: loaded.sourceRoot,
+            backend: backend
+        )
         for warning in warnings {
             printError(warning.description)
         }
@@ -64,9 +63,13 @@ func checkFiles(paths: [String], backend: LilaExecutionBackend) {
 }
 
 func dumpIRFiles(paths: [String], includeBytecode: Bool) {
-    let files = loadSourceFiles(paths: paths)
+    let loaded = loadSourceFiles(paths: paths)
     do {
-        let dumped = try LilaInterpreter.dumpIR(files: files, includeBytecode: includeBytecode)
+        let dumped = try LilaInterpreter.dumpIR(
+            files: loaded.files,
+            includeBytecode: includeBytecode,
+            sourceRoot: loaded.sourceRoot
+        )
         print(dumped)
     } catch let error as LilaParseError {
         printError("Parse \(error.description)")
@@ -83,17 +86,17 @@ func dumpIRFiles(paths: [String], includeBytecode: Bool) {
 func printUsage() {
     let usage = """
     Usage:
-      lila                              Start the interactive REPL
-      lila run [options] <files...>     Compile and run a program from one or more source files
-      lila check [options] <files...>   Type-check source files without running (entry file optional)
-      lila dump-ir [--bytecode] <files...>
-                                        Print lowered LilaIR (and disassembled bytecode with --bytecode)
-      lila <files...>                   Shorthand for 'lila run <files...>'
+      lila                                    Start the interactive REPL
+      lila run [options] <files-or-dirs...>   Compile and run a program (directories scanned recursively for '.lila' files)
+      lila check [options] <files-or-dirs...> Type-check source files without running (entry file optional)
+      lila dump-ir [--bytecode] <files-or-dirs...>
+                                              Print lowered LilaIR (and disassembled bytecode with --bytecode)
+      lila <files-or-dirs...>                 Shorthand for 'lila run <files-or-dirs...>'
 
     Options:
-      --backend=vm|tree-walk            Select execution backend (default: vm)
-      --bytecode                        Include disassembled register bytecode in 'dump-ir'
-      -h, --help                        Show this help message and exit
+      --backend=vm|tree-walk                  Select execution backend (default: vm)
+      --bytecode                              Include disassembled register bytecode in 'dump-ir'
+      -h, --help                              Show this help message and exit
     """
     print(usage)
 }

@@ -128,14 +128,16 @@ final class LilaModuleTests: XCTestCase {
         }
     }
 
-    func testTopLevelModuleUniquenessAcrossFiles() async throws {
-        await assertCompileError([
-            ("stats.lila", "module Math.Statistics\npublic func a() -> Int = 1"),
-            ("prob.lila", "module Math.Probability\npublic func b() -> Int = 2"),
-            ("main.lila", "func main() {}"),
-        ]) { err in
-            XCTAssertEqual(err, .duplicateTopLevelModule("Math"))
+    func testImplicitParentAndSiblingSubmodulesAcrossFiles() async throws {
+        let stats = ("stats.lila", "module Math.Statistics\npublic func a() -> Int = 1")
+        let prob = ("prob.lila", "module Math.Probability\npublic func b() -> Int = 2")
+        let main = ("main.lila", """
+        func main() {
+            println(Math.Statistics.a() + Math.Probability.b())
         }
+        """)
+        try await assertEqualAsync(try await runFiles([stats, prob, main]), "3\n")
+        try await assertEqualAsync(try await runFiles([prob, stats, main]), "3\n")
     }
 
     // MARK: - 2. Parse Rules, Nested Modules & Dotted Paths
@@ -640,36 +642,35 @@ final class LilaModuleTests: XCTestCase {
         ]
         try await assertEqualAsync(try await runFiles(localShadow), "106\n10\n")
 
-        // Local binding, parameter, `for` var, and `match` binding cannot collide with visible module
-        await assertCompileError([
-            mods[0],
-            ("main.lila", "func main() { let A := 1 }"),
-        ]) { err in
-            XCTAssertEqual(err, .nameShadowsModule(name: "A", module: "A"))
-        }
-        await assertCompileError([
-            mods[0],
-            ("main.lila", "func f(A: Int) {}\nfunc main() {}"),
-        ]) { err in
-            XCTAssertEqual(err, .nameShadowsModule(name: "A", module: "A"))
-        }
-        await assertCompileError([
-            mods[0],
-            ("main.lila", "func main() { for A in 1..2 {} }"),
-        ]) { err in
-            XCTAssertEqual(err, .nameShadowsModule(name: "A", module: "A"))
-        }
-        await assertCompileError([
+        // Local binding, parameter, `for` var, and `match` binding CAN shadow visible module in expression position
+        let localShadowsModule = [
             mods[0],
             ("main.lila", """
             union U = | One(v: Int)
+            func f(A: Int) -> Int = A + 1
             func main() {
-                let u := One(1)
+                let A := 10
+                println(A)
+                println(f(20))
+                var total := 0
+                for A in 1..3 {
+                    total := total + A
+                }
+                println(total)
+                let u := One(7)
                 match u {
                     One(A) => { println(A) }
                 }
             }
             """),
+        ]
+        try await assertEqualAsync(try await runFiles(localShadowsModule), "10\n21\n6\n7\n")
+
+        // Module-level declaration still CANNOT shadow visible module
+        await assertCompileError([
+            mods[0],
+            ("app.lila", "module App\npublic func A() -> Int = 1"),
+            ("main.lila", "func main() {}"),
         ]) { err in
             XCTAssertEqual(err, .nameShadowsModule(name: "A", module: "A"))
         }
@@ -833,5 +834,352 @@ final class LilaModuleTests: XCTestCase {
             source: "module FileHeaderNotAllowed",
             environment: env
         ))
+    }
+
+    // MARK: - 7. Multi-File Logical Module Merging, File-Scoped Open, Local Shadowing & Directory Discovery
+
+    func testMultiFileSameModuleMergingCrossFilePrivacyForwardRefsAndReflectName() async throws {
+        let listFile = ("collection/list.lila", """
+        module collection
+
+        func nextCapacity(current: Int) -> Int {
+            if current == 0 { return 4 }
+            return current * 2
+        }
+
+        public struct List {
+            size: Int
+        }
+
+        public func listWithDefaultCap() -> Int {
+            return defaultDictCap() + 1
+        }
+        """)
+        let dictFile = ("collection/dictionary.lila", """
+        module collection
+
+        public let baseSize := secretBase + 2
+        let secretBase := 8
+
+        public func defaultDictCap() -> Int {
+            return nextCapacity(0)
+        }
+        """)
+        let algoFile = ("collection/algorithms.lila", """
+        module collection
+
+        public func doubleListSize(l: List) -> Int {
+            return nextCapacity(l.size) + baseSize
+        }
+        """)
+        let mainFile = ("main.lila", """
+        comptime {
+            if reflect.name(collection.List) != "collection.List" {
+                compileError("filename must not appear in qualified name")
+            }
+        }
+
+        func main() {
+            let l := collection.List(size: 5)
+            println(collection.doubleListSize(l))
+            println(collection.listWithDefaultCap())
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([listFile, dictFile, algoFile, mainFile]), "20\n5\n")
+        try await assertEqualAsync(try await runFiles([algoFile, mainFile, dictFile, listFile]), "20\n5\n")
+
+        // Duplicate declaration across two files of the same module rejected (even if private)
+        await assertCompileError([
+            ("a.lila", "module collection\nfunc helper() -> Int = 1"),
+            ("b.lila", "module collection\nfunc helper() -> Int = 2"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .duplicateDeclaration("helper"))
+        }
+
+        // Cross-file circular module constants detected across merged files
+        await assertCompileError([
+            ("a.lila", "module collection\npublic let x := y + 1"),
+            ("b.lila", "module collection\npublic let y := x + 1"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            guard case .circularConstant = err else {
+                XCTFail("expected circularConstant, got \(err)")
+                return
+            }
+        }
+    }
+
+    func testImplicitParentAndInlineNestedModuleMergingAndConflicts() async throws {
+        // Explicit parent file + child files in any order, descendant accessing parent's private helper
+        let parentFile = ("math/constants.lila", """
+        module math
+
+        func internalScale() -> Int = 10
+
+        public module extra {
+            public func value() -> Int = internalScale() + 1
+        }
+        """)
+        let statsFile = ("math/statistics/mean.lila", """
+        module math.statistics
+
+        public func scaledMean(a: Int, b: Int) -> Int {
+            return ((a + b) / 2) * internalScale()
+        }
+        """)
+        let mainFile = ("main.lila", """
+        func main() {
+            println(math.statistics.scaledMean(4, 6))
+            println(math.extra.value())
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([statsFile, parentFile, mainFile]), "50\n11\n")
+
+        // File-level `module math.statistics` merges cleanly with inline `public module statistics { ... }` in `module math`
+        let inlinePublicParent = ("math/base.lila", """
+        module math
+
+        public module statistics {
+            public func fromInline() -> Int = 7
+        }
+        """)
+        let fileChild = ("math/statistics/extra.lila", """
+        module math.statistics
+
+        public func combined() -> Int = fromInline() + 5
+        """)
+        let mergeMain = ("main.lila", """
+        func main() {
+            println(math.statistics.fromInline())
+            println(math.statistics.combined())
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([inlinePublicParent, fileChild, mergeMain]), "7\n12\n")
+
+        // Visibility conflict: inline `private` module collides with file-level `public` module
+        await assertCompileError([
+            ("math/base.lila", """
+            module math
+            module statistics {
+                public func secret() -> Int = 1
+            }
+            """),
+            ("math/statistics/extra.lila", "module math.statistics\npublic func pub() -> Int = 2"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .moduleVisibilityConflict(module: "math.statistics"))
+        }
+
+        // Visibility conflict via implicit parent: inline `private` module collides with implicit public parent of `math.statistics.sub`
+        await assertCompileError([
+            ("math/base.lila", """
+            module math
+            module statistics {
+                public func secret() -> Int = 1
+            }
+            """),
+            ("math/statistics/sub/leaf.lila", "module math.statistics.sub\npublic func leaf() -> Int = 2"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .moduleVisibilityConflict(module: "math.statistics"))
+        }
+
+        // Duplicate inline `module { ... }` across two files of the same module rejected
+        await assertCompileError([
+            ("math/a.lila", "module math\npublic module helpers { public func a() -> Int = 1 }"),
+            ("math/b.lila", "module math\npublic module helpers { public func b() -> Int = 2 }"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .duplicateDeclaration("helpers"))
+        }
+
+        // File-level dotted path cannot shadow an ancestor segment (`module math.math`)
+        await assertCompileError([
+            ("bad.lila", "module math.math\npublic func f() -> Int = 1"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .nameShadowsModule(name: "math", module: "math"))
+        }
+    }
+
+    func testFileScopedOpenDoesNotLeakAcrossSiblingFilesOrSubmoduleFiles() async throws {
+        let tools = ("tools.lila", """
+        module tools
+        public func magic() -> Int = 42
+        """)
+        let mean = ("math/statistics/mean.lila", """
+        module math.statistics
+        open tools
+
+        public func fromMean() -> Int = magic()
+
+        public module nested {
+            public func fromNested() -> Int = magic() + 1
+        }
+        """)
+        let varianceOk = ("math/statistics/variance.lila", """
+        module math.statistics
+        public func fromVarianceQualified() -> Int = tools.magic() + 2
+        """)
+        let mainOk = ("main.lila", """
+        func main() {
+            println(math.statistics.fromMean())
+            println(math.statistics.nested.fromNested())
+            println(math.statistics.fromVarianceQualified())
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([tools, mean, varianceOk, mainOk]), "42\n43\n44\n")
+
+        // `open tools` in `mean.lila` must NOT leak into `variance.lila`
+        await assertCompileError([
+            tools,
+            mean,
+            ("math/statistics/variance.lila", """
+            module math.statistics
+            public func bad() -> Int = magic()
+            """),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .undefinedFunction("magic"))
+        }
+
+        // `open tools` in parent file `math/base.lila` must NOT leak into separate child file `math/statistics/child.lila`
+        await assertCompileError([
+            tools,
+            ("math/base.lila", "module math\nopen tools\npublic func p() -> Int = magic()"),
+            ("math/statistics/child.lila", "module math.statistics\npublic func c() -> Int = magic()"),
+            ("main.lila", "func main() {}"),
+        ]) { err in
+            XCTAssertEqual(err, .undefinedFunction("magic"))
+        }
+    }
+
+    func testLocalShadowingOfModuleNamesPreservesTypeResolution() async throws {
+        let colFile = ("collection/list.lila", """
+        module collection
+
+        public struct List {
+            count: Int
+        }
+
+        public func makeList(n: Int) -> List = List(count: n)
+        """)
+        let mathFile = ("math/ops.lila", """
+        module math
+
+        public module sub {
+            public let k := 3
+        }
+
+        public func addOne(x: Int) -> Int = x + 1
+        """)
+        let mainFile = ("main.lila", """
+        open math
+
+        func inspect(collection: collection.List) -> Int {
+            return collection.count
+        }
+
+        func scaleWith<comptime math: Int>(v: Int) -> Int {
+            return v * math
+        }
+
+        func main() {
+            let list := collection.makeList(7)
+            let collection := 100
+            let typedVar: collection.List := list
+            println(collection + inspect(typedVar))
+
+            var math := 5
+            println(math)
+
+            let sub := 9
+            println(sub)
+
+            func localShadow() -> Int {
+                func math() -> Int = 12
+                return math()
+            }
+            println(localShadow())
+            println(scaleWith<4>(3))
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([colFile, mathFile, mainFile]), "107\n5\n9\n12\n12\n")
+    }
+
+    func testDirectoryDiscoveryAndDirectoryModuleMismatchWarnings() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("lila-mod-test-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        func writeTempFile(_ relPath: String, _ content: String) throws {
+            let url = tempRoot.appendingPathComponent(relPath)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: url, atomically: true, encoding: .utf8)
+        }
+
+        // 1. Matching directory layout -> zero warnings
+        let cleanDir = tempRoot.appendingPathComponent("clean_proj")
+        try writeTempFile("clean_proj/collection/list.lila", """
+        module collection
+        public struct List { size: Int }
+        """)
+        try writeTempFile("clean_proj/math/statistics/mean.lila", """
+        module math.statistics
+        public func mean2(a: Int, b: Int) -> Int = (a + b) / 2
+        """)
+        try writeTempFile("clean_proj/main.lila", """
+        func main() {
+            let l := collection.List(size: 3)
+            println(l.size + math.statistics.mean2(10, 20))
+        }
+        """)
+
+        let cleanLoaded = try LilaModuleLoader.loadSourceFiles(from: [cleanDir.path])
+        let cleanResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+            files: cleanLoaded.files,
+            sourceRoot: cleanLoaded.sourceRoot
+        )
+        XCTAssertEqual(cleanResult.output, "18\n")
+        XCTAssertTrue(cleanResult.warnings.isEmpty, "Expected no warnings, got: \(cleanResult.warnings)")
+
+        // 2. Mismatched directory layout -> still compiles and runs, emits directory-mismatch warning
+        let mismatchDir = tempRoot.appendingPathComponent("mismatch_proj")
+        try writeTempFile("mismatch_proj/math/wrong_dir/mean.lila", """
+        module math.statistics
+        public func mean2(a: Int, b: Int) -> Int = (a + b) / 2
+        """)
+        try writeTempFile("mismatch_proj/main.lila", """
+        func main() {
+            println(math.statistics.mean2(4, 8))
+        }
+        """)
+
+        let mismatchLoaded = try LilaModuleLoader.loadSourceFiles(from: [mismatchDir.path])
+        let mismatchResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+            files: mismatchLoaded.files,
+            sourceRoot: mismatchLoaded.sourceRoot
+        )
+        XCTAssertEqual(mismatchResult.output, "6\n")
+        XCTAssertEqual(mismatchResult.warnings.count, 1)
+        XCTAssertTrue(mismatchResult.warnings[0].message.contains("math.statistics"))
+        XCTAssertTrue(mismatchResult.warnings[0].message.contains("math/wrong_dir/mean.lila"))
+        XCTAssertTrue(mismatchResult.warnings[0].message.contains("math/statistics/"))
+
+        // 3. Recursive stdlib discovery picks up `.lila` files in nested subdirectories
+        let stdDir = tempRoot.appendingPathComponent("custom_stdlib")
+        try writeTempFile("custom_stdlib/extra/math_helpers.lila", """
+        module extra.math_helpers
+        public func triple(x: Int) -> Int = x * 3
+        """)
+        let stdUser = [LilaSourceFile(name: "main.lila", source: """
+        func main() {
+            println(extra.math_helpers.triple(7))
+        }
+        """)]
+        let stdOut = try await LilaInterpreter.runAndCaptureOutput(files: stdUser, stdlibPath: stdDir.path)
+        XCTAssertEqual(stdOut, "21\n")
     }
 }
