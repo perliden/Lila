@@ -1655,20 +1655,23 @@ public enum LilaTypeChecker {
     /// Type-checks and lowers a complete single-file LILA program, validating top-level declarations and `main()`.
     public static func checkProgram(
         _ statements: [LilaStmt],
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType) {
-        let checked = try checkProgramWithWarnings(statements, stdlibPath: stdlibPath)
+        let checked = try checkProgramWithWarnings(statements, stdlibPath: stdlibPath, comptimeBackend: comptimeBackend)
         return (checked.statements, checked.mainName, checked.mainReturnType)
     }
 
     public static func checkProgramWithWarnings(
         _ statements: [LilaStmt],
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let checked = try checkProgramWithWarnings(
             files: [LilaParsedFile(name: "main.lila", statements: statements)],
             requireEntryFile: true,
-            stdlibPath: stdlibPath
+            stdlibPath: stdlibPath,
+            comptimeBackend: comptimeBackend
         )
         guard let mainName = checked.mainName else {
             throw LilaCompileError.missingEntryPoint("main")
@@ -1680,12 +1683,14 @@ public enum LilaTypeChecker {
     public static func checkProgram(
         files: [LilaParsedFile],
         requireEntryFile: Bool = true,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType) {
         let checked = try checkProgramWithWarnings(
             files: files,
             requireEntryFile: requireEntryFile,
-            stdlibPath: stdlibPath
+            stdlibPath: stdlibPath,
+            comptimeBackend: comptimeBackend
         )
         return (checked.statements, checked.mainName, checked.mainReturnType)
     }
@@ -1693,7 +1698,8 @@ public enum LilaTypeChecker {
     public static func checkProgramWithWarnings(
         files: [LilaParsedFile],
         requireEntryFile: Bool = true,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let resolved = try LilaModuleSystem.compileFiles(
             files,
@@ -1751,7 +1757,17 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
-        lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        switch comptimeBackend {
+        case .vm:
+            lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        case .treeWalk:
+            switch comptimeBackend {
+        case .vm:
+            lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        case .treeWalk:
+            lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        }
+        }
         return (lowered, mainName, mainReturnType, resolved.warnings)
     }
 
@@ -1759,16 +1775,18 @@ public enum LilaTypeChecker {
     public static func checkInteractive(
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv) {
-        let checked = try checkInteractiveWithWarnings(statements, in: typeEnv, stdlibPath: stdlibPath)
+        let checked = try checkInteractiveWithWarnings(statements, in: typeEnv, stdlibPath: stdlibPath, comptimeBackend: comptimeBackend)
         return (checked.statements, checked.nextTypeEnv)
     }
 
     public static func checkInteractiveWithWarnings(
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
-        stdlibPath: String? = nil
+        stdlibPath: String? = nil,
+        comptimeBackend: LilaExecutionBackend = .vm
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv, warnings: [LilaCompileWarning]) {
         let (preludeProg, turnProg) = try LilaModuleSystem.compileInteractiveTurn(
             statements,
@@ -1811,7 +1829,12 @@ public enum LilaTypeChecker {
                 ctx.env.cachedComptimeDecls.append(stmt)
             }
         }
-        lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        switch comptimeBackend {
+        case .vm:
+            lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        case .treeWalk:
+            lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        }
         for stmt in lowered {
             switch stmt {
             case .letDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl:

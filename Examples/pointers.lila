@@ -1,0 +1,135 @@
+// Example demonstrating pointers, ownership (takes), deterministic cleanup (deinit), and local borrows in LILA:
+// - single ptr T / single mut ptr T and shorthand ptr T / mut ptr T
+// - takes ownership transfer (passing, returning, fresh temporary without takes, reassigning after takes)
+// - Deterministic deinit on struct and @sideEffects(IO.Console) object:
+//   - Reverse-order cleanup at scope exit
+//   - Immediate cleanup on reassignment
+//   - Callee cleanup after takes
+//   - Composite cleanup order (own deinit first, then fields in reverse declaration order)
+// - Pointer conversions via takes: freeze (single mut -> multiple), share (single mut -> multiple mut), drop mut (single mut -> single)
+// - multiple ptr T and multiple mut ptr T aliasing and shared mutation
+// - Temporary local access: local ptr, local mut ptr (with mut marker and forwarding), local multiple ptr
+
+struct Data {
+    value: Int
+}
+
+struct Resource {
+    id: Int
+    deinit {
+        println(id)
+    }
+}
+
+@sideEffects(IO.Console)
+object Guard {
+    public let id: Int
+    deinit {
+        println(self.id)
+    }
+}
+
+struct Pair {
+    a: Guard
+    b: Guard
+}
+
+@sideEffects(IO.Console)
+func inspectReadOnly(d: local ptr Data) {
+    println(d.value)
+}
+
+func setValue(d: local mut ptr Data, v: Int) {
+    d.value := v
+}
+
+func forwardMutate(d: local mut ptr Data, v: Int) {
+    setValue(mut d, v)
+}
+
+@sideEffects(IO.Console)
+func sumTwice(a: local ptr Data, b: local ptr Data) -> Int {
+    return a.value + b.value
+}
+
+@sideEffects(IO.Console)
+func showAliasedLocal(d: local multiple ptr Data) {
+    let alias1 := d
+    let alias2 := d
+    println(alias1.value + alias2.value)
+}
+
+@sideEffects(IO.Console)
+func consumeResource(takes r: single ptr Resource) {
+    println(100 + r.id)
+}
+
+func makeResource(id: Int) -> single ptr Resource {
+    let r: single ptr Resource := Resource(id: id)
+    return r
+}
+
+func takeShorthand(takes p: ptr Data) -> Int = p.value
+
+func main() {
+    // Local read-only and mutable access
+    var x := Data(value: 1)
+    inspectReadOnly(x)
+    setValue(mut x, 5)
+    forwardMutate(mut x, 9)
+    println(sumTwice(x, x))
+    showAliasedLocal(x)
+
+    // Shorthand ptr / mut ptr (defaults to single)
+    var shortMut: mut ptr Data := Data(value: 8)
+    shortMut.value := 12
+    inspectReadOnly(shortMut)
+    let shortRead: ptr Data := Data(value: 4)
+    println(takeShorthand(takes shortRead))
+
+    // Single ownership, takes transfer, reassignment cleanup, and fresh temporaries
+    var r1: single mut ptr Resource := Resource(id: 1)
+    consumeResource(takes r1) // prints 101 then deinits 1
+    r1 := Resource(id: 2)
+    r1 := Resource(id: 3)     // deinits old 2 immediately on reassignment
+    consumeResource(Resource(id: 4)) // fresh temporary needs no `takes`
+
+    let returned := makeResource(5)
+    println(returned.id)
+
+    // Scope-exit reverse cleanup order on nested block
+    if true {
+        let g1: single ptr Guard := Guard(id: 10)
+        let g2: single ptr Guard := Guard(id: 20)
+        let pair: single ptr Pair := Pair(a: Guard(id: 31), b: Guard(id: 32))
+        println(0)
+        // Exiting block cleans up pair (32 then 31), then g2 (20), then g1 (10)
+    }
+
+    // Multiple pointers (aliasing and shared mutation) + viewing as local multiple ptr
+    var m1: multiple mut ptr Data := Data(value: 1)
+    var m2 := m1
+    m2.value := 42
+    println(m1.value)
+    showAliasedLocal(m1)
+
+    // Pointer conversions via `takes`:
+    // 1) Drop mutability: single mut ptr -> single ptr
+    var pDrop: single mut ptr Data := Data(value: 11)
+    pDrop.value := 15
+    let pRead: single ptr Data := takes pDrop
+    println(pRead.value)
+
+    // 2) Freeze: single mut ptr -> multiple ptr
+    var pFreeze: single mut ptr Data := Data(value: 20)
+    pFreeze.value := 25
+    let sharedFrozen: multiple ptr Data := takes pFreeze
+    println(sharedFrozen.value)
+
+    // 3) Share mutably: single mut ptr -> multiple mut ptr
+    var pShare: single mut ptr Data := Data(value: 30)
+    var sharedMut1: multiple mut ptr Data := takes pShare
+    let sharedMut2 := sharedMut1
+    sharedMut2.value := 35
+    println(sharedMut1.value)
+}

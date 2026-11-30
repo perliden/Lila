@@ -1,0 +1,22 @@
+// Multi-file module example (1/3): Geometry library module
+// Run all files together in any order:
+//   lila run Examples/multi_file_modules/geometry.lila Examples/multi_file_modules/formatting.lila Examples/multi_file_modules/main.lila
+// Or type-check library modules without an entry file:
+//   lila check Examples/multi_file_modules/geometry.lila Examples/multi_file_modules/formatting.lila
+
+module Geometry
+
+public let SCALE_FACTOR: Int := 2
+
+func doubleValue(v: Int) -> Int = v * SCALE_FACTOR
+
+public module Shapes {
+    public struct Rect {
+        width: Int
+        height: Int
+    }
+
+    public func area(r: Rect) -> Int = r.width * r.height
+
+    public func perimeter(r: Rect) -> Int = doubleValue(r.width + r.height)
+}

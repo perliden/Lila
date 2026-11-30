@@ -1,0 +1,90 @@
+// Example demonstrating the module system, visibility modifiers, and `open` in LILA:
+// - Inline top-level `module Name { ... }` and nested `public module A.B { ... }` (dotted paths)
+// - Private nested helper modules and hierarchical privacy
+// - `public` vs default `private` declarations (func, compile-time let constants, struct, object, union, newtype, alias, typespec)
+// - Out-of-order compile-time module constants
+// - `open` at top level, inside a module, and block-scoped inside a function
+// - Qualified access (`Mod.Sub.fn()`) without `open`
+
+module Statistics {
+    // Out-of-order compile-time module constants (resolved topologically)
+    public let SCALED_BASE: Int := BASE * 2
+    let BASE: Int := 5
+
+    // Private helper accessible to nested modules inside Statistics, hidden from outside
+    func internalOffset() -> Int = BASE + 2
+
+    public typespec Measurable = object {
+        func measure() -> Int
+    }
+
+    public struct Sample {
+        label: String
+        value: Int
+    }
+
+    public union Status =
+        | Ready
+        | Failed(code: Int)
+
+    public newtype SampleID = Int
+    public alias SampleAlias = Sample
+
+    public object Bucket implements Measurable {
+        private var total: Int := 0
+
+        public mutating func add(amount: Int) {
+            self.total := self.total + amount
+        }
+
+        public func measure() -> Int = self.total
+    }
+
+    // Private nested module
+    module Helpers {
+        public func assist(x: Int) -> Int = x + internalOffset()
+    }
+
+    // Dotted public nested module: both Algorithms and Core are public
+    public module Algorithms.Core {
+        open Helpers
+
+        public func compute(x: Int) -> Int = assist(x) + SCALED_BASE
+    }
+}
+
+module Registry {
+    public module Config {
+        public let VERSION: String := "v1"
+    }
+}
+
+open Statistics.Algorithms.Core
+
+func useLocalOpen() -> String {
+    open Registry.Config
+    return VERSION
+}
+
+func main() {
+    // Qualified access without `open`
+    let s := Statistics.Sample(label: "alpha", value: 10)
+    let sid := Statistics.SampleID(42)
+    let st := Statistics.Status.Ready
+
+    var bucket := Statistics.Bucket()
+    bucket.add(s.value)
+
+    println(s)
+    println(Int(sid))
+    println(st)
+    println(bucket.measure())
+    println(Statistics.SCALED_BASE)
+
+    // Unqualified call via top-level `open Statistics.Algorithms.Core`
+    println(compute(8))
+
+    // Qualified access to Registry.Config and block-scoped `open`
+    println(Registry.Config.VERSION)
+    println(useLocalOpen())
+}

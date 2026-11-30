@@ -1,0 +1,168 @@
+// Example demonstrating the side-effect & purity system, union typespecs, typespec aliases, and Equatable in LILA:
+// - Default @sideEffects(none) vs explicit @sideEffects(none) vs unrestricted main()
+// - Hierarchical effect categories (IO subsuming IO.Console, IO.FileSystem, IO.Network; Environment, Time, Random, State)
+// - Immutable global let (effect-free) vs mutable global var (requires @sideEffects(State))
+// - @pure functions, @pure objects, @pure func init, and local var mutation inside @pure
+// - Object effect bounds and method narrowing
+// - Annotated first-class function types and effect/purity subtyping
+// - Behavioral typespecs with @pure and @sideEffects(...) contracts
+// - Union typespec constraints (|), typespec aliases, and built-in Equatable conformance
+
+let APP_VERSION: Int := 1
+var eventCount: Int := 0
+
+@sideEffects(none)
+func add(a: Int, b: Int) -> Int = a + b
+
+@pure
+func sumUpTo(n: Int) -> Int {
+    var acc := 0
+    for i in 1..n {
+        acc := acc + i
+    }
+    return acc + APP_VERSION
+}
+
+@pure
+object PureTag {
+    public let code: Int
+
+    @pure
+    public func init(code: Int) {
+        self.code := code
+    }
+
+    @pure
+    public func getCode() -> Int = self.code
+}
+
+@sideEffects(IO.Console)
+func logConsole(msg: String) {
+    println(msg)
+}
+
+@sideEffects(IO.FileSystem)
+func writeFileStub() -> Int = 10
+
+@sideEffects(IO.Network)
+func pingNetworkStub() -> Int = 20
+
+@sideEffects(IO)
+func runAllIO(label: String) -> Int {
+    logConsole("IO: " ++ label)
+    return writeFileStub() + pingNetworkStub()
+}
+
+@sideEffects(Environment, Time, Random, State)
+func recordEnvironmentTick() -> Int {
+    eventCount := eventCount + 1
+    return eventCount
+}
+
+@sideEffects(IO.Console, State)
+object Logger {
+    public let prefix: String
+
+    public func init(prefix: String) {
+        self.prefix := prefix
+    }
+
+    // Inherits @sideEffects(IO.Console, State) from Logger
+    public func logEvent(msg: String) {
+        eventCount := eventCount + 1
+        println(self.prefix ++ ": " ++ msg)
+    }
+
+    // Narrows to @sideEffects(IO.Console)
+    @sideEffects(IO.Console)
+    public func printOnly(msg: String) {
+        println(self.prefix ++ " (print-only): " ++ msg)
+    }
+
+    // Narrows to @pure
+    @pure
+    public func label() -> String = self.prefix
+}
+
+// Annotated function types and effect/purity subtyping
+func applyPure(f: @pure (Int) -> Int, x: Int) -> Int = f(x)
+
+@sideEffects(IO)
+func invokeLogger(fn: @sideEffects(IO) (String) -> Void, msg: String) {
+    fn(msg)
+}
+
+// Behavioral typespec contracts with @pure and @sideEffects
+typespec PureDigest = object {
+    @pure
+    func digest() -> Int
+}
+
+typespec Printable = object {
+    @sideEffects(IO.Console)
+    func display()
+}
+
+alias DigestSpec = PureDigest
+
+@sideEffects(IO.Console)
+object Key implements DigestSpec, Printable, Equatable {
+    public let value: Int
+
+    @pure
+    public func digest() -> Int = self.value
+
+    @sideEffects(IO.Console)
+    public func display() {
+        println(self.value)
+    }
+
+    @pure
+    public operator ==(a: Self, b: Self) -> Bool = a.value == b.value
+    @pure
+    public operator !=(a: Self, b: Self) -> Bool = a.value != b.value
+}
+
+@pure
+func getDigest<T: DigestSpec>(item: T) -> Int = item.digest()
+
+func areEqual<T: Equatable>(a: T, b: T) -> Bool = a == b
+
+// Union typespec constraint (|)
+func doubleNumber<T: Integer | FloatingPoint>(x: T) -> T = x + x
+
+func main() {
+    println(add(2, 3))
+    println(sumUpTo(4))
+
+    let tag := PureTag(7)
+    println(tag.getCode())
+
+    println(runAllIO("started"))
+    println(recordEnvironmentTick())
+
+    let logger := Logger("APP")
+    logger.logEvent("ready")
+    logger.printOnly("heartbeat")
+    println(logger.label())
+    println(eventCount)
+
+    // @pure function satisfies @pure, unannotated (@sideEffects(none)), and broader effect function types
+    let pureFn: @pure (Int) -> Int := sumUpTo
+    let plainFn: (Int) -> Int := sumUpTo
+    println(applyPure(pureFn, 3))
+    println(plainFn(3))
+
+    // @sideEffects(IO.Console) satisfies @sideEffects(IO)
+    let ioFn: @sideEffects(IO) (String) -> Void := logConsole
+    invokeLogger(ioFn, "subtyped IO callback")
+
+    let k1 := Key(value: 100)
+    let k2 := Key(value: 100)
+    println(getDigest(k1))
+    k1.display()
+    println(areEqual(k1, k2))
+
+    println(doubleNumber(Int32(21)))
+    println(doubleNumber(1.25))
+}

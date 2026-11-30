@@ -1,0 +1,186 @@
+// Example demonstrating compile-time execution (comptime) and read-only reflection (reflect.*) in LILA:
+// - comptime func (recursion, loops, calling effect-free runtime functions, returning structs/unions/objects/arrays)
+// - comptime <expr> constant folding (top-level let and inside functions)
+// - comptime { ... } verification blocks with compileError(...)
+// - comptime generic parameters (Int, String, Bool, and compile-time function parameters)
+// - Parameterized type aliases
+// - Read-only reflection (reflect.name, kind, isStruct/isObject/isUnion/isNewtype/isPointer/isPointerMutable/isConcrete/isVoid/isFunction/isArray,
+//   pointerAccess, pointee, elementType, underlyingType, fields, variants, params, returnType,
+//   annotations, hasAnnotation, sideEffects, getFuncSideEffects, getObjSideEffects, hasSideEffect, isPure,
+//   callerSideEffects, callerPermitsSideEffect)
+// - Generic functions inspecting T via comptime reflect.* after monomorphization
+
+open Collections
+
+struct Point {
+    x: Int
+    y: Float64
+}
+
+object Account {
+    public let id: Int32
+    private var balance: Int
+    isolated var secret: Int := 0
+}
+
+union Expr =
+    | Num(v: Int)
+    | Pair(left: Int, right: String)
+    | Quit
+
+newtype Meter = Float64
+
+struct Tuple2<A, B> {
+    first: A
+    second: B
+}
+
+alias TuplePair<T> = Tuple2<T, T>
+
+@pure
+func square(n: Int) -> Int = n * n
+
+@sideEffects(IO.Console, State)
+func logAudit(msg: String, count: Int) {
+    println(msg)
+}
+
+@sideEffects(IO)
+object Service {
+    public let name: String
+}
+
+func takePointers(takes a: single ptr Point, b: multiple mut ptr Int, c: local ptr Meter) -> Void {}
+
+comptime func factorial(n: Int) -> Int {
+    if n <= 1 { return 1 }
+    return n * factorial(n - 1)
+}
+
+comptime func makePoint(x: Int) -> Point = Point(x: x, y: Float64(square(x)))
+
+comptime func pickExpr(useNum: Bool) -> Expr {
+    if useNum {
+        return Expr.Num(v: factorial(4))
+    }
+    return Expr.Quit
+}
+
+let TOP_FACTORIAL: Int := comptime factorial(5)
+
+struct Tagged<T, comptime Label: String, comptime Enabled: Bool> {
+    value: T
+}
+
+func transformAndOffset<comptime Offset: Int, comptime fn: (Int) -> Int>(x: Int) -> Int {
+    return fn(x) + Offset
+}
+
+@sideEffects(IO.Console)
+func checkCallerEffects() -> Bool {
+    let ok := comptime reflect.callerPermitsSideEffect("IO.Console")
+    let hasTime := comptime reflect.callerPermitsSideEffect("Time")
+    let count := comptime reflect.callerSideEffects().count()
+    return ok && !hasTime && count == 1
+}
+
+func describeType<T>(value: T) -> String {
+    let name := comptime reflect.name(T)
+    let kind := comptime reflect.kind(T)
+    return name ++ " (" ++ kind ++ ")"
+}
+
+comptime {
+    if TOP_FACTORIAL != 120 {
+        compileError("TOP_FACTORIAL mismatch")
+    }
+    if !reflect.isStruct(Point) || reflect.isObject(Point) || reflect.kind(Point) != "struct" {
+        compileError("Point reflection failed")
+    }
+    if !reflect.isObject(Account) || reflect.kind(Account) != "object" {
+        compileError("Account reflection failed")
+    }
+    if !reflect.isUnion(Expr) || reflect.kind(Expr) != "union" {
+        compileError("Expr reflection failed")
+    }
+    if !reflect.isNewtype(Meter) || reflect.underlyingType(Meter).name() != "Float64" {
+        compileError("Meter reflection failed")
+    }
+    if !reflect.isConcrete(Point) || !reflect.isVoid(Void) || !reflect.isArray(Array<Int>) {
+        compileError("basic type predicates failed")
+    }
+    if reflect.elementType(Array<Int>).name() != "Int64" {
+        compileError("elementType failed")
+    }
+    if !reflect.isFunction((Int) -> Int) || reflect.kind((Int) -> Int) != "function" {
+        compileError("function reflection failed")
+    }
+
+    let af := reflect.fields(Account)
+    if af.count() != 3 || !af[0].isPublic() || !af[1].isMutable() || !af[2].isIsolated() {
+        compileError("Account field metadata mismatch")
+    }
+    if af[0].type().name() != "Int32" || af[1].typeName() != "Int64" {
+        compileError("Account field type mismatch")
+    }
+
+    let ev := reflect.variants(Expr)
+    if ev.count() != 3 || ev[1].name() != "Pair" || ev[1].fieldCount() != 2 {
+        compileError("Expr variants mismatch")
+    }
+    if ev[1].fieldName(1) != "right" || ev[1].fieldType(1) != "String" || ev[1].fieldTypeHandle(0).name() != "Int64" {
+        compileError("Expr variant field metadata mismatch")
+    }
+
+    let ptrParams := reflect.params(takePointers)
+    if !reflect.isPointer(ptrParams[0].type()) || reflect.pointerAccess(ptrParams[0].type()) != "single" {
+        compileError("single ptr reflection failed")
+    }
+    if !ptrParams[0].isTransferred() || ptrParams[0].access() != "single" {
+        compileError("param transfer metadata failed")
+    }
+    if reflect.pointerAccess(ptrParams[1].type()) != "multiple" || !reflect.isPointerMutable(ptrParams[1].type()) {
+        compileError("multiple mut ptr reflection failed")
+    }
+    if reflect.pointerAccess(ptrParams[2].type()) != "local" || reflect.pointee(ptrParams[2].type()).name() != "Meter" {
+        compileError("local ptr pointee reflection failed")
+    }
+
+    if !reflect.isPure(square) || !reflect.hasAnnotation(square, "pure") {
+        compileError("square purity reflection failed")
+    }
+    if reflect.returnType(square).name() != "Int64" {
+        compileError("square returnType failed")
+    }
+    if reflect.annotations(logAudit)[0] != "sideEffects" {
+        compileError("logAudit annotation failed")
+    }
+    if reflect.sideEffects(logAudit).count() != 2 || !reflect.hasSideEffect(logAudit, "IO.Console") {
+        compileError("logAudit sideEffects failed")
+    }
+    if reflect.getFuncSideEffects(logAudit).count() != 2 {
+        compileError("getFuncSideEffects failed")
+    }
+    if reflect.getObjSideEffects(Service)[0] != "IO" || !reflect.hasSideEffect(Service, "IO.Console") {
+        compileError("Service object sideEffects failed")
+    }
+}
+
+func main() {
+    println(TOP_FACTORIAL)
+
+    let foldedPt := comptime makePoint(6)
+    let foldedExpr := comptime pickExpr(true)
+    println(foldedPt)
+    println(foldedExpr)
+
+    let tagged := Tagged<Int, "config", true>(value: 42)
+    let samePair := TuplePair<Int>(first: 3, second: 4)
+    println(tagged)
+    println(samePair)
+    println(transformAndOffset<10, square>(5))
+
+    println(checkCallerEffects())
+    println(describeType(foldedPt))
+    println(describeType(Meter(12.5)))
+}

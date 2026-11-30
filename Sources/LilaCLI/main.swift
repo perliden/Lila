@@ -21,9 +21,9 @@ func loadSourceFiles(paths: [String]) -> [LilaSourceFile] {
     return files
 }
 
-func runFiles(paths: [String]) async {
+func runFiles(paths: [String], backend: LilaExecutionBackend) async {
     let files = loadSourceFiles(paths: paths)
-    let interpreter = LilaInterpreter(warningHandler: { printError($0.description) })
+    let interpreter = LilaInterpreter(backend: backend, warningHandler: { printError($0.description) })
     do {
         let exitCode = try await interpreter.run(files: files)
         if exitCode != 0 {
@@ -44,10 +44,10 @@ func runFiles(paths: [String]) async {
     }
 }
 
-func checkFiles(paths: [String]) {
+func checkFiles(paths: [String], backend: LilaExecutionBackend) {
     let files = loadSourceFiles(paths: paths)
     do {
-        let warnings = try LilaInterpreter.checkOnlyWithWarnings(files: files)
+        let warnings = try LilaInterpreter.checkOnlyWithWarnings(files: files, backend: backend)
         for warning in warnings {
             printError(warning.description)
         }
@@ -63,16 +63,37 @@ func checkFiles(paths: [String]) {
     }
 }
 
+func dumpIRFiles(paths: [String], includeBytecode: Bool) {
+    let files = loadSourceFiles(paths: paths)
+    do {
+        let dumped = try LilaInterpreter.dumpIR(files: files, includeBytecode: includeBytecode)
+        print(dumped)
+    } catch let error as LilaParseError {
+        printError("Parse \(error.description)")
+        exit(1)
+    } catch let error as LilaCompileError {
+        printError(error.description)
+        exit(1)
+    } catch {
+        printError("Error: \(error)")
+        exit(1)
+    }
+}
+
 func printUsage() {
     let usage = """
     Usage:
-      lila                      Start the interactive REPL
-      lila run <files...>       Compile and run a program from one or more source files
-      lila check <files...>     Type-check source files without running (entry file optional)
-      lila <files...>           Shorthand for 'lila run <files...>'
+      lila                              Start the interactive REPL
+      lila run [options] <files...>     Compile and run a program from one or more source files
+      lila check [options] <files...>   Type-check source files without running (entry file optional)
+      lila dump-ir [--bytecode] <files...>
+                                        Print lowered LilaIR (and disassembled bytecode with --bytecode)
+      lila <files...>                   Shorthand for 'lila run <files...>'
 
     Options:
-      -h, --help                Show this help message and exit
+      --backend=vm|tree-walk            Select execution backend (default: vm)
+      --bytecode                        Include disassembled register bytecode in 'dump-ir'
+      -h, --help                        Show this help message and exit
     """
     print(usage)
 }
@@ -207,9 +228,9 @@ func endsWithStandaloneWhereKeyword(_ source: String) -> Bool {
     return !(prevChar.isLetter || prevChar.isNumber || prevChar == "_")
 }
 
-func runREPL() async {
+func runREPL(backend: LilaExecutionBackend) async {
     print("LILA Interactive Interpreter (type 'exit' to quit, ':cancel' to abort multi-line input)")
-    let interpreter = LilaInterpreter(warningHandler: { printError($0.description) })
+    let interpreter = LilaInterpreter(backend: backend, warningHandler: { printError($0.description) })
     let environment = LilaEnvironment()
     var buffer = ""
 
@@ -264,34 +285,58 @@ func runREPL() async {
     }
 }
 
-let arguments = Array(CommandLine.arguments.dropFirst())
+let rawArgs = Array(CommandLine.arguments.dropFirst())
 
-if arguments.contains("-h") || arguments.contains("--help") {
+if rawArgs.contains("-h") || rawArgs.contains("--help") {
     printUsage()
     exit(0)
 }
 
-if let badFlag = arguments.first(where: { $0.hasPrefix("-") }) {
-    printError("Error: unknown option '\(badFlag)' (use '--help' for usage)")
-    exit(1)
+var selectedBackend: LilaExecutionBackend = .vm
+var includeBytecode = false
+var positionalArgs: [String] = []
+
+for arg in rawArgs {
+    if arg == "--bytecode" {
+        includeBytecode = true
+    } else if arg.hasPrefix("--backend=") {
+        let val = String(arg.dropFirst("--backend=".count))
+        guard let b = LilaExecutionBackend(rawValue: val) else {
+            printError("Error: unknown backend '\(val)' (expected 'vm' or 'tree-walk')")
+            exit(1)
+        }
+        selectedBackend = b
+    } else if arg.hasPrefix("-") {
+        printError("Error: unknown option '\(arg)' (use '--help' for usage)")
+        exit(1)
+    } else {
+        positionalArgs.append(arg)
+    }
 }
 
-if arguments.isEmpty {
-    await runREPL()
-} else if arguments[0] == "run" {
-    let paths = Array(arguments.dropFirst())
+if positionalArgs.isEmpty {
+    await runREPL(backend: selectedBackend)
+} else if positionalArgs[0] == "run" {
+    let paths = Array(positionalArgs.dropFirst())
     guard !paths.isEmpty else {
         printError("Error: 'lila run' requires at least one source file")
         exit(1)
     }
-    await runFiles(paths: paths)
-} else if arguments[0] == "check" {
-    let paths = Array(arguments.dropFirst())
+    await runFiles(paths: paths, backend: selectedBackend)
+} else if positionalArgs[0] == "check" {
+    let paths = Array(positionalArgs.dropFirst())
     guard !paths.isEmpty else {
         printError("Error: 'lila check' requires at least one source file")
         exit(1)
     }
-    checkFiles(paths: paths)
+    checkFiles(paths: paths, backend: selectedBackend)
+} else if positionalArgs[0] == "dump-ir" {
+    let paths = Array(positionalArgs.dropFirst())
+    guard !paths.isEmpty else {
+        printError("Error: 'lila dump-ir' requires at least one source file")
+        exit(1)
+    }
+    dumpIRFiles(paths: paths, includeBytecode: includeBytecode)
 } else {
-    await runFiles(paths: arguments)
+    await runFiles(paths: positionalArgs, backend: selectedBackend)
 }

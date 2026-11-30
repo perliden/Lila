@@ -1,0 +1,13 @@
+// Multi-file module example (2/3): Formatting library module referencing Geometry across files
+
+public module Formatting.Labels
+
+open Geometry.Shapes
+
+@sideEffects(IO.Console)
+public func printRectSummary(name: String, r: Rect) {
+    print(name ++ " -> area: ")
+    print(area(r))
+    print(", perimeter: ")
+    println(perimeter(r))
+}

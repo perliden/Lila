@@ -1,0 +1,117 @@
+// Example demonstrating built-in prelude Optional<T> in LILA:
+// - Built-in Optional<T> (Some(value: T) | None) available without declaration
+// - All construction forms: Some(...), Some(value: ...), None, Optional<T>.Some/None, Optional.Some/None, and aliases
+// - Exhaustive match and nested Optional<Optional<T>> pattern matching
+// - Generic unwrap helper, structural == / !=, and printing
+// - @pure and comptime evaluation with Optional<T>
+// - Ownership & deterministic deinit with Optional<single ptr Resource>
+
+alias MaybeInt = Optional<Int>
+
+struct Resource {
+    id: Int
+    deinit {
+        println("freed:" ++ idText(id))
+    }
+}
+
+@pure
+func idText(n: Int) -> String {
+    if n == 10 { return "10" }
+    if n == 20 { return "20" }
+    return "other"
+}
+
+func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
+    match opt {
+        Some(v) => { return v }
+        None => { return fallback }
+    }
+}
+
+@pure
+func safeDivide(a: Int, b: Int) -> Optional<Int> {
+    if b == 0 {
+        return None
+    }
+    return Some(a / b)
+}
+
+comptime func ctLookup(flag: Bool) -> Optional<Int> {
+    if flag {
+        return Some(123)
+    }
+    return None
+}
+
+func makeResource(create: Bool, id: Int) -> Optional<single ptr Resource> {
+    if !create {
+        return None
+    }
+    return Some(Resource(id: id))
+}
+
+@sideEffects(IO.Console)
+func showOptional(opt: Optional<Int>) {
+    match opt {
+        Some(v) => { println(v) }
+        None => { println("none") }
+    }
+}
+
+func main() {
+    let o1 := Some(42)
+    let o2: Optional<Int> := None
+    let o3 := Some(value: 15)
+    let o4 := Optional<Int>.Some(9)
+    let o5 := Optional<Int>.None
+    let o6: Optional<Int> := Optional.Some(11)
+    let o7: Optional<Int> := Optional.None
+    let o8 := MaybeInt.Some(99)
+
+    showOptional(o1)
+    showOptional(o2)
+    showOptional(o3)
+    showOptional(o4)
+    showOptional(o5)
+    showOptional(o6)
+    showOptional(o7)
+    showOptional(o8)
+
+    println(o1)
+    println(o2)
+    println(o1 == Optional<Int>.Some(42))
+    println(o1 != o2)
+
+    println(unwrapOr(safeDivide(20, 4), -1))
+    println(unwrapOr(safeDivide(20, 0), -1))
+
+    let nestedSome: Optional<Optional<Int>> := Some(Some(77))
+    let nestedNone: Optional<Optional<Int>> := Some(None)
+    match nestedSome {
+        Some(Some(v)) => { println(v) }
+        Some(None) => { println("inner-none") }
+        None => { println("outer-none") }
+    }
+    match nestedNone {
+        Some(Some(v)) => { println(v) }
+        Some(None) => { println("inner-none") }
+        None => { println("outer-none") }
+    }
+
+    // Comptime Optional folding
+    let folded := comptime ctLookup(true)
+    showOptional(folded)
+
+    // Ownership and deterministic cleanup with Optional<single ptr Resource>
+    match makeResource(true, 10) {
+        Some(r) => { println(r.id) }
+        None => { println("missing") }
+    }
+    if true {
+        let held := makeResource(true, 20)
+        let empty: Optional<single ptr Resource> := None
+        println("leaving block")
+    }
+    println("done")
+}

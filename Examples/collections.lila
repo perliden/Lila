@@ -1,0 +1,123 @@
+// Example demonstrating standard library Collections (Array<T> and FixedArray<T, N>) in LILA:
+// - Qualified access (Collections.Array, Collections.FixedArray) without open
+// - Top-level `open Collections` and block-scoped `open Collections`
+// - FixedArray<T, comptime N: Int>: literals, empty FixedArray<T, 0>, count/isEmpty/get/set, subscripting, for..in, value semantics, ==/!=
+// - Array<T>: inferred literals, Array<T>(), add (positional and labeled), remove(at:), count/capacity/isEmpty/get/set, clear, for..in, value semantics, ==/!=
+// - Constructing and returning Array<T> / FixedArray<T, N> in comptime functions
+
+open Collections
+
+func mutateFixedCopy(f: FixedArray<Int, 3>) -> Int {
+    f[0] := 999
+    return f[0]
+}
+
+func mutateArrayCopy(arr: Array<Int>) -> Int {
+    arr.add(99)
+    return arr.count()
+}
+
+func useBlockScopedOpen() -> Int {
+    open Collections
+    let temp: Array<Int> := [5, 10, 15]
+    return temp[1]
+}
+
+comptime func buildFibonacci(count: Int) -> Array<Int> {
+    var out: Array<Int> := []
+    var a := 0
+    var b := 1
+    var i := 0
+    while i < count {
+        out.add(a)
+        let next := a + b
+        a := b
+        b := next
+        i := i + 1
+    }
+    return out
+}
+
+comptime func buildSquares() -> FixedArray<Int, 4> {
+    var out: FixedArray<Int, 4> := [0, 0, 0, 0]
+    for i in 0..3 {
+        out[i] := (i + 1) * (i + 1)
+    }
+    return out
+}
+
+func main() {
+    // Qualified access works even without `open Collections`
+    let qualifiedFixed: Collections.FixedArray<Int, 2> := [100, 200]
+    var qualifiedArr := Collections.Array<Int>()
+    qualifiedArr.add(300)
+    println(qualifiedFixed)
+    println(qualifiedArr)
+    println(useBlockScopedOpen())
+
+    // FixedArray<T, N>
+    var fixed: FixedArray<Int, 4> := [10, 20, 30, 40]
+    println(fixed.count())
+    println(fixed.isEmpty())
+    fixed[1] := 25
+    fixed.set(3, 45)
+    println(fixed.get(1))
+    println(fixed)
+
+    var fixedSum := 0
+    for n in fixed {
+        fixedSum := fixedSum + n
+    }
+    println(fixedSum)
+
+    // Value semantics for FixedArray
+    var f1: FixedArray<Int, 3> := [1, 2, 3]
+    var f2 := f1
+    f2[0] := 77
+    println(f1[0])
+    println(f2[0])
+    println(mutateFixedCopy(f1))
+    println(f1[0])
+
+    let emptyFixed: FixedArray<Int, 0> := []
+    println(emptyFixed.count())
+    println(emptyFixed.isEmpty())
+    let sameFixed: FixedArray<Int, 4> := [10, 25, 30, 45]
+    println(fixed == sameFixed)
+    println(fixed != sameFixed)
+
+    // Array<T>
+    var numbers := [10, 20, 30]
+    numbers.add(40)
+    numbers.add(value: 50)
+    println(numbers.count())
+    println(numbers.capacity() >= 5)
+
+    let removed := numbers.remove(at: 1)
+    println(removed)
+    numbers[0] := 15
+    println(numbers)
+
+    var arrSum := 0
+    for x in numbers {
+        arrSum := arrSum + x
+    }
+    println(arrSum)
+
+    // Value semantics for Array
+    var copy := numbers
+    copy[0] := 999
+    println(numbers[0])
+    println(mutateArrayCopy(numbers))
+    println(numbers.count())
+    println(numbers == [15, 30, 40, 50])
+
+    numbers.clear()
+    println(numbers.isEmpty())
+
+    // Comptime folded collections
+    let fibs := comptime buildFibonacci(6)
+    let squares := comptime buildSquares()
+    println(fibs)
+    println(squares)
+}

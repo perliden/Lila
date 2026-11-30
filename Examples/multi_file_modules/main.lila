@@ -1,0 +1,18 @@
+// Multi-file module example (3/3): Entry file
+// Demonstrates:
+// - File-level `module` and `public module` headers across multiple source files
+// - Order-independent multi-file compilation (`lila run ...` works with files in any order)
+// - Cross-file qualified access and `open`
+// - Library-only `lila check` without an entry file
+//
+// Commands:
+//   lila check Examples/multi_file_modules/geometry.lila Examples/multi_file_modules/formatting.lila
+//   lila run Examples/multi_file_modules/geometry.lila Examples/multi_file_modules/formatting.lila Examples/multi_file_modules/main.lila
+
+open Geometry.Shapes
+
+func main() {
+    let rect := Rect(width: 6, height: 4)
+    Formatting.Labels.printRectSummary("Box", rect)
+    println(Geometry.SCALE_FACTOR)
+}

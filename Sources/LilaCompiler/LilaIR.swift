@@ -1,0 +1,822 @@
+// LilaIR.swift
+//
+// Typed Control-Flow Graph (CFG) Intermediate Representation for LILA.
+// Serves as the single lowered target for both compile-time (`comptime`)
+// and runtime execution via LilaBytecode + LilaVM, as well as future C and LLVM backends.
+
+import Foundation
+
+// MARK: - Identifiers
+
+public typealias IRReg = Int
+public typealias IRBlockID = Int
+public typealias IRFuncID = Int
+public typealias IRGlobalID = Int
+public typealias IRTypeID = Int
+
+// MARK: - Lowered IR Types
+
+public indirect enum IRType: Equatable, Hashable, Sendable {
+    case int16
+    case int32
+    case int64
+    case uint16
+    case uint32
+    case uint64
+    case float32
+    case float64
+    case string
+    case bool
+    case void
+    case structType(IRTypeID)
+    case objectType(IRTypeID)
+    case syncObjectType(IRTypeID)
+    case unionType(IRTypeID)
+    case buffer(IRType)
+    case pointer(LilaPointerKind, IRType)
+    case function
+    case invocation
+    case threadHandle
+    case reflectDescriptor(LilaReflectType)
+    case invocationInfo
+    case ref(IRType)
+    case captureCell(IRType)
+    case any
+
+    public var displayName: String {
+        switch self {
+        case .int16: return "i16"
+        case .int32: return "i32"
+        case .int64: return "i64"
+        case .uint16: return "u16"
+        case .uint32: return "u32"
+        case .uint64: return "u64"
+        case .float32: return "f32"
+        case .float64: return "f64"
+        case .string: return "str"
+        case .bool: return "bool"
+        case .void: return "void"
+        case .structType(let id): return "struct#\(id)"
+        case .objectType(let id): return "obj#\(id)"
+        case .syncObjectType(let id): return "sync#\(id)"
+        case .unionType(let id): return "union#\(id)"
+        case .buffer(let elem): return "buf<\(elem.displayName)>"
+        case .pointer(let kind, let pointee): return "ptr(\(kind.modifierDescription))<\(pointee.displayName)>"
+        case .function: return "fn"
+        case .invocation: return "invocation"
+        case .threadHandle: return "thread_handle"
+        case .reflectDescriptor(let r): return r.descriptionName
+        case .invocationInfo: return "InvocationInfo"
+        case .ref(let inner): return "ref<\(inner.displayName)>"
+        case .captureCell(let inner): return "cell<\(inner.displayName)>"
+        case .any: return "any"
+        }
+    }
+}
+
+// MARK: - Module Metadata & Layouts
+
+public struct IRStructFieldLayout: Equatable, Sendable {
+    public let name: String
+    public let type: LilaType
+    public let irType: IRType
+
+    public init(name: String, type: LilaType, irType: IRType) {
+        self.name = name
+        self.type = type
+        self.irType = irType
+    }
+}
+
+public struct IRStructLayout: Equatable, Sendable {
+    public let id: IRTypeID
+    public let name: String
+    public let fields: [IRStructFieldLayout]
+    public var deinitFunc: IRFuncID?
+    public var needsDrop: Bool
+
+    public init(
+        id: IRTypeID,
+        name: String,
+        fields: [IRStructFieldLayout],
+        deinitFunc: IRFuncID? = nil,
+        needsDrop: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.fields = fields
+        self.deinitFunc = deinitFunc
+        self.needsDrop = needsDrop
+    }
+
+    public func fieldIndex(named name: String) -> Int? {
+        fields.firstIndex(where: { $0.name == name })
+    }
+}
+
+public struct IRObjectFieldLayout: Equatable, Sendable {
+    public let name: String
+    public let type: LilaType
+    public let irType: IRType
+    public let isMutable: Bool
+    public let visibility: LilaVisibility
+    public var defaultFunc: IRFuncID?
+
+    public init(
+        name: String,
+        type: LilaType,
+        irType: IRType,
+        isMutable: Bool,
+        visibility: LilaVisibility,
+        defaultFunc: IRFuncID? = nil
+    ) {
+        self.name = name
+        self.type = type
+        self.irType = irType
+        self.isMutable = isMutable
+        self.visibility = visibility
+        self.defaultFunc = defaultFunc
+    }
+}
+
+public struct IRMethodEntry: Equatable, Sendable {
+    public let name: String
+    public let funcID: IRFuncID
+    public let isMutating: Bool
+    public let visibility: LilaVisibility
+    public let params: [LilaParam]
+    public let returnType: LilaType
+
+    public init(
+        name: String,
+        funcID: IRFuncID,
+        isMutating: Bool,
+        visibility: LilaVisibility,
+        params: [LilaParam],
+        returnType: LilaType
+    ) {
+        self.name = name
+        self.funcID = funcID
+        self.isMutating = isMutating
+        self.visibility = visibility
+        self.params = params
+        self.returnType = returnType
+    }
+}
+
+public struct IRObjectLayout: Equatable, Sendable {
+    public let id: IRTypeID
+    public let name: String
+    public let isSynchronized: Bool
+    public let fields: [IRObjectFieldLayout]
+    public var initFunc: IRFuncID?
+    public let initVisibility: LilaVisibility
+    public let initParams: [LilaParam]
+    public var deinitFunc: IRFuncID?
+    public var methods: [String: IRMethodEntry]
+    public var needsDrop: Bool
+
+    public init(
+        id: IRTypeID,
+        name: String,
+        isSynchronized: Bool,
+        fields: [IRObjectFieldLayout],
+        initFunc: IRFuncID? = nil,
+        initVisibility: LilaVisibility = .public,
+        initParams: [LilaParam] = [],
+        deinitFunc: IRFuncID? = nil,
+        methods: [String: IRMethodEntry] = [:],
+        needsDrop: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.isSynchronized = isSynchronized
+        self.fields = fields
+        self.initFunc = initFunc
+        self.initVisibility = initVisibility
+        self.initParams = initParams
+        self.deinitFunc = deinitFunc
+        self.methods = methods
+        self.needsDrop = needsDrop
+    }
+
+    public func fieldIndex(named name: String) -> Int? {
+        fields.firstIndex(where: { $0.name == name })
+    }
+}
+
+public struct IRUnionVariantLayout: Equatable, Sendable {
+    public let name: String
+    public let fields: [IRStructFieldLayout]
+
+    public init(name: String, fields: [IRStructFieldLayout]) {
+        self.name = name
+        self.fields = fields
+    }
+}
+
+public struct IRUnionLayout: Equatable, Sendable {
+    public let id: IRTypeID
+    public let name: String
+    public var variants: [IRUnionVariantLayout]
+    public var needsDrop: Bool
+
+    public init(
+        id: IRTypeID,
+        name: String,
+        variants: [IRUnionVariantLayout],
+        needsDrop: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.variants = variants
+        self.needsDrop = needsDrop
+    }
+
+    public func variantIndex(named name: String) -> Int? {
+        variants.firstIndex(where: { $0.name == name })
+    }
+}
+
+public struct IRGlobal: Equatable, Sendable {
+    public let id: IRGlobalID
+    public let name: String
+    public let type: LilaType
+    public let irType: IRType
+    public let isMutable: Bool
+    public var initFunc: IRFuncID?
+
+    public init(
+        id: IRGlobalID,
+        name: String,
+        type: LilaType,
+        irType: IRType,
+        isMutable: Bool,
+        initFunc: IRFuncID? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.irType = irType
+        self.isMutable = isMutable
+        self.initFunc = initFunc
+    }
+}
+
+// MARK: - Constants & Intrinsics
+
+public enum IRConst: Equatable, Hashable, Sendable {
+    case int16(Int16)
+    case int32(Int32)
+    case int64(Int64)
+    case uint16(UInt16)
+    case uint32(UInt32)
+    case uint64(UInt64)
+    case float32(Float)
+    case float64(Double)
+    case string(String)
+    case bool(Bool)
+    case void
+    case uninitialized
+    case invocationInfo(InvocationDescriptor)
+
+    public var displayString: String {
+        switch self {
+        case .int16(let v): return "\(v)i16"
+        case .int32(let v): return "\(v)i32"
+        case .int64(let v): return "\(v)i64"
+        case .uint16(let v): return "\(v)u16"
+        case .uint32(let v): return "\(v)u32"
+        case .uint64(let v): return "\(v)u64"
+        case .float32(let v): return "\(v)f32"
+        case .float64(let v): return "\(v)f64"
+        case .string(let s): return "\"\(s.replacingOccurrences(of: "\n", with: "\\n"))\""
+        case .bool(let b): return b ? "true" : "false"
+        case .void: return "void"
+        case .uninitialized: return "<uninit>"
+        case .invocationInfo(let d): return "invocation_info(\(d.targetDisplayName))"
+        }
+    }
+}
+
+public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
+    case trap = "__trap"
+    case bufAlloc = "__bufAlloc"
+    case bufGet = "__bufGet"
+    case bufSet = "__bufSet"
+    case bufClear = "__bufClear"
+    case builtinCompare = "__builtinCompare"
+    case builtinHash = "__builtinHash"
+    case executeInvocation = "__executeInvocation"
+    case spawnUnchecked = "__spawnUnchecked"
+    case joinThread = "__joinThread"
+}
+
+// MARK: - Function & CFG Representation
+
+public struct IRParam: Equatable, Sendable {
+    public let name: String
+    public let lilaType: LilaType
+    public let irType: IRType
+    public let isTakes: Bool
+
+    public init(name: String, lilaType: LilaType, irType: IRType, isTakes: Bool = false) {
+        self.name = name
+        self.lilaType = lilaType
+        self.irType = irType
+        self.isTakes = isTakes
+    }
+}
+
+public struct IRLocal: Equatable, Sendable {
+    public let reg: IRReg
+    public let name: String
+    public let type: IRType
+    public let needsDrop: Bool
+    public let isMoveFlag: Bool
+
+    public init(reg: IRReg, name: String, type: IRType, needsDrop: Bool = false, isMoveFlag: Bool = false) {
+        self.reg = reg
+        self.name = name
+        self.type = type
+        self.needsDrop = needsDrop
+        self.isMoveFlag = isMoveFlag
+    }
+}
+
+public enum IRInst: Equatable, Sendable {
+    // Constants & Moves
+    case loadConst(dst: IRReg, value: IRConst)
+    case copy(dst: IRReg, src: IRReg)
+
+    // Arithmetic, Logic, Comparisons & Conversions
+    case unary(dst: IRReg, op: LilaUnaryOp, src: IRReg)
+    case binary(dst: IRReg, op: LilaBinaryOp, lhs: IRReg, rhs: IRReg)
+    case numericConvert(dst: IRReg, target: LilaType, src: IRReg)
+
+    // Globals
+    case loadGlobal(dst: IRReg, globalID: IRGlobalID)
+    case storeGlobal(globalID: IRGlobalID, src: IRReg)
+    case takeGlobal(dst: IRReg, globalID: IRGlobalID, name: String)
+    case markGlobalMoved(globalID: IRGlobalID, name: String)
+
+    // Closures / Capture Cells (Option 4A)
+    case allocCell(dst: IRReg, initial: IRReg)
+    case loadCell(dst: IRReg, cell: IRReg)
+    case storeCell(cell: IRReg, src: IRReg, dropOld: Bool)
+    case makeClosure(dst: IRReg, funcID: IRFuncID, captures: [IRReg])
+    case loadCapture(dst: IRReg, index: Int)
+
+    // Aggregates
+    case constructStruct(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
+    case constructObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
+    case constructSyncObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
+    case constructUnion(dst: IRReg, typeID: IRTypeID, variantIndex: Int, fields: [IRReg])
+    case constructBuffer(dst: IRReg, elements: [IRReg], capacity: Int)
+    case getField(dst: IRReg, target: IRReg, fieldIndex: Int)
+    case getUnionTag(dst: IRReg, target: IRReg)
+    case getUnionField(dst: IRReg, target: IRReg, fieldIndex: Int)
+
+    // In-place Mutable References (Ref)
+    case refLocal(dst: IRReg, target: IRReg)
+    case refGlobal(dst: IRReg, globalID: IRGlobalID)
+    case refCell(dst: IRReg, cell: IRReg)
+    case refPointer(dst: IRReg, ptr: IRReg)
+    case refField(dst: IRReg, baseRef: IRReg, fieldIndex: Int, autoDerefPointer: Bool)
+    case loadRef(dst: IRReg, ref: IRReg)
+    case storeRef(ref: IRReg, src: IRReg, dropOld: Bool)
+    case makeLocalPtrFromRef(dst: IRReg, kind: LilaPointerKind, ref: IRReg)
+
+    // Pointers
+    case allocPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg)
+    case convertPointer(dst: IRReg, kind: LilaPointerKind, src: IRReg)
+    case derefPointer(dst: IRReg, ptr: IRReg)
+
+    // Ownership & Deterministic Cleanup
+    case initMoveFlag(flag: IRReg, isMoved: Bool)
+    case markMoved(flag: IRReg)
+    case markLive(flag: IRReg)
+    case checkNotMoved(flag: IRReg, name: String)
+    case dropValue(src: IRReg)
+    case dropIfLive(src: IRReg, flag: IRReg)
+    case pushDropGuard(reg: IRReg)
+    case popDropGuard(count: Int)
+
+    // Calls, IO, Monitors & Intrinsics
+    case callDirect(dst: IRReg, funcID: IRFuncID, args: [IRReg])
+    case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
+    case printValue(src: IRReg, newline: Bool)
+    case lockMonitor(syncObj: IRReg)
+    case unlockMonitor(syncObj: IRReg)
+    case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
+    case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
+
+    // Compile-Time Only
+    case compileError(msg: IRReg)
+    case reflect(dst: IRReg, method: String, targetType: LilaType?, args: [IRReg])
+    case reflectMethod(dst: IRReg, target: IRReg, method: String, args: [IRReg])
+}
+
+public enum IRTerminator: Equatable, Sendable {
+    case jump(IRBlockID)
+    case branch(cond: IRReg, thenBlock: IRBlockID, elseBlock: IRBlockID)
+    case switchTag(tag: IRReg, cases: [(variantIndex: Int, block: IRBlockID)], defaultBlock: IRBlockID)
+    case returnValue(IRReg?)
+    case unreachable
+
+    public static func == (lhs: IRTerminator, rhs: IRTerminator) -> Bool {
+        switch (lhs, rhs) {
+        case (.jump(let a), .jump(let b)):
+            return a == b
+        case (.branch(let c1, let t1, let e1), .branch(let c2, let t2, let e2)):
+            return c1 == c2 && t1 == t2 && e1 == e2
+        case (.switchTag(let tag1, let cases1, let def1), .switchTag(let tag2, let cases2, let def2)):
+            return tag1 == tag2 && def1 == def2 && cases1.count == cases2.count &&
+                zip(cases1, cases2).allSatisfy { $0.0.variantIndex == $0.1.variantIndex && $0.0.block == $0.1.block }
+        case (.returnValue(let a), .returnValue(let b)):
+            return a == b
+        case (.unreachable, .unreachable):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+public struct IRBasicBlock: Equatable, Sendable {
+    public let id: IRBlockID
+    public let label: String
+    public var instructions: [IRInst]
+    public var terminator: IRTerminator
+
+    public init(
+        id: IRBlockID,
+        label: String,
+        instructions: [IRInst] = [],
+        terminator: IRTerminator = .unreachable
+    ) {
+        self.id = id
+        self.label = label
+        self.instructions = instructions
+        self.terminator = terminator
+    }
+}
+
+public struct IRFunction: Equatable, Sendable {
+    public let id: IRFuncID
+    public let name: String
+    public let displayName: String
+    public let params: [IRParam]
+    public let returnType: LilaType
+    public let returnIRType: IRType
+    public let effects: LilaEffectSet
+    public let isPure: Bool
+    public let annotations: LilaAnnotations
+    public let captureCount: Int
+    public let isSynchronizedMethod: Bool
+    public let isComptimeOnly: Bool
+    public var paramRegs: [IRReg]
+    public var locals: [IRLocal]
+    public var blocks: [IRBasicBlock]
+
+    public init(
+        id: IRFuncID,
+        name: String,
+        displayName: String? = nil,
+        params: [IRParam],
+        returnType: LilaType,
+        returnIRType: IRType,
+        effects: LilaEffectSet = .none,
+        isPure: Bool = false,
+        annotations: LilaAnnotations = .empty,
+        captureCount: Int = 0,
+        isSynchronizedMethod: Bool = false,
+        isComptimeOnly: Bool = false,
+        paramRegs: [IRReg] = [],
+        locals: [IRLocal] = [],
+        blocks: [IRBasicBlock] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.displayName = displayName ?? name
+        self.params = params
+        self.returnType = returnType
+        self.returnIRType = returnIRType
+        self.effects = effects
+        self.isPure = isPure
+        self.annotations = annotations
+        self.captureCount = captureCount
+        self.isSynchronizedMethod = isSynchronizedMethod
+        self.isComptimeOnly = isComptimeOnly
+        self.paramRegs = paramRegs
+        self.locals = locals
+        self.blocks = blocks
+    }
+}
+
+public struct IRModule: Equatable, Sendable {
+    public var structs: [IRStructLayout] = []
+    public var objects: [IRObjectLayout] = []
+    public var unions: [IRUnionLayout] = []
+    public var globals: [IRGlobal] = []
+    public var functions: [IRFunction] = []
+    public var mainFuncID: IRFuncID? = nil
+    public var globalInitOrder: [IRGlobalID] = []
+
+    public var structIDByName: [String: IRTypeID] = [:]
+    public var objectIDByName: [String: IRTypeID] = [:]
+    public var unionIDByName: [String: IRTypeID] = [:]
+    public var globalIDByName: [String: IRGlobalID] = [:]
+    public var funcIDByName: [String: IRFuncID] = [:]
+
+    public init() {}
+
+    public func typeNeedsDrop(_ lilaType: LilaType) -> Bool {
+        switch lilaType {
+        case .int16, .int32, .int64, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .function, .reflectDescriptor, .constant, .inferred:
+            return false
+        case .pointer(let kind, _):
+            if case .single = kind { return true }
+            return false
+        case .invocation, .threadHandle, .buffer:
+            return true
+        case .custom(let name):
+            if let sid = structIDByName[name] { return structs[sid].needsDrop }
+            if let oid = objectIDByName[name] { return objects[oid].needsDrop }
+            if let uid = unionIDByName[name] { return unions[uid].needsDrop }
+            return false
+        case .generic:
+            let mangled = LilaTypeChecker.mangleType(lilaType)
+            if let sid = structIDByName[mangled] { return structs[sid].needsDrop }
+            if let oid = objectIDByName[mangled] { return objects[oid].needsDrop }
+            if let uid = unionIDByName[mangled] { return unions[uid].needsDrop }
+            return false
+        case .selfType, .associated:
+            return false
+        }
+    }
+
+    public func lowerType(_ lilaType: LilaType) -> IRType {
+        switch lilaType {
+        case .int16: return .int16
+        case .int32: return .int32
+        case .int64: return .int64
+        case .uint16: return .uint16
+        case .uint32: return .uint32
+        case .uint64: return .uint64
+        case .float32: return .float32
+        case .float64: return .float64
+        case .string: return .string
+        case .bool: return .bool
+        case .void: return .void
+        case .custom(let name):
+            if let sid = structIDByName[name] { return .structType(sid) }
+            if let oid = objectIDByName[name] {
+                return objects[oid].isSynchronized ? .syncObjectType(oid) : .objectType(oid)
+            }
+            if let uid = unionIDByName[name] { return .unionType(uid) }
+            return .any
+        case .generic:
+            let mangled = LilaTypeChecker.mangleType(lilaType)
+            if let sid = structIDByName[mangled] { return .structType(sid) }
+            if let oid = objectIDByName[mangled] {
+                return objects[oid].isSynchronized ? .syncObjectType(oid) : .objectType(oid)
+            }
+            if let uid = unionIDByName[mangled] { return .unionType(uid) }
+            return .any
+        case .buffer(let elem):
+            return .buffer(lowerType(elem))
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, lowerType(pointee))
+        case .function:
+            return .function
+        case .invocation:
+            return .invocation
+        case .threadHandle:
+            return .threadHandle
+        case .reflectDescriptor(let r):
+            return .reflectDescriptor(r)
+        case .selfType, .associated, .constant, .inferred:
+            return .any
+        }
+    }
+}
+
+// MARK: - Human-Readable IR Dumper
+
+extension IRModule {
+    public func dump() -> String {
+        var lines: [String] = []
+        lines.append("=== LILA IR Module ===")
+
+        if !structs.isEmpty {
+            lines.append("")
+            lines.append("-- Structs --")
+            for st in structs {
+                let fieldStr = st.fields.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+                let deinitStr = st.deinitFunc.map { " deinit=fn#\($0)" } ?? ""
+                let dropStr = st.needsDrop ? " [needsDrop]" : ""
+                lines.append("struct#\(st.id) \(st.name) { \(fieldStr) }\(deinitStr)\(dropStr)")
+            }
+        }
+
+        if !objects.isEmpty {
+            lines.append("")
+            lines.append("-- Objects --")
+            for obj in objects {
+                let kind = obj.isSynchronized ? "synchronized object" : "object"
+                let fieldStr = obj.fields.map { "\($0.isMutable ? "var" : "let") \($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+                let initStr = obj.initFunc.map { " init=fn#\($0)" } ?? ""
+                let deinitStr = obj.deinitFunc.map { " deinit=fn#\($0)" } ?? ""
+                let dropStr = obj.needsDrop ? " [needsDrop]" : ""
+                lines.append("\(kind)#\(obj.id) \(obj.name) { \(fieldStr) }\(initStr)\(deinitStr)\(dropStr)")
+            }
+        }
+
+        if !unions.isEmpty {
+            lines.append("")
+            lines.append("-- Unions --")
+            for u in unions {
+                let variants = u.variants.enumerated().map { idx, v in
+                    let fStr = v.fields.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+                    return fStr.isEmpty ? "#\(idx) \(v.name)" : "#\(idx) \(v.name)(\(fStr))"
+                }.joined(separator: " | ")
+                let dropStr = u.needsDrop ? " [needsDrop]" : ""
+                lines.append("union#\(u.id) \(u.name) = \(variants)\(dropStr)")
+            }
+        }
+
+        if !globals.isEmpty {
+            lines.append("")
+            lines.append("-- Globals --")
+            for g in globals {
+                let mutStr = g.isMutable ? "var" : "let"
+                let initStr = g.initFunc.map { " init=fn#\($0)" } ?? ""
+                lines.append("global#\(g.id) \(mutStr) \(g.name): \(g.irType.displayName)\(initStr)")
+            }
+        }
+
+        for fn in functions {
+            lines.append("")
+            let paramStr = fn.params.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+            let capStr = fn.captureCount > 0 ? " captures=\(fn.captureCount)" : ""
+            let mainStr = (mainFuncID == fn.id) ? " [entry]" : ""
+            lines.append("func#\(fn.id) \(fn.name)(\(paramStr)) -> \(fn.returnIRType.displayName)\(capStr)\(mainStr) {")
+            if !fn.locals.isEmpty {
+                let localDecls = fn.locals.map { "%r\($0.reg):\($0.type.displayName)\($0.name.isEmpty ? "" : "(\($0.name))")" }
+                lines.append("  ; locals: \(localDecls.joined(separator: ", "))")
+            }
+            for block in fn.blocks {
+                lines.append("  bb\(block.id) (\(block.label)):")
+                for inst in block.instructions {
+                    lines.append("    \(inst.format(in: self))")
+                }
+                lines.append("    \(block.terminator.format)")
+            }
+            lines.append("}")
+        }
+
+        return lines.joined(separator: "\n")
+    }
+}
+
+extension IRInst {
+    public func format(in module: IRModule) -> String {
+        func regs(_ rs: [IRReg]) -> String { rs.map { "%r\($0)" }.joined(separator: ", ") }
+        switch self {
+        case .loadConst(let dst, let val):
+            return "%r\(dst) = load_const \(val.displayString)"
+        case .copy(let dst, let src):
+            return "%r\(dst) = copy %r\(src)"
+        case .unary(let dst, let op, let src):
+            return "%r\(dst) = unary \(op == .negate ? "-" : "!") %r\(src)"
+        case .binary(let dst, let op, let lhs, let rhs):
+            return "%r\(dst) = binary '\(op.symbol)' %r\(lhs), %r\(rhs)"
+        case .numericConvert(let dst, let target, let src):
+            return "%r\(dst) = convert \(target.descriptionName) %r\(src)"
+        case .loadGlobal(let dst, let gid):
+            let name = gid < module.globals.count ? module.globals[gid].name : "g#\(gid)"
+            return "%r\(dst) = load_global @\(name) (#\(gid))"
+        case .storeGlobal(let gid, let src):
+            let name = gid < module.globals.count ? module.globals[gid].name : "g#\(gid)"
+            return "store_global @\(name) (#\(gid)), %r\(src)"
+        case .takeGlobal(let dst, let gid, let name):
+            return "%r\(dst) = take_global @\(name) (#\(gid))"
+        case .markGlobalMoved(let gid, let name):
+            return "mark_global_moved @\(name) (#\(gid))"
+        case .allocCell(let dst, let initial):
+            return "%r\(dst) = alloc_cell %r\(initial)"
+        case .loadCell(let dst, let cell):
+            return "%r\(dst) = load_cell %r\(cell)"
+        case .storeCell(let cell, let src, let dropOld):
+            return "store_cell %r\(cell), %r\(src)\(dropOld ? " [drop_old]" : "")"
+        case .makeClosure(let dst, let funcID, let captures):
+            let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
+            return "%r\(dst) = make_closure @\(fnName) (#\(funcID)) [\(regs(captures))]"
+        case .loadCapture(let dst, let index):
+            return "%r\(dst) = load_capture #\(index)"
+        case .constructStruct(let dst, let typeID, let fields):
+            let name = typeID < module.structs.count ? module.structs[typeID].name : "struct#\(typeID)"
+            return "%r\(dst) = construct_struct \(name) (\(regs(fields)))"
+        case .constructObject(let dst, let typeID, let fields):
+            let name = typeID < module.objects.count ? module.objects[typeID].name : "obj#\(typeID)"
+            return "%r\(dst) = construct_object \(name) (\(regs(fields)))"
+        case .constructSyncObject(let dst, let typeID, let fields):
+            let name = typeID < module.objects.count ? module.objects[typeID].name : "sync#\(typeID)"
+            return "%r\(dst) = construct_sync_object \(name) (\(regs(fields)))"
+        case .constructUnion(let dst, let typeID, let variantIndex, let fields):
+            let name = typeID < module.unions.count ? module.unions[typeID].name : "union#\(typeID)"
+            return "%r\(dst) = construct_union \(name)#\(variantIndex) (\(regs(fields)))"
+        case .constructBuffer(let dst, let elements, let capacity):
+            return "%r\(dst) = construct_buffer cap=\(capacity) [\(regs(elements))]"
+        case .getField(let dst, let target, let fieldIndex):
+            return "%r\(dst) = get_field %r\(target), #\(fieldIndex)"
+        case .getUnionTag(let dst, let target):
+            return "%r\(dst) = get_union_tag %r\(target)"
+        case .getUnionField(let dst, let target, let fieldIndex):
+            return "%r\(dst) = get_union_field %r\(target), #\(fieldIndex)"
+        case .refLocal(let dst, let target):
+            return "%r\(dst) = ref_local %r\(target)"
+        case .refGlobal(let dst, let gid):
+            return "%r\(dst) = ref_global #\(gid)"
+        case .refCell(let dst, let cell):
+            return "%r\(dst) = ref_cell %r\(cell)"
+        case .refPointer(let dst, let ptr):
+            return "%r\(dst) = ref_pointer %r\(ptr)"
+        case .refField(let dst, let baseRef, let fieldIndex, let autoDeref):
+            return "%r\(dst) = ref_field %r\(baseRef), #\(fieldIndex)\(autoDeref ? " [auto_deref]" : "")"
+        case .loadRef(let dst, let ref):
+            return "%r\(dst) = load_ref %r\(ref)"
+        case .storeRef(let ref, let src, let dropOld):
+            return "store_ref %r\(ref), %r\(src)\(dropOld ? " [drop_old]" : "")"
+        case .makeLocalPtrFromRef(let dst, let kind, let ref):
+            return "%r\(dst) = make_local_ptr (\(kind.modifierDescription)) %r\(ref)"
+        case .allocPointer(let dst, let kind, let src):
+            return "%r\(dst) = alloc_ptr (\(kind.modifierDescription)) %r\(src)"
+        case .convertPointer(let dst, let kind, let src):
+            return "%r\(dst) = convert_ptr (\(kind.modifierDescription)) %r\(src)"
+        case .derefPointer(let dst, let ptr):
+            return "%r\(dst) = deref_ptr %r\(ptr)"
+        case .initMoveFlag(let flag, let isMoved):
+            return "%r\(flag) = init_move_flag \(isMoved)"
+        case .markMoved(let flag):
+            return "mark_moved %r\(flag)"
+        case .markLive(let flag):
+            return "mark_live %r\(flag)"
+        case .checkNotMoved(let flag, let name):
+            return "check_not_moved %r\(flag), '\(name)'"
+        case .dropValue(let src):
+            return "drop %r\(src)"
+        case .dropIfLive(let src, let flag):
+            return "drop_if_live %r\(src), flag=%r\(flag)"
+        case .pushDropGuard(let reg):
+            return "push_drop_guard %r\(reg)"
+        case .popDropGuard(let count):
+            return "pop_drop_guard #\(count)"
+        case .callDirect(let dst, let funcID, let args):
+            let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
+            return "%r\(dst) = call @\(fnName) (#\(funcID))(\(regs(args)))"
+        case .callIndirect(let dst, let callee, let args):
+            return "%r\(dst) = call_indirect %r\(callee)(\(regs(args)))"
+        case .printValue(let src, let newline):
+            return "\(newline ? "println" : "print") %r\(src)"
+        case .lockMonitor(let syncObj):
+            return "lock_monitor %r\(syncObj)"
+        case .unlockMonitor(let syncObj):
+            return "unlock_monitor %r\(syncObj)"
+        case .createInvocation(let dst, let funcID, let captures, let args):
+            let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
+            return "%r\(dst) = create_invocation @\(fnName) captures=[\(regs(captures))] args=(\(regs(args)))"
+        case .intrinsic(let dst, let op, let args):
+            return "%r\(dst) = intrinsic \(op.rawValue)(\(regs(args)))"
+        case .compileError(let msg):
+            return "compile_error %r\(msg)"
+        case .reflect(let dst, let method, let targetType, let args):
+            let tt = targetType.map { "<\($0.descriptionName)>" } ?? ""
+            return "%r\(dst) = reflect.\(method)\(tt)(\(regs(args)))"
+        case .reflectMethod(let dst, let target, let method, let args):
+            return "%r\(dst) = reflect_method %r\(target).\(method)(\(regs(args)))"
+        }
+    }
+}
+
+extension IRTerminator {
+    public var format: String {
+        switch self {
+        case .jump(let target):
+            return "jump bb\(target)"
+        case .branch(let cond, let thenBlock, let elseBlock):
+            return "branch %r\(cond), bb\(thenBlock), bb\(elseBlock)"
+        case .switchTag(let tag, let cases, let defaultBlock):
+            let caseStr = cases.map { "\($0.variantIndex) -> bb\($0.block)" }.joined(separator: ", ")
+            return "switch_tag %r\(tag) [\(caseStr), default -> bb\(defaultBlock)]"
+        case .returnValue(let reg):
+            if let reg { return "return %r\(reg)" }
+            return "return"
+        case .unreachable:
+            return "unreachable"
+        }
+    }
+}

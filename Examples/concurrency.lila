@@ -1,0 +1,125 @@
+// Example demonstrating deferred invocations, `takes comptime`, and LiThreads concurrency in LILA:
+// - Deferred `invocation f(args...)` (left-to-right eager argument evaluation) and `execute(takes inv)`
+// - Effect-annotated `Invocation<R>` (@pure, @sideEffects(IO.Console)) and effect subtyping
+// - Capturing `local ptr` in an invocation executed within the same scope
+// - Deterministic reverse-order deinit cleanup for an unconsumed `Invocation<R>`
+// - `takes comptime` parameter on a generic function inspecting reflect.args, returnType, isPure, getFuncSideEffects
+// - `LiThreads.launch` / `LiThreads.join` (and `open LiThreads` for unqualified `launch` / `join`):
+//   returning values, Void workers, transferring `single ptr` resources across threads, sharing immutable `multiple ptr`
+
+open LiThreads
+
+struct Resource {
+    id: Int
+    deinit {
+        println("deinit:" ++ resLabel(id))
+    }
+}
+
+@pure
+func resLabel(id: Int) -> String {
+    if id == 1 { return "1" }
+    if id == 2 { return "2" }
+    if id == 5 { return "5" }
+    if id == 15 { return "15" }
+    return "other"
+}
+
+struct Box {
+    val: Int
+}
+
+@sideEffects(IO.Console)
+func traceArg(label: String, v: Int) -> Int {
+    println("eval:" ++ label)
+    return v
+}
+
+@sideEffects(IO.Console)
+func combine(a: Int, b: Int) -> Int {
+    println("executing combine")
+    return a + b
+}
+
+@pure
+func square(n: Int) -> Int = n * n
+
+@sideEffects(IO.Console)
+func logMessage(msg: String) {
+    println("log:" ++ msg)
+}
+
+func readLocalBox(b: local ptr Box) -> Int = b.val
+
+func consumePair(takes a: single ptr Resource, takes b: single ptr Resource) {}
+
+@sideEffects(IO)
+func inspectAndExecute<R>(takes comptime job: single ptr @sideEffects(IO) Invocation<R>) -> R {
+    let argCount := comptime reflect.args(job).count()
+    let retName := comptime reflect.returnType(job).name()
+    let pureFlag := comptime reflect.isPure(job)
+    let effCount := comptime reflect.getFuncSideEffects(job).count()
+
+    print("job args=")
+    print(argCount)
+    print(", ret=")
+    print(retName)
+    print(", pure=")
+    print(pureFlag)
+    print(", effects=")
+    println(effCount)
+
+    return execute(takes job)
+}
+
+func bumpResource(takes r: single ptr Resource) -> single ptr Resource {
+    return Resource(id: r.id + 10)
+}
+
+@pure
+func readSharedBox(p: multiple ptr Box) -> Int = p.val * 2
+
+func main() {
+    // 1. Eager left-to-right argument evaluation on `invocation`, then `execute`
+    let inv1 := invocation combine(traceArg("first", 10), traceArg("second", 32))
+    println("invocation created")
+    println(execute(takes inv1))
+
+    // 2. Effect annotations & subtyping on Invocation<R>
+    let pureInv: single ptr @pure Invocation<Int> := invocation square(7)
+    let widenedInv: single ptr @sideEffects(IO.Console) Invocation<Int> := invocation square(5)
+    println(inspectAndExecute(takes pureInv))
+    println(execute(takes widenedInv))
+
+    let logInv: single ptr @sideEffects(IO.Console) Invocation<Void> := invocation logMessage("subtyped-io")
+    inspectAndExecute(takes logInv)
+
+    // 3. Local pointer captured by invocation and executed in the same scope
+    let localBox := Box(val: 21)
+    let localInv := invocation readLocalBox(localBox)
+    println(execute(takes localInv))
+
+    // 4. Unconsumed invocation cleans up captured resources in reverse argument order
+    if true {
+        let r1: single ptr Resource := Resource(id: 1)
+        let r2: single ptr Resource := Resource(id: 2)
+        let unused := invocation consumePair(takes r1, takes r2)
+        println("dropping unconsumed invocation")
+    }
+
+    // 5. Structured concurrency with LiThreads.launch / LiThreads.join (plus open LiThreads)
+    let h1 := LiThreads.launch(invocation square(9))
+    let h2 := launch(invocation logMessage("from-worker"))
+
+    let pkt: single ptr Resource := Resource(id: 5)
+    let h3 := launch(invocation bumpResource(takes pkt))
+
+    let sharedBox: multiple ptr Box := Box(val: 21)
+    let h4 := launch(invocation readSharedBox(sharedBox))
+
+    println(LiThreads.join(takes h1))
+    join(takes h2)
+    let outPkt := join(takes h3)
+    println(outPkt.id)
+    println(join(takes h4))
+}
