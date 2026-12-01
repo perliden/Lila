@@ -85,6 +85,29 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
+    public static func nestedNonCapturingFunctionSeverity(for level: LilaStrictnessLevel) -> Severity {
+        switch level {
+        case .beginner: return .off
+        case .strict, .laborious: return .warning
+        }
+    }
+
+    public mutating func recordNestedNonCapturingFunction(
+        name: String,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        let severity = Self.nestedNonCapturingFunctionSeverity(for: level)
+        emit(
+            severity: severity,
+            suppress: suppress,
+            warningMessage: {
+                "[nestedNonCapturingFunction] Non-capturing nested function '\(name)' should be placed in a function-level 'where' clause"
+            },
+            error: { .closureError("unexpected error for nestedNonCapturingFunction") }
+        )
+    }
+
     public static func isResultType(_ type: LilaType) -> Bool {
         if case .generic("Result", let args) = type, args.count == 2 {
             return true

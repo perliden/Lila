@@ -1448,13 +1448,12 @@ final class LilaInterpreterTests: XCTestCase {
             }
             println(total)
 
-            fn dummy() -> Int { return -1 }
-            var savedFn: () -> Int := dummy
+            var savedFn: @pure () -> Int := @pure fn () -> Int = -1
             var j := 0
             var funcsSum := 0
             while j < 4 {
                 let captured := j * 10 + 1
-                fn getCaptured() -> Int {
+                @pure fn getCaptured [captured] () -> Int {
                     return captured
                 }
                 let f := getCaptured

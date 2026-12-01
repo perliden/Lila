@@ -193,28 +193,29 @@ final class LilaVMTests: XCTestCase {
 
     func testDifferentialNestedCapturingClosuresMutableAndEscaping() async throws {
         let source = """
-        fn makeCounter(start: Int) -> () -> Int {
-            var count := start
-            fn next() -> Int {
-                count := count + 1
-                return count
-            }
-            return next
+        struct CounterBox {
+            val: Int
         }
 
-        fn testSiblingAndRecursion(limit: Int) -> Int {
-            var acc := 0
-            fn addOne(n: Int) -> Int {
-                return n + 1
+        fn makeCounter(start: Int) -> single ptr @sideEffects(none) () -> Int {
+            let box: single mut ptr CounterBox := CounterBox(val: start)
+            return @sideEffects(none) fn [takes box] () -> Int {
+                box.val := box.val + 1
+                return box.val
             }
-            fn loopRec(cur: Int) -> Int {
+        }
+
+        fn testSiblingAndWhere(limit: Int) -> Int {
+            return loopRec(0, limit, 0)
+        }
+        where {
+            fn addOne(n: Int) -> Int = n + 1
+            fn loopRec(cur: Int, limit: Int, acc: Int) -> Int {
                 if cur >= limit {
                     return acc
                 }
-                acc := acc + cur
-                return loopRec(addOne(cur))
+                return loopRec(addOne(cur), limit, acc + cur)
             }
-            return loopRec(0)
         }
 
         @sideEffects(IO.Console)
@@ -225,7 +226,7 @@ final class LilaVMTests: XCTestCase {
             println(c1())
             println(c2())
             println(c1())
-            println(testSiblingAndRecursion(5))
+            println(testSiblingAndWhere(5))
         }
         """
         try await assertDifferentialOutput(source, expectedOutput: "11\n12\n101\n13\n10\n")
@@ -343,11 +344,10 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        fn makeAdder(base: Int) -> (Int) -> Int {
-            fn add(x: Int) -> Int {
+        fn makeAdder(base: Int) -> @pure (Int) -> Int {
+            return @pure fn [base] (x: Int) -> Int {
                 return base + x
             }
-            return add
         }
 
         @sideEffects(IO.Console)

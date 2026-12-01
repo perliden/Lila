@@ -780,7 +780,7 @@ public enum LilaVMComptimeEvaluator {
             case .breakStmt, .continueStmt, .unionDecl,
                  .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
                  .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
-                 .strictnessDirective, .documented:
+                 .strictnessDirective, .documented, .closureDecl, .stmtWithWhere:
                 return stmt
             }
         }
@@ -888,6 +888,25 @@ public enum LilaVMComptimeEvaluator {
             case .tryExpr(let inner, let targetResultType):
                 return .tryExpr(try lowerExpr(inner), targetResultType: targetResultType)
 
+            case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
+                let loweredCaps = try captures.map {
+                    LilaLoweredCapture(
+                        name: $0.name,
+                        type: $0.type,
+                        initExpr: try lowerExpr($0.initExpr),
+                        isOwnedMove: $0.isOwnedMove
+                    )
+                }
+                let loweredBody = try lowerStmts(body)
+                return .loweredClosure(
+                    name: name,
+                    annotations: ann,
+                    captures: loweredCaps,
+                    params: params,
+                    returnType: ret,
+                    body: loweredBody
+                )
+
             default:
                 return expr
             }
@@ -917,7 +936,7 @@ public enum LilaVMComptimeEvaluator {
 
         case .closure(let fid, let caps):
             let fn = module.functions[fid]
-            if fn.isComptimeOnly || !caps.isEmpty || fn.name.contains(".__nested_") {
+            if fn.isComptimeOnly || !caps.isEmpty || fn.name.contains(".__nested_") || fn.name.contains(".__closure_") {
                 throw LilaCompileError.comptimeUnsupportedOperation(
                     "compile-time function '\(fn.name)' cannot escape to runtime"
                 )

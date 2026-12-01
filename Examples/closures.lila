@@ -1,0 +1,67 @@
+open std.collections
+
+struct Settings {
+    scale: Int
+    offset: Int
+}
+
+struct CounterBox {
+    count: Int
+}
+
+fn makeCounter(start: Int, step: Int) -> single ptr @sideEffects(none) () -> Int {
+    let box: single mut ptr CounterBox := CounterBox(count: start)
+    return @sideEffects(none) fn [takes box, step] () -> Int {
+        box.count := box.count + step
+        return box.count
+    }
+}
+
+fn totalWithFactor(xs: Array<Int>, cfg: Settings) -> Int {
+    let scaled := map(xs, transform)
+    where fn transform [cfg.scale, bias := cfg.offset] (x) = x * cfg.scale + bias
+    return fold(scaled, 0, fn (acc, x) = acc + x)
+}
+
+fn main() {
+    // 1. Inline local closures with std.collections (types and @pure inferred)
+    let nums := [1, 2, 3, 4]
+    let k := 10
+    let multiplied := map(nums, fn [k] (x) = x * k)
+    let big := filter(multiplied, fn (x) = x >= 20)
+    let sumBig := fold(big, 0, fn (acc, x) = acc + x)
+    println(sumBig)
+
+    // 2. Copyable @pure standalone closure capturing immutable value copy
+    let bonus := 5
+    @pure fn addBonus [bonus] (x: Int) -> Int = x + bonus
+    let alsoAddBonus := addBonus
+    println(addBonus(10))
+    println(alsoAddBonus(20))
+
+    // 3. Stateful @sideEffects(none) closure owning a `single mut ptr`
+    let c1 := makeCounter(10, 2)
+    let c2 := makeCounter(100, 5)
+    println(c1())
+    println(c1())
+    println(c2())
+    println(c1())
+
+    // 4. Statement-level `where` closure and member/alias captures
+    let cfg := Settings(scale: 3, offset: 1)
+    let adjusted := map(nums, scaleOne)
+    where fn scaleOne [cfg.scale, off := cfg.offset] (x) = x * cfg.scale + off
+    println(adjusted[0])
+    println(adjusted[3])
+    println(totalWithFactor(nums, cfg))
+
+    // 5. Compile-time closure execution
+    comptime {
+        let a := 6
+        let f := @pure fn [a] (x: Int) -> Int = x * a
+        if f(7) != 42 {
+            compileError("comptime closure check failed")
+        }
+    }
+    println(42)
+}

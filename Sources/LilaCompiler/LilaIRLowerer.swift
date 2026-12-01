@@ -746,6 +746,13 @@ public final class LilaIRLowerer {
         case .convertPointer(let kind, let inner):
             let innerT = inferExprType(inner)
             return .pointer(kind, innerT.pointeeType ?? innerT)
+        case .loweredClosure(_, let annotations, _, let params, let ret, _):
+            return .function(
+                params: params.map(\.type),
+                returnType: ret,
+                effects: annotations.effectiveEffects(default: .none),
+                isPure: annotations.isPure
+            )
         case .constructUnion(let typeName, _, _): return .custom(typeName)
         case .constructObjectDirect(let typeName, _): return .custom(typeName)
         case .call(let name, _):
@@ -859,6 +866,8 @@ private enum CaptureAnalyzer {
                     for e in es { walkExpr(e) }
                 case .constructObjectDirect(_, let fields):
                     for f in fields { walkExpr(f.expr) }
+                case .loweredClosure(_, _, let captures, _, _, _):
+                    for cap in captures { walkExpr(cap.initExpr) }
                 default:
                     break
                 }
@@ -1847,7 +1856,8 @@ private final class FunctionLowerer {
             let bodyTerminated = isCurrentBlockTerminated
             popScope(emitCleanup: !bodyTerminated)
 
-        case .structDecl, .unionDecl, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
+        case .structDecl, .unionDecl, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
+             .closureDecl, .stmtWithWhere:
             break
 
         case .expr(let expr):
@@ -2124,6 +2134,10 @@ private final class FunctionLowerer {
 
         case .allocPointer(let kind, let inner):
             let (innerReg, innerType) = try lowerExpr(inner)
+            if !kind.isSingle, case .loweredClosure(_, _, let captures, _, _, _) = inner,
+               captures.contains(where: \.isOwnedMove) {
+                recordTemp(innerReg, needsDrop: true)
+            }
             let ptrIRType: IRType = .pointer(kind, innerType)
             let dst = allocReg(type: ptrIRType)
             emit(.allocPointer(dst: dst, kind: kind, src: innerReg))
@@ -2284,7 +2298,7 @@ private final class FunctionLowerer {
             if let v = lookupVar(name) {
                 let calleeReg: IRReg
                 if v.isCaptured {
-                    let r = allocReg(type: .function)
+                    let r = allocReg(type: v.irType)
                     emit(.loadCell(dst: r, cell: v.reg))
                     calleeReg = r
                 } else {
@@ -2292,7 +2306,7 @@ private final class FunctionLowerer {
                 }
                 let paramTypes: [LilaType]?
                 let retLilaType: LilaType
-                if case .function(let pTypes, let rType, _, _) = v.lilaType {
+                if case .function(let pTypes, let rType, _, _) = (v.lilaType.pointeeType ?? v.lilaType) {
                     paramTypes = pTypes
                     retLilaType = rType
                 } else {
@@ -2340,7 +2354,7 @@ private final class FunctionLowerer {
                 emit(.loadGlobal(dst: calleeReg, globalID: gid))
                 let paramTypes: [LilaType]?
                 let retLilaType: LilaType
-                if case .function(let pTypes, let rType, _, _) = g.type {
+                if case .function(let pTypes, let rType, _, _) = (g.type.pointeeType ?? g.type) {
                     paramTypes = pTypes
                     retLilaType = rType
                 } else {
@@ -2361,7 +2375,19 @@ private final class FunctionLowerer {
 
         case .callValue(let calleeExpr, let args):
             let (calleeReg, calleeType) = try lowerExpr(calleeExpr)
-            _ = calleeType
+            if !Self.isAddressableExpr(calleeExpr) && needsDropForIRType(calleeType) {
+                recordTemp(calleeReg, needsDrop: true)
+            }
+            if let sig = inferFunctionSignature(of: calleeExpr) {
+                let argRegs = try lowerCallArgs(args, paramTypes: sig.params)
+                let retIR = lowerer.module.lowerType(sig.ret)
+                let dst = allocReg(type: retIR)
+                emit(.callIndirect(dst: dst, callee: calleeReg, args: argRegs))
+                if recordIfTemp && lowerer.module.typeNeedsDrop(sig.ret) {
+                    recordTemp(dst, needsDrop: true)
+                }
+                return (dst, retIR)
+            }
             let argRegs = try lowerCallArgs(args, paramTypes: nil)
             let dst = allocReg(type: .any)
             emit(.callIndirect(dst: dst, callee: calleeReg, args: argRegs))
@@ -2563,6 +2589,64 @@ private final class FunctionLowerer {
             emit(.createInvocation(dst: dst, funcID: fid, captures: captureRegs, args: preparedRegs))
             if recordIfTemp { recordTemp(dst, needsDrop: true) }
             return (dst, invPtrType)
+
+        case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body):
+            let irParams = params.map {
+                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes)
+            }
+            let hoistedName = "\(lowerer.module.functions[funcID].name).\(name)"
+            let hoistedID = lowerer.allocateFunctionStub(
+                name: hoistedName,
+                displayName: name,
+                params: irParams,
+                returnType: ret,
+                returnIRType: lowerer.module.lowerType(ret),
+                effects: annotations.effectiveEffects(default: .none),
+                isPure: annotations.isPure,
+                captureCount: captures.count,
+                isComptimeOnly: false
+            )
+
+            var capCellRegs: [IRReg] = []
+            var capDescriptors: [CaptureDescriptor] = []
+            capCellRegs.reserveCapacity(captures.count)
+            capDescriptors.reserveCapacity(captures.count)
+            for cap in captures {
+                let (capValReg, _) = try lowerExpr(cap.initExpr, recordIfTemp: false)
+                let capIR = lowerer.module.lowerType(cap.type)
+                let cellReg = allocReg(name: "cap_\(cap.name)_cell", type: .captureCell(capIR))
+                emit(.allocCell(dst: cellReg, initial: capValReg))
+                capCellRegs.append(cellReg)
+                capDescriptors.append(CaptureDescriptor(
+                    key: CaptureKey(scopeDepth: 0, name: cap.name),
+                    irType: capIR,
+                    lilaType: cap.type,
+                    isMutable: false
+                ))
+            }
+
+            let closureReg = allocReg(name: name, type: .function)
+            emit(.makeClosure(dst: closureReg, funcID: hoistedID, captures: capCellRegs))
+
+            let nestedLowerer = FunctionLowerer(
+                lowerer: lowerer,
+                funcID: hoistedID,
+                params: params,
+                returnType: ret,
+                returnIRType: lowerer.module.lowerType(ret),
+                selfMode: nil,
+                selfObjID: nil,
+                selfStructID: nil,
+                captures: capDescriptors,
+                comptimeInvParams: [:],
+                selfClosureName: nil
+            )
+            try nestedLowerer.lowerFunctionBody(body)
+
+            return (closureReg, .function)
+
+        case .closureExpr:
+            throw LilaIRLowererError.unsupportedConstruct("unlowered closure expression")
 
         case .tryExpr(let inner, let targetResultType):
             let (innerReg, innerType) = try lowerExpr(inner)
@@ -3069,6 +3153,42 @@ private final class FunctionLowerer {
             return lowerer.module.unions[uid].needsDrop
         case .any:
             return true
+        }
+    }
+
+    private func inferFunctionSignature(of expr: LilaExpr) -> (params: [LilaType], ret: LilaType)? {
+        switch expr {
+        case .loweredClosure(_, _, _, let params, let ret, _):
+            return (params.map(\.type), ret)
+        case .allocPointer(_, let inner), .convertPointer(_, let inner), .takes(let inner):
+            return inferFunctionSignature(of: inner)
+        case .functionRef(let canon):
+            if let fid = lowerer.module.funcIDByName[canon] {
+                let fn = lowerer.module.functions[fid]
+                return (fn.params.map(\.lilaType), fn.returnType)
+            }
+            return nil
+        case .variable(let name):
+            if let nested = lookupNestedFunc(name) {
+                let fn = lowerer.module.functions[nested.funcID]
+                return (fn.params.map(\.lilaType), fn.returnType)
+            }
+            if let v = lookupVar(name) {
+                let base = v.lilaType.pointeeType ?? v.lilaType
+                if case .function(let pTypes, let rType, _, _) = base {
+                    return (pTypes, rType)
+                }
+            }
+            if let gid = lowerer.module.globalIDByName[name] {
+                let g = lowerer.module.globals[gid]
+                let base = g.type.pointeeType ?? g.type
+                if case .function(let pTypes, let rType, _, _) = base {
+                    return (pTypes, rType)
+                }
+            }
+            return nil
+        default:
+            return nil
         }
     }
 

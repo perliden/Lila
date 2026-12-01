@@ -2000,6 +2000,33 @@ extension LilaTypeChecker {
         case .comptimeBlock(let body):
             return .comptimeBlock(try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) })
 
+        case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
+            let subParams = try params.map { p in
+                let subT: LilaType = (p.type == .inferred) ? .inferred : try substituteType(p.type, map: map, selfType: selfType, ctx: ctx)
+                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime)
+            }
+            let subRet: LilaType? = try ret.map { rt in
+                rt == .inferred ? .inferred : try substituteType(rt, map: map, selfType: selfType, ctx: ctx)
+            }
+            let subBody = try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            let subWhere = try whereDecls.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            return .closureDecl(
+                annotations: ann,
+                name: name,
+                captures: captures,
+                params: subParams,
+                returnType: subRet,
+                isSingleExprBody: isSingle,
+                body: subBody,
+                whereDecls: subWhere
+            )
+
+        case .stmtWithWhere(let innerStmt, let whereDecls):
+            return .stmtWithWhere(
+                stmt: try substituteStmt(innerStmt, map: map, selfType: selfType, ctx: ctx),
+                whereDecls: try whereDecls.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            )
+
         case .expr(let expr):
             return .expr(try substituteExpr(expr, map: map, selfType: selfType, ctx: ctx))
         }
@@ -2168,6 +2195,52 @@ extension LilaTypeChecker {
 
         case .tryExpr(let inner, _):
             return .tryExpr(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx), targetResultType: nil)
+
+        case .closureExpr(let ann, let captures, let params, let ret, let isSingle, let body):
+            let subParams = try params.map { p in
+                let subT: LilaType = (p.type == .inferred) ? .inferred : try substituteType(p.type, map: map, selfType: selfType, ctx: ctx)
+                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime)
+            }
+            let subRet: LilaType? = try ret.map { rt in
+                rt == .inferred ? .inferred : try substituteType(rt, map: map, selfType: selfType, ctx: ctx)
+            }
+            let subBody = try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            return .closureExpr(
+                annotations: ann,
+                captures: captures,
+                params: subParams,
+                returnType: subRet,
+                isSingleExprBody: isSingle,
+                body: subBody
+            )
+
+        case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
+            let subCaptures = try captures.map { c in
+                LilaLoweredCapture(
+                    name: c.name,
+                    type: try substituteType(c.type, map: map, selfType: selfType, ctx: ctx),
+                    initExpr: try substituteExpr(c.initExpr, map: map, selfType: selfType, ctx: ctx),
+                    isOwnedMove: c.isOwnedMove
+                )
+            }
+            let subParams = try params.map { p in
+                LilaParam(
+                    name: p.name,
+                    type: try substituteType(p.type, map: map, selfType: selfType, ctx: ctx),
+                    isTakes: p.isTakes,
+                    isComptime: p.isComptime
+                )
+            }
+            let subRet = try substituteType(ret, map: map, selfType: selfType, ctx: ctx)
+            let subBody = try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            return .loweredClosure(
+                name: name,
+                annotations: ann,
+                captures: subCaptures,
+                params: subParams,
+                returnType: subRet,
+                body: subBody
+            )
         }
     }
 

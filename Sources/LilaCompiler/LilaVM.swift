@@ -1380,7 +1380,19 @@ public final class LilaVM: @unchecked Sendable {
                 try pushCallFrame(funcID: calleeID, captures: [], args: args, dstReg: dst)
 
             case .callIndirect(let dst, let calleeReg, let argRegs):
-                guard case .closure(let calleeID, let caps) = frame.registers[calleeReg] else {
+                let calleeVal: VMValue
+                switch frame.registers[calleeReg] {
+                case .pointer(_, let target):
+                    switch target {
+                    case .heapBox(let box):
+                        calleeVal = box.value
+                    case .ref(let r):
+                        calleeVal = try Self.readRefStatic(r)
+                    }
+                default:
+                    calleeVal = frame.registers[calleeReg]
+                }
+                guard case .closure(let calleeID, let caps) = calleeVal else {
                     throw LilaRuntimeError.typeMismatch(expected: "function", actual: frame.registers[calleeReg].typeName(in: module))
                 }
                 let args = argRegs.map { frame.registers[$0] }
@@ -1656,6 +1668,11 @@ public final class LilaVM: @unchecked Sendable {
                 case .threadHandle(let handleBox):
                     if let orphaned = handleBox.detach() {
                         dropStack.append(.dropValue(orphaned))
+                    }
+
+                case .closure(_, let captures):
+                    for cell in captures {
+                        dropStack.append(.dropValue(cell.value))
                     }
 
                 default:

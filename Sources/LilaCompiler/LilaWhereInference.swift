@@ -746,6 +746,9 @@ extension LilaTypeChecker {
                 var ctLocals = localVars
                 try inferWalkStatements(body, expectedReturn: .unknown, localVars: &ctLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
+            case .stmtWithWhere(let innerStmt, _):
+                try inferWalkStatements([innerStmt], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
             default:
                 break
             }
@@ -1630,6 +1633,22 @@ extension LilaTypeChecker {
             )
         case .comptimeBlock(let body):
             return .comptimeBlock(rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix))
+        case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
+            return .closureDecl(
+                annotations: ann,
+                name: name,
+                captures: captures,
+                params: params.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                returnType: ret.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                isSingleExprBody: isSingle,
+                body: rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix),
+                whereDecls: rewriteWherePrefix(in: whereDecls, from: oldPrefix, to: newPrefix)
+            )
+        case .stmtWithWhere(let innerStmt, let whereDecls):
+            return .stmtWithWhere(
+                stmt: rewriteWherePrefix(in: innerStmt, from: oldPrefix, to: newPrefix),
+                whereDecls: rewriteWherePrefix(in: whereDecls, from: oldPrefix, to: newPrefix)
+            )
         case .expr(let e):
             return .expr(rewriteWherePrefix(in: e, from: oldPrefix, to: newPrefix))
         }
@@ -1737,6 +1756,31 @@ extension LilaTypeChecker {
             return .tryExpr(
                 rewriteWherePrefix(in: inner, from: oldPrefix, to: newPrefix),
                 targetResultType: target.map { rewriteWhereName($0, from: oldPrefix, to: newPrefix) }
+            )
+        case .closureExpr(let ann, let captures, let params, let ret, let isSingle, let body):
+            return .closureExpr(
+                annotations: ann,
+                captures: captures,
+                params: params.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                returnType: ret.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                isSingleExprBody: isSingle,
+                body: rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix)
+            )
+        case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
+            return .loweredClosure(
+                name: name,
+                annotations: ann,
+                captures: captures.map {
+                    LilaLoweredCapture(
+                        name: $0.name,
+                        type: rewriteWherePrefix(in: $0.type, from: oldPrefix, to: newPrefix),
+                        initExpr: rewriteWherePrefix(in: $0.initExpr, from: oldPrefix, to: newPrefix),
+                        isOwnedMove: $0.isOwnedMove
+                    )
+                },
+                params: params.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                returnType: rewriteWherePrefix(in: ret, from: oldPrefix, to: newPrefix),
+                body: rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix)
             )
         }
     }

@@ -702,9 +702,9 @@ Both built-in types (via built-in operators and compiler-registered conformances
 
 ---
 
-## 7. First-Class Functions
+## 7. First-Class Functions & Closures
 
-Named functions are first-class values. A function type is written `[@pure | @sideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). When omitted, a function type defaults to `@sideEffects(none)` (non-pure).
+Named functions and closures are first-class values. A function type is written `[@pure | @sideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). When omitted, a function type defaults to `@sideEffects(none)` (non-pure).
 
 ```lila
 alias IntOperation = (Int, Int) -> Int
@@ -728,9 +728,13 @@ fn main() {
 }
 ```
 
-- **Representation & Lifetime**: References to named non-generic functions act as lightweight function-pointer values with value/copy semantics and no heap allocation; copying or passing a function value simply copies the function reference. Function values can be stored in globals, local variables, `struct`/`object`/`union` fields (`obj.callback(x)`), and generic type arguments (`Holder<(Int) -> Int>`), and returned freely from functions.
-- **Type Checking & Calls**: Parameter and return types follow standard compatibility (and function types support effect/purity subtyping: a `@pure` or narrower-effect function can be assigned or passed where a broader effect or non-pure function type is expected). Calls through function values take positional arguments only (no labels), and statically enforce the function type's declared side effects and purity at the call site.
-- **Not Supported**: Anonymous functions/lambdas, closures capturing mutable/local environment state, equality (`==`, `!=`) on function types or un-overridden composites containing function fields, printing function values (`print`/`println`), and passing uninstantiated generic functions as values.
+- **Closure Syntax & Explicit Captures**: Anonymous closures (`fn [captures...] (params...) -> R = expr` or `{ ... }`) and named local closures (`fn name [captures...] (...) ...`) omit `[]` when non-capturing (`fn (x) = x + 1`; empty `[]` is a syntax error). All captures of enclosing parameters, locals, and `self` must be listed explicitly in `[...]`: value/read-only path captures (`[x]`, `[cfg.scale]`, `[alias := cfg.limit]`), `multiple ptr` / read-only `local [multiple] ptr` shares, or ownership transfers of `single [mut] ptr` variables via `[takes ptrVar]`.
+- **Closure Categories via Existing Pointer Types**:
+  - Non-capturing closures and `@pure` closures capturing only copyable values / `multiple ptr` have ordinary copyable function type (`[@pure | @sideEffects(none)] (P...) -> R`).
+  - `@sideEffects(none)` closures with captures and `@pure` closures capturing a `single [mut] ptr` have `single ptr (...) -> R` ownership (`takes` to transfer, borrowable as `local ptr`).
+  - Strictly local closures capturing `local [multiple] ptr` have `local ptr (...) -> R` and cannot escape their call site (`LP005`/`LP008`).
+- **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and `@sideEffects(none)` only. Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or via statement-level `where` on an expression-bearing statement) infer parameter types, return type, and purity from context; standalone closures require explicit `@pure`/`@sideEffects(none)`, explicit parameter types, and `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object`, `isolated` fields, `local mut ptr`, `multiple mut ptr`, bare non-copyable composites, mutating captured value copies, `takes` on captured pointers inside the body, and using closures with `invocation` / `LiThreads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
+- **Representation & Lifetime**: Named functions and copyable closures act as value-typed function references (equality `==`/`!=`, printing `print`/`println`, and uninstantiated generic function values remain unsupported). Nested non-capturing `fn` declarations inside function bodies should live in function-level `where` clauses (warned under `strict` and `laborious` profiles). See [Specifications/CLOSURES.md](../Specifications/CLOSURES.md).
 
 ---
 
@@ -1163,4 +1167,4 @@ The following features remain outside the current language version:
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
 6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-7. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), closures/lambdas, and compile-time definite-return analysis.
+7. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and compile-time definite-return analysis.

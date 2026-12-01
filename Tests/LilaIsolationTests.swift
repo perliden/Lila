@@ -443,11 +443,11 @@ final class LilaIsolationTests: XCTestCase {
         """
         await assertIsolationError(assignToGlobal, containing: "global variable")
 
-        // Capturing local pointer in nested fn
+        // Capturing local pointer in standalone named closure escapes local scope
         let nestedFuncCapture = """
         struct Data { v: Int }
         fn useLocal(d: local ptr Data) -> Int {
-            fn inner() -> Int {
+            @pure fn inner [d] () -> Int {
                 return d.v
             }
             return inner()

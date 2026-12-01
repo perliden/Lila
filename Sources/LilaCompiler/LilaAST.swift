@@ -870,6 +870,28 @@ public struct LilaFieldInit: Equatable, Sendable {
     }
 }
 
+/// An entry in a closure's explicit capture list `[x, takes p, alias := path]`.
+public enum LilaCaptureSpec: Equatable, Sendable {
+    case copyPath([String])
+    case moveVar(String)
+    case aliasPath(alias: String, path: [String])
+}
+
+/// A type-checked, lowered capture slot bound when constructing a closure at runtime.
+public struct LilaLoweredCapture: Equatable, Sendable {
+    public let name: String
+    public let type: LilaType
+    public let initExpr: LilaExpr
+    public let isOwnedMove: Bool
+
+    public init(name: String, type: LilaType, initExpr: LilaExpr, isOwnedMove: Bool) {
+        self.name = name
+        self.type = type
+        self.initExpr = initExpr
+        self.isOwnedMove = isOwnedMove
+    }
+}
+
 public indirect enum LilaExpr: Equatable, Sendable {
     case intLiteral(String)
     case floatLiteral(String)
@@ -933,6 +955,24 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case createInvocation(functionName: String, args: [LilaExpr], movedVars: [LilaMovedArgInfo])
     /// Prefix error-propagation expression `try expr` (type checker sets `targetResultType` to enclosing mangled `Result` name).
     case tryExpr(LilaExpr, targetResultType: String?)
+    /// Inline closure expression `[@pure] fn [captures...] (params) [-> Ret] { ... } | = expr`.
+    case closureExpr(
+        annotations: LilaAnnotations,
+        captures: [LilaCaptureSpec],
+        params: [LilaParam],
+        returnType: LilaType?,
+        isSingleExprBody: Bool,
+        body: [LilaStmt]
+    )
+    /// Type-checked, lowered closure expression produced by `LilaTypeChecker`.
+    case loweredClosure(
+        name: String,
+        annotations: LilaAnnotations,
+        captures: [LilaLoweredCapture],
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt]
+    )
 }
 
 /// A named LILA source file passed to the compiler or interpreter.
@@ -1056,6 +1096,19 @@ public indirect enum LilaStmt: Equatable, Sendable {
         body: LilaTypespecExpr?
     )
     case comptimeBlock([LilaStmt])
+    /// Named closure declaration inside a function body or statement-level `where`.
+    case closureDecl(
+        annotations: LilaAnnotations,
+        name: String,
+        captures: [LilaCaptureSpec],
+        params: [LilaParam],
+        returnType: LilaType?,
+        isSingleExprBody: Bool,
+        body: [LilaStmt],
+        whereDecls: [LilaStmt]
+    )
+    /// Expression-bearing statement with an attached statement-level `where` clause.
+    case stmtWithWhere(stmt: LilaStmt, whereDecls: [LilaStmt])
     case expr(LilaExpr)
 }
 

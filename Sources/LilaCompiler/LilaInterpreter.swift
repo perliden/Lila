@@ -855,6 +855,7 @@ public final class LilaFunction: @unchecked Sendable {
     public let closureEnv: LilaEnvironment
     public let effects: LilaEffectSet
     public let isPure: Bool
+    public var ownedCaptures: [LilaValue]
 
     public init(
         name: String,
@@ -863,7 +864,8 @@ public final class LilaFunction: @unchecked Sendable {
         body: [LilaStmt],
         closureEnv: LilaEnvironment,
         effects: LilaEffectSet = .none,
-        isPure: Bool = false
+        isPure: Bool = false,
+        ownedCaptures: [LilaValue] = []
     ) {
         self.name = name
         self.params = params
@@ -872,6 +874,7 @@ public final class LilaFunction: @unchecked Sendable {
         self.closureEnv = closureEnv
         self.effects = effects
         self.isPure = isPure
+        self.ownedCaptures = ownedCaptures
     }
 
     public var functionType: LilaType {
@@ -1616,10 +1619,50 @@ public final class LilaInterpreter: Sendable {
 
         case .callValue(let calleeExpr, let args):
             let calleeVal = try await evaluate(expr: calleeExpr, in: env)
-            guard case .function(let fn) = calleeVal else {
+            if !Self.isAddressableExpr(calleeExpr) {
+                if case .pointer(let k, _) = calleeVal, k.isSingle {
+                    env.recordTemporary(calleeVal)
+                } else if case .function(let fn) = calleeVal, !fn.ownedCaptures.isEmpty {
+                    env.recordTemporary(calleeVal)
+                }
+            }
+            let fnVal: LilaFunction
+            if case .pointer(_, let box) = calleeVal, case .function(let fn) = box.value {
+                fnVal = fn
+            } else if case .function(let fn) = calleeVal {
+                fnVal = fn
+            } else {
                 throw LilaRuntimeError.typeMismatch(expected: "function", actual: calleeVal.typeName)
             }
-            return try await invokeFunction(fn, args: args, callerEnv: env)
+            return try await invokeFunction(fnVal, args: args, callerEnv: env)
+
+        case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body):
+            var rootEnv = env
+            while let parent = rootEnv.parent {
+                rootEnv = parent
+            }
+            let captureEnv = LilaEnvironment(parent: rootEnv)
+            var owned: [LilaValue] = []
+            for cap in captures {
+                let capVal = try await evaluate(expr: cap.initExpr, in: env)
+                try captureEnv.define(name: cap.name, value: capVal, type: cap.type, isMutable: false)
+                if cap.isOwnedMove {
+                    owned.append(capVal)
+                }
+            }
+            return .function(LilaFunction(
+                name: name,
+                params: params,
+                returnType: ret,
+                body: body,
+                closureEnv: captureEnv,
+                effects: annotations.effectiveEffects(default: .none),
+                isPure: annotations.isPure,
+                ownedCaptures: owned
+            ))
+
+        case .closureExpr:
+            throw LilaRuntimeError.invalidControlFlow("unlowered closure expression cannot be evaluated at runtime")
 
         case .qualifiedVariant(let typeName, _, let variant, _):
             throw LilaRuntimeError.undefinedMember(type: typeName, member: variant)
@@ -1830,6 +1873,10 @@ public final class LilaInterpreter: Sendable {
 
         case .allocPointer(let kind, let valueExpr):
             let innerVal = try await evaluate(expr: valueExpr, in: env)
+            if !kind.isSingle, case .loweredClosure(_, _, let captures, _, _, _) = valueExpr,
+               captures.contains(where: \.isOwnedMove) {
+                env.recordTemporary(innerVal)
+            }
             return .pointer(kind: kind, box: LilaHeapBox(innerVal))
 
         case .convertPointer(let targetKind, let innerExpr):
@@ -2773,6 +2820,15 @@ public final class LilaInterpreter: Sendable {
                 }
             }
 
+        case .function(let fn):
+            if !fn.ownedCaptures.isEmpty {
+                let caps = fn.ownedCaptures
+                fn.ownedCaptures = []
+                for cap in caps.reversed() {
+                    try await cleanupValue(cap, in: env)
+                }
+            }
+
         case .threadHandle(let handleBox):
             if let orphanedValue = handleBox.detach() {
                 try await cleanupBindingValue(orphanedValue, in: env)
@@ -3008,7 +3064,7 @@ public final class LilaInterpreter: Sendable {
             throw LilaRuntimeError.invalidTopLevelStatement("comptime")
 
         case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
-             .strictnessDirective, .documented:
+             .strictnessDirective, .documented, .closureDecl, .stmtWithWhere:
             throw LilaRuntimeError.invalidControlFlow("unlowered statement cannot be evaluated at runtime")
 
         case .expr(let expr):

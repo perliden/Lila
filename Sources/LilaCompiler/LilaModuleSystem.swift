@@ -1208,6 +1208,12 @@ public enum LilaModuleSystem {
             case .continueStmt:
                 if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("continue") }
+            case .closureDecl:
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
+                else { throw LilaCompileError.invalidTopLevelStatement("closure") }
+            case .stmtWithWhere:
+                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
+                else { throw LilaCompileError.invalidTopLevelStatement("where") }
             case .returnStmt:
                 if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("return") }
@@ -2960,6 +2966,34 @@ public enum LilaModuleSystem {
                     try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
                     targetResultType: targetResultType
                 )
+
+            case .closureExpr(let annotations, let captures, let params, let retType, let isSingleExprBody, let body):
+                let resParams = try params.map { p in
+                    let resT: LilaType = (p.type == .inferred) ? .inferred : try resolveType(p.type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    return LilaParam(name: p.name, type: resT, isTakes: p.isTakes, isComptime: p.isComptime)
+                }
+                let resRet: LilaType? = try retType.map { rt in
+                    rt == .inferred ? .inferred : try resolveType(rt, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                }
+                var closureLocals = Set(resParams.map(\.name))
+                for cap in captures {
+                    switch cap {
+                    case .copyPath(let path):
+                        if path.count == 1 { closureLocals.insert(path[0]) }
+                    case .moveVar(let name):
+                        closureLocals.insert(name)
+                    case .aliasPath(let alias, _):
+                        closureLocals.insert(alias)
+                    }
+                }
+                var closureScopes = localScopes
+                closureScopes.append(LocalScope(valueLocals: closureLocals))
+                let closureStrictness = openScopeID.map { tree.openScopes[$0].strictness } ?? .beginner
+                let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: closureScopes, activeTypeParams: activeTypeParams, strictness: closureStrictness)
+                return .closureExpr(annotations: annotations, captures: captures, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody)
+
+            case .loweredClosure:
+                return expr
             }
         }
 
@@ -3031,6 +3065,8 @@ public enum LilaModuleSystem {
             for rawStmt in stmts {
                 let stmt = rawStmt.unwrappingDoc.stmt
                 switch stmt {
+                case .closureDecl(_, let name, _, _, _, _, _, _):
+                    scopes[scopes.count - 1].valueLocals.insert(name)
                 case .funcDecl(_, _, _, let name, _, _, _, _, _):
                     scopes[scopes.count - 1].valueLocals.insert(name)
                 case .structDecl(_, let name, _, _, _, _),
@@ -3365,6 +3401,52 @@ public enum LilaModuleSystem {
                 case .comptimeBlock(let body):
                     let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     out.append(.comptimeBlock(resBody))
+
+                case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingleExprBody, let body, let whereDecls):
+                    let resParams = try params.map { p in
+                        let resT: LilaType = (p.type == .inferred) ? .inferred : try resolveType(p.type, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
+                        return LilaParam(name: p.name, type: resT, isTakes: p.isTakes, isComptime: p.isComptime)
+                    }
+                    let resRet: LilaType? = try ret.map { rt in
+                        rt == .inferred ? .inferred : try resolveType(rt, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    }
+                    scopes[scopes.count - 1].valueLocals.insert(name)
+                    var closureLocals = Set(resParams.map(\.name))
+                    for cap in captures {
+                        switch cap {
+                        case .copyPath(let path):
+                            if path.count == 1 { closureLocals.insert(path[0]) }
+                        case .moveVar(let v):
+                            closureLocals.insert(v)
+                        case .aliasPath(let alias, _):
+                            closureLocals.insert(alias)
+                        }
+                    }
+                    var closureScopes = scopes
+                    closureScopes.append(LocalScope(valueLocals: closureLocals))
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: closureScopes, activeTypeParams: activeTypeParams, strictness: strictness)
+                    out.append(.closureDecl(annotations: ann, name: name, captures: captures, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: whereDecls))
+
+                case .stmtWithWhere(let innerStmt, let whereDecls):
+                    var whereNames = Set<String>()
+                    for wd in whereDecls {
+                        if case .closureDecl(_, let wName, _, _, _, _, _, _) = wd.unwrappingDoc.stmt {
+                            whereNames.insert(wName)
+                        } else if case .funcDecl(_, _, _, let wName, _, _, _, _, _) = wd.unwrappingDoc.stmt {
+                            whereNames.insert(wName)
+                        }
+                    }
+                    var whereScopes = scopes
+                    whereScopes.append(LocalScope(valueLocals: whereNames))
+                    let resWhere = try resolveBlockStatements(whereDecls, in: moduleID, openScopeID: openScopeID, localScopes: whereScopes, activeTypeParams: activeTypeParams, strictness: strictness)
+                    let resInnerList = try resolveBlockStatements([innerStmt], in: moduleID, openScopeID: openScopeID, localScopes: whereScopes, activeTypeParams: activeTypeParams, strictness: strictness)
+                    let resInner = resInnerList[0]
+                    if case .letDecl(_, let n, _, _) = innerStmt.unwrappingDoc.stmt {
+                        scopes[scopes.count - 1].valueLocals.insert(n)
+                    } else if case .varDecl(let n, _, _) = innerStmt.unwrappingDoc.stmt {
+                        scopes[scopes.count - 1].valueLocals.insert(n)
+                    }
+                    out.append(.stmtWithWhere(stmt: resInner, whereDecls: resWhere))
 
                 case .expr(let e):
                     out.append(.expr(try resolveExpr(e, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)))
@@ -4514,6 +4596,18 @@ public enum LilaModuleSystem {
         case .createInvocation(let fnName, let args, _):
             refs.insert(fnName)
             for a in args { collectCanonicalRefs(in: a, into: &refs) }
+        case .closureExpr(_, _, let params, let ret, _, let body):
+            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
+            if let ret { collectCanonicalRefs(in: ret, into: &refs) }
+            for s in body { collectCanonicalRefs(in: s, into: &refs) }
+        case .loweredClosure(_, _, let captures, let params, let ret, let body):
+            for c in captures {
+                collectCanonicalRefs(in: c.type, into: &refs)
+                collectCanonicalRefs(in: c.initExpr, into: &refs)
+            }
+            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
+            collectCanonicalRefs(in: ret, into: &refs)
+            for s in body { collectCanonicalRefs(in: s, into: &refs) }
         default:
             break
         }
@@ -4649,6 +4743,14 @@ public enum LilaModuleSystem {
             if let body { collectCanonicalRefs(in: body, into: &refs) }
         case .comptimeBlock(let body):
             for s in body { collectCanonicalRefs(in: s, into: &refs) }
+        case .closureDecl(_, _, _, let params, let ret, _, let body, let whereDecls):
+            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
+            if let ret { collectCanonicalRefs(in: ret, into: &refs) }
+            for s in body { collectCanonicalRefs(in: s, into: &refs) }
+            for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+        case .stmtWithWhere(let innerStmt, let whereDecls):
+            collectCanonicalRefs(in: innerStmt, into: &refs)
+            for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
         case .expr(let e):
             collectCanonicalRefs(in: e, into: &refs)
         default:
@@ -4699,6 +4801,12 @@ public enum LilaModuleSystem {
                 collectExprReferences(in: whereDecls, into: &refs)
             case .comptimeBlock(let body):
                 collectExprReferences(in: body, into: &refs)
+            case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
+                collectExprReferences(in: body, into: &refs)
+                collectExprReferences(in: whereDecls, into: &refs)
+            case .stmtWithWhere(let innerStmt, let whereDecls):
+                collectExprReferences(in: [innerStmt], into: &refs)
+                collectExprReferences(in: whereDecls, into: &refs)
             case .expr(let e):
                 collectExprReferences(e, into: &refs)
             default:
@@ -4755,6 +4863,11 @@ public enum LilaModuleSystem {
         case .createInvocation(let fnName, let args, _):
             refs.calls.insert(fnName)
             for a in args { collectExprReferences(a, into: &refs) }
+        case .closureExpr(_, _, _, _, _, let body):
+            collectExprReferences(in: body, into: &refs)
+        case .loweredClosure(_, _, let captures, _, _, let body):
+            for c in captures { collectExprReferences(c.initExpr, into: &refs) }
+            collectExprReferences(in: body, into: &refs)
         default:
             break
         }

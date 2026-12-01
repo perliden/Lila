@@ -402,6 +402,64 @@ extension LilaTypeChecker {
         }
     }
 
+    static func typeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
+        var visited = Set<LilaType>()
+        var worklist: [LilaType] = [type]
+        while let current = worklist.popLast() {
+            switch current {
+            case .pointer(_, let inner):
+                worklist.append(inner)
+            case .buffer(let elem):
+                worklist.append(elem)
+            case .custom(let name):
+                if ctx.activeTypeParams[name] != nil { continue }
+                if !visited.insert(current).inserted { continue }
+                if let aliasT = ctx.env.lookupTypeAlias(name) {
+                    worklist.append(aliasT)
+                } else if let nt = ctx.env.lookupNewtype(name) {
+                    worklist.append(nt.baseRuntimeType)
+                } else if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                    if st.deinitBody != nil { return true }
+                    for f in st.fields { worklist.append(f.type) }
+                } else if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                    if obj.deinitDecl != nil { return true }
+                    for f in obj.fields { worklist.append(f.type) }
+                } else if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                    for v in u.variants {
+                        for f in v.fields { worklist.append(f.type) }
+                    }
+                }
+            case .generic(let baseName, let args):
+                if !visited.insert(current).inserted { continue }
+                if let st = ctx.env.lookupStruct(baseName) {
+                    if st.deinitBody != nil { return true }
+                    let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                    for f in st.fields {
+                        worklist.append(substituteTypeRaw(f.type, map: subMap, selfType: current))
+                    }
+                } else if let obj = ctx.env.lookupObject(baseName) {
+                    if obj.deinitDecl != nil { return true }
+                    let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                    for f in obj.fields {
+                        worklist.append(substituteTypeRaw(f.type, map: subMap, selfType: current))
+                    }
+                } else if let u = ctx.env.lookupUnion(baseName) {
+                    let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                    for v in u.variants {
+                        for f in v.fields {
+                            worklist.append(substituteTypeRaw(f.type, map: subMap, selfType: current))
+                        }
+                    }
+                } else {
+                    for arg in args { worklist.append(arg) }
+                }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
         var visited = Set<LilaType>()
         var worklist: [LilaType] = [type]
@@ -972,7 +1030,7 @@ extension LilaTypeChecker {
         }
 
         var loweredArgs: [LilaCallArg] = []
-        var argInfos: [(mode: ParamAccessMode, path: AccessPath?, marker: LilaArgMarker, takesVar: VarKey?)] = []
+        var argInfos: [(mode: ParamAccessMode, path: AccessPath?, marker: LilaArgMarker, takesVar: VarKey?, isExclusive: Bool)] = []
 
         for (i, param) in params.enumerated() {
             let arg = args[i]
@@ -990,9 +1048,20 @@ extension LilaTypeChecker {
             }
 
             let expectedExprType = param.type.pointeeType ?? param.type
+            let isClosureArg: Bool = {
+                if case .closureExpr = arg.expr { return true }
+                if case .variable(let vn) = arg.expr, ctx.pendingStatementWhereDecls[vn] != nil { return true }
+                return false
+            }()
             func evaluateArg() throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
                 if let pre = preChecked?[i] {
                     return pre
+                }
+                if isClosureArg {
+                    let prev = ctx.isCheckingLocalClosureArg
+                    ctx.isCheckingLocalClosureArg = true
+                    defer { ctx.isCheckingLocalClosureArg = prev }
+                    return try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
                 }
                 return try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
             }
@@ -1078,9 +1147,21 @@ extension LilaTypeChecker {
                                 )
                             }
                             if srcMut && targetMode == .takesSinglePtr {
-                                outExpr = .convertPointer(kind: .single(isMutable: false), expr: checkedExpr)
+                                if isClosureArg, case .variable(let mangledName) = checkedExpr,
+                                   let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                                    takesVarKey = VarKey(scopeDepth: mDepth, name: mangledName)
+                                    outExpr = .convertPointer(kind: .single(isMutable: false), expr: .takes(checkedExpr))
+                                } else {
+                                    outExpr = .convertPointer(kind: .single(isMutable: false), expr: checkedExpr)
+                                }
                             } else {
-                                outExpr = checkedExpr
+                                if isClosureArg, case .variable(let mangledName) = checkedExpr,
+                                   let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                                    takesVarKey = VarKey(scopeDepth: mDepth, name: mangledName)
+                                    outExpr = .takes(checkedExpr)
+                                } else {
+                                    outExpr = checkedExpr
+                                }
                             }
                         } else {
                             outExpr = checkedExpr
@@ -1099,8 +1180,18 @@ extension LilaTypeChecker {
                     }
                     let (checkedExpr, evaluatedType, _) = try evaluateArg()
                     valType = evaluatedType
-                    guard case .variable(let varName) = arg.expr,
-                          let (_, depth) = ctx.env.lookupVariableWithDepth(varName) else {
+                    let resolvedNameAndDepth: (String, Int)? = {
+                        if isClosureArg, case .variable(let mangledName) = checkedExpr,
+                           let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                            return (mangledName, mDepth)
+                        }
+                        if case .variable(let vName) = arg.expr,
+                           let (_, vDepth) = ctx.env.lookupVariableWithDepth(vName) {
+                            return (vName, vDepth)
+                        }
+                        return nil
+                    }()
+                    guard let (varName, depth) = resolvedNameAndDepth else {
                         throw LilaCompileError.pointerError(
                             code: .LP010,
                             message: "'takes' can only be applied to a whole variable of 'single' pointer type"
@@ -1110,6 +1201,11 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError(
                             code: .LP010,
                             message: "'takes' cannot move out of field '\(varName)'"
+                        )
+                    }
+                    if ctx.closureCapturedVarNames.contains(varName) {
+                        throw LilaCompileError.closureError(
+                            "'\(varName)' is captured by the closure and cannot be given away inside it, because the closure may be called more than once"
                         )
                     }
                     let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
@@ -1345,6 +1441,13 @@ extension LilaTypeChecker {
                     }
                     let nonCopyable = isNonCopyable(valType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
+                        if diag == .LP009, targetMode == .byValue,
+                           case .pointer(let lk, .function) = valType, lk.isLocal {
+                            throw LilaCompileError.pointerError(
+                                code: .LP005,
+                                message: "local closure '\(valType.descriptionName)' cannot escape to non-local parameter '\(param.name)' ('\(param.type.descriptionName)')"
+                            )
+                        }
                         throw LilaCompileError.pointerError(
                             code: diag,
                             message: pointerConversionMessage(code: diag, paramName: param.name, sourceType: valType, targetType: param.type)
@@ -1354,6 +1457,13 @@ extension LilaTypeChecker {
                     let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
                     let nonCopyable = !isTemp && isNonCopyable(valType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
+                        if diag == .LP009, targetMode == .byValue,
+                           case .pointer(let lk, .function) = valType, lk.isLocal {
+                            throw LilaCompileError.pointerError(
+                                code: .LP005,
+                                message: "local closure '\(valType.descriptionName)' cannot escape to non-local parameter '\(param.name)' ('\(param.type.descriptionName)')"
+                            )
+                        }
                         throw LilaCompileError.pointerError(
                             code: diag,
                             message: pointerConversionMessage(code: diag, paramName: param.name, sourceType: valType, targetType: param.type)
@@ -1373,14 +1483,25 @@ extension LilaTypeChecker {
                 LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
             }
             ctx.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.env)
-            if targetMode.isExclusive, let argPath = path,
+            let isStatefulSingleClosureBorrow: Bool = {
+                guard case .pointer(let pk, .function(_, _, _, let isPure)) = valType,
+                      pk.isSingle, !isPure else {
+                    return false
+                }
+                return true
+            }()
+            let argIsExclusive = targetMode.isExclusive || isStatefulSingleClosureBorrow
+            if targetMode.isExclusive, case .variable(let vn) = arg.expr {
+                try noteCapturedPointerMutation(name: vn, ctx: &ctx)
+            }
+            if argIsExclusive, let argPath = path,
                ctx.iteratedPaths.contains(where: { $0.overlaps(argPath) }) {
                 throw LilaCompileError.pointerError(
                     code: .LP007,
                     message: "cannot mutate or transfer '\(argPath.rootName)' while it is being iterated in a 'for..in' loop"
                 )
             }
-            argInfos.append((mode: targetMode, path: path, marker: arg.marker, takesVar: takesVarKey))
+            argInfos.append((mode: targetMode, path: path, marker: arg.marker, takesVar: takesVarKey, isExclusive: argIsExclusive))
 
             let outLabel = stripMismatchedLabels ? nil : arg.label
             loweredArgs.append(LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr))
@@ -1391,7 +1512,7 @@ extension LilaTypeChecker {
             guard let pathI = argInfos[i].path else { continue }
             for j in (i + 1)..<argInfos.count {
                 guard let pathJ = argInfos[j].path else { continue }
-                if pathI.overlaps(pathJ) && (argInfos[i].mode.isExclusive || argInfos[j].mode.isExclusive) {
+                if pathI.overlaps(pathJ) && (argInfos[i].isExclusive || argInfos[j].isExclusive) {
                     throw LilaCompileError.pointerError(
                         code: .LP007,
                         message: "conflicting access to overlapping path '\(pathI.rootName)' in function call"

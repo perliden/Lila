@@ -595,7 +595,7 @@ enum LilaComptimeEvaluator {
         case .breakStmt, .continueStmt, .unionDecl,
              .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
              .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
-             .strictnessDirective, .documented:
+             .strictnessDirective, .documented, .closureDecl, .stmtWithWhere:
             return stmt
         }
     }
@@ -730,6 +730,25 @@ enum LilaComptimeEvaluator {
 
         case .tryExpr(let inner, let targetResultType):
             return .tryExpr(try lowerExpr(inner, in: env, state: state), targetResultType: targetResultType)
+
+        case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
+            let loweredCaps = try captures.map {
+                LilaLoweredCapture(
+                    name: $0.name,
+                    type: $0.type,
+                    initExpr: try lowerExpr($0.initExpr, in: env, state: state),
+                    isOwnedMove: $0.isOwnedMove
+                )
+            }
+            let loweredBody = try lowerStatements(body, in: env, state: state, executeComptimeBlocks: false)
+            return .loweredClosure(
+                name: name,
+                annotations: ann,
+                captures: loweredCaps,
+                params: params,
+                returnType: ret,
+                body: loweredBody
+            )
 
         default:
             return expr
@@ -1019,7 +1038,8 @@ enum LilaComptimeEvaluator {
             let childEnv = ComptimeEnv(parent: env)
             return try executeStatements(body, in: childEnv, state: state)
 
-        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
+        case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
+             .closureDecl, .stmtWithWhere:
             return .next
 
         case .expr(let expr):
@@ -1341,6 +1361,28 @@ enum LilaComptimeEvaluator {
 
         case .takes, .allocPointer, .convertPointer, .invocation, .createInvocation:
             throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
+
+        case .loweredClosure(let name, _, let captures, let params, let ret, let body):
+            var rootEnv = env
+            while let parent = rootEnv.parent {
+                rootEnv = parent
+            }
+            let captureEnv = ComptimeEnv(parent: rootEnv)
+            for cap in captures {
+                let capVal = try evaluate(expr: cap.initExpr, in: env, state: state)
+                captureEnv.define(name: cap.name, value: capVal, type: cap.type, isMutable: false)
+            }
+            return .function(ComptimeFuncRef(
+                canonicalName: name,
+                params: params,
+                returnType: ret,
+                body: body,
+                closureEnv: captureEnv,
+                sig: nil
+            ))
+
+        case .closureExpr:
+            throw LilaCompileError.comptimeUnsupportedOperation("unlowered closure expression at compile time")
 
         case .tryExpr(let inner, let targetResultType):
             let val = try evaluate(expr: inner, in: env, state: state)
