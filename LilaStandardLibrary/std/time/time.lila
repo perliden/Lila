@@ -4,27 +4,27 @@ public object Duration implements Comparable, Equatable {
     private let nanos: Int64
 
     @pure
-    public func init(nanoseconds: Int64) {
+    public fn init(nanoseconds: Int64) {
         self.nanos := nanoseconds
     }
 
     @pure
-    public func asNanoseconds() -> Int64 {
+    public fn asNanoseconds() -> Int64 {
         return self.nanos
     }
 
     @pure
-    public func asMilliseconds() -> Int64 {
+    public fn asMilliseconds() -> Int64 {
         return self.nanos / 1000000
     }
 
     @pure
-    public func asSeconds() -> Float {
+    public fn asSeconds() -> Float {
         return Float64(self.nanos) / 1000000000.0
     }
 
     @pure
-    public func compare(other: Duration) -> Int {
+    public fn compare(other: Duration) -> Int {
         if self.nanos < other.nanos { return -1 }
         if self.nanos > other.nanos { return 1 }
         return 0
@@ -52,17 +52,17 @@ public object Duration implements Comparable, Equatable {
 }
 
 @pure
-public func durationFromNanoseconds(ns: Int64) -> Duration {
+public fn durationFromNanoseconds(ns: Int64) -> Duration {
     return Duration(ns)
 }
 
 @pure
-public func durationFromMilliseconds(ms: Int64) -> Duration {
+public fn durationFromMilliseconds(ms: Int64) -> Duration {
     return Duration(ms * 1000000)
 }
 
 @pure
-public func durationFromSeconds(s: Float) -> Duration {
+public fn durationFromSeconds(s: Float) -> Duration {
     return Duration(Int64(s * 1000000000.0))
 }
 
@@ -70,17 +70,17 @@ public object Instant implements Comparable, Equatable {
     private let monoNanos: Int64
 
     @pure
-    public func init(monotonicNanoseconds: Int64) {
+    public fn init(monotonicNanoseconds: Int64) {
         self.monoNanos := monotonicNanoseconds
     }
 
     @pure
-    public func elapsedSince(earlier: Instant) -> Duration {
+    public fn elapsedSince(earlier: Instant) -> Duration {
         return Duration(self.monoNanos - earlier.monoNanos)
     }
 
     @pure
-    public func compare(other: Instant) -> Int {
+    public fn compare(other: Instant) -> Int {
         if self.monoNanos < other.monoNanos { return -1 }
         if self.monoNanos > other.monoNanos { return 1 }
         return 0
@@ -98,16 +98,16 @@ public object Instant implements Comparable, Equatable {
 }
 
 @sideEffects(Time)
-public func monotonicNow() -> Instant {
+public fn monotonicNow() -> Instant {
     return Instant(__timeMonotonicNanos())
 }
 
 @sideEffects(Time)
-public func unixTimestampMs() -> Int64 {
+public fn unixTimestampMs() -> Int64 {
     return __timeNowUnixNanos() / 1000000
 }
 
 @sideEffects(Time)
-public func sleep(duration: Duration) -> Void {
+public fn sleep(duration: Duration) -> Void {
     __timeSleepMillis(duration.asMilliseconds())
 }

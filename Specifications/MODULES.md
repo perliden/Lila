@@ -53,7 +53,7 @@ collection/
 module collection
 
 // Private to the logical `collection` module, accessible from dictionary.lila
-func nextCapacity(current: Int) -> Int {
+fn nextCapacity(current: Int) -> Int {
     if current == 0 { return 4 }
     return current * 2
 }
@@ -71,7 +71,7 @@ public struct Dictionary<K, V> {
     capacity: Int
 }
 
-public func defaultDictionaryCapacity() -> Int {
+public fn defaultDictionaryCapacity() -> Int {
     // Cross-file access to private declaration in the same logical module
     return nextCapacity(0)
 }
@@ -104,17 +104,17 @@ public let piApprox := 3.14159
 // math/statistics/mean.lila
 module math.statistics
 
-public func calculateMean(values: Array<Float>) -> Float { ... }
+public fn calculateMean(values: Array<Float>) -> Float { ... }
 
 // math/statistics/variance.lila
 module math.statistics
 
-public func calculateVariance(values: Array<Float>) -> Float { ... }
+public fn calculateVariance(values: Array<Float>) -> Float { ... }
 
 // math/statistics/helpers.lila
 module math.statistics
 
-func sumFloats(values: Array<Float>) -> Float { ... }
+fn sumFloats(values: Array<Float>) -> Float { ... }
 
 // math/geometry/vector.lila
 module math.geometry
@@ -150,14 +150,14 @@ A module file may define inline braced submodules for finer-grained logical enca
 module math.statistics
 
 // Private to `math.statistics` and its descendants (including inline and file-backed submodules)
-func clampCount(n: Int) -> Int {
+fn clampCount(n: Int) -> Int {
     if n < 1 { return 1 }
     return n
 }
 
 // Private nested module (visibility omitted -> defaults to `private`)
 module helpers {
-    public func safeDivide(total: Float, count: Int) -> Float {
+    public fn safeDivide(total: Float, count: Int) -> Float {
         // Descendant can access ancestor's private declaration `clampCount`
         return total / Float(clampCount(count))
     }
@@ -172,7 +172,7 @@ public module distributions {
         stdDev: Float
     }
 
-    public func unitAverage(total: Float, count: Int) -> Float {
+    public fn unitAverage(total: Float, count: Int) -> Float {
         return safeDivide(total, count)
     }
 }
@@ -186,13 +186,13 @@ External code may call `math.statistics.distributions.unitAverage(10.0, 2)` and 
 // main.lila (entry file)
 open math.statistics
 
-func printUnitMean() {
+fn printUnitMean() {
     open math.statistics.distributions
     let dist := NormalDistribution(mean: 0.0, stdDev: 1.0)
     println(dist)
 }
 
-func main() {
+fn main() {
     // Qualified access without `open`
     let numbers := collection.List(items: [1, 2, 3, 7])
     println(numbers)
@@ -322,11 +322,11 @@ By convention, a module file's directory path relative to the **compilation root
 - If they differ (for example, `math/helpers/mean.lila` declaring `module math.statistics`), the compiler emits a **compile-time warning** (`directoryModuleMismatch`) and continues compiling using the declared module path.
 - In-memory or synthetic sources (such as REPL buffers or test-harness inputs without filesystem paths) are exempt from directory-mismatch warnings.
 
-### Entry File & Entry Point (`func main`)
+### Entry File & Entry Point (`fn main`)
 
 - A source file with **no** file-level `module` declaration is treated as the **entry file**, forming an anonymous private `<entry>` root module.
 - At most **one** entry file is permitted per compilation (`multipleEntryFiles`).
-- **Execution (`lila run`)**: Requires an entry file (`noEntryFile`) that defines `func main()` directly in `<entry>` (`missingEntryPoint`). `main` cannot be an alias, `let`/`var`, type, or imported via `open` (`invalidEntryPoint`).
+- **Execution (`lila run`)**: Requires an entry file (`noEntryFile`) that defines `fn main()` directly in `<entry>` (`missingEntryPoint`). `main` cannot be an alias, `let`/`var`, type, or imported via `open` (`invalidEntryPoint`).
 - **Library Checking (`lila check`)**: Does not require an entry file, enabling library modules to be type-checked standalone.
 - **Entry-Only Constructs**: Top-level mutable `var` globals are permitted only in `<entry>`. Inline `module name { ... }` blocks in `<entry>` belong to `<entry>` and are visible to `<entry>` and its descendants.
 
@@ -361,13 +361,13 @@ Because modules exist solely at compile time:
     - `public open M { A, B as C }` exports `A` and `C` on the enclosing module (accessible both via `Enclosing.A` / `Enclosing.C` and via `open Enclosing`).
     - `public open M` exports all currently visible `public` declarations, re-exports, and `public` child modules of `M` on the enclosing module.
     - `public open M as Alias` exports `Alias` as a `public` module member of the enclosing module (`Enclosing.Alias.foo()`).
-    - Re-exports preserve original canonical identity (types, generic definitions, union variants, `comptime func`s, and constants remain identical, not distinct types).
+    - Re-exports preserve original canonical identity (types, generic definitions, union variants, `comptime fn`s, and constants remain identical, not distinct types).
     - Re-exported items must have effective visibility at least as wide as the re-exporting module (`publicSignatureExposesLessVisibleType` otherwise), cannot collide with the module's own declarations or other re-exports (`duplicateDeclaration`), and cannot form re-export cycles (`circularReexport`).
 - **Selective `open` Validation**:
   - Each item in `open M { a, b as c }` must exist as a visible declaration, re-export, or child module of `M` (`invalidOpenItem` if missing, `inaccessibleDeclaration`/`inaccessibleModule` if inaccessible).
   - Selectively importing a `union` also brings its variant constructors into unqualified scope (without needing to list variants individually).
 - **Module Aliasing (`open M as Alias`)**:
-  - `Alias` resolves as a module in both expression position (`Alias.fn()`) and type position (`Alias.Type`), and follows the same lexical/file scope as any `open`.
+  - `Alias` resolves as a module in both expression position (`Alias.foo()`) and type position (`Alias.Type`), and follows the same lexical/file scope as any `open`.
   - Unlike ordinary modules, `open` paths themselves resolve strictly through the lexical module hierarchy—never through another `open` or module alias (`invalidOpenPath`).
 - **File-Scoped `open` in Multi-File Modules**:
   - A file-level `open` in a module file applies **only to that source file** (order-independently across all declarations in that file and inside inline nested `module { ... }` blocks declared in that same file).
@@ -388,13 +388,13 @@ If `std.prelude` exists in the loaded standard library, it is automatically open
 Name resolution distinguishes **expression/value position** from **type position**:
 
 1. **Expression / Value Lookup** (innermost to outermost; stops at the first tier producing at least one match):
-   1. **Local scopes** (innermost to outermost): local `let`/`var` bindings, function/method parameters, `comptime` parameters, `for` loop variables, `match` pattern bindings, local `func` declarations, `where` module declarations, and block-scoped `open`s (including selective items and module aliases).
+   1. **Local scopes** (innermost to outermost): local `let`/`var` bindings, function/method parameters, `comptime` parameters, `for` loop variables, `match` pattern bindings, local `fn` declarations, `where` module declarations, and block-scoped `open`s (including selective items and module aliases).
    2. **Enclosing modules** (innermost to outermost): the module's own visible declarations (including `fileprivate` declarations belonging to the current file, across all merged files for `private`/`public`), visible child modules, visible re-exports, visible union variants, and the enclosing file's or inline module's `open`s.
    3. **Top-level modules** (user top-level modules and `std`).
    4. **Implicit `std.prelude` tier**: `std.prelude`'s `public` declarations, `public open` re-exports, and union variants.
 
 2. **Local Shadowing of Module Names**:
-   - Local variables, parameters, `comptime` parameters, `for` loop variables, `match` bindings, and local `func`s inside a callable body **may** share the name of a visible module (e.g., `let math := 5` or `func inspect(collection: collection.List<Int>)`).
+   - Local variables, parameters, `comptime` parameters, `for` loop variables, `match` bindings, and local `fn`s inside a callable body **may** share the name of a visible module (e.g., `let math := 5` or `fn inspect(collection: collection.List<Int>)`).
    - In **expression/value position**, the local binding shadows the module name within its lexical scope.
    - In **type position** (parameter/return/field/variable type annotations, generic type arguments, `implements`, `newtype`/`alias` targets, and `open`), local value bindings are ignored so module-qualified types such as `collection.List<Int>` continue to resolve unambiguously to the module. Active generic type parameters and associated types still take precedence in type position.
 
@@ -453,11 +453,11 @@ Effective visibility `A` is **at least as wide as** `B` iff:
 
 **Signature Non-Leakage Rule**:
 A declaration's external signature—as well as any `public open` re-export—must never reference any type, typespec, aliased target, or re-exported symbol whose effective visibility is strictly narrower than the declaration's own effective visibility (`publicSignatureExposesLessVisibleType`). This applies to:
-- `func` and `comptime func` parameter types, generic constraints, and return types
+- `fn` and `comptime fn` parameter types, generic constraints, and return types
 - `let` constant types (explicit or inferred)
 - `struct` field types and `implements` conformances
 - `union` variant field types and `implements` conformances
-- `public` `object` / `synchronized object` `public` fields, `public` method signatures, `public func init` parameters, `public` `operator` signatures, associated type bindings, and `implements` conformances
+- `public` `object` / `synchronized object` `public` fields, `public` method signatures, `public fn init` parameters, `public` `operator` signatures, associated type bindings, and `implements` conformances
 - `typespec` member requirements and constraints
 - `newtype` underlying type and conformances
 - `alias` target
@@ -467,16 +467,16 @@ module outer {
     struct ParentPrivate { x: Int }
 
     module inner {
-        // Allowed: `inner` is private to `outer`, so `public func make` has effective
+        // Allowed: `inner` is private to `outer`, so `public fn make` has effective
         // visibility `outer`, matching `ParentPrivate`.
-        public func make() -> ParentPrivate = ParentPrivate(x: 42)
+        public fn make() -> ParentPrivate = ParentPrivate(x: 42)
     }
 }
 
 module api
 struct Hidden { x: Int }
 // Compile error: `api.leak` is program-wide `public`, but exposes `api.Hidden` (`private` to `api`)
-public func leak() -> Hidden = Hidden(x: 1)
+public fn leak() -> Hidden = Hidden(x: 1)
 ```
 
 ### Interaction with `object` Member Visibility
@@ -498,7 +498,7 @@ All declarations and nested modules within a logical module tree are collected b
 
 ### Permitted & Forbidden Module Items
 
-- **Permitted inside named modules**: `func`, `comptime func`, `let` (compile-time constant), `struct`, `union`, `object`, `synchronized object`, `newtype`, `alias`, `typespec`, `sealed typespec`, `comptime { ... }`, `open`, and inline `module { ... }`.
+- **Permitted inside named modules**: `fn`, `comptime fn`, `let` (compile-time constant), `struct`, `union`, `object`, `synchronized object`, `newtype`, `alias`, `typespec`, `sealed typespec`, `comptime { ... }`, `open`, and inline `module { ... }`.
 - **Forbidden inside named modules**:
   - Mutable `var` declarations (`moduleLevelVarNotSupported`).
   - Executable runtime statements (`if`, `while`, `for`, `match`, `return`, `break`, `continue`, assignments, `print`/`println`, bare expressions — `invalidTopLevelStatement`).
@@ -637,7 +637,7 @@ The following features are intentionally deferred beyond this specification:
 | File-level `module` path (or implicit parent) conflicts with a nested module's visibility (`moduleVisibilityConflict`) | Compile Error |
 | Duplicate declaration name across files of the same module, duplicate inline `module { ... }`, or colliding `public open` re-export (`duplicateDeclaration`) | Compile Error |
 | Multiple entry files without file-level `module` headers (`multipleEntryFiles`) | Compile Error |
-| Missing entry file on `lila run` (`noEntryFile`), missing `func main()`, or invalid `main` declaration (`missingEntryPoint`, `invalidEntryPoint`) | Compile Error |
+| Missing entry file on `lila run` (`noEntryFile`), missing `fn main()`, or invalid `main` declaration (`missingEntryPoint`, `invalidEntryPoint`) | Compile Error |
 | `module` declared inside a function/method body (`moduleInsideFunction`) or `where` module (`whereDeclNotAllowed`) | Compile Error |
 | `public open` used inside a function/method body (`publicOpenNotAllowedInScope`) or `where` module (`whereDeclNotAllowed`) | Compile Error |
 | Circular `public open` re-export chain (`circularReexport`) | Compile Error |

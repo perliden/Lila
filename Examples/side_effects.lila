@@ -2,7 +2,7 @@
 // - Default @sideEffects(none) vs explicit @sideEffects(none) vs unrestricted main()
 // - Hierarchical effect categories (IO subsuming IO.Console, IO.FileSystem, IO.Network; Environment, Time, Random, State)
 // - Immutable global let (effect-free) vs mutable global var (requires @sideEffects(State))
-// - @pure functions, @pure objects, @pure func init, and local var mutation inside @pure
+// - @pure functions, @pure objects, @pure fn init, and local var mutation inside @pure
 // - Object effect bounds and method narrowing
 // - Annotated first-class function types and effect/purity subtyping
 // - Behavioral typespecs with @pure and @sideEffects(...) contracts
@@ -12,10 +12,10 @@ let APP_VERSION: Int := 1
 var eventCount: Int := 0
 
 @sideEffects(none)
-func add(a: Int, b: Int) -> Int = a + b
+fn add(a: Int, b: Int) -> Int = a + b
 
 @pure
-func sumUpTo(n: Int) -> Int {
+fn sumUpTo(n: Int) -> Int {
     var acc := 0
     for i in 1..n {
         acc := acc + i
@@ -28,33 +28,33 @@ object PureTag {
     public let code: Int
 
     @pure
-    public func init(code: Int) {
+    public fn init(code: Int) {
         self.code := code
     }
 
     @pure
-    public func getCode() -> Int = self.code
+    public fn getCode() -> Int = self.code
 }
 
 @sideEffects(IO.Console)
-func logConsole(msg: String) {
+fn logConsole(msg: String) {
     println(msg)
 }
 
 @sideEffects(IO.FileSystem)
-func writeFileStub() -> Int = 10
+fn writeFileStub() -> Int = 10
 
 @sideEffects(IO.Network)
-func pingNetworkStub() -> Int = 20
+fn pingNetworkStub() -> Int = 20
 
 @sideEffects(IO)
-func runAllIO(label: String) -> Int {
+fn runAllIO(label: String) -> Int {
     logConsole("IO: " ++ label)
     return writeFileStub() + pingNetworkStub()
 }
 
 @sideEffects(Environment, Time, Random, State)
-func recordEnvironmentTick() -> Int {
+fn recordEnvironmentTick() -> Int {
     eventCount := eventCount + 1
     return eventCount
 }
@@ -63,44 +63,44 @@ func recordEnvironmentTick() -> Int {
 object Logger {
     public let prefix: String
 
-    public func init(prefix: String) {
+    public fn init(prefix: String) {
         self.prefix := prefix
     }
 
     // Inherits @sideEffects(IO.Console, State) from Logger
-    public func logEvent(msg: String) {
+    public fn logEvent(msg: String) {
         eventCount := eventCount + 1
         println(self.prefix ++ ": " ++ msg)
     }
 
     // Narrows to @sideEffects(IO.Console)
     @sideEffects(IO.Console)
-    public func printOnly(msg: String) {
+    public fn printOnly(msg: String) {
         println(self.prefix ++ " (print-only): " ++ msg)
     }
 
     // Narrows to @pure
     @pure
-    public func label() -> String = self.prefix
+    public fn label() -> String = self.prefix
 }
 
 // Annotated function types and effect/purity subtyping
-func applyPure(f: @pure (Int) -> Int, x: Int) -> Int = f(x)
+fn applyPure(f: @pure (Int) -> Int, x: Int) -> Int = f(x)
 
 @sideEffects(IO)
-func invokeLogger(fn: @sideEffects(IO) (String) -> Void, msg: String) {
-    fn(msg)
+fn invokeLogger(logger: @sideEffects(IO) (String) -> Void, msg: String) {
+    logger(msg)
 }
 
 // Behavioral typespec contracts with @pure and @sideEffects
 typespec PureDigest = object {
     @pure
-    func digest() -> Int
+    fn digest() -> Int
 }
 
 typespec Printable = object {
     @sideEffects(IO.Console)
-    func display()
+    fn display()
 }
 
 alias DigestSpec = PureDigest
@@ -110,10 +110,10 @@ object Key implements DigestSpec, Printable, Equatable {
     public let value: Int
 
     @pure
-    public func digest() -> Int = self.value
+    public fn digest() -> Int = self.value
 
     @sideEffects(IO.Console)
-    public func display() {
+    public fn display() {
         println(self.value)
     }
 
@@ -124,14 +124,14 @@ object Key implements DigestSpec, Printable, Equatable {
 }
 
 @pure
-func getDigest<T: DigestSpec>(item: T) -> Int = item.digest()
+fn getDigest<T: DigestSpec>(item: T) -> Int = item.digest()
 
-func areEqual<T: Equatable>(a: T, b: T) -> Bool = a == b
+fn areEqual<T: Equatable>(a: T, b: T) -> Bool = a == b
 
 // Union typespec constraint (|)
-func doubleNumber<T: Integer | FloatingPoint>(x: T) -> T = x + x
+fn doubleNumber<T: Integer | FloatingPoint>(x: T) -> T = x + x
 
-func main() {
+fn main() {
     println(add(2, 3))
     println(sumUpTo(4))
 

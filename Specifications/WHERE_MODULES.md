@@ -21,11 +21,11 @@ A `where` module attaches directly to a callable declaration, keeping the callab
 ```lila
 open Collections
 
-func calculateAverage(values: Array<Int>) -> Float {
+fn calculateAverage(values: Array<Int>) -> Float {
     return Float(sum(values)) / Float(count(values))
 }
 where {
-    func sum(values) -> Int {
+    fn sum(values) -> Int {
         var total := 0
         for v in values {
             total := total + v
@@ -33,7 +33,7 @@ where {
         return total
     }
 
-    func count(values) = values.count()
+    fn count(values) = values.count()
 
     struct Statistics {
         min: Int
@@ -47,24 +47,24 @@ where {
 When the `where` module contains only one declaration, braces may be omitted:
 
 ```lila
-func squareSum(a: Int, b: Int) -> Int {
+fn squareSum(a: Int, b: Int) -> Int {
     return square(a) + square(b)
 }
 where
-    func square(x) = x * x
+    fn square(x) = x * x
 ```
 
 The single declaration may also appear on the same line as `where`:
 
 ```lila
-func squareSum(a: Int, b: Int) -> Int = square(a) + square(b)
-    where func square(x) = x * x
+fn squareSum(a: Int, b: Int) -> Int = square(a) + square(b)
+    where fn square(x) = x * x
 ```
 
 ### Types, Constants, Recursion, Generics, and Object Methods
 
 ```lila
-func formatStats(a: Int, b: Int) -> String {
+fn formatStats(a: Int, b: Int) -> String {
     let stats := PairStats(low: minVal(a, b), high: maxVal(a, b))
     if stats.low == stats.high {
         return "equal"
@@ -77,33 +77,33 @@ where {
         high: Int
     }
 
-    func minVal(x, y) = ifLess(x, y)
+    fn minVal(x, y) = ifLess(x, y)
     where
-        func ifLess(p, q) -> Int {
+        fn ifLess(p, q) -> Int {
             if p < q { return p }
             return q
         }
 
-    func maxVal(x, y) -> Int {
+    fn maxVal(x, y) -> Int {
         if x > y { return x }
         return y
     }
 }
 
-func scaleTwice<T: Number>(value: T, factor: T) -> T {
+fn scaleTwice<T: Number>(value: T, factor: T) -> T {
     return step(step(value, factor), factor)
 }
 where
-    func step(v, f) = v * f
+    fn step(v, f) = v * f
 
 object Counter {
     private var count: Int := 0
 
-    public mutating func addTwice(delta: Int) {
+    public mutating fn addTwice(delta: Int) {
         self.count := self.count + twice(delta)
     }
     where
-        func twice(x) = x + x
+        fn twice(x) = x + x
 }
 ```
 
@@ -128,13 +128,13 @@ object Counter {
    - The declaration may appear on the same line as `where` or on a subsequent line, and may carry leading annotations (`@pure`, `@sideEffects(...)`).
    - Only one declaration is permitted in the braceless form.
 6. **Nested `where` Clauses**:
-   - A `func` (or `comptime func` or `object` callable) declared inside a `where` module may itself have a `where` clause, attaching to that immediately preceding declaration.
+   - A `fn` (or `comptime fn` or `object` callable) declared inside a `where` module may itself have a `where` clause, attaching to that immediately preceding declaration.
 7. **Eligible Callables**:
-   - Free `func` declarations (top-level, inside `module`, or local inside blocks).
-   - `comptime func` declarations.
+   - Free `fn` declarations (top-level, inside `module`, or local inside blocks).
+   - `comptime fn` declarations.
    - Expression-bodied (`= expr`) functions.
-   - Generic functions (`func name<T, ...>(...)`).
-   - `object` methods (`[mutating] func`), initializers (`func init`), deinitializers (`deinit`), and custom operators (`operator`).
+   - Generic functions (`fn name<T, ...>(...)`).
+   - `object` methods (`[mutating] fn`), initializers (`fn init`), deinitializers (`deinit`), and custom operators (`operator`).
 
 ### Formal EBNF
 
@@ -146,8 +146,8 @@ where_clause        ::= "where" inline_spaces_opt "{" where_decl_list_opt "}"
 
 where_decl_list_opt ::= sep_opt ( where_decl ( sep where_decl )* sep_opt )?
 
-where_decl          ::= annotations_opt "func" ... ( callable_body ) [ newlines_opt where_clause ]
-                      | annotations_opt "comptime" "func" ... ( callable_body ) [ newlines_opt where_clause ]
+where_decl          ::= annotations_opt "fn" ... ( callable_body ) [ newlines_opt where_clause ]
+                      | annotations_opt "comptime" "fn" ... ( callable_body ) [ newlines_opt where_clause ]
                       | "let" ident ( ":" type )? ":=" expr
                       | "struct" ...
                       | "union" ...
@@ -167,7 +167,7 @@ where_decl          ::= annotations_opt "func" ... ( callable_body ) [ newlines_
 
 A `where` module shares the declarative capabilities of an ordinary LILA module:
 
-- `func` and `comptime func` (both block-bodied `{ ... }` and expression-bodied `= expr`, including generic functions)
+- `fn` and `comptime fn` (both block-bodied `{ ... }` and expression-bodied `= expr`, including generic functions)
 - `let` immutable compile-time constants (evaluated once at compile time and topologically ordered, with circular constant cycles rejected at compile time)
 - `struct`, `union`, `object` (including `isolated`/`private`/`public` members, `init`, `deinit`, and `operator` inside that `object`)
 - `typespec` and `sealed typespec`
@@ -204,12 +204,12 @@ An `open <ModulePath>` inside a `where` module brings that module's public decla
 
 ### Enclosing Generic & Compile-Time Parameters
 
-- When an enclosing function or `object` declares generic type parameters or `comptime` parameters (e.g., `func process<T: Number, comptime N: Int>(x: T)`), those parameters are in scope throughout its `where` module.
+- When an enclosing function or `object` declares generic type parameters or `comptime` parameters (e.g., `fn process<T: Number, comptime N: Int>(x: T)`), those parameters are in scope throughout its `where` module.
 - `where` declarations (helpers, structs, unions, objects, constants) may use those enclosing generic/comptime parameters directly and are specialized along with the enclosing generic declaration during monomorphization.
 
 ### Enclosing `object` Context
 
-When `where` is attached to an `object` method, `func init`, `deinit`, or `operator`:
+When `where` is attached to an `object` method, `fn init`, `deinit`, or `operator`:
 
 - `where` helpers do **not** receive an implicit `self` and cannot reference `self` or access `isolated` fields directly (compile-time error).
 - `Self`, the enclosing `object`'s associated types, generic parameters, and type-level `private` members on explicit instances of that `object` type remain accessible, consistent with LILA's type-level `private` rules.
@@ -242,20 +242,20 @@ When `where` is attached to an `object` method, `func init`, `deinit`, or `opera
 
 ## 6. Type Inference Rules
 
-Non-generic `func` declarations inside a `where` module support compile-time parameter and return type inference.
+Non-generic `fn` declarations inside a `where` module support compile-time parameter and return type inference.
 
 ### Syntax & Annotation Rules
 
-1. **Parameter Types Optional**: Any or all parameters of a non-generic `where` function may omit `: Type` (e.g., `func scale(x, factor: Int)` or `func add(a, b)`).
+1. **Parameter Types Optional**: Any or all parameters of a non-generic `where` function may omit `: Type` (e.g., `fn scale(x, factor: Int)` or `fn add(a, b)`).
 2. **Return Type Optional**: Omitting `-> ReturnType` on a non-generic `where` function indicates that the return type should be inferred—valid for both expression-bodied (`= expr`) and block-bodied (`{ ... }`) functions. Explicit `-> Void` or `-> Type` remains permitted.
-3. **Explicit `takes` Parameters**: A `takes` parameter may omit its type annotation (`func consume(takes item)`) and infer it from `takes` call sites, or specify an explicit type.
-4. **Generic `where` Functions**: Functions inside `where` that declare their own generic parameters (`func helper<T>(...)`) require explicit parameter and return types (identical to standard LILA generic functions).
+3. **Explicit `takes` Parameters**: A `takes` parameter may omit its type annotation (`fn consume(takes item)`) and infer it from `takes` call sites, or specify an explicit type.
+4. **Generic `where` Functions**: Functions inside `where` that declare their own generic parameters (`fn helper<T>(...)`) require explicit parameter and return types (identical to standard LILA generic functions).
 
 ### Monomorphic Signature Requirement
 
 - Every non-generic `where` function must resolve to a **single, unambiguous concrete signature**.
 - LILA does not perform implicit let-polymorphism on unannotated `where` functions and does not perform implicit numeric widening.
-- Calling an unannotated `func id(x) = x` with both `Int` and `String`—or with both `Int32` and `Int64`—is a compile-time type conflict error. Use explicit generic parameters (`func id<T>(x: T) -> T = x`) when polymorphism is desired.
+- Calling an unannotated `fn id(x) = x` with both `Int` and `String`—or with both `Int32` and `Int64`—is a compile-time type conflict error. Use explicit generic parameters (`fn id<T>(x: T) -> T = x`) when polymorphism is desired.
 
 ### Sources of Type Information
 
@@ -276,7 +276,7 @@ The compiler solves signatures over all `where` functions in the module jointly 
 Compilation fails with an error when:
 
 - An unannotated parameter cannot be determined (e.g., an uncalled, unreferenced helper with unannotated parameters).
-- Mutual or self-recursion creates an ungrounded cycle with no concrete return type (e.g., `func a(x) = b(x)` and `func b(x) = a(x)` called with `Int` but with no base return expression).
+- Mutual or self-recursion creates an ungrounded cycle with no concrete return type (e.g., `fn a(x) = b(x)` and `fn b(x) = a(x)` called with `Int` but with no base return expression).
 - Two call sites, return paths, or body constraints require incompatible concrete types.
 - A block body mixes bare `return` (`Void`) with `return expr` (non-`Void`).
 
@@ -289,14 +289,14 @@ Compilation fails with an error when:
 Consistent with `object` member inheritance, the enclosing callable establishes the effect bound for its `where` module:
 
 - Unannotated `where` functions inherit the enclosing callable's effective `@sideEffects(...)` set and `@pure` status.
-  - Inside `func main()` (which defaults to all effects), unannotated `where` helpers may perform I/O such as `println` without extra annotations.
-  - Inside `@pure func f()`, unannotated `where` helpers are `@pure`.
-  - Inside `@sideEffects(IO.Console) func f()`, unannotated `where` helpers inherit `@sideEffects(IO.Console)`.
+  - Inside `fn main()` (which defaults to all effects), unannotated `where` helpers may perform I/O such as `println` without extra annotations.
+  - Inside `@pure fn f()`, unannotated `where` helpers are `@pure`.
+  - Inside `@sideEffects(IO.Console) fn f()`, unannotated `where` helpers inherit `@sideEffects(IO.Console)`.
 - Explicit `@sideEffects(...)` or `@pure` annotations on a `where` function may **restrict** permissions further, but may **never exceed** the enclosing callable's permitted effects (compile-time error).
 
 ### `comptime`, `reflect.*`, and REPL
 
-- **Compile-Time Evaluation**: Effect-free `where` functions and `where`-local `comptime func`s may be evaluated at compile time (inside `comptime { ... }`, `comptime <expr>`, or module/where `let` constant initializers).
+- **Compile-Time Evaluation**: Effect-free `where` functions and `where`-local `comptime fn`s may be evaluated at compile time (inside `comptime { ... }`, `comptime <expr>`, or module/where `let` constant initializers).
 - **Reflection (`reflect.*`)**: Types declared inside a `where` module carry canonical `where`-scoped names of the form `<enclosing>.where.<Name>` when inspected via `reflect.name(T)` or diagnostics.
 - **Interactive REPL**: Functions with braced or braceless `where` modules may be defined and invoked interactively in the REPL.
 

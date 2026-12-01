@@ -2,7 +2,7 @@ module std.threads
 
 open std.collections { Array }
 
-fileprivate comptime func arrayContainsString(items: Array<String>, target: String) -> Bool {
+fileprivate comptime fn arrayContainsString(items: Array<String>, target: String) -> Bool {
     var i := 0
     while i < items.count() {
         if items.get(i) == target {
@@ -13,7 +13,7 @@ fileprivate comptime func arrayContainsString(items: Array<String>, target: Stri
     return false
 }
 
-fileprivate comptime func cloneAndAppend(items: Array<String>, extra: String) -> Array<String> {
+fileprivate comptime fn cloneAndAppend(items: Array<String>, extra: String) -> Array<String> {
     var next := Array<String>()
     var i := 0
     while i < items.count() {
@@ -24,7 +24,7 @@ fileprivate comptime func cloneAndAppend(items: Array<String>, extra: String) ->
     return next
 }
 
-fileprivate comptime func checkTypeTransferable(t: ReflectType, visited: Array<String>) -> Void {
+fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<String>) -> Void {
     let tName := t.name()
     if arrayContainsString(visited, tName) {
         return
@@ -78,7 +78,7 @@ fileprivate comptime func checkTypeTransferable(t: ReflectType, visited: Array<S
     }
 }
 
-public func launch<R>(
+public fn launch<R>(
     takes comptime function: single ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>
 ) -> single ptr LiThreadHandle<R> {
     comptime {
@@ -102,6 +102,6 @@ public func launch<R>(
     return __spawnUnchecked(takes function)
 }
 
-public func join<R>(takes handle: single ptr LiThreadHandle<R>) -> R {
+public fn join<R>(takes handle: single ptr LiThreadHandle<R>) -> R {
     return __joinThread(takes handle)
 }

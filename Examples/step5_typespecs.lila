@@ -14,20 +14,20 @@ typespec Addable = object {
 }
 
 typespec Container<T> = object {
-    func count() -> Int
-    func get(index: Int) -> T
+    fn count() -> Int
+    fn get(index: Int) -> T
 }
 
 typespec Resettable = object {
-    mutating func reset()
+    mutating fn reset()
 }
 
 typespec MutableContainer<T> = Container<T> & Resettable
 
 typespec PairCollection = object {
     type Element: Number
-    func first() -> Element
-    func second() -> Element
+    fn first() -> Element
+    fn second() -> Element
 }
 
 sealed typespec OfficialRecord for Version
@@ -40,13 +40,13 @@ struct Version implements OfficialRecord {
 object UserId implements Comparable, Hashable {
     public let value: UInt64
 
-    public func compare(other: UserId) -> Int {
+    public fn compare(other: UserId) -> Int {
         if self.value < other.value { return -1 }
         if self.value > other.value { return 1 }
         return 0
     }
 
-    public func hash() -> UInt64 {
+    public fn hash() -> UInt64 {
         return self.value
     }
 }
@@ -55,20 +55,20 @@ object SingleSlot<T> implements MutableContainer<T>, ThreadSafe {
     public var value: T
     private let defaultValue: T
 
-    public func init(initial: T, fallback: T) {
+    public fn init(initial: T, fallback: T) {
         self.value := initial
         self.defaultValue := fallback
     }
 
-    public func count() -> Int {
+    public fn count() -> Int {
         return 1
     }
 
-    public func get(index: Int) -> T {
+    public fn get(index: Int) -> T {
         return self.value
     }
 
-    public mutating func reset() {
+    public mutating fn reset() {
         self.value := self.defaultValue
     }
 }
@@ -77,13 +77,13 @@ object Vec2 implements Addable {
     private var x: Int32
     private var y: Int32
 
-    public func init(x: Int32, y: Int32) {
+    public fn init(x: Int32, y: Int32) {
         self.x := x
         self.y := y
     }
 
-    public func getX() -> Int32 { return self.x }
-    public func getY() -> Int32 { return self.y }
+    public fn getX() -> Int32 { return self.x }
+    public fn getY() -> Int32 { return self.y }
 
     public operator +(a: Self, b: Self) -> Self {
         return Vec2(a.x + b.x, a.y + b.y)
@@ -95,42 +95,42 @@ object NumericPair implements PairCollection {
     public let a: Int32
     public let b: Int32
 
-    public func first() -> Int32 { return self.a }
-    public func second() -> Int32 { return self.b }
+    public fn first() -> Int32 { return self.a }
+    public fn second() -> Int32 { return self.b }
 }
 
-func calculate<T: Number>(a: T, b: T) -> T {
+fn calculate<T: Number>(a: T, b: T) -> T {
     return a + b
 }
 
-func sumAddable<T: Addable>(a: T, b: T) -> T {
+fn sumAddable<T: Addable>(a: T, b: T) -> T {
     return a + b
 }
 
-func maxVal<T: Comparable>(a: T, b: T) -> T {
+fn maxVal<T: Comparable>(a: T, b: T) -> T {
     if a.compare(b) >= 0 {
         return a
     }
     return b
 }
 
-func inspectAndReset<T, C: MutableContainer<T>>(c: C) -> T {
+fn inspectAndReset<T, C: MutableContainer<T>>(c: C) -> T {
     return c.get(0)
 }
 
-func sumCollection<C: PairCollection>(c: C) -> C.Element {
+fn sumCollection<C: PairCollection>(c: C) -> C.Element {
     return c.first() + c.second()
 }
 
-func checkTag<T: OfficialRecord>(item: T) -> Bool {
+fn checkTag<T: OfficialRecord>(item: T) -> Bool {
     return true
 }
 
-func hashValue<T: Hashable>(item: T) -> UInt64 {
+fn hashValue<T: Hashable>(item: T) -> UInt64 {
     return item.hash()
 }
 
-func main() -> Int {
+fn main() -> Int {
     let intSum: Int32 := calculate(Int32(10), Int32(25))
     let floatSum: Float := calculate(1.5, 2.25)
     println(intSum)

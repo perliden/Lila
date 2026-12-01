@@ -1,27 +1,27 @@
 module std.io
 
 @sideEffects(IO.Console)
-public func write<T>(value: T) -> Void {
+public fn write<T>(value: T) -> Void {
     __ioWrite(__formatValue<T>(value))
 }
 
 @sideEffects(IO.Console)
-public func writeLine<T>(value: T) -> Void {
+public fn writeLine<T>(value: T) -> Void {
     __ioWriteLine(__formatValue<T>(value))
 }
 
 @sideEffects(IO.Console)
-public func eprint<T>(value: T) -> Void {
+public fn eprint<T>(value: T) -> Void {
     __ioWriteErr(__formatValue<T>(value))
 }
 
 @sideEffects(IO.Console)
-public func eprintln<T>(value: T) -> Void {
+public fn eprintln<T>(value: T) -> Void {
     __ioWriteErrLine(__formatValue<T>(value))
 }
 
 @sideEffects(IO.Console)
-public func readLine() -> Optional<String> {
+public fn readLine() -> Optional<String> {
     let res := __ioReadLine()
     if __bufGet<String>(res, 0) == "ok" {
         return Some(__bufGet<String>(res, 1))
@@ -30,6 +30,6 @@ public func readLine() -> Optional<String> {
 }
 
 @sideEffects(IO.Console)
-public func flush() -> Void {
+public fn flush() -> Void {
     __ioFlush()
 }

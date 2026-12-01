@@ -1,7 +1,7 @@
 // Example demonstrating object isolation (`isolated` fields) in LILA:
 // - Explicit `isolated var` / `isolated let` and implicit default `isolated` visibility vs `private` and `public`
 // - Exclusively owned pointer-bearing state (`single mut ptr`, struct wrapping `single mut ptr`, `Array`) in `isolated` fields
-// - Acquisition via fresh allocation and `takes` (explicit `func init` and automatic constructor)
+// - Acquisition via fresh allocation and `takes` (explicit `fn init` and automatic constructor)
 // - Per-instance `self`-only boundary (interacting with other instances via public methods)
 // - Scoped in-place local borrows (`local ptr`, `local mut ptr`, `local multiple ptr`) without escaping
 // - Pointer-free values (Rule 0) copying/returning freely from `isolated` fields
@@ -18,14 +18,14 @@ struct HolderPair {
     buf: single mut ptr Buffer
 }
 
-func readBufferSize(b: local ptr Buffer) -> Int = b.size
+fn readBufferSize(b: local ptr Buffer) -> Int = b.size
 
-func growBuffer(b: local mut ptr Buffer, delta: Int) {
+fn growBuffer(b: local mut ptr Buffer, delta: Int) {
     b.size := b.size + delta
 }
 
 @sideEffects(IO.Console)
-func logAliasSize(a: local multiple ptr Buffer, b: local multiple ptr Buffer) {
+fn logAliasSize(a: local multiple ptr Buffer, b: local multiple ptr Buffer) {
     let c := a
     println(c.size + b.size)
 }
@@ -39,7 +39,7 @@ object IsolatedWorker {
     isolated var history: Array<Int> := []
     public let name: String
 
-    public func init(name: String, takes primary: single mut ptr Buffer, initialSize: Int) {
+    public fn init(name: String, takes primary: single mut ptr Buffer, initialSize: Int) {
         self.name := name
         self.primary := takes primary
         self.extra := HolderPair(buf: Buffer(size: initialSize))
@@ -47,39 +47,39 @@ object IsolatedWorker {
         self.labelCount := 1
     }
 
-    public func getPrimarySize() -> Int {
+    public fn getPrimarySize() -> Int {
         return readBufferSize(self.primary)
     }
 
-    public func getExtraSize() -> Int {
+    public fn getExtraSize() -> Int {
         return readBufferSize(self.extra.buf)
     }
 
     // Pointer-free values (Rule 0) may be copied and returned freely from isolated fields
-    public func getHistory() -> Array<Int> {
+    public fn getHistory() -> Array<Int> {
         return self.history
     }
 
-    public func getLabelCount() -> Int = self.labelCount
+    public fn getLabelCount() -> Int = self.labelCount
 
-    public mutating func expand(delta: Int) {
+    public mutating fn expand(delta: Int) {
         growBuffer(mut self.primary, delta)
         self.history.add(self.primary.size)
         self.labelCount := self.labelCount + 1
     }
 
-    public mutating func replacePrimary(takes next: single mut ptr Buffer) {
+    public mutating fn replacePrimary(takes next: single mut ptr Buffer) {
         self.primary := takes next
         self.history.add(self.primary.size)
     }
 
     @sideEffects(IO.Console)
-    public func inspectAliased() {
+    public fn inspectAliased() {
         logAliasSize(self.primary, self.primary)
     }
 
     // Interacting with another instance of the same object goes through public methods
-    public func combinedSize(other: local ptr IsolatedWorker) -> Int {
+    public fn combinedSize(other: local ptr IsolatedWorker) -> Int {
         return self.getPrimarySize() + other.getPrimarySize()
     }
 }
@@ -87,7 +87,7 @@ object IsolatedWorker {
 // Auto-generated constructor with `takes` and fresh rvalue for isolated fields
 object AutoIsolatedBox {
     isolated var buf: single mut ptr Buffer
-    public func size() -> Int = self.buf.size
+    public fn size() -> Int = self.buf.size
 }
 
 // Shared `multiple ptr` cannot be `isolated`, so it is declared `private`
@@ -97,16 +97,16 @@ struct Node {
 
 object SharedView {
     private var node: multiple ptr Node
-    public func value() -> Int = self.node.value
+    public fn value() -> Int = self.node.value
 }
 
 // Generic object with an isolated field
 object Vault<T> {
     isolated var item: T
-    public func get() -> T = self.item
+    public fn get() -> T = self.item
 }
 
-func main() {
+fn main() {
     var initBuf: single mut ptr Buffer := Buffer(size: 20)
     var w1 := IsolatedWorker("alpha", takes initBuf, 5)
     println(w1.name)

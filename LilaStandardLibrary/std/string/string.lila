@@ -3,22 +3,22 @@ module std.string
 open std.collections { Array, arrayWithCapacity }
 
 @pure
-public func length(s: String) -> Int {
+public fn length(s: String) -> Int {
     return __strLen(s)
 }
 
 @pure
-public func byteLength(s: String) -> Int {
+public fn byteLength(s: String) -> Int {
     return __strByteLen(s)
 }
 
 @pure
-public func isEmpty(s: String) -> Bool {
+public fn isEmpty(s: String) -> Bool {
     return __strByteLen(s) == 0
 }
 
 @pure
-public func charAt(s: String, index: Int) -> Optional<String> {
+public fn charAt(s: String, index: Int) -> Optional<String> {
     let len := __strLen(s)
     if index < 0 || index >= len {
         return None
@@ -27,7 +27,7 @@ public func charAt(s: String, index: Int) -> Optional<String> {
 }
 
 @pure
-public func slice(s: String, start: Int, end: Int) -> Optional<String> {
+public fn slice(s: String, start: Int, end: Int) -> Optional<String> {
     let len := __strLen(s)
     if start < 0 || end < start || end > len {
         return None
@@ -36,7 +36,7 @@ public func slice(s: String, start: Int, end: Int) -> Optional<String> {
 }
 
 @pure
-public func indexOf(s: String, needle: String) -> Optional<Int> {
+public fn indexOf(s: String, needle: String) -> Optional<Int> {
     let idx := __strIndexOf(s, needle, 0)
     if idx < 0 {
         return None
@@ -45,7 +45,7 @@ public func indexOf(s: String, needle: String) -> Optional<Int> {
 }
 
 @pure
-public func lastIndexOf(s: String, needle: String) -> Optional<Int> {
+public fn lastIndexOf(s: String, needle: String) -> Optional<Int> {
     let idx := __strLastIndexOf(s, needle)
     if idx < 0 {
         return None
@@ -54,12 +54,12 @@ public func lastIndexOf(s: String, needle: String) -> Optional<Int> {
 }
 
 @pure
-public func contains(s: String, needle: String) -> Bool {
+public fn contains(s: String, needle: String) -> Bool {
     return __strIndexOf(s, needle, 0) >= 0
 }
 
 @pure
-public func startsWith(s: String, prefix: String) -> Bool {
+public fn startsWith(s: String, prefix: String) -> Bool {
     let sLen := __strLen(s)
     let pLen := __strLen(prefix)
     if pLen > sLen {
@@ -72,7 +72,7 @@ public func startsWith(s: String, prefix: String) -> Bool {
 }
 
 @pure
-public func endsWith(s: String, suffix: String) -> Bool {
+public fn endsWith(s: String, suffix: String) -> Bool {
     let sLen := __strLen(s)
     let sufLen := __strLen(suffix)
     if sufLen > sLen {
@@ -85,32 +85,32 @@ public func endsWith(s: String, suffix: String) -> Bool {
 }
 
 @pure
-public func trim(s: String) -> String {
+public fn trim(s: String) -> String {
     return __strTrim(s)
 }
 
 @pure
-public func trimStart(s: String) -> String {
+public fn trimStart(s: String) -> String {
     return __strTrimStart(s)
 }
 
 @pure
-public func trimEnd(s: String) -> String {
+public fn trimEnd(s: String) -> String {
     return __strTrimEnd(s)
 }
 
 @pure
-public func toLower(s: String) -> String {
+public fn toLower(s: String) -> String {
     return __strToLower(s)
 }
 
 @pure
-public func toUpper(s: String) -> String {
+public fn toUpper(s: String) -> String {
     return __strToUpper(s)
 }
 
 @sideEffects(none)
-public func replace(s: String, from: String, to: String) -> String {
+public fn replace(s: String, from: String, to: String) -> String {
     let fromLen := __strLen(from)
     if fromLen == 0 {
         return s
@@ -136,7 +136,7 @@ public func replace(s: String, from: String, to: String) -> String {
 }
 
 @sideEffects(none)
-public func repeat(s: String, count: Int) -> String {
+public fn repeat(s: String, count: Int) -> String {
     if count < 0 {
         __trap("std.string.repeat count cannot be negative")
     }
@@ -153,7 +153,7 @@ public func repeat(s: String, count: Int) -> String {
 }
 
 @sideEffects(none)
-public func chars(s: String) -> Array<String> {
+public fn chars(s: String) -> Array<String> {
     let n := __strLen(s)
     var out := arrayWithCapacity<String>(n)
     var i := 0
@@ -165,7 +165,7 @@ public func chars(s: String) -> Array<String> {
 }
 
 @sideEffects(none)
-public func split(s: String, sep: String) -> Array<String> {
+public fn split(s: String, sep: String) -> Array<String> {
     let sepLen := __strLen(sep)
     if sepLen == 0 {
         return chars(s)
@@ -186,7 +186,7 @@ public func split(s: String, sep: String) -> Array<String> {
 }
 
 @sideEffects(none)
-public func lines(s: String) -> Array<String> {
+public fn lines(s: String) -> Array<String> {
     if __strByteLen(s) == 0 {
         return Array<String>()
     }
@@ -209,7 +209,7 @@ public func lines(s: String) -> Array<String> {
 }
 
 @sideEffects(none)
-public func join(parts: Array<String>, sep: String) -> String {
+public fn join(parts: Array<String>, sep: String) -> String {
     let n := parts.count()
     if n == 0 {
         return ""

@@ -71,16 +71,16 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.cmp as cmp
 
         @pure
-        func inc(x: Int) -> Int = x + 1
+        fn inc(x: Int) -> Int = x + 1
 
         @pure
-        func isPositive(x: Int) -> Bool = x > 0
+        fn isPositive(x: Int) -> Bool = x > 0
 
         @pure
-        func fallbackTen() -> Int = 10
+        fn fallbackTen() -> Int = 10
 
         @pure
-        func halfIfEven(x: Int) -> Optional<Int> {
+        fn halfIfEven(x: Int) -> Optional<Int> {
             if x - (x / 2) * 2 == 0 {
                 return Some(x / 2)
             }
@@ -88,20 +88,20 @@ final class LilaStandardLibraryTests: XCTestCase {
         }
 
         @pure
-        func errLen(e: String) -> Int = std.string.length(e)
+        fn errLen(e: String) -> Int = std.string.length(e)
 
         @pure
-        func okDouble(x: Int) -> Result<Int, String> = Ok(x * 2)
+        fn okDouble(x: Int) -> Result<Int, String> = Ok(x * 2)
 
         @pure
-        func recoverFromErr(e: String) -> Result<Int, Int> = Err(std.string.length(e))
+        fn recoverFromErr(e: String) -> Result<Int, Int> = Err(std.string.length(e))
 
         comptime {
             std.assert.staticAssert(1 + 1 == 2, "math sanity")
             assertEq(opt.unwrapOr(opt.map(Some(4), inc), 0), 5)
         }
 
-        func main() {
+        fn main() {
             // Optional combinators
             let s: Optional<Int> := Some(4)
             let n: Optional<Int> := None
@@ -145,12 +145,12 @@ final class LilaStandardLibraryTests: XCTestCase {
 
         // assertEq failure formats actual and expected
         await assertRuntimeTrapBothBackends(
-            "func main() { assertEq(1, 2) }",
+            "fn main() { assertEq(1, 2) }",
             containing: "expected 2, got 1"
         )
         // staticAssert failure triggers comptimeError
         await assertCompileError(
-            "comptime { std.assert.staticAssert(false, \"boom static\") }\nfunc main() {}",
+            "comptime { std.assert.staticAssert(false, \"boom static\") }\nfn main() {}",
             containing: "boom static"
         )
     }
@@ -163,27 +163,27 @@ final class LilaStandardLibraryTests: XCTestCase {
 
         object CollidingKey implements Hashable, Equatable {
             public let id: Int
-            public func init(id: Int) { self.id := id }
-            public func hash() -> UInt64 = UInt64(1)
+            public fn init(id: Int) { self.id := id }
+            public fn hash() -> UInt64 = UInt64(1)
             public operator ==(a: Self, b: Self) -> Bool = a.id == b.id
             public operator !=(a: Self, b: Self) -> Bool = a.id != b.id
         }
 
-        func genericCount<C: IndexedCollection>(c: C) -> Int = c.count()
+        fn genericCount<C: IndexedCollection>(c: C) -> Int = c.count()
 
         @pure
-        func isOdd(x: Int) -> Bool = x - (x / 2) * 2 != 0
+        fn isOdd(x: Int) -> Bool = x - (x / 2) * 2 != 0
 
         @pure
-        func timesThree(x: Int) -> Int = x * 3
+        fn timesThree(x: Int) -> Int = x * 3
 
         @pure
-        func sumAcc(acc: Int, x: Int) -> Int = acc + x
+        fn sumAcc(acc: Int, x: Int) -> Int = acc + x
 
         @pure
-        func descInt(a: Int, b: Int) -> Int = b - a
+        fn descInt(a: Int, b: Int) -> Int = b - a
 
-        func main() {
+        fn main() {
             // Extended Array methods
             var a := arrayWithCapacity<Int>(2)
             a.add(10)
@@ -305,7 +305,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.math as math
         open std.path as path
 
-        func main() {
+        fn main() {
             // Unicode scalar string operations
             let u := "  héllo🚀world  "
             let t := str.trim(u)
@@ -393,7 +393,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.time
         open std.random
 
-        func main() {
+        fn main() {
             let d1 := durationFromMilliseconds(250)
             let d2 := durationFromSeconds(0.5)
             let sum := d1 + d2
@@ -440,7 +440,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.io
         open std.env
 
-        func main() {
+        fn main() {
             write("prompt:")
             match readLine() {
                 Some(line) => { writeLine("got=" ++ line) }
@@ -489,7 +489,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.fs
         open std.path as path
 
-        func main() {
+        fn main() {
             let root := "\(escapedRoot)"
             let nested := path.join(root, "sub/dir")
             let filePath := path.join(nested, "data.txt")
@@ -561,7 +561,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.path as path
         open std.random { Rng }
 
-        comptime func computeAllAtCompileTime() -> String {
+        comptime fn computeAllAtCompileTime() -> String {
             var m := Map<String, Int>()
             let mPrevA := m.set("a", 10)
             let mPrevB := m.set("b", 20)
@@ -597,7 +597,7 @@ final class LilaStandardLibraryTests: XCTestCase {
 
         let CT_SUMMARY := comptime computeAllAtCompileTime()
 
-        func main() {
+        fn main() {
             println(CT_SUMMARY)
         }
         """
@@ -605,27 +605,27 @@ final class LilaStandardLibraryTests: XCTestCase {
 
         // Effectful stdlib functions forbidden inside @pure
         await assertCompileError(
-            "@pure func bad() { std.io.writeLine(\"hi\") }\nfunc main() {}"
+            "@pure fn bad() { std.io.writeLine(\"hi\") }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure func bad() -> Bool { return std.fs.exists(\"/tmp\") }\nfunc main() {}"
+            "@pure fn bad() -> Bool { return std.fs.exists(\"/tmp\") }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure func bad() -> Array<String> { return std.env.args() }\nfunc main() {}"
+            "@pure fn bad() -> Array<String> { return std.env.args() }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure func bad() -> Int64 { return std.time.unixTimestampMs() }\nfunc main() {}"
+            "@pure fn bad() -> Int64 { return std.time.unixTimestampMs() }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure func bad() -> UInt64 { return std.random.seed() }\nfunc main() {}"
+            "@pure fn bad() -> UInt64 { return std.random.seed() }\nfn main() {}"
         )
 
         // Effectful stdlib functions forbidden in comptime
         await assertCompileError(
-            "func main() { let x := comptime std.time.unixTimestampMs() }"
+            "fn main() { let x := comptime std.time.unixTimestampMs() }"
         )
         await assertCompileError(
-            "func main() { let x := comptime std.fs.exists(\"/tmp\") }"
+            "fn main() { let x := comptime std.fs.exists(\"/tmp\") }"
         )
     }
 }

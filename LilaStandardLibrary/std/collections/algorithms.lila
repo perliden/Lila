@@ -6,7 +6,7 @@ public struct Pair<A, B> {
 }
 
 @sideEffects(none)
-public func contains<T: Equatable>(items: Array<T>, target: T) -> Bool {
+public fn contains<T: Equatable>(items: Array<T>, target: T) -> Bool {
     var i := 0
     while i < items.count() {
         if items.get(i) == target {
@@ -18,7 +18,7 @@ public func contains<T: Equatable>(items: Array<T>, target: T) -> Bool {
 }
 
 @sideEffects(none)
-public func indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
+public fn indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
     var i := 0
     while i < items.count() {
         if items.get(i) == target {
@@ -30,7 +30,7 @@ public func indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
 }
 
 @sideEffects(none)
-public func map<T, U>(items: Array<T>, f: @pure (T) -> U) -> Array<U> {
+public fn map<T, U>(items: Array<T>, f: @pure (T) -> U) -> Array<U> {
     var out := arrayWithCapacity<U>(items.count())
     var i := 0
     while i < items.count() {
@@ -41,7 +41,7 @@ public func map<T, U>(items: Array<T>, f: @pure (T) -> U) -> Array<U> {
 }
 
 @sideEffects(none)
-public func filter<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Array<T> {
+public fn filter<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Array<T> {
     var out := Array<T>()
     var i := 0
     while i < items.count() {
@@ -55,7 +55,7 @@ public func filter<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Array<T> {
 }
 
 @pure
-public func fold<T, Acc>(items: Array<T>, initial: Acc, combine: @pure (Acc, T) -> Acc) -> Acc {
+public fn fold<T, Acc>(items: Array<T>, initial: Acc, combine: @pure (Acc, T) -> Acc) -> Acc {
     var acc := initial
     var i := 0
     while i < items.count() {
@@ -66,7 +66,7 @@ public func fold<T, Acc>(items: Array<T>, initial: Acc, combine: @pure (Acc, T) 
 }
 
 @pure
-public func any<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
+public fn any<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
         if pred(items.get(i)) {
@@ -78,7 +78,7 @@ public func any<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
 }
 
 @pure
-public func all<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
+public fn all<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
         if !pred(items.get(i)) {
@@ -90,7 +90,7 @@ public func all<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Bool {
 }
 
 @pure
-public func find<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Optional<T> {
+public fn find<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Optional<T> {
     var i := 0
     while i < items.count() {
         let item := items.get(i)
@@ -103,7 +103,7 @@ public func find<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Optional<T> {
 }
 
 @pure
-public func countWhere<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Int {
+public fn countWhere<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Int {
     var n := 0
     var i := 0
     while i < items.count() {
@@ -116,7 +116,7 @@ public func countWhere<T>(items: Array<T>, pred: @pure (T) -> Bool) -> Int {
 }
 
 @sideEffects(none)
-public func sort<T: Comparable>(items: Array<T>) -> Array<T> {
+public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
     var arr := items.clone()
     let n := arr.count()
     if n <= 1 {
@@ -171,7 +171,7 @@ public func sort<T: Comparable>(items: Array<T>) -> Array<T> {
 }
 
 @sideEffects(none)
-public func sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
+public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
     var arr := items.clone()
     let n := arr.count()
     if n <= 1 {
@@ -224,7 +224,7 @@ public func sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
 }
 
 @sideEffects(none)
-public func binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Optional<Int> {
+public fn binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Optional<Int> {
     var lo := 0
     var hi := sortedItems.count()
     while lo < hi {
@@ -243,7 +243,7 @@ public func binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Opt
 }
 
 @sideEffects(none)
-public func zip<A, B>(a: Array<A>, b: Array<B>) -> Array<Pair<A, B>> {
+public fn zip<A, B>(a: Array<A>, b: Array<B>) -> Array<Pair<A, B>> {
     var n := a.count()
     if b.count() < n {
         n := b.count()
@@ -258,7 +258,7 @@ public func zip<A, B>(a: Array<A>, b: Array<B>) -> Array<Pair<A, B>> {
 }
 
 @sideEffects(none)
-public func range(start: Int, end: Int) -> Array<Int> {
+public fn range(start: Int, end: Int) -> Array<Int> {
     if start >= end {
         return Array<Int>()
     }

@@ -8,22 +8,22 @@ public object Deque<T> implements IndexedCollection {
     private var len: Int
     private var cap: Int
 
-    public func init() {
+    public fn init() {
         self.storage := __bufAlloc<T>(4)
         self.head := 0
         self.len := 0
         self.cap := 4
     }
 
-    public func count() -> Int {
+    public fn count() -> Int {
         return self.len
     }
 
-    public func isEmpty() -> Bool {
+    public fn isEmpty() -> Bool {
         return self.len == 0
     }
 
-    private func physicalIndex(offset: Int) -> Int {
+    private fn physicalIndex(offset: Int) -> Int {
         let raw := self.head + offset
         if raw >= self.cap {
             return raw - self.cap
@@ -31,7 +31,7 @@ public object Deque<T> implements IndexedCollection {
         return raw
     }
 
-    private mutating func grow() {
+    private mutating fn grow() {
         let newCap := self.cap * 2
         var newBuf := __bufAlloc<T>(newCap)
         var i := 0
@@ -45,28 +45,28 @@ public object Deque<T> implements IndexedCollection {
         self.cap := newCap
     }
 
-    public func get(index: Int) -> T {
+    public fn get(index: Int) -> T {
         if index < 0 || index >= self.len {
             __trap("Deque index out of bounds")
         }
         return __bufGet<T>(self.storage, self.physicalIndex(index))
     }
 
-    public func peekFront() -> Optional<T> {
+    public fn peekFront() -> Optional<T> {
         if self.len == 0 {
             return None
         }
         return Some(__bufGet<T>(self.storage, self.head))
     }
 
-    public func peekBack() -> Optional<T> {
+    public fn peekBack() -> Optional<T> {
         if self.len == 0 {
             return None
         }
         return Some(__bufGet<T>(self.storage, self.physicalIndex(self.len - 1)))
     }
 
-    public mutating func pushFront(value: T) {
+    public mutating fn pushFront(value: T) {
         if self.len >= self.cap {
             self.grow()
         }
@@ -79,7 +79,7 @@ public object Deque<T> implements IndexedCollection {
         self.len := self.len + 1
     }
 
-    public mutating func pushBack(value: T) {
+    public mutating fn pushBack(value: T) {
         if self.len >= self.cap {
             self.grow()
         }
@@ -88,7 +88,7 @@ public object Deque<T> implements IndexedCollection {
         self.len := self.len + 1
     }
 
-    public mutating func popFront() -> Optional<T> {
+    public mutating fn popFront() -> Optional<T> {
         if self.len == 0 {
             return None
         }
@@ -103,7 +103,7 @@ public object Deque<T> implements IndexedCollection {
         return Some(val)
     }
 
-    public mutating func popBack() -> Optional<T> {
+    public mutating fn popBack() -> Optional<T> {
         if self.len == 0 {
             return None
         }
@@ -114,7 +114,7 @@ public object Deque<T> implements IndexedCollection {
         return Some(val)
     }
 
-    public mutating func clear() {
+    public mutating fn clear() {
         var i := 0
         while i < self.len {
             self.storage := __bufClear<T>(self.storage, self.physicalIndex(i))

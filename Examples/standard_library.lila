@@ -16,14 +16,14 @@ open std.io { writeLine }
 open std.fs as fs
 
 @pure
-func isEven(x: Int) -> Bool {
+fn isEven(x: Int) -> Bool {
     return x - (x / 2) * 2 == 0
 }
 
 @pure
-func squareInt(x: Int) -> Int = x * x
+fn squareInt(x: Int) -> Int = x * x
 
-func main() {
+fn main() {
     // 1. std.prelude: literals + assertEq work without explicit `open`
     let nums := [1, 2, 3, 4]
     assertEq(nums.count(), 4)

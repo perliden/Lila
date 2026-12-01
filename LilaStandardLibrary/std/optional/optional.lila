@@ -1,7 +1,7 @@
 module std.optional
 
 @pure
-public func isSome<T>(opt: Optional<T>) -> Bool {
+public fn isSome<T>(opt: Optional<T>) -> Bool {
     match opt {
         Some(_) => { return true }
         None => { return false }
@@ -9,12 +9,12 @@ public func isSome<T>(opt: Optional<T>) -> Bool {
 }
 
 @pure
-public func isNone<T>(opt: Optional<T>) -> Bool {
+public fn isNone<T>(opt: Optional<T>) -> Bool {
     return !isSome<T>(opt)
 }
 
 @pure
-public func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
+public fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
     match opt {
         Some(v) => { return v }
         None => { return fallback }
@@ -22,7 +22,7 @@ public func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
 }
 
 @pure
-public func unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @pure () -> T) -> T {
+public fn unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @pure () -> T) -> T {
     match opt {
         Some(v) => { return v }
         None => { return fallbackFn() }
@@ -30,7 +30,7 @@ public func unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @pure () -> T) -> T {
 }
 
 @pure
-public func expect<T>(opt: Optional<T>, message: String) -> T {
+public fn expect<T>(opt: Optional<T>, message: String) -> T {
     match opt {
         Some(v) => { return v }
         None => { __trap(message) }
@@ -38,7 +38,7 @@ public func expect<T>(opt: Optional<T>, message: String) -> T {
 }
 
 @pure
-public func map<T, U>(opt: Optional<T>, f: @pure (T) -> U) -> Optional<U> {
+public fn map<T, U>(opt: Optional<T>, f: @pure (T) -> U) -> Optional<U> {
     match opt {
         Some(v) => { return Some(f(v)) }
         None => { return None }
@@ -46,7 +46,7 @@ public func map<T, U>(opt: Optional<T>, f: @pure (T) -> U) -> Optional<U> {
 }
 
 @pure
-public func andThen<T, U>(opt: Optional<T>, f: @pure (T) -> Optional<U>) -> Optional<U> {
+public fn andThen<T, U>(opt: Optional<T>, f: @pure (T) -> Optional<U>) -> Optional<U> {
     match opt {
         Some(v) => { return f(v) }
         None => { return None }
@@ -54,7 +54,7 @@ public func andThen<T, U>(opt: Optional<T>, f: @pure (T) -> Optional<U>) -> Opti
 }
 
 @pure
-public func filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> {
+public fn filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> {
     match opt {
         Some(v) => {
             if pred(v) {
@@ -67,7 +67,7 @@ public func filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> 
 }
 
 @pure
-public func orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
+public fn orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
     match opt {
         Some(v) => { return Some(v) }
         None => { return alt }
@@ -75,7 +75,7 @@ public func orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
 }
 
 @pure
-public func okOr<T, E>(opt: Optional<T>, err: E) -> Result<T, E> {
+public fn okOr<T, E>(opt: Optional<T>, err: E) -> Result<T, E> {
     match opt {
         Some(v) => { return Ok(v) }
         None => { return Err(err) }

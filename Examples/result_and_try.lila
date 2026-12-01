@@ -4,7 +4,7 @@
 // - Construction (Ok, Err, Result<T, E>.Ok, Result.Err), == / !=, and nested pattern matching
 // - Result<Void, E> (Ok(), bare Ok, matching Ok() / Ok / Ok(_), try validate(...))
 // - Prefix `try` propagation across chains, generic functions, object methods, single-expression functions, and compound expressions
-// - @pure and comptime func with Result and `try`
+// - @pure and comptime fn with Result and `try`
 // - Deterministic reverse-order deinit cleanup when `try` exits early on Err
 
 open std.collections { Array }
@@ -23,7 +23,7 @@ struct User {
 object Repo {
     public let bonus: Int
 
-    public func findUser(id: Int) -> Result<User, AppError> {
+    public fn findUser(id: Int) -> Result<User, AppError> {
         if id <= 0 {
             return Err(AppError.NotFound(id))
         }
@@ -31,11 +31,11 @@ object Repo {
     }
 }
 
-func fetchScore(repo: Repo, id: Int) -> AppRes<Int> = Ok((try repo.findUser(id)).score)
+fn fetchScore(repo: Repo, id: Int) -> AppRes<Int> = Ok((try repo.findUser(id)).score)
 
-func wrap<T, E>(v: T) -> Result<T, E> = Ok(v)
+fn wrap<T, E>(v: T) -> Result<T, E> = Ok(v)
 
-func computeScore(repo: Repo, id: Int) -> Result<Int, AppError> {
+fn computeScore(repo: Repo, id: Int) -> Result<Int, AppError> {
     let raw := try fetchScore(repo, id)
     let wrapped := try wrap(raw)
     if wrapped > 50 {
@@ -45,7 +45,7 @@ func computeScore(repo: Repo, id: Int) -> Result<Int, AppError> {
 }
 
 @sideEffects(IO.Console)
-func validate(flag: Bool) -> Result<Void, String> {
+fn validate(flag: Bool) -> Result<Void, String> {
     if !flag {
         return Err("validation failed")
     }
@@ -54,7 +54,7 @@ func validate(flag: Bool) -> Result<Void, String> {
 }
 
 @sideEffects(IO.Console)
-func runStep(flag: Bool) -> Result<Int, String> {
+fn runStep(flag: Bool) -> Result<Int, String> {
     try validate(flag)
     try Ok()
     return Ok(100)
@@ -65,19 +65,19 @@ struct Pair {
     b: Int
 }
 
-func okInt(x: Int) -> Result<Int, String> = Ok(x)
-func errInt() -> Result<Int, String> = Err("boom")
-func okBool(b: Bool) -> Result<Bool, String> = Ok(b)
-func pairRes() -> Result<Pair, String> = Ok(Pair(a: 3, b: 4))
+fn okInt(x: Int) -> Result<Int, String> = Ok(x)
+fn errInt() -> Result<Int, String> = Err("boom")
+fn okBool(b: Bool) -> Result<Bool, String> = Ok(b)
+fn pairRes() -> Result<Pair, String> = Ok(Pair(a: 3, b: 4))
 
-func nestedRes(failInner: Bool) -> Result<Result<Int, String>, String> {
+fn nestedRes(failInner: Bool) -> Result<Result<Int, String>, String> {
     if failInner {
         return Ok(Err("inner-err"))
     }
     return Ok(Ok(33))
 }
 
-func evalExpressions(fail: Bool) -> Result<Int, String> {
+fn evalExpressions(fail: Bool) -> Result<Int, String> {
     let sum := try okInt(10) + try okInt(20)
     let neg := -try okInt(5)
     let flag := !try okBool(false)
@@ -90,23 +90,23 @@ func evalExpressions(fail: Bool) -> Result<Int, String> {
 }
 
 @pure
-func pureHalf(n: Int) -> Result<Int, String> {
+fn pureHalf(n: Int) -> Result<Int, String> {
     if n < 0 { return Err("negative") }
     return Ok(n / 2)
 }
 
 @pure
-func pureDoubleHalf(n: Int) -> Result<Int, String> {
+fn pureDoubleHalf(n: Int) -> Result<Int, String> {
     let h := try pureHalf(n)
     return Ok(h * 2)
 }
 
-comptime func ctStep(x: Int) -> Result<Int, String> {
+comptime fn ctStep(x: Int) -> Result<Int, String> {
     if x == 0 { return Err("zero") }
     return Ok(100 / x)
 }
 
-comptime func ctCompute(x: Int) -> Result<Int, String> {
+comptime fn ctCompute(x: Int) -> Result<Int, String> {
     let a := try ctStep(x)
     let b := try ctStep(x - 1)
     return Ok(a + b)
@@ -120,13 +120,13 @@ struct Guard {
 }
 
 @pure
-func guardTag(n: Int) -> String {
+fn guardTag(n: Int) -> String {
     if n == 1 { return "1" }
     if n == 2 { return "2" }
     return "other"
 }
 
-func failWithGuards(shouldFail: Bool) -> Result<Int, String> {
+fn failWithGuards(shouldFail: Bool) -> Result<Int, String> {
     let g1: single ptr Guard := Guard(id: 1)
     let g2: single ptr Guard := Guard(id: 2)
     if shouldFail {
@@ -135,7 +135,7 @@ func failWithGuards(shouldFail: Bool) -> Result<Int, String> {
     return Ok(g1.id + g2.id)
 }
 
-func main() {
+fn main() {
     let r1: Result<Int, String> := Ok(42)
     let r2: Result<Int, String> := Result.Err("bad")
     println(r1 == Result<Int, String>.Ok(42))

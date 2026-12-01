@@ -77,7 +77,7 @@ final class LilaStrictnessTests: XCTestCase {
     func testUnusedLocalMatrixAndSuppressions() async throws {
         let unusedSrc = """
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let x := 10
             var y := 20
             y := 30
@@ -111,7 +111,7 @@ final class LilaStrictnessTests: XCTestCase {
         let entryGlobal := 99
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let _ := 123
             let _unusedPrefix := 456
             let opt: Optional<Int> := Some(7)
@@ -127,7 +127,7 @@ final class LilaStrictnessTests: XCTestCase {
 
         // Unused match pattern binding triggers unusedLocal
         let unusedMatchBindingSrc = """
-        func main() {
+        fn main() {
             let opt: Optional<Int> := Some(7)
             match opt {
                 Some(v) => {}
@@ -144,11 +144,11 @@ final class LilaStrictnessTests: XCTestCase {
 
     func testDiscardedResultMatrix() async throws {
         let src = """
-        func work() -> Result<Int, String> {
+        fn work() -> Result<Int, String> {
             return Ok(1)
         }
 
-        func main() {
+        fn main() {
             work()
         }
         """
@@ -166,15 +166,15 @@ final class LilaStrictnessTests: XCTestCase {
 
         // `let _ := work()` silences discardedResult in beginner and strict; `try` does not warn
         let silencedSrc = """
-        func work() -> Result<Void, String> {
+        fn work() -> Result<Void, String> {
             return Ok
         }
-        func caller() -> Result<Void, String> {
+        fn caller() -> Result<Void, String> {
             try work()
             let _ := work()
             return Ok
         }
-        func main() {
+        fn main() {
             let _ := caller()
         }
         """
@@ -189,12 +189,12 @@ final class LilaStrictnessTests: XCTestCase {
     func testUnusedParameterMatrixAndExemptions() async throws {
         let src = """
         @sideEffects(IO.Console)
-        func greet(name: String, extra: Int) {
+        fn greet(name: String, extra: Int) {
             println(name)
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             greet("Lila", 42)
         }
         """
@@ -215,23 +215,23 @@ final class LilaStrictnessTests: XCTestCase {
 
         /// Greeter contract.
         public typespec Greeter = object {
-            func greet(who: String, context: Int)
+            fn greet(who: String, context: Int)
         }
 
         /// Concrete greeter.
         public object ConsoleGreeter implements Greeter {
             let prefix: String
             /// Init with prefix.
-            public func init(prefix: String, _unusedTag: Int) {
+            public fn init(prefix: String, _unusedTag: Int) {
                 self.prefix := prefix
             }
             /// Greet a person.
-            public func greet(who: String, _context: Int) {
+            public fn greet(who: String, _context: Int) {
                 let _ := self.prefix
                 helper(who, 0)
             }
             where
-                func helper(w: String, _unusedInWhere: Int) {
+                fn helper(w: String, _unusedInWhere: Int) {
                     let _keep := w
                 }
         }
@@ -242,10 +242,10 @@ final class LilaStrictnessTests: XCTestCase {
         // Unused parameter inside where helper must fail in laborious
         let badWhereParamSrc = """
         @strictness(laborious)
-        func f(x: Int) -> Int = h(x, 1)
+        fn f(x: Int) -> Int = h(x, 1)
         where
-            func h(a: Int, unusedB: Int) -> Int = a
-        func main() {}
+            fn h(a: Int, unusedB: Int) -> Int = a
+        fn main() {}
         """
         await assertCompileError(badWhereParamSrc) { err in
             XCTAssertTrue(err.description.contains("[unusedParameter]") && err.description.contains("'unusedB'"))
@@ -260,14 +260,14 @@ final class LilaStrictnessTests: XCTestCase {
         module mathlib
 
         /// Double value.
-        public func dbl(x: Int) -> Int = x * 2
+        public fn dbl(x: Int) -> Int = x * 2
         /// Triple value.
-        public func trp(x: Int) -> Int = x * 3
+        public fn trp(x: Int) -> Int = x * 3
         """
 
         let wholeUnusedEntry = """
         open mathlib
-        func main() {}
+        fn main() {}
         """
         XCTAssertFalse(try checkFiles([
             LilaSourceFile(name: "mathlib.lila", source: modSrc),
@@ -292,7 +292,7 @@ final class LilaStrictnessTests: XCTestCase {
         open mathlib as M
         open mathlib { dbl, trp as tripleFn }
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             println(dbl(3))
         }
         """
@@ -325,7 +325,7 @@ final class LilaStrictnessTests: XCTestCase {
         let unmutatedVarSrc = """
         var globalCounter := 10
         @sideEffects(IO.Console, State)
-        func main() {
+        fn main() {
             var localX := 5
             println(localX + globalCounter)
         }
@@ -347,17 +347,17 @@ final class LilaStrictnessTests: XCTestCase {
         struct Point { x: Int }
         object Box {
             var v: Int
-            public func init(v: Int) { self.v := v }
-            public mutating func bump() {
+            public fn init(v: Int) { self.v := v }
+            public mutating fn bump() {
                 self.v := self.v + 1
             }
-            public func value() -> Int = self.v
+            public fn value() -> Int = self.v
         }
-        func addOne(p: local mut ptr Point) {
+        fn addOne(p: local mut ptr Point) {
             p.x := p.x + 1
         }
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             var a := 1
             a := 2
             var pt := Point(x: 1)
@@ -373,34 +373,34 @@ final class LilaStrictnessTests: XCTestCase {
         XCTAssertEqual(out, "20\n")
         XCTAssertTrue(validWarnings.isEmpty, "unexpected warnings: \(validWarnings)")
 
-        // mutating func not mutating self -> error in laborious
+        // mutating fn not mutating self -> error in laborious
         let nonMutatingMethodSrc = """
         object Reader {
             let n: Int
-            public func init(n: Int) { self.n := n }
-            public mutating func peek() -> Int {
+            public fn init(n: Int) { self.n := n }
+            public mutating fn peek() -> Int {
                 return self.n
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertCompileError(nonMutatingMethodSrc, strictness: .laborious) { err in
             XCTAssertTrue(err.description.contains("[unnecessaryMutability]") && err.description.contains("peek"))
         }
 
-        // Typespec requiring mutating func exempts empty/non-mutating implementation
+        // Typespec requiring mutating fn exempts empty/non-mutating implementation
         let typespecExemptSrc = """
         @strictness(laborious)
         typespec Resettable = object {
-            mutating func reset()
+            mutating fn reset()
         }
         object NoopCounter implements Resettable {
             public let id: Int
-            public func init(id: Int) { self.id := id }
-            public mutating func reset() {
+            public fn init(id: Int) { self.id := id }
+            public mutating fn reset() {
             }
         }
-        func main() {
+        fn main() {
             var c := NoopCounter(id: 1)
             c.reset()
         }
@@ -416,11 +416,11 @@ final class LilaStrictnessTests: XCTestCase {
         let missingSrc = """
         module docs_test
         public let PI := 3
-        public func helper() -> Int = 1
+        public fn helper() -> Int = 1
         public object Box {
             public var count: Int
-            public func init(count: Int) { self.count := count }
-            public func get() -> Int = self.count
+            public fn init(count: Int) { self.count := count }
+            public fn get() -> Int = self.count
         }
         """
         XCTAssertTrue(try checkFiles([LilaSourceFile(name: "docs_test.lila", source: missingSrc)], strictness: .beginner).isEmpty)
@@ -459,9 +459,9 @@ final class LilaStrictnessTests: XCTestCase {
         /// Multi-line doc comment
         /// preceding annotation and visibility.
         @pure
-        public func add(a: Int, b: Int) -> Int = helper(a, b)
+        public fn add(a: Int, b: Int) -> Int = helper(a, b)
         where
-            func helper(x: Int, y: Int) -> Int = x + y
+            fn helper(x: Int, y: Int) -> Int = x + y
 
         /**
          * Public struct (fields exempt).
@@ -478,7 +478,7 @@ final class LilaStrictnessTests: XCTestCase {
 
         /// Public typespec (body items exempt).
         public typespec Named = object {
-            func name() -> String
+            fn name() -> String
         }
 
         /** Public object documenting public members only. */
@@ -488,7 +488,7 @@ final class LilaStrictnessTests: XCTestCase {
             private let secret: Int
 
             /// Creates an account.
-            public func init(balance: Int) {
+            public fn init(balance: Int) {
                 self.balance := balance
                 self.secret := 1
             }
@@ -496,11 +496,11 @@ final class LilaStrictnessTests: XCTestCase {
             deinit {}
 
             /// Reads balance.
-            public func read() -> Int = self.balance + helper(self.secret)
+            public fn read() -> Int = self.balance + helper(self.secret)
             where
-                func helper(s: Int) -> Int = s
+                fn helper(s: Int) -> Int = s
 
-            private func hidden() -> Int = self.secret
+            private fn hidden() -> Int = self.secret
         }
 
         /// Public inline submodule.
@@ -509,7 +509,7 @@ final class LilaStrictnessTests: XCTestCase {
             public let VAL := 10
         }
 
-        private func privateHelper() -> Int = 0
+        private fn privateHelper() -> Int = 0
         """
         let goodWarnings = try checkFiles([LilaSourceFile(name: "good_docs.lila", source: goodSrc)])
         XCTAssertTrue(goodWarnings.isEmpty, "unexpected warnings: \(goodWarnings)")
@@ -520,12 +520,12 @@ final class LilaStrictnessTests: XCTestCase {
     func testTryForbiddenAndUnexaminedResultInLaborious() async throws {
         // `try` allowed in beginner/strict, forbidden in laborious
         let trySrc = """
-        func inner() -> Result<Int, String> = Ok(10)
-        func outer() -> Result<Int, String> {
+        fn inner() -> Result<Int, String> = Ok(10)
+        fn outer() -> Result<Int, String> {
             let x := try inner()
             return Ok(x + 1)
         }
-        func main() {
+        fn main() {
             let _ := outer()
         }
         """
@@ -537,9 +537,9 @@ final class LilaStrictnessTests: XCTestCase {
 
         // Catch-all wildcard `_ =>` rejected in laborious (allowed in strict)
         let wildcardMatchSrc = """
-        func f() -> Result<Int, String> = Ok(1)
+        fn f() -> Result<Int, String> = Ok(1)
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             match f() {
                 _ => { println("ignored") }
             }
@@ -552,8 +552,8 @@ final class LilaStrictnessTests: XCTestCase {
 
         // `let _ := f()` and `let _r := f()` rejected in laborious
         await assertCompileError("""
-        func f() -> Result<Int, String> = Ok(1)
-        func main() {
+        fn f() -> Result<Int, String> = Ok(1)
+        fn main() {
             let _ := f()
         }
         """, strictness: .laborious) { err in
@@ -561,8 +561,8 @@ final class LilaStrictnessTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func f() -> Result<Int, String> = Ok(1)
-        func main() {
+        fn f() -> Result<Int, String> = Ok(1)
+        fn main() {
             let _r := f()
         }
         """, strictness: .laborious) { err in
@@ -571,8 +571,8 @@ final class LilaStrictnessTests: XCTestCase {
 
         // Local Result variable unconsumed at scope exit, overwritten, or skipped on one branch / early return
         await assertCompileError("""
-        func f() -> Result<Int, String> = Ok(1)
-        func main() {
+        fn f() -> Result<Int, String> = Ok(1)
+        fn main() {
             let r := f()
         }
         """, strictness: .laborious) { err in
@@ -580,8 +580,8 @@ final class LilaStrictnessTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func f() -> Result<Int, String> = Ok(1)
-        func main() {
+        fn f() -> Result<Int, String> = Ok(1)
+        fn main() {
             var r := f()
             r := f()
             match r {
@@ -594,8 +594,8 @@ final class LilaStrictnessTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func f() -> Result<Int, String> = Ok(1)
-        func testCond(flag: Bool) {
+        fn f() -> Result<Int, String> = Ok(1)
+        fn testCond(flag: Bool) {
             let r := f()
             if flag {
                 match r {
@@ -604,14 +604,14 @@ final class LilaStrictnessTests: XCTestCase {
                 }
             }
         }
-        func main() {}
+        fn main() {}
         """, strictness: .laborious) { err in
             XCTAssertTrue(err.description.contains("[unexaminedResult]"), "got: \(err.description)")
         }
 
         await assertCompileError("""
-        func f() -> Result<Int, String> = Ok(1)
-        func testEarly(flag: Bool) -> Int {
+        fn f() -> Result<Int, String> = Ok(1)
+        fn testEarly(flag: Bool) -> Int {
             let r := f()
             if flag {
                 return 0
@@ -621,7 +621,7 @@ final class LilaStrictnessTests: XCTestCase {
                 Err(_) => { return -1 }
             }
         }
-        func main() {}
+        fn main() {}
         """, strictness: .laborious) { err in
             XCTAssertTrue(err.description.contains("[unexaminedResult]"), "got: \(err.description)")
         }
@@ -629,20 +629,20 @@ final class LilaStrictnessTests: XCTestCase {
         // Accepted Result patterns in laborious: explicit Ok/Err, Ok(_)/Err(_), direct forwarding, helper transfer, all-branch examination
         let validLaboriousSrc = """
         @strictness(laborious)
-        func produce(ok: Bool) -> Result<Int, String> {
+        fn produce(ok: Bool) -> Result<Int, String> {
             if ok {
                 return Ok(21)
             }
             return Err("nope")
         }
-        func forward(ok: Bool) -> Result<Int, String> = produce(ok)
-        func unwrapOr(r: Result<Int, String>, fallback: Int) -> Int {
+        fn forward(ok: Bool) -> Result<Int, String> = produce(ok)
+        fn unwrapOr(r: Result<Int, String>, fallback: Int) -> Int {
             match r {
                 Ok(v) => { return v }
                 Err(_) => { return fallback }
             }
         }
-        func checkBothPaths(flag: Bool) -> Int {
+        fn checkBothPaths(flag: Bool) -> Int {
             let r := produce(flag)
             if flag {
                 return unwrapOr(r, 0)
@@ -654,7 +654,7 @@ final class LilaStrictnessTests: XCTestCase {
             }
         }
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             match forward(true) {
                 Ok(v) => { println(v) }
                 Err(_) => { println(0) }
@@ -678,12 +678,12 @@ final class LilaStrictnessTests: XCTestCase {
         module core
 
         /// Adds two numbers.
-        public func add(a: Int, b: Int) -> Int = a + b
+        public fn add(a: Int, b: Int) -> Int = a + b
 
         /// Legacy helper submodule allowed to opt down.
         @strictness(beginner)
         public module legacy {
-            public func oldHelper(unusedParam: Int) -> Int = 5
+            public fn oldHelper(unusedParam: Int) -> Int = 5
         }
         """)
 
@@ -692,7 +692,7 @@ final class LilaStrictnessTests: XCTestCase {
         open core.legacy
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let x := add(2, 3)
             let y := oldHelper(9)
             println(x + y)
@@ -709,18 +709,18 @@ final class LilaStrictnessTests: XCTestCase {
         module split_mod
 
         /// Documented function A.
-        public func fnA() -> Int = 4
+        public fn fnA() -> Int = 4
         """)
         let partB = LilaSourceFile(name: "part_b.lila", source: """
         @strictness(beginner)
         module split_mod
 
-        public func fnB(unused: Int) -> Int = 6
+        public fn fnB(unused: Int) -> Int = 6
         """)
         let splitMain = LilaSourceFile(name: "main.lila", source: """
         open split_mod
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             println(fnA() + fnB(0))
         }
         """)
@@ -737,7 +737,7 @@ final class LilaStrictnessTests: XCTestCase {
         let stdPath = stdPreludeDir.appendingPathComponent("prelude.lila")
         let stdSource = """
         module std.prelude
-        public func stdHelper(unusedStdParam: Int) -> Int = 11
+        public fn stdHelper(unusedStdParam: Int) -> Int = 11
         """
         try stdSource.write(to: stdPath, atomically: true, encoding: .utf8)
 
@@ -746,7 +746,7 @@ final class LilaStrictnessTests: XCTestCase {
             name: "main.lila",
             source: """
             @sideEffects(IO.Console)
-            func main() {
+            fn main() {
                 println(stdHelper(1))
             }
             """,
@@ -767,13 +767,13 @@ final class LilaStrictnessTests: XCTestCase {
     func testStrictnessParseAndPlacementErrorsAndIdentifierUsage() async throws {
         // Parse errors on invalid strictness level or bad placement
         for badSource in [
-            "@strictness(rigorous)\nfunc main() {}",
-            "@strictness()\nfunc main() {}",
-            "module foo\n@strictness(laborious)\nfunc main() {}",
-            "let x := 1\n@strictness(laborious)\nfunc main() {}",
+            "@strictness(rigorous)\nfn main() {}",
+            "@strictness()\nfn main() {}",
+            "module foo\n@strictness(laborious)\nfn main() {}",
+            "let x := 1\n@strictness(laborious)\nfn main() {}",
             "@strictness(strict)\n@strictness(laborious)\nmodule m",
-            "@strictness(strict) func f() {}\nfunc main() {}",
-            "func f() {\n    @strictness(strict)\n    let x := 1\n}\nfunc main() {}",
+            "@strictness(strict) fn f() {}\nfn main() {}",
+            "fn f() {\n    @strictness(strict)\n    let x := 1\n}\nfn main() {}",
         ] {
             XCTAssertThrowsError(try parseLila(source: badSource), "expected parse error for:\n\(badSource)")
         }
@@ -781,12 +781,12 @@ final class LilaStrictnessTests: XCTestCase {
         // `strictness` remains valid as an ordinary variable, function, and module name
         let identSrc = """
         module strictness
-        public func getStrictness(strictness: Int) -> Int = strictness + 1
+        public fn getStrictness(strictness: Int) -> Int = strictness + 1
         """
         let mainSrc = """
         open strictness
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let strictness := getStrictness(41)
             println(strictness)
         }
@@ -811,11 +811,11 @@ final class LilaStrictnessTests: XCTestCase {
         })
 
         // Beginner turn: unused parameter allowed
-        _ = try await repl.runInteractive(source: "func f(unused: Int) -> Int = 1", environment: env, strictness: .beginner)
+        _ = try await repl.runInteractive(source: "fn f(unused: Int) -> Int = 1", environment: env, strictness: .beginner)
         XCTAssertFalse(warnings.items.contains { $0.description.contains("[unusedParameter]") })
 
         // Switch to strict: unused parameter warns
-        _ = try await repl.runInteractive(source: "func g(unused: Int) -> Int = 2", environment: env, strictness: .strict)
+        _ = try await repl.runInteractive(source: "fn g(unused: Int) -> Int = 2", environment: env, strictness: .strict)
         XCTAssertTrue(warnings.items.contains { $0.description.contains("[unusedParameter]") && $0.description.contains("'unused'") })
 
         // Top-level @strictness rejected in REPL
@@ -831,7 +831,7 @@ final class LilaStrictnessTests: XCTestCase {
             _ = try await repl.runInteractive(source: """
             @strictness(laborious)
             module repl_strict {
-                public func bad(u: Int) -> Int = 1
+                public fn bad(u: Int) -> Int = 1
             }
             """, environment: env, strictness: .beginner)
             XCTFail("Expected missingDocumentation error inside laborious REPL inline module")
@@ -856,8 +856,8 @@ final class LilaStrictnessTests: XCTestCase {
 
         let srcFile = tmpDir.appendingPathComponent("sample.lila")
         try """
-        func checkUnusedParam(p: Int) -> Int = 7
-        func main() {
+        fn checkUnusedParam(p: Int) -> Int = 7
+        fn main() {
             println(checkUnusedParam(1))
         }
         """.write(to: srcFile, atomically: true, encoding: .utf8)
@@ -899,7 +899,7 @@ final class LilaStrictnessTests: XCTestCase {
         XCTAssertTrue(badFlagRes.stderr.contains("unknown strictness level"))
 
         // REPL `:strictness` and `:strictness laborious`
-        let replRes = try runCLI([], stdin: ":strictness\n:strictness laborious\nfunc u(a: Int) -> Int = 1\nexit\n")
+        let replRes = try runCLI([], stdin: ":strictness\n:strictness laborious\nfn u(a: Int) -> Int = 1\nexit\n")
         XCTAssertTrue(replRes.stdout.contains("Strictness: beginner"), "stdout: \(replRes.stdout)")
         XCTAssertTrue(replRes.stdout.contains("Strictness set to laborious"), "stdout: \(replRes.stdout)")
         XCTAssertTrue(replRes.stderr.contains("[unusedParameter]"), "stderr: \(replRes.stderr)")

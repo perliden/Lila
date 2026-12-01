@@ -1,7 +1,7 @@
 // Example demonstrating synchronized objects (`synchronized object`) in LILA:
 // - Mandatory `@sideEffects(none)` before `[public | private] synchronized object`
 // - Shared-reference heap semantics (aliasing handles, passing to functions, returning `self`)
-// - Interior mutability (`mutating func` callable on `let` bindings; strict `mutating` vs non-`mutating` on `self`)
+// - Interior mutability (`mutating fn` callable on `let` bindings; strict `mutating` vs non-`mutating` on `self`)
 // - `isolated var` mutable fields and lock-free `public let` / `private let` immutable fields
 // - Reentrant `self.method(...)` calls
 // - Concurrent shared access across multiple `std.threads`
@@ -13,8 +13,8 @@
 open std.collections
 
 typespec Incrementable = object {
-    mutating func increment()
-    func getValue() -> Int
+    mutating fn increment()
+    fn getValue() -> Int
 }
 
 @sideEffects(none)
@@ -23,21 +23,21 @@ synchronized object Counter implements Incrementable {
     private let stepSize: Int := 1
     isolated var value: Int := 0
 
-    public mutating func increment() {
+    public mutating fn increment() {
         self.add(self.stepSize)
     }
 
-    public mutating func add(delta: Int) {
+    public mutating fn add(delta: Int) {
         self.value := self.value + delta
     }
 
-    public mutating func applyPure(fn: @pure (Int) -> Int) {
-        self.value := fn(self.value)
+    public mutating fn applyPure(f: @pure (Int) -> Int) {
+        self.value := f(self.value)
     }
 
-    public func getValue() -> Int = self.value
+    public fn getValue() -> Int = self.value
 
-    public func sharedHandle() -> Counter {
+    public fn sharedHandle() -> Counter {
         return self
     }
 }
@@ -48,19 +48,19 @@ public synchronized object BoundedQueue<T> {
     public let capacity: Int
     isolated var items: Array<T> := []
 
-    public func init(name: String, capacity: Int) {
+    public fn init(name: String, capacity: Int) {
         self.name := name
         self.capacity := capacity
     }
 
-    public func count() -> Int = self.items.count()
+    public fn count() -> Int = self.items.count()
 
-    public func isFull() -> Bool {
+    public fn isFull() -> Bool {
         // Reentrant call on `self` succeeds without deadlocking
         return self.count() >= self.capacity
     }
 
-    public mutating func tryPush(item: T) -> Bool {
+    public mutating fn tryPush(item: T) -> Bool {
         if self.isFull() {
             return false
         }
@@ -68,33 +68,33 @@ public synchronized object BoundedQueue<T> {
         return true
     }
 
-    public mutating func tryPop() -> Optional<T> {
+    public mutating fn tryPop() -> Optional<T> {
         if self.items.isEmpty() {
             return None
         }
         return Some(self.items.remove(at: 0))
     }
 
-    public func remainingCapacity() -> Int {
+    public fn remainingCapacity() -> Int {
         return clampZero(self.capacity - self.count())
     }
     where
-        func clampZero(n: Int) -> Int {
+        fn clampZero(n: Int) -> Int {
             if n < 0 { return 0 }
             return n
         }
 }
 
 @pure
-func plusTen(x: Int) -> Int = x + 10
+fn plusTen(x: Int) -> Int = x + 10
 
-func stepTwice<T: Incrementable>(target: T) -> Int {
+fn stepTwice<T: Incrementable>(target: T) -> Int {
     target.increment()
     target.increment()
     return target.getValue()
 }
 
-func bumpMany(counter: Counter, times: Int) {
+fn bumpMany(counter: Counter, times: Int) {
     var i := 0
     while i < times {
         counter.increment()
@@ -111,7 +111,7 @@ comptime {
     }
 }
 
-func main() {
+fn main() {
     // Shared handle semantics & interior mutability on `let` binding
     let counter := Counter()
     let handleAlias := counter.sharedHandle()

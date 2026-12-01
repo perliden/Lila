@@ -28,7 +28,7 @@ final class LilaOptionalTests: XCTestCase {
         alias MaybeInt = Optional<Int>
 
         @sideEffects(IO.Console)
-        func show(opt: Optional<Int>) {
+        fn show(opt: Optional<Int>) {
             match opt {
                 Some(v) => { println(v) }
                 None => { println("none") }
@@ -54,7 +54,7 @@ final class LilaOptionalTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let o1 := Some(42)
             let o2: Optional<Int> := None
             let o3: Optional<Int32> := Some(7)
@@ -115,35 +115,35 @@ final class LilaOptionalTests: XCTestCase {
     func testCannotRedefineBuiltinOptional() async throws {
         await assertCompileError("""
         union Optional = | A | B
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Optional"))
         }
 
         await assertCompileError("""
         struct Optional { x: Int }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Optional"))
         }
 
         await assertCompileError("""
         object Optional { public let x: Int := 0 }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Optional"))
         }
 
         await assertCompileError("""
         let Optional := 10
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Optional"))
         }
 
         await assertCompileError("""
         alias Optional = Int
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Optional"))
         }
@@ -154,7 +154,7 @@ final class LilaOptionalTests: XCTestCase {
     func testOptionalCompileErrors() async throws {
         // Bare None without expected type cannot infer T
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x := None
         }
         """) { err in
@@ -163,7 +163,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Optional<Void> is disallowed
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional<Void> := None
         }
         """) { err in
@@ -172,7 +172,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Generic argument count mismatches
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional := None
         }
         """) { err in
@@ -180,7 +180,7 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional<Int, String> := None
         }
         """) { err in
@@ -189,7 +189,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Calling Optional(...) directly is undefinedFunction
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x := Optional(42)
         }
         """) { err in
@@ -198,7 +198,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Variant argument count mismatches
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional<Int> := Some()
         }
         """) { err in
@@ -206,7 +206,7 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional<Int> := Some(1, 2)
         }
         """) { err in
@@ -214,7 +214,7 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional<Int> := None(1)
         }
         """) { err in
@@ -223,7 +223,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Non-exhaustive match (missing None)
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x := Some(1)
             match x {
                 Some(v) => { println(v) }
@@ -235,7 +235,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Non-exhaustive match (missing Some)
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x: Optional<Int> := None
             match x {
                 None => { println("none") }
@@ -247,7 +247,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Unreachable / duplicate arm
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x := Some(1)
             match x {
                 _ => {}
@@ -259,7 +259,7 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x := Some(1)
             match x {
                 Some(a) => {}
@@ -273,8 +273,8 @@ final class LilaOptionalTests: XCTestCase {
 
         // Equality rejected when T is a function type
         await assertCompileError("""
-        func id(x: Int) -> Int = x
-        func main() {
+        fn id(x: Int) -> Int = x
+        fn main() {
             let a: Optional<(Int) -> Int> := Some(id)
             let b: Optional<(Int) -> Int> := None
             let eq := a == b
@@ -290,7 +290,7 @@ final class LilaOptionalTests: XCTestCase {
             | Some(v: T)
             | None
 
-        func main() {
+        fn main() {
             let o1: Optional<Int> := Some(10)
             let o2: Optional<Int> := None
             let m1: Maybe<Int> := Some(20)
@@ -319,7 +319,7 @@ final class LilaOptionalTests: XCTestCase {
         // Unconstrained Some / None when user Maybe<T> is also in scope is ambiguous
         await assertCompileError("""
         union Maybe<T> = | Some(v: T) | None
-        func main() {
+        fn main() {
             let x := Some(1)
         }
         """) { err in
@@ -333,7 +333,7 @@ final class LilaOptionalTests: XCTestCase {
 
         await assertCompileError("""
         union Maybe<T> = | Some(v: T) | None
-        func main() {
+        fn main() {
             let x := None
         }
         """) { err in
@@ -349,7 +349,7 @@ final class LilaOptionalTests: XCTestCase {
         let shadowed = """
         struct Some { x: Int }
 
-        func main() {
+        fn main() {
             let None := 99
             let s := Some(x: 5)
             let o1: Optional<Int> := Optional.Some(s.x + None)
@@ -371,33 +371,33 @@ final class LilaOptionalTests: XCTestCase {
 
     func testGenericsNestingAndResultInteraction() async throws {
         let source = """
-        func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
+        fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
             match opt {
                 Some(v) => { return v }
                 None => { return fallback }
             }
         }
 
-        func findEven(n: Int) -> Optional<Int> {
+        fn findEven(n: Int) -> Optional<Int> {
             if n == 0 {
                 return None
             }
             return Some(n * 2)
         }
 
-        func toResult(opt: Optional<Int>) -> Result<Int, String> {
+        fn toResult(opt: Optional<Int>) -> Result<Int, String> {
             match opt {
                 Some(v) => { return Ok(v) }
                 None => { return Err("missing") }
             }
         }
 
-        func doubleViaResult(n: Int) -> Result<Optional<Int>, String> {
+        fn doubleViaResult(n: Int) -> Result<Optional<Int>, String> {
             let val := try toResult(findEven(n))
             return Ok(Some(val + 1))
         }
 
-        func main() {
+        fn main() {
             println(unwrapOr(findEven(4), -1))
             println(unwrapOr(findEven(0), -1))
 
@@ -433,14 +433,14 @@ final class LilaOptionalTests: XCTestCase {
 
     func testComptimeAndPurityWithOptional() async throws {
         let source = """
-        @pure func safeDiv(a: Int, b: Int) -> Optional<Int> {
+        @pure fn safeDiv(a: Int, b: Int) -> Optional<Int> {
             if b == 0 {
                 return None
             }
             return Some(a / b)
         }
 
-        comptime func ctLookup(flag: Bool) -> Optional<Int> {
+        comptime fn ctLookup(flag: Bool) -> Optional<Int> {
             if flag {
                 return Some(123)
             }
@@ -460,7 +460,7 @@ final class LilaOptionalTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let folded := comptime ctLookup(true)
             match folded {
                 Some(v) => { println(v) }
@@ -490,14 +490,14 @@ final class LilaOptionalTests: XCTestCase {
             }
         }
 
-        func makeResource(create: Bool) -> Optional<single ptr Resource> {
+        fn makeResource(create: Bool) -> Optional<single ptr Resource> {
             if !create {
                 return None
             }
             return Some(Resource(id: 10))
         }
 
-        func main() {
+        fn main() {
             match makeResource(true) {
                 Some(p) => { println(p.id) }
                 None => { println("none") }
@@ -519,8 +519,8 @@ final class LilaOptionalTests: XCTestCase {
         // Cannot match by value on addressable non-copyable Optional<single ptr Resource>
         await assertCompileError("""
         struct Resource { id: Int }
-        func makeResource() -> Optional<single ptr Resource> = Some(Resource(id: 1))
-        func main() {
+        fn makeResource() -> Optional<single ptr Resource> = Some(Resource(id: 1))
+        fn main() {
             let a := makeResource()
             match a {
                 Some(p) => { println(p.id) }
@@ -541,7 +541,7 @@ final class LilaOptionalTests: XCTestCase {
         object Holder {
             isolated var opt: Optional<multiple ptr Node>
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .isolationError = err else {
                 XCTFail("expected isolationError, got \(err)")
@@ -554,14 +554,14 @@ final class LilaOptionalTests: XCTestCase {
         struct Data { v: Int }
         object Holder {
             isolated var opt: Optional<single mut ptr Data>
-            public func read() -> Int {
+            public fn read() -> Int {
                 match self.opt {
                     None => { return 0 }
                     Some(p) => { return p.v }
                 }
             }
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .isolationError = err else {
                 XCTFail("expected isolationError, got \(err)")
@@ -571,14 +571,14 @@ final class LilaOptionalTests: XCTestCase {
 
         // Returning Optional<Int> from std.threads.launch / std.threads.join
         let threadSource = """
-        @pure func computeOpt(ok: Bool) -> Optional<Int> {
+        @pure fn computeOpt(ok: Bool) -> Optional<Int> {
             if ok {
                 return Some(88)
             }
             return None
         }
 
-        func main() {
+        fn main() {
             let h1 := std.threads.launch(invocation computeOpt(true))
             let h2 := std.threads.launch(invocation computeOpt(false))
             match std.threads.join(takes h1) {
@@ -602,14 +602,14 @@ final class LilaOptionalTests: XCTestCase {
 
         public union Alt<T> = | Some(v: T) | None
 
-        public func findPositive(x: Int) -> Optional<Int> {
+        public fn findPositive(x: Int) -> Optional<Int> {
             if x > 0 {
                 return Some(x)
             }
             return None
         }
 
-        public func findAlt(x: Int) -> Alt<Int> {
+        public fn findAlt(x: Int) -> Alt<Int> {
             if x > 0 {
                 return Some(x * 10)
             }
@@ -619,7 +619,7 @@ final class LilaOptionalTests: XCTestCase {
         let main = LilaSourceFile(name: "main.lila", source: """
         open Lookup
 
-        func main() {
+        fn main() {
             match findPositive(5) {
                 Some(v) => { println(v) }
                 None => { println("none") }
@@ -641,7 +641,7 @@ final class LilaOptionalTests: XCTestCase {
         let ambMain = LilaSourceFile(name: "main.lila", source: """
         open Lookup
 
-        func main() {
+        fn main() {
             let x := Some(1)
         }
         """)
@@ -660,9 +660,9 @@ final class LilaOptionalTests: XCTestCase {
         // Cannot declare a module named Optional
         let modOptional = LilaSourceFile(name: "opt.lila", source: """
         module Optional
-        public func f() -> Int = 1
+        public fn f() -> Int = 1
         """)
-        let okMain = LilaSourceFile(name: "main.lila", source: "func main() {}")
+        let okMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
             try await LilaInterpreter.runAndCaptureOutput(files: [modOptional, okMain])
         ) { err in
@@ -675,11 +675,11 @@ final class LilaOptionalTests: XCTestCase {
 
         struct Secret { code: Int }
 
-        public func expose() -> Optional<Secret> {
+        public fn expose() -> Optional<Secret> {
             return None
         }
         """)
-        let leakMain = LilaSourceFile(name: "main.lila", source: "func main() {}")
+        let leakMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
             try await LilaInterpreter.runAndCaptureOutput(files: [leakMod, leakMain])
         ) { err in
@@ -693,7 +693,7 @@ final class LilaOptionalTests: XCTestCase {
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: """
-            func nonZero(x: Int) -> Optional<Int> {
+            fn nonZero(x: Int) -> Optional<Int> {
                 if x == 0 { return None }
                 return Some(x)
             }

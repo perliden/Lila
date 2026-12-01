@@ -12,21 +12,21 @@ struct Point {
 /*
   Feature 6: Functions
 */
-func fibonacci(n: Int32) -> Int32 {
+fn fibonacci(n: Int32) -> Int32 {
     if n <= 1 {
         return n
     }
     return fibonacci(n - 1) + fibonacci(n - 2)
 }
 
-func printHeader(title: String) {
+fn printHeader(title: String) {
     println("=== " ++ title ++ " ===")
 }
 
 // Global variable declarations
 var counter: Int32 := 0
 
-func main() -> Int32 {
+fn main() -> Int32 {
     printHeader("Testing Lila Features")
 
     // Feature 1: Comments are working (as seen here)

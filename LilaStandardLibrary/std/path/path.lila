@@ -10,12 +10,12 @@ open std.string {
 }
 
 @pure
-public func isAbsolute(p: String) -> Bool {
+public fn isAbsolute(p: String) -> Bool {
     return startsWith(p, "/")
 }
 
 @pure
-public func join(a: String, b: String) -> String {
+public fn join(a: String, b: String) -> String {
     if __strByteLen(b) == 0 {
         return a
     }
@@ -29,7 +29,7 @@ public func join(a: String, b: String) -> String {
 }
 
 @pure
-fileprivate func trimTrailingSlashes(p: String) -> String {
+fileprivate fn trimTrailingSlashes(p: String) -> String {
     var end := __strLen(p)
     while end > 0 && __strCharAt(p, end - 1) == "/" {
         end := end - 1
@@ -44,7 +44,7 @@ fileprivate func trimTrailingSlashes(p: String) -> String {
 }
 
 @pure
-public func dirname(p: String) -> String {
+public fn dirname(p: String) -> String {
     if __strByteLen(p) == 0 {
         return "."
     }
@@ -68,7 +68,7 @@ public func dirname(p: String) -> String {
 }
 
 @pure
-public func basename(p: String) -> String {
+public fn basename(p: String) -> String {
     if __strByteLen(p) == 0 {
         return ""
     }
@@ -89,7 +89,7 @@ public func basename(p: String) -> String {
 }
 
 @pure
-public func extension(p: String) -> Optional<String> {
+public fn extension(p: String) -> Optional<String> {
     let base := basename(p)
     if __strByteLen(base) == 0 || base == "/" || base == "." || base == ".." {
         return None
@@ -108,7 +108,7 @@ public func extension(p: String) -> Optional<String> {
 }
 
 @pure
-public func stem(p: String) -> String {
+public fn stem(p: String) -> String {
     let base := basename(p)
     if __strByteLen(base) == 0 || base == "/" || base == "." || base == ".." {
         return base
@@ -126,7 +126,7 @@ public func stem(p: String) -> String {
 }
 
 @sideEffects(none)
-public func normalize(p: String) -> String {
+public fn normalize(p: String) -> String {
     if __strByteLen(p) == 0 {
         return "."
     }

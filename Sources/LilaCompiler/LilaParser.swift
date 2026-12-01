@@ -64,7 +64,7 @@ public struct LilaParseError: Error, Equatable, Sendable, CustomStringConvertibl
 enum LilaLexicon {
     static let keywords: Set<String> = [
         "let", "var", "if", "else", "print", "println", "true", "false",
-        "while", "for", "in", "break", "continue", "func", "return", "struct",
+        "while", "for", "in", "break", "continue", "fn", "return", "struct",
         "object", "public", "private", "fileprivate", "isolated", "mutating", "self", "init",
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
         "union", "match", "compileError", "module", "open", "invocation", "try", "where",
@@ -1554,7 +1554,7 @@ struct TypespecBodyParser: Parser {
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
                 throw LilaSyntaxError(
-                    "expected typespec requirement ('type', 'let', 'var', 'func', 'mutating func', or 'operator')",
+                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', or 'operator')",
                     at: input
                 )
             }
@@ -1611,7 +1611,7 @@ struct TypespecBodyParser: Parser {
                 }
                 members.append(.field(isMutable: isMutable, name: fieldName, type: fieldType))
 
-            case "mutating", "func":
+            case "mutating", "fn":
                 var isMutating = false
                 if kw == "mutating" {
                     isMutating = true
@@ -1620,7 +1620,7 @@ struct TypespecBodyParser: Parser {
                     if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
                         throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
                     }
-                    try Keyword("func").parse(&input)
+                    try Keyword("fn").parse(&input)
                 } else {
                     input = kwProbe
                 }
@@ -1680,7 +1680,7 @@ struct TypespecBodyParser: Parser {
 
             default:
                 throw LilaSyntaxError(
-                    "expected typespec requirement ('type', 'let', 'var', 'func', 'mutating func', or 'operator'), found '\(kw)'",
+                    "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', or 'operator'), found '\(kw)'",
                     at: input
                 )
             }
@@ -2757,16 +2757,16 @@ struct WhereDeclarationParser: Parser {
             }
             guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
                   let (targetWord, rest) = LilaLexicon.peekWord(input) else {
-                throw LilaSyntaxError("expected 'func', 'comptime func', or 'object' after annotation", at: input)
+                throw LilaSyntaxError("expected 'fn', 'comptime fn', or 'object' after annotation", at: input)
             }
             switch targetWord {
-            case "func":
+            case "fn":
                 return try FuncDeclarationParser(annotations: annotations, isComptime: false, inWhereModule: true).parse(&input)
             case "comptime":
                 var afterComptime = rest
                 try Spaces().parse(&afterComptime)
-                guard LilaLexicon.peekWord(afterComptime)?.word == "func" else {
-                    throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+                guard LilaLexicon.peekWord(afterComptime)?.word == "fn" else {
+                    throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
                 }
                 return try FuncDeclarationParser(annotations: annotations, isComptime: true, inWhereModule: true).parse(&input)
             case "object":
@@ -2774,7 +2774,7 @@ struct WhereDeclarationParser: Parser {
             case "synchronized":
                 return try parseAfterSynchronizedKeyword(visibility: .private, annotations: annotations, input: &input)
             default:
-                throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+                throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
             }
         }
 
@@ -2785,12 +2785,12 @@ struct WhereDeclarationParser: Parser {
                 throw LilaCompileError.whereDeclNotAllowed(kind: "visibility modifier '\(word)'")
             }
             switch word {
-            case "func":
+            case "fn":
                 return try FuncDeclarationParser(inWhereModule: true).parse(&input)
             case "comptime":
                 var afterComptime = wordProbe
                 try Spaces().parse(&afterComptime)
-                if LilaLexicon.peekWord(afterComptime)?.word == "func" {
+                if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
                     return try FuncDeclarationParser(annotations: .empty, isComptime: true, inWhereModule: true).parse(&input)
                 }
                 if afterComptime.first == LilaLexicon.blockOpen {
@@ -2809,7 +2809,7 @@ struct WhereDeclarationParser: Parser {
     }
 }
 
-/// `[public|private] [comptime] func name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr) [where ...]`
+/// `[public|private] [comptime] fn name [<T, ...>] (p1: T1, p2: T2) [-> TR] (block | = expr) [where ...]`
 struct FuncDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
@@ -2822,7 +2822,7 @@ struct FuncDeclarationParser: Parser {
             try Keyword("comptime").parse(&input)
             try Spaces().parse(&input)
         }
-        try Keyword("func").parse(&input)
+        try Keyword("fn").parse(&input)
         try Spaces().parse(&input)
         let name = try Name(role: "function name").parse(&input)
         let typeParams = try parseOptionalGenericParams(&input)
@@ -3019,7 +3019,7 @@ struct ObjectDeclarationParser: Parser {
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
                 throw LilaSyntaxError(
-                    "expected member declaration ('let', 'var', 'func', 'mutating func', 'operator', or 'type')",
+                    "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type')",
                     at: input
                 )
             }
@@ -3093,7 +3093,7 @@ struct ObjectDeclarationParser: Parser {
                     docComment: pendingDoc
                 ))
 
-            case "mutating", "func":
+            case "mutating", "fn":
                 if explicitVisibility == .isolated {
                     throw LilaSyntaxError("'isolated' can only be used on object fields, not methods or initializers", at: visPos)
                 }
@@ -3108,14 +3108,14 @@ struct ObjectDeclarationParser: Parser {
                     if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
                         throw LilaSyntaxError("'deinit' cannot be marked 'mutating'", at: input)
                     }
-                    try Keyword("func").parse(&input)
+                    try Keyword("fn").parse(&input)
                 } else {
                     input = kwProbe
                 }
                 try Spaces().parse(&input)
                 let memberPos = input
                 if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
-                    throw LilaSyntaxError("'deinit' cannot be declared with 'func'; write 'deinit { ... }'", at: memberPos)
+                    throw LilaSyntaxError("'deinit' cannot be declared with 'fn'; write 'deinit { ... }'", at: memberPos)
                 }
                 if let (nextWord, restAfterInit) = LilaLexicon.peekWord(input), nextWord == "init" {
                     if isMutating {
@@ -3220,7 +3220,7 @@ struct ObjectDeclarationParser: Parser {
 
             default:
                 throw LilaSyntaxError(
-                    "expected member declaration ('let', 'var', 'func', 'mutating func', 'operator', or 'type'), found '\(kw)'",
+                    "expected member declaration ('let', 'var', 'fn', 'mutating fn', 'operator', or 'type'), found '\(kw)'",
                     at: input
                 )
             }
@@ -3726,16 +3726,16 @@ struct StatementParser: Parser {
             }
             guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
                   let (targetWord, rest) = LilaLexicon.peekWord(input) else {
-                throw LilaSyntaxError("expected 'func', 'comptime func', or 'object' after annotation", at: input)
+                throw LilaSyntaxError("expected 'fn', 'comptime fn', or 'object' after annotation", at: input)
             }
             switch targetWord {
-            case "func":
+            case "fn":
                 return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: false).parse(&input)
             case "comptime":
                 var afterComptime = rest
                 try Spaces().parse(&afterComptime)
-                guard LilaLexicon.peekWord(afterComptime)?.word == "func" else {
-                    throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+                guard LilaLexicon.peekWord(afterComptime)?.word == "fn" else {
+                    throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
                 }
                 return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
             case "object":
@@ -3743,7 +3743,7 @@ struct StatementParser: Parser {
             case "synchronized":
                 return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
             default:
-                throw LilaSyntaxError("annotations can only be applied to 'func', 'comptime func', or 'object' declarations", at: input)
+                throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', or 'object' declarations", at: input)
             }
         }
 
@@ -3761,7 +3761,7 @@ struct StatementParser: Parser {
                 input = wordProbe
                 try Spaces().parse(&input)
                 if input.first == "@" {
-                    throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@pure \(word) func ...')", at: input)
+                    throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@pure \(word) fn ...')", at: input)
                 }
                 guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) else {
                     throw LilaSyntaxError("expected declaration after '\(word)'", at: input)
@@ -3778,15 +3778,15 @@ struct StatementParser: Parser {
                     return try OpenDeclarationParser(isPublic: true).parse(&input)
                 case "let":
                     return try LetDeclaration(visibility: visibility).parse(&input)
-                case "func":
+                case "fn":
                     return try FuncDeclarationParser(visibility: visibility).parse(&input)
                 case "comptime":
                     var afterComptime = targetProbe
                     try Spaces().parse(&afterComptime)
-                    if LilaLexicon.peekWord(afterComptime)?.word == "func" {
+                    if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
                         return try FuncDeclarationParser(visibility: visibility, annotations: .empty, isComptime: true).parse(&input)
                     }
-                    throw LilaSyntaxError("'\(word)' cannot modify 'comptime' block; only 'comptime func' may have a visibility modifier", at: input)
+                    throw LilaSyntaxError("'\(word)' cannot modify 'comptime' block; only 'comptime fn' may have a visibility modifier", at: input)
                 case "struct":
                     return try StructDeclarationParser(visibility: visibility).parse(&input)
                 case "union":
@@ -3828,11 +3828,11 @@ struct StatementParser: Parser {
             case "for": return try ForStatementParser().parse(&input)
             case "break": return try BreakStatementParser().parse(&input)
             case "continue": return try ContinueStatementParser().parse(&input)
-            case "func": return try FuncDeclarationParser().parse(&input)
+            case "fn": return try FuncDeclarationParser().parse(&input)
             case "comptime":
                 var afterComptime = wordProbe
                 try Spaces().parse(&afterComptime)
-                if LilaLexicon.peekWord(afterComptime)?.word == "func" {
+                if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
                     return try FuncDeclarationParser(annotations: .empty, isComptime: true).parse(&input)
                 }
                 if afterComptime.first == LilaLexicon.blockOpen {
@@ -3885,7 +3885,7 @@ struct StatementParser: Parser {
                 )
             case "where":
                 throw LilaSyntaxError(
-                    "'where' must immediately follow a callable declaration ('func', 'init', 'deinit', or 'operator')",
+                    "'where' must immediately follow a callable declaration ('fn', 'init', 'deinit', or 'operator')",
                     at: probe
                 )
             default:

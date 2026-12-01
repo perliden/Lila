@@ -35,43 +35,43 @@ struct Pair {
 }
 
 @sideEffects(IO.Console)
-func inspectReadOnly(d: local ptr Data) {
+fn inspectReadOnly(d: local ptr Data) {
     println(d.value)
 }
 
-func setValue(d: local mut ptr Data, v: Int) {
+fn setValue(d: local mut ptr Data, v: Int) {
     d.value := v
 }
 
-func forwardMutate(d: local mut ptr Data, v: Int) {
+fn forwardMutate(d: local mut ptr Data, v: Int) {
     setValue(mut d, v)
 }
 
 @sideEffects(IO.Console)
-func sumTwice(a: local ptr Data, b: local ptr Data) -> Int {
+fn sumTwice(a: local ptr Data, b: local ptr Data) -> Int {
     return a.value + b.value
 }
 
 @sideEffects(IO.Console)
-func showAliasedLocal(d: local multiple ptr Data) {
+fn showAliasedLocal(d: local multiple ptr Data) {
     let alias1 := d
     let alias2 := d
     println(alias1.value + alias2.value)
 }
 
 @sideEffects(IO.Console)
-func consumeResource(takes r: single ptr Resource) {
+fn consumeResource(takes r: single ptr Resource) {
     println(100 + r.id)
 }
 
-func makeResource(id: Int) -> single ptr Resource {
+fn makeResource(id: Int) -> single ptr Resource {
     let r: single ptr Resource := Resource(id: id)
     return r
 }
 
-func takeShorthand(takes p: ptr Data) -> Int = p.value
+fn takeShorthand(takes p: ptr Data) -> Int = p.value
 
-func main() {
+fn main() {
     // Local read-only and mutable access
     var x := Data(value: 1)
     inspectReadOnly(x)

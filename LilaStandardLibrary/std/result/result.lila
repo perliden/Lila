@@ -1,7 +1,7 @@
 module std.result
 
 @pure
-public func isOk<T, E>(res: Result<T, E>) -> Bool {
+public fn isOk<T, E>(res: Result<T, E>) -> Bool {
     match res {
         Ok(_) => { return true }
         Err(_) => { return false }
@@ -9,12 +9,12 @@ public func isOk<T, E>(res: Result<T, E>) -> Bool {
 }
 
 @pure
-public func isErr<T, E>(res: Result<T, E>) -> Bool {
+public fn isErr<T, E>(res: Result<T, E>) -> Bool {
     return !isOk<T, E>(res)
 }
 
 @pure
-public func unwrapOr<T, E>(res: Result<T, E>, fallback: T) -> T {
+public fn unwrapOr<T, E>(res: Result<T, E>, fallback: T) -> T {
     match res {
         Ok(v) => { return v }
         Err(_) => { return fallback }
@@ -22,7 +22,7 @@ public func unwrapOr<T, E>(res: Result<T, E>, fallback: T) -> T {
 }
 
 @pure
-public func unwrapOrElse<T, E>(res: Result<T, E>, f: @pure (E) -> T) -> T {
+public fn unwrapOrElse<T, E>(res: Result<T, E>, f: @pure (E) -> T) -> T {
     match res {
         Ok(v) => { return v }
         Err(e) => { return f(e) }
@@ -30,7 +30,7 @@ public func unwrapOrElse<T, E>(res: Result<T, E>, f: @pure (E) -> T) -> T {
 }
 
 @pure
-public func expect<T, E>(res: Result<T, E>, message: String) -> T {
+public fn expect<T, E>(res: Result<T, E>, message: String) -> T {
     match res {
         Ok(v) => { return v }
         Err(_) => { __trap(message) }
@@ -38,7 +38,7 @@ public func expect<T, E>(res: Result<T, E>, message: String) -> T {
 }
 
 @pure
-public func map<T, U, E>(res: Result<T, E>, f: @pure (T) -> U) -> Result<U, E> {
+public fn map<T, U, E>(res: Result<T, E>, f: @pure (T) -> U) -> Result<U, E> {
     match res {
         Ok(v) => { return Ok(f(v)) }
         Err(e) => { return Err(e) }
@@ -46,7 +46,7 @@ public func map<T, U, E>(res: Result<T, E>, f: @pure (T) -> U) -> Result<U, E> {
 }
 
 @pure
-public func mapErr<T, E, F>(res: Result<T, E>, f: @pure (E) -> F) -> Result<T, F> {
+public fn mapErr<T, E, F>(res: Result<T, E>, f: @pure (E) -> F) -> Result<T, F> {
     match res {
         Ok(v) => { return Ok(v) }
         Err(e) => { return Err(f(e)) }
@@ -54,7 +54,7 @@ public func mapErr<T, E, F>(res: Result<T, E>, f: @pure (E) -> F) -> Result<T, F
 }
 
 @pure
-public func andThen<T, U, E>(res: Result<T, E>, f: @pure (T) -> Result<U, E>) -> Result<U, E> {
+public fn andThen<T, U, E>(res: Result<T, E>, f: @pure (T) -> Result<U, E>) -> Result<U, E> {
     match res {
         Ok(v) => { return f(v) }
         Err(e) => { return Err(e) }
@@ -62,7 +62,7 @@ public func andThen<T, U, E>(res: Result<T, E>, f: @pure (T) -> Result<U, E>) ->
 }
 
 @pure
-public func orElse<T, E, F>(res: Result<T, E>, f: @pure (E) -> Result<T, F>) -> Result<T, F> {
+public fn orElse<T, E, F>(res: Result<T, E>, f: @pure (E) -> Result<T, F>) -> Result<T, F> {
     match res {
         Ok(v) => { return Ok(v) }
         Err(e) => { return f(e) }
@@ -70,7 +70,7 @@ public func orElse<T, E, F>(res: Result<T, E>, f: @pure (E) -> Result<T, F>) -> 
 }
 
 @pure
-public func ok<T, E>(res: Result<T, E>) -> Optional<T> {
+public fn ok<T, E>(res: Result<T, E>) -> Optional<T> {
     match res {
         Ok(v) => { return Some(v) }
         Err(_) => { return None }
@@ -78,7 +78,7 @@ public func ok<T, E>(res: Result<T, E>) -> Optional<T> {
 }
 
 @pure
-public func err<T, E>(res: Result<T, E>) -> Optional<E> {
+public fn err<T, E>(res: Result<T, E>) -> Optional<E> {
     match res {
         Ok(_) => { return None }
         Err(e) => { return Some(e) }

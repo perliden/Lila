@@ -8,7 +8,7 @@ module Geometry
 
 public let SCALE_FACTOR: Int := 2
 
-func doubleValue(v: Int) -> Int = v * SCALE_FACTOR
+fn doubleValue(v: Int) -> Int = v * SCALE_FACTOR
 
 public module Shapes {
     public struct Rect {
@@ -16,7 +16,7 @@ public module Shapes {
         height: Int
     }
 
-    public func area(r: Rect) -> Int = r.width * r.height
+    public fn area(r: Rect) -> Int = r.width * r.height
 
-    public func perimeter(r: Rect) -> Int = doubleValue(r.width + r.height)
+    public fn perimeter(r: Rect) -> Int = doubleValue(r.width + r.height)
 }

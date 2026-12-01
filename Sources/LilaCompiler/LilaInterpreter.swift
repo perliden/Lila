@@ -3469,7 +3469,7 @@ public final class LilaInterpreter: Sendable {
         return (collector.buffer, warningCollector.warnings)
     }
 
-    /// Interactive REPL execution: executes statements and expressions directly without requiring `func main()`.
+    /// Interactive REPL execution: executes statements and expressions directly without requiring `fn main()`.
     @discardableResult
     public func runInteractive(
         source: String,

@@ -11,7 +11,7 @@
 
 open Geometry.Shapes
 
-func main() {
+fn main() {
     let rect := Rect(width: 6, height: 4)
     Formatting.Labels.printRectSummary("Box", rect)
     println(Geometry.SCALE_FACTOR)

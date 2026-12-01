@@ -126,7 +126,7 @@ This makes C and LLVM code generation much simpler later because all lifetime/dr
 
 ### 2.6 In-Place Mutable References (`Ref`)
 
-In LILA, `mut` arguments (e.g. `bump(mut box.inner.count)`), `mutating func` receivers, and member assignments (`a.b.c := 1`) mutate data *in place*.
+In LILA, `mut` arguments (e.g. `bump(mut box.inner.count)`), `mutating fn` receivers, and member assignments (`a.b.c := 1`) mutate data *in place*.
 
 Rather than evaluating a copy, passing it to a function, and copying it back with fragile string paths, `LilaIR` has a first-class **`Ref`** value (a typed pointer/reference to a storage location):
 - `ref_local %r` — reference to a local register
@@ -142,7 +142,7 @@ When a `mutating` method or `local mut ptr` parameter receives a `Ref`, mutation
 In LILA, nested functions can read and mutate outer local variables from enclosing scopes (and even outlive the loop iteration or function that created them).
 
 To support this cleanly in a register VM (and later in C):
-1. **Capture Analysis**: Before lowering a function, the compiler scans any nested `func` inside it to find which outer locals are referenced by inner functions.
+1. **Capture Analysis**: Before lowering a function, the compiler scans any nested `fn` inside it to find which outer locals are referenced by inner functions.
 2. **Capture Cells (Upvalues)**: Any outer local that is captured is stored in a small heap-allocated box called a **capture cell** (`alloc_cell`, `load_cell`, `store_cell`). Both the outer function and the inner function read/write through the same cell, so mutations are shared and the variable stays alive if the nested function escapes.
 3. **Fat Function Values**: Every function value in the VM (and C) is a pair `(funcID, captures[])`. Top-level and non-capturing functions simply have an empty capture array (`captures = []`, or `env = NULL` in C).
 

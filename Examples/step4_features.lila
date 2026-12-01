@@ -10,13 +10,13 @@ newtype CustomerID = Int
 newtype SpecialCustomerID = CustomerID
 newtype Celsius = Float
 
-func toFahrenheit(temperature: Celsius) -> Float {
+fn toFahrenheit(temperature: Celsius) -> Float {
     return Float(temperature) * 1.8 + 32.0
 }
 
 alias toF = toFahrenheit
 
-func main() -> Int {
+fn main() -> Int {
     let defaultInt := 100
     let small: Int16 := -32768
     let unsignedVal: UInt32 := 4294967295

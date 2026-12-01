@@ -34,31 +34,31 @@ final class LilaWhereModuleTests: XCTestCase {
     func testSyntaxFormsAndFormatting() async throws {
         let source = """
         // Empty where block, multiline placement, same-line and next-line braceless forms, expression bodies
-        func emptyWhere(x: Int) -> Int {
+        fn emptyWhere(x: Int) -> Int {
             return x + 1
         } where {}
 
-        func bracelessSameLine(x: Int) -> Int = double(x) where func double(a) = a * 2
+        fn bracelessSameLine(x: Int) -> Int = double(x) where fn double(a) = a * 2
 
-        func bracelessNextLine(a: Int, b: Int) -> Int {
+        fn bracelessNextLine(a: Int, b: Int) -> Int {
             return square(a) + square(b)
         }
         where
-            func square(n) = n * n
+            fn square(n) = n * n
 
-        func bracedMultiline(n: Int) -> Int {
+        fn bracedMultiline(n: Int) -> Int {
             return inc(triple(n))
         }
         where {
-            func triple(v) = v * 3
-            func inc(v) = v + 1
+            fn triple(v) = v * 3
+            fn inc(v) = v + 1
         }
 
-        func withAnnotatedBraceless(x: Int) -> Int = helper(x)
+        fn withAnnotatedBraceless(x: Int) -> Int = helper(x)
         where
-            @pure func helper(v) = v + 10
+            @pure fn helper(v) = v + 10
 
-        func main() {
+        fn main() {
             println(emptyWhere(4))
             println(bracelessSameLine(5))
             println(bracelessNextLine(3, 4))
@@ -73,25 +73,25 @@ final class LilaWhereModuleTests: XCTestCase {
         let invalidSources = [
             // Second where clause on same callable
             """
-            func f() -> Int = 1
-            where { func a() = 1 }
-            where { func b() = 2 }
+            fn f() -> Int = 1
+            where { fn a() = 1 }
+            where { fn b() = 2 }
             """,
             // Opening '{' on subsequent line
             """
-            func f() -> Int = a()
+            fn f() -> Int = a()
             where
             {
-                func a() = 1
+                fn a() = 1
             }
             """,
             // Stray where without preceding callable
             """
             let x := 1
-            where { func a() = 1 }
+            where { fn a() = 1 }
             """,
             // `where` reserved keyword cannot be used as identifier
-            "func where() -> Int = 1",
+            "fn where() -> Int = 1",
             "let where := 5",
         ]
         for bad in invalidSources {
@@ -105,7 +105,7 @@ final class LilaWhereModuleTests: XCTestCase {
         let source = """
         open std.collections
 
-        func runDemo() -> Int {
+        fn runDemo() -> Int {
             let pair := Boxed(first: OFFSET, second: comptime scaled(BASE))
             let shape := Shape.Rect(w: pair.first, h: pair.second)
             let tagged := MyTag(pair.second)
@@ -133,7 +133,7 @@ final class LilaWhereModuleTests: XCTestCase {
             alias TagAlias = MyTag
 
             typespec Combiner = object {
-                func combine(a: Int, b: Int) -> Int
+                fn combine(a: Int, b: Int) -> Int
             }
 
             sealed typespec LocalFlag for Int, String = object {}
@@ -147,16 +147,16 @@ final class LilaWhereModuleTests: XCTestCase {
 
             object Accum {
                 private var total: Int
-                public func init(start: Int) { self.total := start }
-                public mutating func add(delta: Int) { self.total := self.total + delta }
-                public func read() -> Int = self.total
+                public fn init(start: Int) { self.total := start }
+                public mutating fn add(delta: Int) { self.total := self.total + delta }
+                public fn read() -> Int = self.total
             }
 
-            comptime func scaled(x: Int) -> Int = x * BASE
-            func step() -> Int = StepFnImpl()
-            func StepFnImpl() -> Int = 5
+            comptime fn scaled(x: Int) -> Int = x * BASE
+            fn step() -> Int = StepFnImpl()
+            fn StepFnImpl() -> Int = 5
 
-            func matchArea(s: Shape) -> Int {
+            fn matchArea(s: Shape) -> Int {
                 match s {
                     Rect(w, h) => { return w * h }
                     Empty => { return 0 }
@@ -164,7 +164,7 @@ final class LilaWhereModuleTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             println(runDemo())
         }
         """
@@ -174,12 +174,12 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testCircularWhereConstantsRejected() async {
         let source = """
-        func test() -> Int = A
+        fn test() -> Int = A
         where {
             let A := B + 1
             let B := A + 1
         }
-        func main() { println(test()) }
+        fn main() { println(test()) }
         """
         await assertCompileError(source) { err in
             if case .circularConstant = err { return }
@@ -191,35 +191,35 @@ final class LilaWhereModuleTests: XCTestCase {
         let cases = [
             // var not allowed
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { var count := 0 }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { var count := 0 }
             """,
             // visibility modifiers directly inside where not allowed
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { public func g() = 1 }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { public fn g() = 1 }
             """,
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { private let c := 1 }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { private let c := 1 }
             """,
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { isolated struct S { x: Int } }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { isolated struct S { x: Int } }
             """,
             // module declaration inside where not allowed
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { module M { public func g() -> Int = 1 } }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { module M { public fn g() -> Int = 1 } }
             """,
             // executable statement directly inside where not allowed
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { println("hi") }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { println("hi") }
             """,
             """
-            func main() { println(f()) }
-            func f() -> Int = 1 where { if true { return 1 } }
+            fn main() { println(f()) }
+            fn f() -> Int = 1 where { if true { return 1 } }
             """,
         ]
         for bad in cases {
@@ -230,16 +230,16 @@ final class LilaWhereModuleTests: XCTestCase {
     func testOpenInsideWhereDoesNotLeak() async throws {
         let okSource = """
         module HelperMod {
-            public func magic() -> Int = 77
+            public fn magic() -> Int = 77
         }
 
-        func run() -> Int = getMagic()
+        fn run() -> Int = getMagic()
         where {
             open HelperMod
-            func getMagic() = magic()
+            fn getMagic() = magic()
         }
 
-        func main() {
+        fn main() {
             println(run())
         }
         """
@@ -247,10 +247,10 @@ final class LilaWhereModuleTests: XCTestCase {
 
         let leakSource = """
         module HelperMod {
-            public func magic() -> Int = 77
+            public fn magic() -> Int = 77
         }
 
-        func run() -> Int {
+        fn run() -> Int {
             // `magic` was only opened inside `where`, so it must NOT be visible in `run`'s body
             return magic()
         }
@@ -259,7 +259,7 @@ final class LilaWhereModuleTests: XCTestCase {
             let dummy := 1
         }
 
-        func main() {
+        fn main() {
             println(run())
         }
         """
@@ -274,7 +274,7 @@ final class LilaWhereModuleTests: XCTestCase {
             val: Int32
         }
 
-        func demo(v: Int32, flag: Bool) -> Int {
+        fn demo(v: Int32, flag: Bool) -> Int {
             let b := makeBox(v)
             let scaled := scaleFloat(2.5)
             doLog(v)
@@ -286,55 +286,55 @@ final class LilaWhereModuleTests: XCTestCase {
         }
         where {
             // Single & mixed params, body constraint from struct field + literal specialization to Int32
-            func makeBox(x) = Box(val: x)
+            fn makeBox(x) = Box(val: x)
 
             // Float literal defaulting to Float64
-            func scaleFloat(f) = f * 2.0
+            fn scaleFloat(f) = f * 2.0
 
             // Block body with no `return expr` -> infers Void
-            func doLog(x: Int32) {
+            fn doLog(x: Int32) {
                 if x < Int32(0) {
                     return
                 }
             }
 
             // Explicit `takes` inferred from call site
-            func consumeBox(takes b) = b.val
+            fn consumeBox(takes b) = b.val
 
             // Self-recursion with base case + int literal defaulting to Int
-            func fact(n) {
+            fn fact(n) {
                 if n <= 1 { return 1 }
                 return n * fact(n - 1)
             }
 
             // Mutual recursion
-            func isEven(n) -> Bool {
+            fn isEven(n) -> Bool {
                 if n == 0 { return true }
                 return isOdd(n - 1)
             }
-            func isOdd(n) {
+            fn isOdd(n) {
                 if n == 0 { return false }
                 return isEven(n - 1)
             }
 
             // Binary operator and conditional expression inference
-            func pick(cond: Bool, a, b) {
+            fn pick(cond: Bool, a, b) {
                 if cond { return a }
                 return b
             }
 
             // Chained inference across helpers
-            func inc(x) = x + 1
-            func useTwice(x) = inc(inc(x))
+            fn inc(x) = x + 1
+            fn useTwice(x) = inc(inc(x))
         }
 
-        func higherOrder(fn: (Int) -> Int, x: Int) -> Int = fn(x)
+        fn higherOrder(f: (Int) -> Int, x: Int) -> Int = f(x)
 
-        func passAsValue() -> Int = higherOrder(triple, 7)
+        fn passAsValue() -> Int = higherOrder(triple, 7)
         where
-            func triple(x) = x * 3
+            fn triple(x) = x * 3
 
-        func main() {
+        fn main() {
             println(demo(Int32(3), true))
             println(passAsValue())
         }
@@ -346,10 +346,10 @@ final class LilaWhereModuleTests: XCTestCase {
                 with: "return Int(b.val) + Int(scaled) + fib + boolToInt(mutual) + Int(moved) + pick(flag, 10, 20) + useTwice(4)"
             )
             .replacingOccurrences(
-                of: "func useTwice(x) = inc(inc(x))",
+                of: "fn useTwice(x) = inc(inc(x))",
                 with: """
-                func useTwice(x) = inc(inc(x))
-                func boolToInt(b) { if b { return 1 }; return 0 }
+                fn useTwice(x) = inc(inc(x))
+                fn boolToInt(b) { if b { return 1 }; return 0 }
                 """
             )
         // 3 + 5 + 120 + 1 + 9 + 10 + 6 = 154
@@ -359,63 +359,63 @@ final class LilaWhereModuleTests: XCTestCase {
     func testTypeInferenceFailureCases() async {
         // 1. Uncalled unannotated helper -> cannotInferWhereParamType
         await assertCompileError("""
-        func f() -> Int = 1
-        where { func unused(x) = x }
-        func main() { println(f()) }
+        fn f() -> Int = 1
+        where { fn unused(x) = x }
+        fn main() { println(f()) }
         """)
 
         // 2. Conflicting call sites (Int vs String)
         await assertCompileError("""
-        func f() -> Int {
+        fn f() -> Int {
             let _ := id("hi")
             return id(1)
         }
-        where { func id(x) = x }
-        func main() { println(f()) }
+        where { fn id(x) = x }
+        fn main() { println(f()) }
         """)
 
         // 3. Conflicting integer widths (Int32 vs Int64)
         await assertCompileError("""
-        func f() -> Int {
+        fn f() -> Int {
             let _ := id(Int32(1))
             return id(2)
         }
-        where { func id(x) = x }
-        func main() { println(f()) }
+        where { fn id(x) = x }
+        fn main() { println(f()) }
         """)
 
         // 4. Ungrounded recursion cycle (caller does NOT constrain return type)
         await assertCompileError("""
-        func test() {
+        fn test() {
             let _ := a(1)
         }
         where {
-            func a(x) = b(x)
-            func b(x) = a(x)
+            fn a(x) = b(x)
+            fn b(x) = a(x)
         }
-        func main() { test() }
+        fn main() { test() }
         """)
 
         // 5. Mixed bare `return` and `return expr`
         await assertCompileError("""
-        func f(b: Bool) -> Int {
+        fn f(b: Bool) -> Int {
             let _ := helper(b)
             return 0
         }
         where {
-            func helper(b) {
+            fn helper(b) {
                 if b { return }
                 return 42
             }
         }
-        func main() { println(f(true)) }
+        fn main() { println(f(true)) }
         """)
 
         // 6. Generic where function cannot omit param or return types
         let genericOmitted = """
-        func f() -> Int = id<Int>(1)
-        where { func id<T>(x) = x }
-        func main() { println(f()) }
+        fn f() -> Int = id<Int>(1)
+        where { fn id<T>(x) = x }
+        fn main() { println(f()) }
         """
         XCTAssertThrowsError(try parseLila(source: genericOmitted))
     }
@@ -425,20 +425,20 @@ final class LilaWhereModuleTests: XCTestCase {
     func testPrivacyAndSignatureIsolation() async {
         // External function cannot call a `where` helper
         await assertCompileError("""
-        func foo() -> Int = bar()
-        where func bar() = 10
+        fn foo() -> Int = bar()
+        where fn bar() = 10
 
-        func main() {
+        fn main() {
             println(bar())
         }
         """)
 
         // Enclosing signature cannot reference private `where` type
         await assertCompileError("""
-        func make() -> Secret = Secret(x: 1)
+        fn make() -> Secret = Secret(x: 1)
         where struct Secret { x: Int }
 
-        func main() {
+        fn main() {
             let _ := make()
         }
         """)
@@ -447,17 +447,17 @@ final class LilaWhereModuleTests: XCTestCase {
     func testNoCaptureOfEnclosingParametersOrLocals() async {
         // Capturing enclosing parameter
         await assertCompileError("""
-        func f(param: Int) -> Int = helper()
-        where func helper() = param + 1
-        func main() { println(f(5)) }
+        fn f(param: Int) -> Int = helper()
+        where fn helper() = param + 1
+        fn main() { println(f(5)) }
         """)
 
         // Capturing outer local variable
         await assertCompileError("""
-        func main() {
+        fn main() {
             let local := 10
-            func inner() -> Int = helper()
-            where func helper() = local + 1
+            fn inner() -> Int = helper()
+            where fn helper() = local + 1
             println(inner())
         }
         """)
@@ -466,49 +466,49 @@ final class LilaWhereModuleTests: XCTestCase {
     func testNameCollisionErrors() async {
         // Built-in type redefinition
         await assertCompileError("""
-        func f() -> Int = 1 where { struct Int { x: Int } }
-        func main() { println(f()) }
+        fn f() -> Int = 1 where { struct Int { x: Int } }
+        fn main() { println(f()) }
         """)
 
         // Duplicate name inside same where
         await assertCompileError("""
-        func f() -> Int = 1 where {
-            func h() = 1
-            func h() = 2
+        fn f() -> Int = 1 where {
+            fn h() = 1
+            fn h() = 2
         }
-        func main() { println(f()) }
+        fn main() { println(f()) }
         """)
 
         // Collision with enclosing function name
         await assertCompileError("""
-        func f() -> Int = 1 where { func f() = 2 }
-        func main() { println(f()) }
+        fn f() -> Int = 1 where { fn f() = 2 }
+        fn main() { println(f()) }
         """)
 
         // Collision with enclosing parameter name
         await assertCompileError("""
-        func f(x: Int) -> Int = x where { func x() = 2 }
-        func main() { println(f(1)) }
+        fn f(x: Int) -> Int = x where { fn x() = 2 }
+        fn main() { println(f(1)) }
         """)
 
         // Collision with visible module name
         await assertCompileError("""
-        module MyMod { public func v() -> Int = 1 }
-        func f() -> Int = 1 where { func MyMod() = 2 }
-        func main() { println(f()) }
+        module MyMod { public fn v() -> Int = 1 }
+        fn f() -> Int = 1 where { fn MyMod() = 2 }
+        fn main() { println(f()) }
         """)
     }
 
     func testShadowingEmitsWarningAndResolvesToWhereDeclaration() async throws {
         // Shadowing outer module-level declaration
         let outerModuleShadow = """
-        func val() -> Int = 100
+        fn val() -> Int = 100
 
-        func useShadow() -> Int = val()
+        fn useShadow() -> Int = val()
         where
-            func val() = 42
+            fn val() = 42
 
-        func main() {
+        fn main() {
             println(useShadow())
             println(val())
         }
@@ -520,15 +520,15 @@ final class LilaWhereModuleTests: XCTestCase {
 
         // Shadowing outer `open`ed module declaration AND outer local binding
         let openAndLocalShadow = """
-        module M { public func target() -> Int = 10 }
+        module M { public fn target() -> Int = 10 }
         open M
 
-        func main() {
+        fn main() {
             let localVal := 9
-            func inner() -> Int = target() + localVal()
+            fn inner() -> Int = target() + localVal()
             where {
-                func target() = 20
-                func localVal() = 5
+                fn target() = 20
+                fn localVal() = 5
             }
             println(inner())
             println(target())
@@ -544,19 +544,19 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testFirstClassEscapingAndConcurrency() async throws {
         let source = """
-        func makeAdder() -> @pure (Int) -> Int {
+        fn makeAdder() -> @pure (Int) -> Int {
             return addTen
         }
         where
-            @pure func addTen(x) = x + 10
+            @pure fn addTen(x) = x + 10
 
-        @pure func worker(n: Int) -> Int = double(n)
+        @pure fn worker(n: Int) -> Int = double(n)
         where
-            @pure func double(v) = v * 2
+            @pure fn double(v) = v * 2
 
-        func main() {
-            let fn := makeAdder()
-            println(fn(5))
+        fn main() {
+            let adder := makeAdder()
+            println(adder(5))
 
             let handle := std.threads.launch(invocation worker(21))
             println(std.threads.join(takes handle))
@@ -569,27 +569,27 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testGenericsAndComptimeParametersInWhere() async throws {
         let source = """
-        func scaleTwice<T: Number>(x: T, f: T) -> T {
+        fn scaleTwice<T: Number>(x: T, f: T) -> T {
             return step(step(x, f), f)
         }
         where
-            func step(a: T, b: T) -> T = a * b
+            fn step(a: T, b: T) -> T = a * b
 
-        func addConst<comptime N: Int>(x: Int) -> Int {
+        fn addConst<comptime N: Int>(x: Int) -> Int {
             return addN(x)
         }
         where
-            func addN(v) = v + N
+            fn addN(v) = v + N
 
         object Box<T> {
             private var value: T
-            public func init(v: T) { self.value := v }
-            public func mapDoubled(factor: T) -> T = combine(self.value, factor)
+            public fn init(v: T) { self.value := v }
+            public fn mapDoubled(factor: T) -> T = combine(self.value, factor)
             where
-                func combine(a: T, b: T) -> T = a
+                fn combine(a: T, b: T) -> T = a
         }
 
-        func main() {
+        fn main() {
             println(scaleTwice(2, 3))
             println(scaleTwice(1.5, 2.0))
             println(addConst<100>(23))
@@ -605,51 +605,51 @@ final class LilaWhereModuleTests: XCTestCase {
         object Counter {
             private var count: Int := 0
 
-            public func init(initial: Int) {
+            public fn init(initial: Int) {
                 self.count := normalize(initial)
             }
             where
-                func normalize(x) {
+                fn normalize(x) {
                     if x < 0 { return 0 }
                     return x
                 }
 
-            public mutating func addTwice(delta: Int) {
+            public mutating fn addTwice(delta: Int) {
                 let inc := twice(delta)
                 self.count := self.count + inc
             }
             where
-                func twice(x) = x + x
+                fn twice(x) = x + x
 
-            public func readBoth(other: Self) -> Int = sumPrivate(other)
+            public fn readBoth(other: Self) -> Int = sumPrivate(other)
             where
-                func sumPrivate(o: Self) -> Int = o.count
+                fn sumPrivate(o: Self) -> Int = o.count
 
             public operator +(a: Self, b: Self) -> Self {
                 return Counter(initial: combine(a.count, b.count))
             }
             where
-                func combine(x, y) = x + y
+                fn combine(x, y) = x + y
         }
 
         @sideEffects(IO.Console) object Resource {
             private var id: Int
-            public func init(id: Int) { self.id := id }
+            public fn init(id: Int) { self.id := id }
             @sideEffects(IO.Console) deinit {
                 logCleanup(self.id)
             }
             where
-                @sideEffects(IO.Console) func logCleanup(v: Int) {
+                @sideEffects(IO.Console) fn logCleanup(v: Int) {
                     print("deinit ")
                     println(v)
                 }
         }
 
-        @sideEffects(IO.Console) func runScoped() {
+        @sideEffects(IO.Console) fn runScoped() {
             let _ := Resource(id: 99)
         }
 
-        func main() {
+        fn main() {
             var c1 := Counter(initial: -5)
             c1.addTwice(3)
             let c2 := Counter(initial: 4)
@@ -664,25 +664,25 @@ final class LilaWhereModuleTests: XCTestCase {
         await assertCompileError("""
         object Bad {
             isolated var x: Int := 1
-            public func get() -> Int = readX()
-            where func readX() = self.x
+            public fn get() -> Int = readX()
+            where fn readX() = self.x
         }
-        func main() { let b := Bad(); println(b.get()) }
+        fn main() { let b := Bad(); println(b.get()) }
         """)
     }
 
     func testNestedWhereScopingAndPrivacy() async throws {
         let validSource = """
-        func outer(x: Int) -> Int {
+        fn outer(x: Int) -> Int {
             return mid(x)
         }
         where {
-            func mid(y) = leaf(y) + 1
+            fn mid(y) = leaf(y) + 1
             where
-                func leaf(z) = z * 10
+                fn leaf(z) = z * 10
         }
 
-        func main() {
+        fn main() {
             println(outer(3))
         }
         """
@@ -690,15 +690,15 @@ final class LilaWhereModuleTests: XCTestCase {
 
         // Inner `where` helper is NOT visible in outer enclosing function's body
         await assertCompileError("""
-        func outer(x: Int) -> Int {
+        fn outer(x: Int) -> Int {
             return leaf(x)
         }
         where {
-            func mid(y) = leaf(y)
+            fn mid(y) = leaf(y)
             where
-                func leaf(z) = z * 10
+                fn leaf(z) = z * 10
         }
-        func main() { println(outer(3)) }
+        fn main() { println(outer(3)) }
         """)
     }
 
@@ -706,43 +706,43 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testSideEffectsAndPurityInheritance() async throws {
         let validSource = """
-        @sideEffects(IO.Console) func logIt(msg: String) {
+        @sideEffects(IO.Console) fn logIt(msg: String) {
             emit(msg)
         }
         where {
             // Unannotated inherits @sideEffects(IO.Console)
-            func emit(s) { println(s) }
+            fn emit(s) { println(s) }
             // Restricting to @pure is allowed
-            @pure func tag(x) = x + 1
+            @pure fn tag(x) = x + 1
         }
 
-        @pure func pureCalc(x: Int) -> Int = doublePure(x)
+        @pure fn pureCalc(x: Int) -> Int = doublePure(x)
         where {
             // Unannotated inside @pure inherits @pure
-            func doublePure(v) = v * 2
+            fn doublePure(v) = v * 2
         }
 
-        func main() {
+        fn main() {
             // Unannotated helper inside main inherits all effects
             greet()
             logIt("hello")
             println(pureCalc(7))
         }
         where
-            func greet() { println("start") }
+            fn greet() { println("start") }
         """
         try await assertEqualAsync(try await runOutput(validSource), "start\nhello\n14\n")
 
         // Exceeding enclosing bound fails
         await assertCompileError("""
-        @pure func badPure(x: Int) -> Int = noisy(x)
+        @pure fn badPure(x: Int) -> Int = noisy(x)
         where {
-            @sideEffects(IO.Console) func noisy(v: Int) -> Int {
+            @sideEffects(IO.Console) fn noisy(v: Int) -> Int {
                 println(v)
                 return v
             }
         }
-        func main() { println(badPure(1)) }
+        fn main() { println(badPure(1)) }
         """) { err in
             if case .whereExceedsEnclosingEffects = err { return }
             XCTFail("Expected whereExceedsEnclosingEffects, got \(err)")
@@ -750,24 +750,24 @@ final class LilaWhereModuleTests: XCTestCase {
 
         // Unannotated helper calling println inside @pure function fails pure check
         await assertCompileError("""
-        @pure func badInherited(x: Int) -> Int = noisy(x)
+        @pure fn badInherited(x: Int) -> Int = noisy(x)
         where {
-            func noisy(v: Int) -> Int {
+            fn noisy(v: Int) -> Int {
                 println(v)
                 return v
             }
         }
-        func main() { println(badInherited(1)) }
+        fn main() { println(badInherited(1)) }
         """)
     }
 
     func testComptimeReflectAndREPL() async throws {
         let source = """
-        comptime func ctSquare(x: Int) -> Int = sq(x)
+        comptime fn ctSquare(x: Int) -> Int = sq(x)
         where
-            comptime func sq(v) = v * v
+            comptime fn sq(v) = v * v
 
-        func inspectWhereType() -> String {
+        fn inspectWhereType() -> String {
             let s := Meta(v: 1)
             let name := comptime reflect.name(Meta)
             return name
@@ -776,7 +776,7 @@ final class LilaWhereModuleTests: XCTestCase {
             struct Meta { v: Int }
         }
 
-        func main() {
+        fn main() {
             let a := comptime ctSquare(6)
             println(a)
             println(inspectWhereType())
@@ -788,9 +788,9 @@ final class LilaWhereModuleTests: XCTestCase {
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: """
-            func quad(x: Int) -> Int = dbl(dbl(x))
+            fn quad(x: Int) -> Int = dbl(dbl(x))
             where
-                func dbl(v) = v * 2
+                fn dbl(v) = v * 2
             """,
             environment: env
         )

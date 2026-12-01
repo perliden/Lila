@@ -426,7 +426,7 @@ final class LilaParserTests: XCTestCase {
 
     func testFuncDeclarationParsing() throws {
         let source = """
-        func add(a: Int32, b: Int32) -> Int32 {
+        fn add(a: Int32, b: Int32) -> Int32 {
             return a + b
         }
         """
@@ -447,7 +447,7 @@ final class LilaParserTests: XCTestCase {
 
     func testFuncDeclarationVoidParsing() throws {
         let source = """
-        func greet() {
+        fn greet() {
             println("hi")
             return
         }
@@ -537,20 +537,20 @@ final class LilaParserTests: XCTestCase {
             public let name: String
             var hiddenTag: String := "none"
 
-            func init(name: String, age: Int32) {
+            fn init(name: String, age: Int32) {
                 self.name := name
                 self.age := age
             }
 
-            public func getAge() -> Int32 {
+            public fn getAge() -> Int32 {
                 return self.age
             }
 
-            public mutating func setAge(age: Int32) {
+            public mutating fn setAge(age: Int32) {
                 self.age := age
             }
 
-            func helper() {
+            fn helper() {
                 self.setAge(1)
             }
         }
@@ -608,7 +608,7 @@ final class LilaParserTests: XCTestCase {
         let source = """
         object Empty {}
         object Secret {
-            private func init() {}
+            private fn init() {}
         }
         """
         XCTAssertEqual(try parseLila(source: source), [
@@ -651,16 +651,16 @@ final class LilaParserTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "object P { private age: Int32 }"))
         XCTAssertThrowsError(try parseLila(source: "object P { public getAge() -> Int32 { return 1 } }"))
         XCTAssertThrowsError(try parseLila(source: "object P { public init() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { mutating func init() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { func init() -> Int32 {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { func init() {}\n func init(x: Int32) {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { var age: Int32\n func age() {} }"))
+        XCTAssertThrowsError(try parseLila(source: "object P { mutating fn init() {} }"))
+        XCTAssertThrowsError(try parseLila(source: "object P { fn init() -> Int32 {} }"))
+        XCTAssertThrowsError(try parseLila(source: "object P { fn init() {}\n fn init(x: Int32) {} }"))
+        XCTAssertThrowsError(try parseLila(source: "object P { var age: Int32\n fn age() {} }"))
         XCTAssertThrowsError(try parseLila(source: "object P { mutating var age: Int32 }"))
         XCTAssertThrowsError(try parseLila(source: "object P { var a: Int32 var b: Int32 }"))
-        XCTAssertThrowsError(try parseLila(source: "object P { mutating func f() { self := p } }"))
+        XCTAssertThrowsError(try parseLila(source: "object P { mutating fn f() { self := p } }"))
         XCTAssertThrowsError(try parseLila(source: "public var x: Int32 := 1"))
-        XCTAssertThrowsError(try parseLila(source: "isolated func foo() {}"))
-        XCTAssertThrowsError(try parseLila(source: "mutating func foo() {}"))
+        XCTAssertThrowsError(try parseLila(source: "isolated fn foo() {}"))
+        XCTAssertThrowsError(try parseLila(source: "mutating fn foo() {}"))
         XCTAssertThrowsError(try parseLila(source: "p.init()"))
     }
 
@@ -752,9 +752,14 @@ final class LilaParserTests: XCTestCase {
 
     // MARK: Names and types
 
-    func testKeywordsCannotBeUsedAsNames() {
+    func testKeywordsCannotBeUsedAsNames() throws {
         XCTAssertThrowsError(try parseLila(source: "let if: Int32 := 1"))
         XCTAssertThrowsError(try parseLila(source: "let x: Int32 := print"))
+        XCTAssertThrowsError(try parseLila(source: "let fn: Int32 := 1"))
+        XCTAssertThrowsError(try parseLila(source: "func foo() {}"))
+        XCTAssertEqual(try parseLila(source: "let func: Int32 := 1"), [
+            .letDecl(name: "func", type: .int32, value: .intLiteral("1")),
+        ])
     }
 
     func testIdentifiersMayContainKeywordsAsPrefixes() throws {
@@ -777,13 +782,13 @@ final class LilaParserTests: XCTestCase {
         typespec Container<T> = object {
             type Element: Number
             public let size: Int
-            func get(index: Int) -> T
-            mutating func set(index: Int, value: T)
+            fn get(index: Int) -> T
+            mutating fn set(index: Int, value: T)
             operator +(a: Self, b: Self) -> Self
         }
         typespec Combo = A | B & C
         sealed typespec Official for Alpha, Beta = object {
-            func id() -> Int
+            fn id() -> Int
         }
         """
         XCTAssertEqual(try parseLila(source: source), [
@@ -844,7 +849,7 @@ final class LilaParserTests: XCTestCase {
         }
         newtype UserId = Int implements Comparable
         alias IntPair = Pair<Int, String>
-        func id<T: Number & Comparable>(x: Box<Pair<T, String>>, y: T.Element) -> T {
+        fn id<T: Number & Comparable>(x: Box<Pair<T, String>>, y: T.Element) -> T {
             let b := id<Int32>(x, 1)
             let ok := a < b && c > d
             let type: Int := 42
@@ -885,19 +890,19 @@ final class LilaParserTests: XCTestCase {
         let invalidSources = [
             "typespec Bad = A || B",
             "typespec Bad = A && B",
-            "typespec Bad = object { private func f() }",
-            "typespec Bad = object { func f() {} }",
+            "typespec Bad = object { private fn f() }",
+            "typespec Bad = object { fn f() {} }",
             "typespec Bad = object { operator +(a: Self, b: Self) -> Self {} }",
             "typespec Bad = object { var x: Int := 1 }",
-            "typespec Bad = object { func init() }",
+            "typespec Bad = object { fn init() }",
             "typespec Bad for Foo = object {}",
-            "sealed func foo() {}",
+            "sealed fn foo() {}",
             "sealed object X {}",
             "sealed struct X { a: Int }",
             "sealed union X = | A | B",
             "sealed newtype X = Int",
             "@pure sealed object X {}",
-            "func foo<>() {}",
+            "fn foo<>() {}",
             "let x: Box<> := 1",
             "extend Int implements Foo {}",
             "extend Int implements Foo",
@@ -950,7 +955,7 @@ final class LilaParserTests: XCTestCase {
         ])
 
         // 3. CRLF after `comptime` and valid comptime generic params
-        let crlfComptime = try parseLila(source: "func f<T, comptime\r\nN: Int, comptime cmp: (T, T) -> Bool>() {}")
+        let crlfComptime = try parseLila(source: "fn f<T, comptime\r\nN: Int, comptime cmp: (T, T) -> Bool>() {}")
         if case .funcDecl(_, _, _, _, let tp, _, _, _, _) = crlfComptime.first {
             XCTAssertEqual(tp, [
                 LilaTypeParam(name: "T"),
@@ -1048,31 +1053,31 @@ final class LilaParserTests: XCTestCase {
     func testSingleExpressionFunctionsMethodsAndOperators() throws {
         // Standalone single-expression functions desugar identically to `{ return expr }`.
         let singleExpr = """
-        func isPositive(n: Int32) -> Bool = n > 0
-        func square(n: Int32) -> Int32 = n * n
-        func add(a: Int32, b: Int32) -> Int32 = a + b
-        func printHello() -> Void = println("Hello!")
-        comptime func twice(n: Int) -> Int = n * 2
-        func id<T>(x: T) -> T =
+        fn isPositive(n: Int32) -> Bool = n > 0
+        fn square(n: Int32) -> Int32 = n * n
+        fn add(a: Int32, b: Int32) -> Int32 = a + b
+        fn printHello() -> Void = println("Hello!")
+        comptime fn twice(n: Int) -> Int = n * 2
+        fn id<T>(x: T) -> T =
             x
         """
         let blockEquiv = """
-        func isPositive(n: Int32) -> Bool {
+        fn isPositive(n: Int32) -> Bool {
             return n > 0
         }
-        func square(n: Int32) -> Int32 {
+        fn square(n: Int32) -> Int32 {
             return n * n
         }
-        func add(a: Int32, b: Int32) -> Int32 {
+        fn add(a: Int32, b: Int32) -> Int32 {
             return a + b
         }
-        func printHello() -> Void {
+        fn printHello() -> Void {
             return println("Hello!")
         }
-        comptime func twice(n: Int) -> Int {
+        comptime fn twice(n: Int) -> Int {
             return n * 2
         }
-        func id<T>(x: T) -> T {
+        fn id<T>(x: T) -> T {
             return x
         }
         """
@@ -1083,7 +1088,7 @@ final class LilaParserTests: XCTestCase {
         object Vec2 {
             public let x: Int32
             public let y: Int32
-            public func sum() -> Int32 = self.x + self.y
+            public fn sum() -> Int32 = self.x + self.y
             public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 = Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y)
         }
         """
@@ -1091,32 +1096,32 @@ final class LilaParserTests: XCTestCase {
         object Vec2 {
             public let x: Int32
             public let y: Int32
-            public func sum() -> Int32 { return self.x + self.y }
+            public fn sum() -> Int32 { return self.x + self.y }
             public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 { return Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y) }
         }
         """
         XCTAssertEqual(try parseLila(source: objSingle), try parseLila(source: objBlock))
 
         // Explicit return type is required (even for Void).
-        XCTAssertThrowsError(try parseLila(source: "func square(n: Int32) = n * n")) { err in
+        XCTAssertThrowsError(try parseLila(source: "fn square(n: Int32) = n * n")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        XCTAssertThrowsError(try parseLila(source: #"func printHello() = println("Hello!")"#)) { err in
+        XCTAssertThrowsError(try parseLila(source: #"fn printHello() = println("Hello!")"#)) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        XCTAssertThrowsError(try parseLila(source: "object A { public func f() = 1 }")) { err in
+        XCTAssertThrowsError(try parseLila(source: "object A { public fn f() = 1 }")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
 
         // Missing expression or `==` typo is a syntax error.
-        XCTAssertThrowsError(try parseLila(source: "func f() -> Int32 =")) { err in
+        XCTAssertThrowsError(try parseLila(source: "fn f() -> Int32 =")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        XCTAssertThrowsError(try parseLila(source: "func f() -> Int32 == 1")) { err in
+        XCTAssertThrowsError(try parseLila(source: "fn f() -> Int32 == 1")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
         // Bare `println` without `(` is still rejected as an expression.
-        XCTAssertThrowsError(try parseLila(source: "func f() -> Void = println")) { err in
+        XCTAssertThrowsError(try parseLila(source: "fn f() -> Void = println")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
     }

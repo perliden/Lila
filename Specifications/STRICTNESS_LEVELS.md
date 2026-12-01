@@ -36,7 +36,7 @@ module math_helpers
 
 open std.collections { Array, Map }   // Map is unused
 
-public func positiveSum(values: Array<Int>, label: String) -> Result<Int, String> {
+public fn positiveSum(values: Array<Int>, label: String) -> Result<Int, String> {
     var total := 0                    // Never mutated after initialization
     let unusedTag := "v1"             // Unused local -> Warning in beginner
 
@@ -50,7 +50,7 @@ public func positiveSum(values: Array<Int>, label: String) -> Result<Int, String
     return Ok(total + first)
 }
 
-func getFirst(values: Array<Int>) -> Result<Int, String> {
+fn getFirst(values: Array<Int>) -> Result<Int, String> {
     if values.count() == 0 {
         return Err("empty")
     }
@@ -69,7 +69,7 @@ module math_helpers
 open std.collections { Array }
 
 /// Returns the first element of `values` plus `base`, or an error if `values` is empty.
-public func adjustedFirst(values: Array<Int>, _label: String, base: Int) -> Result<Int, String> {
+public fn adjustedFirst(values: Array<Int>, _label: String, base: Int) -> Result<Int, String> {
     let offset := base
 
     match getFirst(values) {
@@ -82,7 +82,7 @@ public func adjustedFirst(values: Array<Int>, _label: String, base: Int) -> Resu
     }
 }
 
-func getFirst(values: Array<Int>) -> Result<Int, String> {
+fn getFirst(values: Array<Int>) -> Result<Int, String> {
     if values.count() == 0 {
         return Err("empty")
     }
@@ -100,7 +100,7 @@ Sibling files contributing to the same logical module may independently declare 
 module math
 
 /// Legacy helper still undergoing cleanup.
-public func legacyStep(x: Int) -> Result<Int, String> {
+public fn legacyStep(x: Int) -> Result<Int, String> {
     return Ok(try validatePositive(x))
 }
 ```
@@ -111,7 +111,7 @@ public func legacyStep(x: Int) -> Result<Int, String> {
 module math
 
 /// Validated core helper compiled under maximum strictness.
-public func validatePositive(x: Int) -> Result<Int, String> {
+public fn validatePositive(x: Int) -> Result<Int, String> {
     if x <= 0 {
         return Err("must be positive")
     }
@@ -131,14 +131,14 @@ module app
 @strictness(laborious)
 public module verified {
     /// Parses and validates a port number with explicit Result handling.
-    public func parsePort(raw: Int) -> Result<Int, String> {
+    public fn parsePort(raw: Int) -> Result<Int, String> {
         match checkRange(raw) {
             Ok(port) => { return Ok(port) }
             Err(reason) => { return Err(reason) }
         }
     }
 
-    func checkRange(n: Int) -> Result<Int, String> {
+    fn checkRange(n: Int) -> Result<Int, String> {
         if n < 1 || n > 65535 {
             return Err("port out of range")
         }
@@ -148,7 +148,7 @@ public module verified {
     // Narrower scope may also loosen strictness locally when appropriate.
     @strictness(beginner)
     module scratch {
-        public func quickDebug(x: Int) -> Int {
+        public fn quickDebug(x: Int) -> Int {
             let note := "debug" // Warning [unusedLocal] in beginner, not an error
             return x
         }
@@ -191,7 +191,7 @@ To set file-level strictness on an entry file whose first declaration is an inli
 #### Forbidden Placements
 
 - Placing more than one `@strictness(...)` on the same file header or the same inline `module` declaration is a **parse error**.
-- Placing `@strictness(...)` on any non-module declaration (`func`, `comptime func`, `struct`, `union`, `object`, `synchronized object`, `newtype`, `alias`, `typespec`, `let`, `var`, `open`), on function types, inside function/method/initializer/operator bodies, or inside `where` modules is rejected (`strictnessNotAllowed`).
+- Placing `@strictness(...)` on any non-module declaration (`fn`, `comptime fn`, `struct`, `union`, `object`, `synchronized object`, `newtype`, `alias`, `typespec`, `let`, `var`, `open`), on function types, inside function/method/initializer/operator bodies, or inside `where` modules is rejected (`strictnessNotAllowed`).
 - Annotations on inline `module` declarations must appear **before** visibility modifiers (`public`, `private`, `fileprivate`) and **after** any documentation comment (`///` or `/** ... */`), matching LILA's standard annotation ordering (`doc_comment_opt strictness_attr_opt visibility_opt "module" ...`).
 
 ### Formal EBNF
@@ -270,7 +270,7 @@ The table below is the normative summary of all strictness rules across the thre
 | `discardedResult` | Standalone expression of type `Result<T, E>` discarded | **Warning** | **Warning** | **Error** |
 | `unusedParameter` | Unused callable parameters | Off | **Warning** | **Error** |
 | `unusedOpen` | Unused `open` directives and selective imports | Off | **Warning** | **Error** |
-| `unnecessaryMutability` | Unmutated `var` bindings and non-mutating `mutating func`s | Off | **Warning** | **Error** |
+| `unnecessaryMutability` | Unmutated `var` bindings and non-mutating `mutating fn`s | Off | **Warning** | **Error** |
 | `missingDocumentation` | Missing doc comment on `public` declarations/members | Off | **Warning** | **Error** |
 | `tryForbidden` | Use of prefix `try` syntax | Off *(Allowed)* | Off *(Allowed)* | **Error** |
 | `unexaminedResult` | `Result<T, E>` not explicitly matched or forwarded | Off | Off | **Error** |
@@ -290,7 +290,7 @@ The table below is the normative summary of all strictness rules across the thre
 
 - **Severities**: `beginner` = Warning, `strict` = Warning, `laborious` = Error.
 - **Scope**: Applies to:
-  - Local `let` and `var` declarations inside `func`, `comptime func`, `object` methods, `func init`, `deinit`, `operator`, and `comptime { ... }` blocks.
+  - Local `let` and `var` declarations inside `fn`, `comptime fn`, `object` methods, `fn init`, `deinit`, `operator`, and `comptime { ... }` blocks.
   - Loop variables introduced by `for x in start..end { ... }`.
   - Pattern variable bindings introduced in `match` arms (e.g., `Ok(val)`, `Some(x)`, `Variant(a, b)`).
 - **Definition of "Used"**: A binding is used if and only if it is **read** at least once within its lexical scope. Reassigning or mutating a `var` without ever reading its value (`var x := 0; x := 1`) does **not** count as a read and still triggers `unusedLocal`.
@@ -302,7 +302,7 @@ The table below is the normative summary of all strictness rules across the thre
 ### 5.2 Unused Parameters (`unusedParameter`)
 
 - **Severities**: `beginner` = Off, `strict` = Warning, `laborious` = Error.
-- **Scope**: Applies to all explicit parameters of `func`, `comptime func`, `object` / `synchronized object` methods, `func init`, `operator` declarations, and `where`-module helpers (excluding the implicit `self` parameter of object members).
+- **Scope**: Applies to all explicit parameters of `fn`, `comptime fn`, `object` / `synchronized object` methods, `fn init`, `operator` declarations, and `where`-module helpers (excluding the implicit `self` parameter of object members).
 - **Suppression**: A parameter named `_` or starting with `_` (e.g., `_context: Context`) suppresses `unusedParameter`. Because LILA function and method calls pass arguments positionally, renaming an unused parameter to `_name` preserves full source and `typespec` conformance compatibility.
 - **Exemptions**: Abstract method and operator signatures declared inside a `typespec` (which have no body) are exempt.
 
@@ -326,12 +326,12 @@ The table below is the normative summary of all strictness rules across the thre
      - Field or subscript mutation through the binding (`x.field := expr`, `x[i] := expr`).
      - Calling a `mutating` method on `x` (`x.append(v)`).
      - Passing `x` or any of its fields/elements as a mutable local borrow (`mut x`, `mut x.field`).
-  2. **`mutating func` methods** on `object` or `synchronized object`: Flagged when the method body never mutates `self`. Any of the following counts as mutating `self`:
+  2. **`mutating fn` methods** on `object` or `synchronized object`: Flagged when the method body never mutates `self`. Any of the following counts as mutating `self`:
      - Field or subscript assignment on `self` (`self.count := ...`, `self.items[i] := ...`).
      - Calling another `mutating` method on `self`.
      - Passing `self` or `self.field` via `mut self` or `mut self.field`.
 - **Exemptions**:
-  - A `mutating func` whose `mutating` qualifier is required to satisfy an implemented `typespec` method requirement is exempt.
+  - A `mutating fn` whose `mutating` qualifier is required to satisfy an implemented `typespec` method requirement is exempt.
   - A local `var` that is never read at all emits `unusedLocal` and does **not** emit a redundant `unnecessaryMutability` diagnostic.
   - `public var` fields on `object`s are exempt because external callers may mutate them. (Analysis of `private` / `isolated` object `var` fields is deferred beyond this version.)
 
@@ -360,7 +360,7 @@ LILA recognizes two documentation comment forms:
 In a `strict` or `laborious` scope, a non-empty attached doc comment is required on:
 
 1. **Module-level `public` declarations** (in file-level or inline named modules):
-   - `public func`, `public comptime func`
+   - `public fn`, `public comptime fn`
    - `public let`
    - `public struct`, `public union`, `public object`, `public synchronized object`
    - `public newtype`, `public alias`
@@ -368,8 +368,8 @@ In a `strict` or `laborious` scope, a non-empty attached doc comment is required
    - Inline `public module name { ... }`
 2. **`public` members of a `public object` or `public synchronized object`**:
    - `public let` and `public var` fields
-   - `public func init`
-   - `public [mutating] func` methods
+   - `public fn init`
+   - `public [mutating] fn` methods
    - `public operator` declarations
 
 #### Exemptions
@@ -379,7 +379,7 @@ In a `strict` or `laborious` scope, a non-empty attached doc comment is required
 - `deinit` blocks.
 - `struct` fields, `union` variants, and abstract signatures inside `typespec` / `sealed typespec` bodies.
 - File-level braceless `module <path>` headers (doc comments before a file-level module header are permitted, not required).
-- Declarations in the `<entry>` file (including `func main()`), unless wrapped inside an inline `public module { ... }` block.
+- Declarations in the `<entry>` file (including `fn main()`), unless wrapped inside an inline `public module { ... }` block.
 - `public open ...` re-export directives.
 
 ### 5.6 Discarded `Result<T, E>` Values (`discardedResult`)
@@ -397,7 +397,7 @@ In `laborious` scopes, programmers must explicitly handle `Result<T, E>` outcome
 #### `tryForbidden`
 
 - **Severities**: `beginner` = Off, `strict` = Off, `laborious` = **Error**.
-- **Rule**: Any use of prefix `try <expr>` inside a `laborious` scope—whether in block-bodied functions, single-expression `= expr` functions, object methods, `func init`, `comptime func`, or `where` helpers—is a compile-time error.
+- **Rule**: Any use of prefix `try <expr>` inside a `laborious` scope—whether in block-bodied functions, single-expression `= expr` functions, object methods, `fn init`, `comptime fn`, or `where` helpers—is a compile-time error.
 
 #### `unexaminedResult`
 
@@ -411,7 +411,7 @@ In `laborious` scopes, programmers must explicitly handle `Result<T, E>` outcome
    - A catch-all arm (`_ => ...` or a bare variable `other => ...`) that swallows either or both variants without naming `Ok` and `Err` explicitly is **rejected** (`unexaminedResult`).
    - Explicit `Ok(_) => ...` and `Err(_) => ...` in separate arms **are** permitted, because both outcomes are explicitly named and acknowledged.
 2. **Direct return / forwarding**:
-   - `return resExpr` or single-expression `func f(...) -> Result<T, E> = resExpr`.
+   - `return resExpr` or single-expression `fn f(...) -> Result<T, E> = resExpr`.
 3. **Explicit transfer**:
    - Passing a `Result` value as an argument to a function, method, `Result`-helper (such as `unwrapOr`), or constructor, or storing it into an object/struct field or collection.
 4. **Deferred local binding**:
@@ -431,7 +431,7 @@ In `laborious` scopes, programmers must explicitly handle `Result<T, E>` outcome
 module config_loader
 
 /// Reads raw config text.
-public func readRaw(path: String) -> Result<String, String> {
+public fn readRaw(path: String) -> Result<String, String> {
     if path == "" {
         return Err("empty path")
     }
@@ -439,12 +439,12 @@ public func readRaw(path: String) -> Result<String, String> {
 }
 
 /// Direct Result forwarding without `try` is valid.
-public func loadDefault() -> Result<String, String> {
+public fn loadDefault() -> Result<String, String> {
     return readRaw("default.conf")
 }
 
 /// Explicit handling required when transforming or inspecting Result.
-public func loadLength(path: String) -> Result<Int, String> {
+public fn loadLength(path: String) -> Result<Int, String> {
     match readRaw(path) {
         Ok(text) => {
             return Ok(text.length())
@@ -456,7 +456,7 @@ public func loadLength(path: String) -> Result<Int, String> {
 }
 
 /// Result<Void, E> must also be explicitly matched or returned.
-public func checkValid(path: String) -> Result<Void, String> {
+public fn checkValid(path: String) -> Result<Void, String> {
     match readRaw(path) {
         Ok(_) => {
             return Ok()
@@ -479,7 +479,7 @@ public func checkValid(path: String) -> Result<Void, String> {
 
 ### Generics and `comptime`
 
-- Generic declarations (`func`, `struct`, `union`, `object`) and `comptime func` / `comptime { ... }` blocks are checked under the effective strictness level of their defining lexical scope.
+- Generic declarations (`fn`, `struct`, `union`, `object`) and `comptime fn` / `comptime { ... }` blocks are checked under the effective strictness level of their defining lexical scope.
 - Lexical checks (`unusedLocal`, `unusedParameter`, `unusedOpen`, `unnecessaryMutability`, `missingDocumentation`, `tryForbidden`) report at most once per source declaration rather than repeating per monomorphized specialization.
 - Type-dependent checks (`discardedResult`, `unexaminedResult`) recognize both concrete `Result<T, E>` types and generic return/expression types that resolve to `Result<T, E>` upon specialization.
 
@@ -501,7 +501,7 @@ Implementing this specification integrates cleanly into the existing compiler pi
 
 1. **[LilaAST.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaAST.swift)**:
    - Add `public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable { case beginner, strict, laborious }`.
-   - Add `docComment: String?` metadata on documentable AST declarations (`func`, `comptimeFunc`, `let`, `var`, `struct`, `union`, `object`, `synchronizedObject`, `newtype`, `alias`, `typespec`, `moduleDecl`, object members).
+   - Add `docComment: String?` metadata on documentable AST declarations (`fn`, `comptimeFunc`, `let`, `var`, `struct`, `union`, `object`, `synchronizedObject`, `newtype`, `alias`, `typespec`, `moduleDecl`, object members).
    - Add `strictness: LilaStrictnessLevel?` to `LilaStmt.moduleDecl` and a file-level `.strictnessDirective(LilaStrictnessLevel)` statement node.
 2. **[LilaParser.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaParser.swift)**:
    - Capture `///` line doc comments and `/** ... */` block doc comments (excluding `////...`, `/**/`, and `/***...`) and attach them across intervening single-line trivia to the immediately following declaration before annotations/visibility.
@@ -550,7 +550,7 @@ The following extensions are intentionally deferred beyond this specification:
 | Standalone expression of type `Result<T, E>` discarded | `discardedResult` | **Warning** | **Warning** | **Compile Error** |
 | Unused callable parameter (without `_` prefix) | `unusedParameter` | Off | **Warning** | **Compile Error** |
 | Unused `open`, `open as`, or selective `open { item }` import | `unusedOpen` | Off | **Warning** | **Compile Error** |
-| Unmutated `var` binding or non-mutating `mutating func` (not required by `typespec`) | `unnecessaryMutability` | Off | **Warning** | **Compile Error** |
+| Unmutated `var` binding or non-mutating `mutating fn` (not required by `typespec`) | `unnecessaryMutability` | Off | **Warning** | **Compile Error** |
 | Missing non-empty `///` or `/** ... */` doc comment on `public` declaration or `public` object member | `missingDocumentation` | Off | **Warning** | **Compile Error** |
 | Use of prefix `try` expression | `tryForbidden` | Off | Off | **Compile Error** |
 | `Result<T, E>` value not explicitly matched (`Ok` & `Err`), forwarded, or transferred | `unexaminedResult` | Off | Off | **Compile Error** |

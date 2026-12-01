@@ -33,19 +33,19 @@ final class LilaVMTests: XCTestCase {
         var sideCounter: Int := 0
 
         @sideEffects(State)
-        func bumpAndTrue() -> Bool {
+        fn bumpAndTrue() -> Bool {
             sideCounter := sideCounter + 1
             return true
         }
 
         @sideEffects(State)
-        func bumpAndFalse() -> Bool {
+        fn bumpAndFalse() -> Bool {
             sideCounter := sideCounter + 10
             return false
         }
 
         @sideEffects(IO.Console, State)
-        func main() -> Int32 {
+        fn main() -> Int32 {
             let a: Int16 := Int16(12)
             let b: Int16 := Int16(5)
             println(a + b)
@@ -74,7 +74,7 @@ final class LilaVMTests: XCTestCase {
 
         object Counter {
             public var value: Int := 10
-            public mutating func add(delta: Int) {
+            public mutating fn add(delta: Int) {
                 self.value := self.value + delta
             }
             public operator +(lhs: Counter, rhs: Counter) -> Counter {
@@ -87,7 +87,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             var v := Vec2(x: 3, y: 4)
             v.x := v.x + 7
             println(v)
@@ -123,24 +123,24 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        func bump(p: local mut ptr NumBox) {
+        fn bump(p: local mut ptr NumBox) {
             p.v := p.v + 5
         }
 
         @sideEffects(IO.Console)
-        func failStep() -> Result<Int, String> {
+        fn failStep() -> Result<Int, String> {
             return Err("bad")
         }
 
         @sideEffects(IO.Console)
-        func runWithTry() -> Result<Int, String> {
+        fn runWithTry() -> Result<Int, String> {
             let t1 := Outer(a: Tag(id: 1), b: Tag(id: 2))
             let x := try failStep()
             return Ok(x)
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             var num := NumBox(v: 10)
             bump(mut num)
             println(num.v)
@@ -159,12 +159,12 @@ final class LilaVMTests: XCTestCase {
         let source = """
         open std.collections
 
-        func sumEvens(arr: Array<Int>) -> Int {
+        fn sumEvens(arr: Array<Int>) -> Int {
             return sumFiltered(arr)
         }
         where {
-            func isEven(n) = (n / 2) * 2 == n
-            func sumFiltered(xs) -> Int {
+            fn isEven(n) = (n / 2) * 2 == n
+            fn sumFiltered(xs) -> Int {
                 var total := 0
                 for v in xs {
                     if isEven(v) {
@@ -176,7 +176,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             var nums: Array<Int> := [1, 2, 3, 4, 5, 6]
             println(sumEvens(nums))
             let fixed: FixedArray<Int, 3> := [10, 20, 30]
@@ -193,21 +193,21 @@ final class LilaVMTests: XCTestCase {
 
     func testDifferentialNestedCapturingClosuresMutableAndEscaping() async throws {
         let source = """
-        func makeCounter(start: Int) -> () -> Int {
+        fn makeCounter(start: Int) -> () -> Int {
             var count := start
-            func next() -> Int {
+            fn next() -> Int {
                 count := count + 1
                 return count
             }
             return next
         }
 
-        func testSiblingAndRecursion(limit: Int) -> Int {
+        fn testSiblingAndRecursion(limit: Int) -> Int {
             var acc := 0
-            func addOne(n: Int) -> Int {
+            fn addOne(n: Int) -> Int {
                 return n + 1
             }
-            func loopRec(cur: Int) -> Int {
+            fn loopRec(cur: Int) -> Int {
                 if cur >= limit {
                     return acc
                 }
@@ -218,7 +218,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let c1 := makeCounter(10)
             let c2 := makeCounter(100)
             println(c1())
@@ -239,20 +239,20 @@ final class LilaVMTests: XCTestCase {
         synchronized object SafeSum {
             isolated var sum: Int := 0
 
-            public mutating func add(n: Int) {
+            public mutating fn add(n: Int) {
                 self.addInner(n)
             }
 
-            private mutating func addInner(n: Int) {
+            private mutating fn addInner(n: Int) {
                 self.sum := self.sum + n
             }
 
-            public func total() -> Int {
+            public fn total() -> Int {
                 return self.sum
             }
         }
 
-        @pure func square(n: Int) -> Int = n * n
+        @pure fn square(n: Int) -> Int = n * n
 
         let lazyConst := square(6)
 
@@ -267,7 +267,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(none)
-        func worker(acc: SafeSum, count: Int) -> Int {
+        fn worker(acc: SafeSum, count: Int) -> Int {
             var i := 1
             while i <= count {
                 acc.add(i)
@@ -277,7 +277,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let s := SafeSum()
             let h1 := launch(invocation worker(s, 10))
             let h2 := launch(invocation worker(s, 10))
@@ -300,7 +300,7 @@ final class LilaVMTests: XCTestCase {
                 backend: backend
             )
             let t2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                source: "@sideEffects(State) func bump(d: Int) -> Int { counter := counter + d; return counter }",
+                source: "@sideEffects(State) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
                 environment: env,
                 backend: backend
             )
@@ -338,20 +338,20 @@ final class LilaVMTests: XCTestCase {
         @sideEffects(none)
         synchronized object Box {
             isolated var val: Int := 0
-            public mutating func inc() {
+            public mutating fn inc() {
                 self.val := self.val + 1
             }
         }
 
-        func makeAdder(base: Int) -> (Int) -> Int {
-            func add(x: Int) -> Int {
+        fn makeAdder(base: Int) -> (Int) -> Int {
+            fn add(x: Int) -> Int {
                 return base + x
             }
             return add
         }
 
         @sideEffects(IO.Console)
-        func main() {
+        fn main() {
             let f := makeAdder(10)
             println(f(5))
             let b := Box()
@@ -371,14 +371,14 @@ final class LilaVMTests: XCTestCase {
 
     func testComptimeVMLimitsAndRestrictions() async throws {
         let stepLimit = """
-        comptime func spin() -> Int {
+        comptime fn spin() -> Int {
             var i := 0
             while i < 200000 {
                 i := i + 1
             }
             return i
         }
-        func main() {
+        fn main() {
             println(comptime spin())
         }
         """
@@ -390,11 +390,11 @@ final class LilaVMTests: XCTestCase {
         }
 
         let depthLimit = """
-        comptime func dive(n: Int) -> Int {
+        comptime fn dive(n: Int) -> Int {
             if n == 0 { return 0 }
             return dive(n - 1) + 1
         }
-        func main() {
+        fn main() {
             println(comptime dive(300))
         }
         """
@@ -406,9 +406,9 @@ final class LilaVMTests: XCTestCase {
         }
 
         let circularGlobal = """
-        @pure func readA() -> Int = gA
+        @pure fn readA() -> Int = gA
         let gA: Int := comptime readA()
-        func main() {
+        fn main() {
             println(gA)
         }
         """
@@ -422,8 +422,8 @@ final class LilaVMTests: XCTestCase {
 
         let mutableGlobalRead = """
         var mutG := 7
-        comptime func readMut() -> Int = mutG
-        func main() {
+        comptime fn readMut() -> Int = mutG
+        fn main() {
             println(comptime readMut())
         }
         """

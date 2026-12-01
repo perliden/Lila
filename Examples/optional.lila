@@ -16,13 +16,13 @@ struct Resource {
 }
 
 @pure
-func idText(n: Int) -> String {
+fn idText(n: Int) -> String {
     if n == 10 { return "10" }
     if n == 20 { return "20" }
     return "other"
 }
 
-func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
+fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
     match opt {
         Some(v) => { return v }
         None => { return fallback }
@@ -30,21 +30,21 @@ func unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
 }
 
 @pure
-func safeDivide(a: Int, b: Int) -> Optional<Int> {
+fn safeDivide(a: Int, b: Int) -> Optional<Int> {
     if b == 0 {
         return None
     }
     return Some(a / b)
 }
 
-comptime func ctLookup(flag: Bool) -> Optional<Int> {
+comptime fn ctLookup(flag: Bool) -> Optional<Int> {
     if flag {
         return Some(123)
     }
     return None
 }
 
-func makeResource(create: Bool, id: Int) -> Optional<single ptr Resource> {
+fn makeResource(create: Bool, id: Int) -> Optional<single ptr Resource> {
     if !create {
         return None
     }
@@ -52,14 +52,14 @@ func makeResource(create: Bool, id: Int) -> Optional<single ptr Resource> {
 }
 
 @sideEffects(IO.Console)
-func showOptional(opt: Optional<Int>) {
+fn showOptional(opt: Optional<Int>) {
     match opt {
         Some(v) => { println(v) }
         None => { println("none") }
     }
 }
 
-func main() {
+fn main() {
     let o1 := Some(42)
     let o2: Optional<Int> := None
     let o3 := Some(value: 15)

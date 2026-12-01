@@ -28,7 +28,7 @@ final class LilaResultTests: XCTestCase {
         alias IntResult = Result<Int, String>
 
         @sideEffects(IO.Console)
-        func show(r: Result<Int, String>) {
+        fn show(r: Result<Int, String>) {
             match r {
                 Ok(v) => { println(v) }
                 Err(e) => { println(e) }
@@ -48,7 +48,7 @@ final class LilaResultTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let r1: Result<Int, String> := Ok(42)
             let r2: Result<Int, String> := Err("bad")
             let r3 := Result<Int, String>.Ok(7)
@@ -81,21 +81,21 @@ final class LilaResultTests: XCTestCase {
     func testCannotRedefineBuiltinResult() async throws {
         await assertCompileError("""
         union Result = | A | B
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Result"))
         }
 
         await assertCompileError("""
         struct Result { x: Int }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Result"))
         }
 
         await assertCompileError("""
         let Result := 10
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .cannotRedefineBuiltInType("Result"))
         }
@@ -109,11 +109,11 @@ final class LilaResultTests: XCTestCase {
             | Ok(value: T)
             | Err(error: E)
 
-        func makeOk() -> Result<Int, String> {
+        fn makeOk() -> Result<Int, String> {
             return Ok(try Ok(12))
         }
 
-        func main() {
+        fn main() {
             let r: Result<Int, String> := Ok(10)
             let o: Outcome<Int, String> := Ok(20)
             let oq := Outcome<Int, String>.Err("oops")
@@ -140,7 +140,7 @@ final class LilaResultTests: XCTestCase {
         // Unconstrained Ok when user Outcome<T, E> is also in scope is ambiguous
         await assertCompileError("""
         union Outcome<T, E> = | Ok(v: T) | Err(e: E)
-        func main() {
+        fn main() {
             let x := Ok(1)
         }
         """) { err in
@@ -155,7 +155,7 @@ final class LilaResultTests: XCTestCase {
         // struct Ok shadows Ok(...) constructor calls while Result.Ok still works
         let shadowed = """
         struct Ok { val: Int }
-        func main() {
+        fn main() {
             let s := Ok(val: 77)
             let r: Result<Int, String> := Result.Ok(88)
             println(s.val)
@@ -173,7 +173,7 @@ final class LilaResultTests: XCTestCase {
     func testResultVoidSuccess() async throws {
         let source = """
         @sideEffects(IO.Console)
-        func validate(flag: Bool) -> Result<Void, String> {
+        fn validate(flag: Bool) -> Result<Void, String> {
             if !flag {
                 return Err("validation failed")
             }
@@ -182,7 +182,7 @@ final class LilaResultTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        func runAll(flag: Bool) -> Result<Int, String> {
+        fn runAll(flag: Bool) -> Result<Int, String> {
             try validate(flag)
             let direct := Result<Void, String>.Ok()
             match direct {
@@ -200,7 +200,7 @@ final class LilaResultTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             match runAll(true) {
                 Ok(n) => { println(n) }
                 Err(e) => { println(e) }
@@ -235,35 +235,35 @@ final class LilaResultTests: XCTestCase {
 
     func testResultVoidErrors() async throws {
         await assertCompileError("""
-        func okVoid() -> Result<Void, String> { return Ok() }
-        func bad() -> Result<Int, String> {
+        fn okVoid() -> Result<Void, String> { return Ok() }
+        fn bad() -> Result<Int, String> {
             let x := try okVoid()
             return Ok(1)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .voidVariable("x"))
         }
 
         await assertCompileError("""
-        func bad() -> Result<Int, Void> { return Ok(1) }
-        func main() {}
+        fn bad() -> Result<Int, Void> { return Ok(1) }
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .typeMismatch(expected: "non-Void type", actual: "Void"))
         }
 
         await assertCompileError("""
-        func bad() -> Result<Void, Void> { return Ok() }
-        func main() {}
+        fn bad() -> Result<Void, Void> { return Ok() }
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .typeMismatch(expected: "non-Void type", actual: "Void"))
         }
 
         await assertCompileError("""
-        func bad() -> Result<Void, String> {
+        fn bad() -> Result<Void, String> {
             return Result<Void, String>.Ok(1)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .argumentCountMismatch(expected: 0, actual: 1))
         }
@@ -284,26 +284,26 @@ final class LilaResultTests: XCTestCase {
         object Repo {
             public let bonus: Int
 
-            public func findUser(id: Int) -> Result<User, AppError> {
+            public fn findUser(id: Int) -> Result<User, AppError> {
                 if id <= 0 {
                     return Err(AppError.NotFound(id))
                 }
                 return Ok(User(id: id, score: id * 10 + self.bonus))
             }
 
-            public mutating func bump() {
+            public mutating fn bump() {
                 // Verify non-mutating call and result methods work together
             }
         }
 
-        func fetchScore(repo: Repo, id: Int) -> AppRes<Int> = Ok((try repo.findUser(id)).score)
+        fn fetchScore(repo: Repo, id: Int) -> AppRes<Int> = Ok((try repo.findUser(id)).score)
 
-        func wrap<T, E>(v: T) -> Result<T, E> {
+        fn wrap<T, E>(v: T) -> Result<T, E> {
             return Ok(v)
         }
 
-        func compute(repo: Repo, id: Int) -> Result<Int, AppError> {
-            func innerAdjust(x: Int) -> Result<Int, AppError> {
+        fn compute(repo: Repo, id: Int) -> Result<Int, AppError> {
+            fn innerAdjust(x: Int) -> Result<Int, AppError> {
                 if x > 50 {
                     return Err(AppError.InvalidInput("too high"))
                 }
@@ -314,7 +314,7 @@ final class LilaResultTests: XCTestCase {
             return innerAdjust(w)
         }
 
-        func main() {
+        fn main() {
             let repo := Repo(bonus: 5)
             for id in 0..7 {
                 if id == 0 || id == 2 || id == 5 {
@@ -342,10 +342,10 @@ final class LilaResultTests: XCTestCase {
         let source = """
         struct Pair { a: Int, b: Int }
 
-        func okInt(x: Int) -> Result<Int, String> { return Ok(x) }
-        func errInt() -> Result<Int, String> { return Err("boom") }
-        func okBool(b: Bool) -> Result<Bool, String> { return Ok(b) }
-        func nested(failOuter: Bool, failInner: Bool) -> Result<Result<Int, String>, String> {
+        fn okInt(x: Int) -> Result<Int, String> { return Ok(x) }
+        fn errInt() -> Result<Int, String> { return Err("boom") }
+        fn okBool(b: Bool) -> Result<Bool, String> { return Ok(b) }
+        fn nested(failOuter: Bool, failInner: Bool) -> Result<Result<Int, String>, String> {
             if failOuter {
                 return Err("outer")
             }
@@ -354,10 +354,10 @@ final class LilaResultTests: XCTestCase {
             }
             return Ok(Ok(33))
         }
-        func pairRes() -> Result<Pair, String> { return Ok(Pair(a: 3, b: 4)) }
-        func sumTwo(x: Int, y: Int) -> Int { return x + y }
+        fn pairRes() -> Result<Pair, String> { return Ok(Pair(a: 3, b: 4)) }
+        fn sumTwo(x: Int, y: Int) -> Int { return x + y }
 
-        func evaluateAll(chooseErr: Bool) -> Result<Int, String> {
+        fn evaluateAll(chooseErr: Bool) -> Result<Int, String> {
             let s := try okInt(10) + try okInt(20)
             let neg := -try okInt(5)
             let okFlag := !try okBool(false)
@@ -373,11 +373,11 @@ final class LilaResultTests: XCTestCase {
             return Ok(s + neg + px + deeply + inferred + argsSum)
         }
 
-        func testNestedErrs(outer: Bool) -> Result<Int, String> {
+        fn testNestedErrs(outer: Bool) -> Result<Int, String> {
             return Ok(try try nested(outer, !outer))
         }
 
-        func main() {
+        fn main() {
             match evaluateAll(false) {
                 Ok(v) => { println(v) }
                 Err(e) => { println(e) }
@@ -410,11 +410,11 @@ final class LilaResultTests: XCTestCase {
 
     func testTryCompileErrors() async throws {
         // `try` is a reserved keyword
-        XCTAssertThrowsError(try parseLila(source: "func main() { let try := 1 }"))
+        XCTAssertThrowsError(try parseLila(source: "fn main() { let try := 1 }"))
 
         // `main` cannot return Result<...>
         await assertCompileError("""
-        func main() -> Result<Int, String> { return Ok(0) }
+        fn main() -> Result<Int, String> { return Ok(0) }
         """) { err in
             guard case .invalidEntryPoint = err else {
                 XCTFail("expected invalidEntryPoint, got \(err)")
@@ -424,8 +424,8 @@ final class LilaResultTests: XCTestCase {
 
         // `try` inside `main`
         await assertCompileError("""
-        func f() -> Result<Int, String> { return Ok(1) }
-        func main() {
+        fn f() -> Result<Int, String> { return Ok(1) }
+        fn main() {
             let x := try f()
         }
         """) { err in
@@ -434,89 +434,89 @@ final class LilaResultTests: XCTestCase {
 
         // `try` inside non-Result function
         await assertCompileError("""
-        func f() -> Result<Int, String> { return Ok(1) }
-        func g() -> Int {
+        fn f() -> Result<Int, String> { return Ok(1) }
+        fn g() -> Int {
             return try f()
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .tryOutsideResultFunction(enclosingReturnType: "Int64"))
         }
 
         // `try` inside comptime block
         await assertCompileError("""
-        comptime func f() -> Result<Int, String> { return Ok(1) }
-        func helper() -> Result<Int, String> {
+        comptime fn f() -> Result<Int, String> { return Ok(1) }
+        fn helper() -> Result<Int, String> {
             comptime {
                 let x := try f()
             }
             return Ok(1)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .tryOutsideResultFunction(enclosingReturnType: nil))
         }
 
         // `try` inside comptime expr
         await assertCompileError("""
-        comptime func f() -> Result<Int, String> { return Ok(1) }
-        func helper() -> Result<Int, String> {
+        comptime fn f() -> Result<Int, String> { return Ok(1) }
+        fn helper() -> Result<Int, String> {
             let x := comptime (try f())
             return Ok(x)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .tryOutsideResultFunction(enclosingReturnType: nil))
         }
 
         // `try` on non-Result expression
         await assertCompileError("""
-        func bad() -> Result<Int, String> {
+        fn bad() -> Result<Int, String> {
             let x := try 42
             return Ok(x)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .tryNonResultOperand(actual: "Int64"))
         }
 
         // Incompatible error types
         await assertCompileError("""
-        func inner() -> Result<Int, Int> { return Err(404) }
-        func outer() -> Result<Int, String> {
+        fn inner() -> Result<Int, Int> { return Err(404) }
+        fn outer() -> Result<Int, String> {
             let x := try inner()
             return Ok(x)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .tryErrorTypeMismatch(expected: "String", actual: "Int64"))
         }
     }
 
-    // MARK: - 7. @pure, @sideEffects, & comptime func
+    // MARK: - 7. @pure, @sideEffects, & comptime fn
 
     func testPuritySideEffectsAndComptimeFuncWithTry() async throws {
         let validSource = """
-        @pure func pureHalf(n: Int) -> Result<Int, String> {
+        @pure fn pureHalf(n: Int) -> Result<Int, String> {
             if n < 0 {
                 return Err("neg")
             }
             return Ok(n / 2)
         }
 
-        @pure func pureDoubleHalf(n: Int) -> Result<Int, String> {
+        @pure fn pureDoubleHalf(n: Int) -> Result<Int, String> {
             let h := try pureHalf(n)
             return Ok(h * 2)
         }
 
-        comptime func ctStep(x: Int) -> Result<Int, String> {
+        comptime fn ctStep(x: Int) -> Result<Int, String> {
             if x == 0 {
                 return Err("zero")
             }
             return Ok(100 / x)
         }
 
-        comptime func ctCompute(x: Int) -> Result<Int, String> {
+        comptime fn ctCompute(x: Int) -> Result<Int, String> {
             let a := try ctStep(x)
             let b := try ctStep(x - 1)
             return Ok(a + b)
@@ -537,7 +537,7 @@ final class LilaResultTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let ctVal := comptime ctCompute(2)
             match ctVal {
                 Ok(v) => { println(v) }
@@ -557,17 +557,17 @@ final class LilaResultTests: XCTestCase {
 
         await assertCompileError("""
         @sideEffects(IO.Console)
-        func noisy() -> Result<Int, String> {
+        fn noisy() -> Result<Int, String> {
             println("hi")
             return Ok(1)
         }
 
         @pure
-        func badPure() -> Result<Int, String> {
+        fn badPure() -> Result<Int, String> {
             let x := try noisy()
             return Ok(x)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .pureViolation = err else {
                 XCTFail("expected pureViolation, got \(err)")
@@ -587,23 +587,23 @@ final class LilaResultTests: XCTestCase {
             }
         }
 
-        func id_str(n: Int) -> String {
+        fn id_str(n: Int) -> String {
             if n == 1 { return "1" }
             if n == 2 { return "2" }
             if n == 3 { return "3" }
             return "other"
         }
 
-        func fail() -> Result<Int, String> {
+        fn fail() -> Result<Int, String> {
             return Err("abort")
         }
 
-        func takeGuardAndFail(g: Guard, n: Int) -> Int {
+        fn takeGuardAndFail(g: Guard, n: Int) -> Int {
             return n
         }
 
         @sideEffects(IO.Console)
-        func runEarlyExit() -> Result<Int, String> {
+        fn runEarlyExit() -> Result<Int, String> {
             let g1 := Guard(id: 1)
             if true {
                 let g2 := Guard(id: 2)
@@ -613,7 +613,7 @@ final class LilaResultTests: XCTestCase {
             return Ok(0)
         }
 
-        func main() {
+        fn main() {
             match runEarlyExit() {
                 Ok(v) => { println(v) }
                 Err(e) => { println(e) }
@@ -632,11 +632,11 @@ final class LilaResultTests: XCTestCase {
         // Cannot copy non-copyable Result<single ptr, E> from an addressable variable via `try r`
         await assertCompileError("""
         struct Data { x: Int }
-        func consume(r: Result<single ptr Data, String>) -> Result<Int, String> {
+        fn consume(r: Result<single ptr Data, String>) -> Result<Int, String> {
             let p := try r
             return Ok(1)
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .pointerError(let code, _) = err else {
                 XCTFail("expected pointerError, got \(err)")
@@ -653,14 +653,14 @@ final class LilaResultTests: XCTestCase {
                 println("freed")
             }
         }
-        func makeOkPtr() -> Result<single ptr Data, String> {
+        fn makeOkPtr() -> Result<single ptr Data, String> {
             return Ok(Data(x: 55))
         }
-        func extract() -> Result<Int, String> {
+        fn extract() -> Result<Int, String> {
             let p := try makeOkPtr()
             return Ok(p.x)
         }
-        func main() {
+        fn main() {
             match extract() {
                 Ok(v) => { println(v) }
                 Err(e) => { println(e) }
@@ -674,12 +674,12 @@ final class LilaResultTests: XCTestCase {
         object Vault {
             isolated let secret: Result<single ptr Int, String> := Ok(42)
 
-            public func leak() -> Result<single ptr Int, String> {
+            public fn leak() -> Result<single ptr Int, String> {
                 let r := try self.secret
                 return Ok(takes r)
             }
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .isolationError = err else {
                 XCTFail("expected isolationError, got \(err)")
@@ -698,7 +698,7 @@ final class LilaResultTests: XCTestCase {
             | Empty
             | BadToken
 
-        public func parseNum(ok: Bool) -> Result<Int, ParseErr> {
+        public fn parseNum(ok: Bool) -> Result<Int, ParseErr> {
             if !ok {
                 return Err(ParseErr.BadToken)
             }
@@ -708,12 +708,12 @@ final class LilaResultTests: XCTestCase {
         let main = LilaSourceFile(name: "main.lila", source: """
         open Errors
 
-        func work(ok: Bool) -> Result<Int, ParseErr> {
+        fn work(ok: Bool) -> Result<Int, ParseErr> {
             let n := try parseNum(ok)
             return Ok(n + 3)
         }
 
-        func main() {
+        fn main() {
             match work(true) {
                 Ok(v) => { println(v) }
                 Err(BadToken) => { println("bad-token") }
@@ -732,9 +732,9 @@ final class LilaResultTests: XCTestCase {
         // Cannot declare a module named Result
         let modResult = LilaSourceFile(name: "res.lila", source: """
         module Result
-        public func f() -> Int = 1
+        public fn f() -> Int = 1
         """)
-        let okMain = LilaSourceFile(name: "main.lila", source: "func main() {}")
+        let okMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
             try await LilaInterpreter.runAndCaptureOutput(files: [modResult, okMain])
         ) { err in
@@ -747,11 +747,11 @@ final class LilaResultTests: XCTestCase {
 
         struct SecretErr { code: Int }
 
-        public func expose() -> Result<Int, SecretErr> {
+        public fn expose() -> Result<Int, SecretErr> {
             return Ok(1)
         }
         """)
-        let leakMain = LilaSourceFile(name: "main.lila", source: "func main() {}")
+        let leakMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
             try await LilaInterpreter.runAndCaptureOutput(files: [leakMod, leakMain])
         ) { err in
@@ -765,11 +765,11 @@ final class LilaResultTests: XCTestCase {
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
             source: """
-            func step(x: Int) -> Result<Int, String> {
+            fn step(x: Int) -> Result<Int, String> {
                 if x < 0 { return Err("neg") }
                 return Ok(x + 1)
             }
-            func pipeline(x: Int) -> Result<Int, String> {
+            fn pipeline(x: Int) -> Result<Int, String> {
                 let a := try step(x)
                 return Ok(try step(a))
             }

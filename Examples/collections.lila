@@ -8,23 +8,23 @@
 
 open std.collections
 
-func mutateFixedCopy(f: FixedArray<Int, 3>) -> Int {
+fn mutateFixedCopy(f: FixedArray<Int, 3>) -> Int {
     f[0] := 999
     return f[0]
 }
 
-func mutateArrayCopy(arr: Array<Int>) -> Int {
+fn mutateArrayCopy(arr: Array<Int>) -> Int {
     arr.add(99)
     return arr.count()
 }
 
-func useBlockScopedOpen() -> Int {
+fn useBlockScopedOpen() -> Int {
     open std.collections
     let temp: Array<Int> := [5, 10, 15]
     return temp[1]
 }
 
-comptime func buildFibonacci(count: Int) -> Array<Int> {
+comptime fn buildFibonacci(count: Int) -> Array<Int> {
     var out: Array<Int> := []
     var a := 0
     var b := 1
@@ -39,7 +39,7 @@ comptime func buildFibonacci(count: Int) -> Array<Int> {
     return out
 }
 
-comptime func buildSquares() -> FixedArray<Int, 4> {
+comptime fn buildSquares() -> FixedArray<Int, 4> {
     var out: FixedArray<Int, 4> := [0, 0, 0, 0]
     for i in 0..3 {
         out[i] := (i + 1) * (i + 1)
@@ -47,7 +47,7 @@ comptime func buildSquares() -> FixedArray<Int, 4> {
     return out
 }
 
-func main() {
+fn main() {
     // Qualified access works even without `open std.collections`
     let qualifiedFixed: std.collections.FixedArray<Int, 2> := [100, 200]
     var qualifiedArr := std.collections.Array<Int>()

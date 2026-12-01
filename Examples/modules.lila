@@ -1,10 +1,10 @@
 // Example demonstrating the module system, visibility modifiers, and `open` in LILA:
 // - Inline top-level `module Name { ... }` and nested `public module A.B { ... }` (dotted paths)
 // - Private nested helper modules and hierarchical privacy
-// - `public` vs default `private` declarations (func, compile-time let constants, struct, object, union, newtype, alias, typespec)
+// - `public` vs default `private` declarations (fn, compile-time let constants, struct, object, union, newtype, alias, typespec)
 // - Out-of-order compile-time module constants
 // - `open` at top level, inside a module, and block-scoped inside a function
-// - Qualified access (`Mod.Sub.fn()`) without `open`
+// - Qualified access (`Mod.Sub.foo()`) without `open`
 
 module Statistics {
     // Out-of-order compile-time module constants (resolved topologically)
@@ -12,10 +12,10 @@ module Statistics {
     let BASE: Int := 5
 
     // Private helper accessible to nested modules inside Statistics, hidden from outside
-    func internalOffset() -> Int = BASE + 2
+    fn internalOffset() -> Int = BASE + 2
 
     public typespec Measurable = object {
-        func measure() -> Int
+        fn measure() -> Int
     }
 
     public struct Sample {
@@ -33,23 +33,23 @@ module Statistics {
     public object Bucket implements Measurable {
         private var total: Int := 0
 
-        public mutating func add(amount: Int) {
+        public mutating fn add(amount: Int) {
             self.total := self.total + amount
         }
 
-        public func measure() -> Int = self.total
+        public fn measure() -> Int = self.total
     }
 
     // Private nested module
     module Helpers {
-        public func assist(x: Int) -> Int = x + internalOffset()
+        public fn assist(x: Int) -> Int = x + internalOffset()
     }
 
     // Dotted public nested module: both Algorithms and Core are public
     public module Algorithms.Core {
         open Helpers
 
-        public func compute(x: Int) -> Int = assist(x) + SCALED_BASE
+        public fn compute(x: Int) -> Int = assist(x) + SCALED_BASE
     }
 }
 
@@ -61,12 +61,12 @@ module Registry {
 
 open Statistics.Algorithms.Core
 
-func useLocalOpen() -> String {
+fn useLocalOpen() -> String {
     open Registry.Config
     return VERSION
 }
 
-func main() {
+fn main() {
     // Qualified access without `open`
     let s := Statistics.Sample(label: "alpha", value: 10)
     let sid := Statistics.SampleID(42)

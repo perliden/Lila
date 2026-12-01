@@ -1,7 +1,7 @@
 module std.random
 
 @pure
-fileprivate func sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
+fileprivate fn sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
     if min > max {
         __trap("nextInt: min cannot be greater than max")
     }
@@ -35,47 +35,47 @@ fileprivate func sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
 public object Rng {
     private var state: UInt64
 
-    public func init(seed: UInt64) {
+    public fn init(seed: UInt64) {
         self.state := seed
     }
 
-    public mutating func nextUInt64() -> UInt64 {
+    public mutating fn nextUInt64() -> UInt64 {
         self.state := __rngNext(self.state)
         return __rngMix(self.state)
     }
 
-    public mutating func nextInt(min: Int, max: Int) -> Int {
+    public mutating fn nextInt(min: Int, max: Int) -> Int {
         let bits := self.nextUInt64()
         return sampleRangeWithBits(bits, min, max)
     }
 
-    public mutating func nextFloat() -> Float {
+    public mutating fn nextFloat() -> Float {
         return __rngToUnitFloat(self.nextUInt64())
     }
 
-    public mutating func nextBool() -> Bool {
+    public mutating fn nextBool() -> Bool {
         let half := UInt64(9223372036854775808)
         return (self.nextUInt64() / half) != UInt64(0)
     }
 }
 
 @sideEffects(Random)
-public func seed() -> UInt64 {
+public fn seed() -> UInt64 {
     return __randUInt64()
 }
 
 @sideEffects(Random)
-public func nextInt(min: Int, max: Int) -> Int {
+public fn nextInt(min: Int, max: Int) -> Int {
     return sampleRangeWithBits(__randUInt64(), min, max)
 }
 
 @sideEffects(Random)
-public func nextFloat() -> Float {
+public fn nextFloat() -> Float {
     return __rngToUnitFloat(__randUInt64())
 }
 
 @sideEffects(Random)
-public func nextBool() -> Bool {
+public fn nextBool() -> Bool {
     let half := UInt64(9223372036854775808)
     return (__randUInt64() / half) != UInt64(0)
 }

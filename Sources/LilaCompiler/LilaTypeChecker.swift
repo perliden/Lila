@@ -1867,10 +1867,10 @@ public enum LilaTypeChecker {
                 if let entryID = resolved.moduleTree.entryModuleID,
                    let decl = resolved.moduleTree.nodes[entryID].declarations["main"],
                    decl.kind != .funcDecl {
-                    throw LilaCompileError.invalidEntryPoint("'main' must be a 'func' declared directly at the top level of the entry file")
+                    throw LilaCompileError.invalidEntryPoint("'main' must be a 'fn' declared directly at the top level of the entry file")
                 }
                 if ctx.env.scopes[0].functionAliases["main"] != nil {
-                    throw LilaCompileError.invalidEntryPoint("'main' must be a 'func' declared directly at the top level of the entry file")
+                    throw LilaCompileError.invalidEntryPoint("'main' must be a 'fn' declared directly at the top level of the entry file")
                 }
                 throw LilaCompileError.missingEntryPoint("main")
             }
@@ -3798,7 +3798,7 @@ public enum LilaTypeChecker {
         // Pass 3.6: Resolve function signatures.
         for funcName in raw.funcOrder {
             let rawFn = raw.funcs[funcName]!
-            try validateAnnotations(rawFn.annotations, context: "func '\(funcName)'", isComptime: rawFn.isComptime)
+            try validateAnnotations(rawFn.annotations, context: "fn '\(funcName)'", isComptime: rawFn.isComptime)
             var effectiveAnnotations = rawFn.annotations
             if let wCtx = ctx.whereCheckContext {
                 if rawFn.isComptime {

@@ -1,36 +1,36 @@
 // Example demonstrating function-associated `where` modules in LILA:
 // - Syntax forms: braced `where { ... }`, braceless next-line `where <decl>`, braceless same-line `= expr where ...`, empty `where {}`
 // - Parameter and return type inference on non-generic `where` helpers (expr-bodied, block-bodied, chained, recursive, `takes`)
-// - Permitted declarations: out-of-order compile-time `let` constants, struct, union, object, newtype, alias, typespec, comptime func, comptime {}, scoped `open`
+// - Permitted declarations: out-of-order compile-time `let` constants, struct, union, object, newtype, alias, typespec, comptime fn, comptime {}, scoped `open`
 // - Nested `where` clauses
-// - `where` attached to generic functions, object methods, `func init`, `deinit`, and `operator`
+// - `where` attached to generic functions, object methods, `fn init`, `deinit`, and `operator`
 // - Side-effect / purity inheritance and narrowing inside `where`
 // - Returning a `where` helper as a first-class function value
 
 module LocalMath {
-    public func offset() -> Int = 100
+    public fn offset() -> Int = 100
 }
 
 // Braceless same-line `where`
-func doubleSum(a: Int, b: Int) -> Int = twice(a) + twice(b) where func twice(x) = x + x
+fn doubleSum(a: Int, b: Int) -> Int = twice(a) + twice(b) where fn twice(x) = x + x
 
 // Braceless next-line `where` with recursive helper inference
-func factorial(n: Int) -> Int {
+fn factorial(n: Int) -> Int {
     return factHelper(n)
 }
 where
-    func factHelper(k) -> Int {
+    fn factHelper(k) -> Int {
         if k <= 1 { return 1 }
         return k * factHelper(k - 1)
     }
 
 // Empty `where {}`
-func identityPlusOne(x: Int) -> Int {
+fn identityPlusOne(x: Int) -> Int {
     return x + 1
 } where {}
 
 // Braced `where { ... }` demonstrating permitted declarations, constants, scoped `open`, and nested `where`
-func runPipeline(input: Int) -> Int {
+fn runPipeline(input: Int) -> Int {
     let tagged := Tag(input + ADJUSTED)
     let shape := Shape.Rect(w: Int(tagged), h: comptime scaled(BASE))
     var acc := Accum(start: matchArea(shape))
@@ -53,18 +53,18 @@ where {
     alias ShapeAlias = Shape
 
     typespec AccumSpec = object {
-        mutating func add(delta: Int)
-        func read() -> Int
+        mutating fn add(delta: Int)
+        fn read() -> Int
     }
 
     object Accum implements AccumSpec {
         private var total: Int
-        public func init(start: Int) { self.total := start }
-        public mutating func add(delta: Int) { self.total := self.total + delta }
-        public func read() -> Int = self.total
+        public fn init(start: Int) { self.total := start }
+        public mutating fn add(delta: Int) { self.total := self.total + delta }
+        public fn read() -> Int = self.total
     }
 
-    comptime func scaled(x: Int) -> Int = x * BASE
+    comptime fn scaled(x: Int) -> Int = x * BASE
 
     comptime {
         if scaled(4) != 12 {
@@ -72,91 +72,91 @@ where {
         }
     }
 
-    func matchArea(s: ShapeAlias) -> Int {
+    fn matchArea(s: ShapeAlias) -> Int {
         match s {
             Rect(w, h) => { return area(w, h) }
             Empty => { return 0 }
         }
     }
     where
-        func area(w: Int, h: Int) = w * h
+        fn area(w: Int, h: Int) = w * h
 
-    func stepFromLocalMod() = offset()
+    fn stepFromLocalMod() = offset()
 }
 
 // `where` attached to a generic function (enclosing T is in scope)
-func scaleTwice<T: Number>(value: T, factor: T) -> T {
+fn scaleTwice<T: Number>(value: T, factor: T) -> T {
     return step(step(value, factor), factor)
 }
 where
-    func step(v, f) = v * f
+    fn step(v, f) = v * f
 
 // `where` inferring a `takes` parameter
 struct Token {
     value: Int
 }
 
-func useAndConsume(t: Int) -> Int {
+fn useAndConsume(t: Int) -> Int {
     let tok: single ptr Token := Token(value: t)
     return consumeToken(takes tok)
 }
 where
-    func consumeToken(takes tok) = tok.value + 1
+    fn consumeToken(takes tok) = tok.value + 1
 
 // `where` with purity/effect inheritance and first-class function return
 @pure
-func makeMultiplier() -> @pure (Int) -> Int {
+fn makeMultiplier() -> @pure (Int) -> Int {
     return triple
 }
 where
-    func triple(x) = x * 3
+    fn triple(x) = x * 3
 
 // `where` attached to object init, method, and operator
 object Meter {
     private var reading: Int
 
-    public func init(raw: Int) {
+    public fn init(raw: Int) {
         self.reading := clampNonNegative(raw)
     }
     where
-        func clampNonNegative(v) -> Int {
+        fn clampNonNegative(v) -> Int {
             if v < 0 { return 0 }
             return v
         }
 
-    public mutating func addTwice(delta: Int) {
+    public mutating fn addTwice(delta: Int) {
         self.reading := self.reading + twiceVal(delta)
     }
     where
-        func twiceVal(d) = d + d
+        fn twiceVal(d) = d + d
 
-    public func get() -> Int = self.reading
+    public fn get() -> Int = self.reading
 
     public operator +(lhs: Self, rhs: Self) -> Self {
         return Meter(raw: combine(lhs.reading, rhs.reading))
     }
     where
-        func combine(a, b) = a + b
+        fn combine(a, b) = a + b
 }
 
 // `where` attached to object deinit
 @sideEffects(IO.Console)
 object ScopedResource {
     private var id: Int
-    public func init(id: Int) { self.id := id }
+    public fn init(id: Int) { self.id := id }
 
     deinit {
         logCleanup(self.id)
     }
     where
         @sideEffects(IO.Console)
-        func logCleanup(val: Int) {
+        fn logCleanup(val: Int) {
             print("resource-deinit:")
             println(val)
         }
 }
 
-func main() {
+fn main() {
     println(doubleSum(3, 4))
     println(factorial(5))
     println(identityPlusOne(9))
@@ -164,8 +164,8 @@ func main() {
     println(scaleTwice(Int32(3), Int32(2)))
     println(useAndConsume(41))
 
-    let fn := makeMultiplier()
-    println(fn(7))
+    let mult := makeMultiplier()
+    println(mult(7))
 
     if true {
         var m1 := Meter(raw: -5)

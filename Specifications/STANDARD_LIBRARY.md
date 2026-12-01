@@ -63,10 +63,10 @@ Automatically opened in every file at a lookup tier below local scopes, enclosin
 
 ### 3.2 `std.assert`
 All runtime helpers are `@pure` so assertions work inside `@pure` functions and `comptime` blocks:
-- `@pure public func panic(message: String) -> Void` — traps with `message` (or triggers `comptimeError` in `comptime` evaluation).
-- `@pure public func assert(condition: Bool, message: String) -> Void` — traps if `!condition`.
-- `@pure public func assertEq<T: Equatable>(actual: T, expected: T) -> Void` — traps with formatted actual vs. expected values when `actual != expected`.
-- `public comptime func staticAssert(condition: Bool, message: String) -> Void` — calls `compileError(message)` when `!condition`.
+- `@pure public fn panic(message: String) -> Void` — traps with `message` (or triggers `comptimeError` in `comptime` evaluation).
+- `@pure public fn assert(condition: Bool, message: String) -> Void` — traps if `!condition`.
+- `@pure public fn assertEq<T: Equatable>(actual: T, expected: T) -> Void` — traps with formatted actual vs. expected values when `actual != expected`.
+- `public comptime fn staticAssert(condition: Bool, message: String) -> Void` — calls `compileError(message)` when `!condition`.
 
 ---
 
@@ -114,29 +114,29 @@ Combinators for built-in `Result<T, E>` (`Ok(value: T) | Err(error: E)`):
 Multi-file module (`array.lila`, `fixed_array.lila`, `map.lila`, `set.lila`, `deque.lila`, `algorithms.lila`) sharing `module std.collections`:
 
 - **Typespec**:
-  - `public typespec IndexedCollection = object { type Element; func count() -> Int; func get(index: Int) -> Element }`
+  - `public typespec IndexedCollection = object { type Element; fn count() -> Int; fn get(index: Int) -> Element }`
 - **`public object Array<T>`** (implements `IndexedCollection` with `type Element = T`):
-  - Existing: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating func set(index: Int, value: T)`, `mutating func add(value: T)`, `mutating func remove(at: Int) -> T`, `mutating func clear()`
-  - Added: `mutating func reserve(minCapacity: Int)`, `first() -> Optional<T>`, `last() -> Optional<T>`, `tryGet(index: Int) -> Optional<T>`, `mutating func pop() -> Optional<T>`, `mutating func insert(at: Int, value: T)`, `mutating func swap(i: Int, j: Int)`, `mutating func reverse()`, `slice(start: Int, end: Int) -> Array<T>`, `mutating func appendAll(other: Array<T>)`, `clone() -> Array<T>`
-  - Factory: `@pure public func arrayWithCapacity<T>(capacity: Int) -> Array<T>`
+  - Existing: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`, `mutating fn add(value: T)`, `mutating fn remove(at: Int) -> T`, `mutating fn clear()`
+  - Added: `mutating fn reserve(minCapacity: Int)`, `first() -> Optional<T>`, `last() -> Optional<T>`, `tryGet(index: Int) -> Optional<T>`, `mutating fn pop() -> Optional<T>`, `mutating fn insert(at: Int, value: T)`, `mutating fn swap(i: Int, j: Int)`, `mutating fn reverse()`, `slice(start: Int, end: Int) -> Array<T>`, `mutating fn appendAll(other: Array<T>)`, `clone() -> Array<T>`
+  - Factory: `@pure public fn arrayWithCapacity<T>(capacity: Int) -> Array<T>`
 - **`public object FixedArray<T, comptime N: Int>`** (implements `IndexedCollection` with `type Element = T`):
-  - Existing: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating func set(index: Int, value: T)`
+  - Existing: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`
   - Added: `tryGet(index: Int) -> Optional<T>`, `first() -> Optional<T>`, `last() -> Optional<T>`, `toArray() -> Array<T>`
-  - Factory: `@pure public func filledFixedArray<T, comptime N: Int>(value: T) -> FixedArray<T, N>`
+  - Factory: `@pure public fn filledFixedArray<T, comptime N: Int>(value: T) -> FixedArray<T, N>`
 - **`public struct Entry<K, V> { key: K, value: V }`** and **`public object Map<K: Hashable & Equatable, V>`** (open-addressing hash table with linear probing and tombstones):
   - `init()`, `count() -> Int`, `isEmpty() -> Bool`, `containsKey(key: K) -> Bool`, `get(key: K) -> Optional<V>`
-  - `mutating func set(key: K, value: V) -> Optional<V>` (returns previous value if key existed)
-  - `mutating func remove(key: K) -> Optional<V>`
-  - `mutating func clear()`, `keys() -> Array<K>`, `values() -> Array<V>`, `entries() -> Array<Entry<K, V>>`
+  - `mutating fn set(key: K, value: V) -> Optional<V>` (returns previous value if key existed)
+  - `mutating fn remove(key: K) -> Optional<V>`
+  - `mutating fn clear()`, `keys() -> Array<K>`, `values() -> Array<V>`, `entries() -> Array<Entry<K, V>>`
 - **`public object Set<T: Hashable & Equatable>`**:
   - `init()`, `count() -> Int`, `isEmpty() -> Bool`, `contains(value: T) -> Bool`
-  - `mutating func insert(value: T) -> Bool` (returns `true` if newly inserted), `mutating func remove(value: T) -> Bool`, `mutating func clear()`, `toArray() -> Array<T>`
+  - `mutating fn insert(value: T) -> Bool` (returns `true` if newly inserted), `mutating fn remove(value: T) -> Bool`, `mutating fn clear()`, `toArray() -> Array<T>`
   - `unionWith(other: Set<T>) -> Set<T>`, `intersectionWith(other: Set<T>) -> Set<T>`, `differenceWith(other: Set<T>) -> Set<T>`, `isSubsetOf(other: Set<T>) -> Bool`
 - **`public object Deque<T>`** (growable circular buffer, implements `IndexedCollection`):
   - `init()`, `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`
   - `peekFront() -> Optional<T>`, `peekBack() -> Optional<T>`
-  - `mutating func pushFront(value: T)`, `mutating func pushBack(value: T)`
-  - `mutating func popFront() -> Optional<T>`, `mutating func popBack() -> Optional<T>`, `mutating func clear()`
+  - `mutating fn pushFront(value: T)`, `mutating fn pushBack(value: T)`
+  - `mutating fn popFront() -> Optional<T>`, `mutating fn popBack() -> Optional<T>`, `mutating fn clear()`
 - **Collection Algorithms & Helpers (`@pure`)**:
   - `public struct Pair<A, B> { first: A, second: B }`
   - `contains<T: Equatable>(items: Array<T>, target: T) -> Bool`
@@ -167,7 +167,7 @@ Multi-file module (`string.lila`, `builder.lila`). All character indices and len
 - `toLower(s: String) -> String`, `toUpper(s: String) -> String`
 - `replace(s: String, from: String, to: String) -> String`, `repeat(s: String, count: Int) -> String`
 - `split(s: String, sep: String) -> Array<String>`, `lines(s: String) -> Array<String>`, `chars(s: String) -> Array<String>`, `join(parts: Array<String>, sep: String) -> String`
-- `public object StringBuilder`: `init()`, `count() -> Int`, `isEmpty() -> Bool`, `mutating func append(s: String)`, `mutating func appendLine(s: String)`, `func toString() -> String`, `mutating func clear()`
+- `public object StringBuilder`: `init()`, `count() -> Int`, `isEmpty() -> Bool`, `mutating fn append(s: String)`, `mutating fn appendLine(s: String)`, `fn toString() -> String`, `mutating fn clear()`
 
 ---
 
@@ -254,7 +254,7 @@ Pure POSIX-style path manipulation:
     - `asNanoseconds() -> Int64`, `asMilliseconds() -> Int64`, `asSeconds() -> Float`
     - `compare(other: Duration) -> Int`
     - `operator +(a: Duration, b: Duration) -> Duration`, `operator -(a: Duration, b: Duration) -> Duration`
-  - Factories: `@pure public func durationFromNanoseconds(ns: Int64) -> Duration`, `durationFromMilliseconds(ms: Int64) -> Duration`, `durationFromSeconds(s: Float) -> Duration`
+  - Factories: `@pure public fn durationFromNanoseconds(ns: Int64) -> Duration`, `durationFromMilliseconds(ms: Int64) -> Duration`, `durationFromSeconds(s: Float) -> Duration`
   - `public object Instant implements Comparable, Equatable`:
     - `elapsedSince(earlier: Instant) -> Duration`
     - `compare(other: Instant) -> Int`
@@ -268,11 +268,11 @@ Pure POSIX-style path manipulation:
 ### 3.15 `std.random`
 - Pure deterministic PRNG:
   - `public object Rng`:
-    - `public func init(seed: UInt64)`
-    - `public mutating func nextUInt64() -> UInt64`
-    - `public mutating func nextInt(min: Int, max: Int) -> Int` (inclusive `[min, max]`, traps if `min > max`)
-    - `public mutating func nextFloat() -> Float` (half-open `[0.0, 1.0)`)
-    - `public mutating func nextBool() -> Bool`
+    - `public fn init(seed: UInt64)`
+    - `public mutating fn nextUInt64() -> UInt64`
+    - `public mutating fn nextInt(min: Int, max: Int) -> Int` (inclusive `[min, max]`, traps if `min > max`)
+    - `public mutating fn nextFloat() -> Float` (half-open `[0.0, 1.0)`)
+    - `public mutating fn nextBool() -> Bool`
 - System randomness (`@sideEffects(Random)`):
   - `seed() -> UInt64`
   - `nextInt(min: Int, max: Int) -> Int`
@@ -283,8 +283,8 @@ Pure POSIX-style path manipulation:
 
 ### 3.16 `std.threads`
 Migrated from `LiThreads.lila`:
-- `public func launch<R>(takes comptime function: single ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>) -> single ptr LiThreadHandle<R>`
-- `public func join<R>(takes handle: single ptr LiThreadHandle<R>) -> R`
+- `public fn launch<R>(takes comptime function: single ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>) -> single ptr LiThreadHandle<R>`
+- `public fn join<R>(takes handle: single ptr LiThreadHandle<R>) -> R`
 
 ---
 
@@ -303,7 +303,7 @@ Only standard-library modules (`LilaModuleNode.isStdlib == true`) may reference 
 
 1. **`Iterable` / `Iterator` Protocol & Generalized `for..in`**:
    - *Current gap*: `for x in coll` is hardcoded to collections exposing `count() -> Int` and `get(index: Int) -> T`. That works for `Array`, `FixedArray`, and `Deque`, but excludes `Map`, `Set`, lazy ranges, and string scalar/byte streams without materializing a temporary `Array`.
-   - *Recommendation*: Introduce a `typespec Iterator = object { type Item; mutating func next() -> Optional<Item> }` and `typespec Iterable = object { type Iter: Iterator; func iter() -> Iter }`, and desugar `for x in coll` to iterator polling (keeping indexed fast-paths for contiguous buffers).
+   - *Recommendation*: Introduce a `typespec Iterator = object { type Item; mutating fn next() -> Optional<Item> }` and `typespec Iterable = object { type Iter: Iterator; fn iter() -> Iter }`, and desugar `for x in coll` to iterator polling (keeping indexed fast-paths for contiguous buffers).
 2. **Borrowed Immutable & Mutable Views (`Slice<T>`, `StrView`, Borrowed Parameters)**:
    - *Current gap*: Passing `Array<T>`, `Map<K, V>`, or `Set<T>` by value to algorithms like `std.collections.map(items, f)` or `std.collections.sort(items)` logically copies the container unless callers pass `local ptr` explicitly.
    - *Recommendation*: Add lightweight borrowed view types (`Slice<T>`, `MutSlice<T>`, `StrView`) and/or ergonomic read-only borrowed parameter passing (`borrow` / implicit `local ptr` inference at call sites) so collection algorithms and string slicing operate in $O(1)$ without extra allocations.
@@ -315,13 +315,13 @@ Only standard-library modules (`LilaModuleNode.isStdlib == true`) may reference 
    - *Recommendation*: Add `%`, bitwise operators on `Integer`, and explicit wrapping/saturating methods or operators (e.g., `wrappingAdd`, `wrappingMul`).
 5. **Closures / Lambdas (or Capture-Explicit Anonymous Functions)**:
    - *Current gap*: Higher-order helpers (`std.collections.filter`, `std.optional.map`, `std.result.andThen`) require declaring a named function or a `where` helper, and cannot capture local context (e.g., filtering an array against a local threshold variable).
-   - *Recommendation*: Introduce anonymous function expressions `|x| ...` or `func(x) => ...`, ideally with explicit capture lists or `@pure` value-capture semantics that preserve LILA's pointer/isolation safety and `comptime` compatibility.
+   - *Recommendation*: Introduce anonymous function expressions `|x| ...` or `fn(x) => ...`, ideally with explicit capture lists or `@pure` value-capture semantics that preserve LILA's pointer/isolation safety and `comptime` compatibility.
 6. **Multiple Initializers, Static Type Methods/Constants & Default Arguments**:
-   - *Current gap*: An `object` can have at most one `func init` and has no static methods or static constants. This forces factory functions (`arrayWithCapacity`, `filledFixedArray`, `durationFromMilliseconds`) and prevents `Int32.max`, `Float64.nan`, `Array.withCapacity(16)`, or `Duration.fromSeconds(5)`.
-   - *Recommendation*: Allow named constructors or static methods/constants on `struct`/`object`/`union`, plus optional default parameter values (`func slice(start: Int := 0, ...)`).
+   - *Current gap*: An `object` can have at most one `fn init` and has no static methods or static constants. This forces factory functions (`arrayWithCapacity`, `filledFixedArray`, `durationFromMilliseconds`) and prevents `Int32.max`, `Float64.nan`, `Array.withCapacity(16)`, or `Duration.fromSeconds(5)`.
+   - *Recommendation*: Allow named constructors or static methods/constants on `struct`/`object`/`union`, plus optional default parameter values (`fn slice(start: Int := 0, ...)`).
 7. **String Interpolation & `Display` / `Formattable` Typespec**:
    - *Current gap*: Formatting strings requires `++` chains and `std.convert.toString(...)`, and `print`/`println` use hardcoded compiler formatting rules that user types cannot customize.
-   - *Recommendation*: Add a `Formattable` typespec (e.g., `func format() -> String`) honored by `print`/`println`/`std.convert.toString` and string interpolation (`"x = \(x)"`).
+   - *Recommendation*: Add a `Formattable` typespec (e.g., `fn format() -> String`) honored by `print`/`println`/`std.convert.toString` and string interpolation (`"x = \(x)"`).
 
 ---
 

@@ -10,7 +10,7 @@ fileprivate union MapSlot<K, V> =
     | Occupied(key: K, value: V)
     | Tombstone
 
-fileprivate func allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
+fileprivate fn allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
     var buf := __bufAlloc<MapSlot<K, V>>(cap)
     var i := 0
     while i < cap {
@@ -20,7 +20,7 @@ fileprivate func allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
     return buf
 }
 
-fileprivate func mapBucketIndex(hashVal: UInt64, cap: Int) -> Int {
+fileprivate fn mapBucketIndex(hashVal: UInt64, cap: Int) -> Int {
     let ucap := UInt64(cap)
     let rem := hashVal - (hashVal / ucap) * ucap
     return Int(rem)
@@ -32,22 +32,22 @@ public object Map<K: Hashable & Equatable, V> {
     private var len: Int
     private var tombstones: Int
 
-    public func init() {
+    public fn init() {
         self.cap := 8
         self.len := 0
         self.tombstones := 0
         self.buckets := allocEmptyMapSlots<K, V>(8)
     }
 
-    public func count() -> Int {
+    public fn count() -> Int {
         return self.len
     }
 
-    public func isEmpty() -> Bool {
+    public fn isEmpty() -> Bool {
         return self.len == 0
     }
 
-    private func findSlot(key: K) -> Int {
+    private fn findSlot(key: K) -> Int {
         let start := mapBucketIndex(key.hash(), self.cap)
         var idx := start
         var _loopIdx1 := 0
@@ -71,11 +71,11 @@ public object Map<K: Hashable & Equatable, V> {
         return -1
     }
 
-    public func containsKey(key: K) -> Bool {
+    public fn containsKey(key: K) -> Bool {
         return self.findSlot(key) >= 0
     }
 
-    public func get(key: K) -> Optional<V> {
+    public fn get(key: K) -> Optional<V> {
         let idx := self.findSlot(key)
         if idx < 0 {
             return None
@@ -87,7 +87,7 @@ public object Map<K: Hashable & Equatable, V> {
         }
     }
 
-    private mutating func rehash(newCap: Int) {
+    private mutating fn rehash(newCap: Int) {
         let oldCap := self.cap
         let oldBuckets := self.buckets
         self.buckets := allocEmptyMapSlots<K, V>(newCap)
@@ -107,7 +107,7 @@ public object Map<K: Hashable & Equatable, V> {
         }
     }
 
-    public mutating func set(key: K, value: V) -> Optional<V> {
+    public mutating fn set(key: K, value: V) -> Optional<V> {
         if (self.len + self.tombstones + 1) * 4 >= self.cap * 3 {
             var nextCap := self.cap
             if (self.len + 1) * 2 >= self.cap {
@@ -172,7 +172,7 @@ public object Map<K: Hashable & Equatable, V> {
         return self.set(key, value)
     }
 
-    public mutating func remove(key: K) -> Optional<V> {
+    public mutating fn remove(key: K) -> Optional<V> {
         let idx := self.findSlot(key)
         if idx < 0 {
             return None
@@ -187,13 +187,13 @@ public object Map<K: Hashable & Equatable, V> {
         }
     }
 
-    public mutating func clear() {
+    public mutating fn clear() {
         self.buckets := allocEmptyMapSlots<K, V>(self.cap)
         self.len := 0
         self.tombstones := 0
     }
 
-    public func keys() -> Array<K> {
+    public fn keys() -> Array<K> {
         var out := arrayWithCapacity<K>(self.len)
         var i := 0
         while i < self.cap {
@@ -207,7 +207,7 @@ public object Map<K: Hashable & Equatable, V> {
         return out
     }
 
-    public func values() -> Array<V> {
+    public fn values() -> Array<V> {
         var out := arrayWithCapacity<V>(self.len)
         var i := 0
         while i < self.cap {
@@ -221,7 +221,7 @@ public object Map<K: Hashable & Equatable, V> {
         return out
     }
 
-    public func entries() -> Array<Entry<K, V>> {
+    public fn entries() -> Array<Entry<K, V>> {
         var out := arrayWithCapacity<Entry<K, V>>(self.len)
         var i := 0
         while i < self.cap {

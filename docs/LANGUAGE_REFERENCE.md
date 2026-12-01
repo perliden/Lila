@@ -16,7 +16,7 @@ A LILA program consists of top-level declarations:
 - **Struct Declarations**: Lightweight value record types (`struct`) with public fields, optional generic parameters, and optional `implements` clauses.
 - **Union Declarations**: Tagged algebraic sum types (`union`) with variants, associated fields, optional generic parameters, automatic recursive indirection, and optional `implements` clauses.
 - **Object Declarations**: Encapsulated value types (`object`) with visibility modifiers, fields, constructors, methods, operators, associated type bindings, optional generic parameters, and optional `implements` clauses.
-- **Function Declarations**: User-defined subroutines (`func`), including generic functions, `comptime func` compile-time functions, and the required entry point `main()`.
+- **Function Declarations**: User-defined subroutines (`fn`), including generic functions, `comptime fn` compile-time functions, and the required entry point `main()`.
 - **Compile-Time Blocks**: Compile-time verification and evaluation blocks (`comptime { ... }`).
 
 > [!IMPORTANT]
@@ -25,35 +25,35 @@ A LILA program consists of top-level declarations:
 
 > [!NOTE]
 > **Compile-Time Checking vs. Runtime Execution**:
-> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `func init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
+> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `fn init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
 
-### Entry Point (`func main`) & Runtime Errors
+### Entry Point (`fn main`) & Runtime Errors
 Execution of a LILA program begins with the `main` function:
 ```lila
-func main() {
+fn main() {
     println("Hello, world!")
 }
 ```
 
-- **Parameters & Generics**: `main` must not be generic and takes no parameters (`func main()`).
+- **Parameters & Generics**: `main` must not be generic and takes no parameters (`fn main()`).
 - **Return Type & Exit Codes**:
   - `main` may omit the return type or return `Void`: the program exits with code `0`.
   - `main` may return `Int32` or `Int` (`Int64`): the returned value becomes the process exit code (an `Int64` value outside `Int32` range produces a runtime conversion overflow error). Note that POSIX operating systems and shells observe process exit statuses modulo 256 (`0..255`).
     ```lila
-    func main() -> Int {
+    fn main() -> Int {
         println("Exiting with status 0")
         return 0
     }
     ```
-- **Missing Entry Point**: If a file does not define `func main()` (directly or via a function alias), compilation halts with a missing entry point error.
+- **Missing Entry Point**: If a file does not define `fn main()` (directly or via a function alias), compilation halts with a missing entry point error.
 - **Forward References & Global Initialization**:
-  - Type declarations (`struct`, `union`, `object`, `newtype`), `typespec`s, `alias`es, and `func` declarations within a scope may be referenced before their textual declaration order (including from global initializers).
+  - Type declarations (`struct`, `union`, `object`, `newtype`), `typespec`s, `alias`es, and `fn` declarations within a scope may be referenced before their textual declaration order (including from global initializers).
   - Global `let` and `var` bindings are checked and initialized in declaration order before `main()` is invoked. A global initializer may read earlier globals, but cannot reference globals declared later in the file.
   - Global bindings are accessible throughout `main()`, functions, and object methods. If a global initializer triggers a runtime error, execution halts immediately before `main()` runs.
 - **Error Reporting**: Parse errors, compile-time errors, and runtime errors print a descriptive diagnostic message to `stderr` and terminate standalone program execution with exit code `1`.
 
 ### Interactive Mode (REPL)
-In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `func main()`. Non-`Void` top-level expressions print their result automatically. Type definitions, `typespec`, `newtype`, `alias`, generic functions, and variables persist across lines in the REPL session; attempting to redeclare an already defined name in the same session raises a compile-time duplicate declaration error.
+In interactive REPL mode (`lila`), immediate statements and expressions can be executed directly line-by-line without defining or wrapping code in `fn main()`. Non-`Void` top-level expressions print their result automatically. Type definitions, `typespec`, `newtype`, `alias`, generic functions, and variables persist across lines in the REPL session; attempting to redeclare an already defined name in the same session raises a compile-time duplicate declaration error.
 
 ---
 
@@ -108,7 +108,7 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 
 > [!NOTE]
 > **Typespecs Are Constraints, Not Value Types**:
-> Typespec names (such as `Number` or `Container`) cannot be used as concrete types for variables, fields, parameters, or return values (e.g., `let x: Number := 1` is a compile-time error). Use generic type parameters constrained by a typespec instead: `func f<T: Number>(x: T)`.
+> Typespec names (such as `Number` or `Container`) cannot be used as concrete types for variables, fields, parameters, or return values (e.g., `let x: Number := 1` is a compile-time error). Use generic type parameters constrained by a typespec instead: `fn f<T: Number>(x: T)`.
 
 ### Literals
 - **Integer Literals**:
@@ -285,7 +285,7 @@ alias Text = String
 alias IntBox = Box<Int>
 alias PairOf<T> = Pair<T, T>
 
-func calculateSomething(value: Int) -> Int {
+fn calculateSomething(value: Int) -> Int {
     return value * 2
 }
 
@@ -337,23 +337,23 @@ struct Pair<A, B> {
   - Directly or mutually recursive structs (without an intervening `union` or function type introducing indirection) are rejected at compile time.
 
 ### Objects, Methods, Associated Types & Operators (`object`)
-Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `func init`, an optional `deinit`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional generic parameters and `implements` conformances:
+Objects define encapsulated value types with explicit visibility, `let`/`var` fields, optional default field initializers, an optional `fn init`, an optional `deinit`, methods, optional associated type bindings (`type Assoc = Type`), and optional custom operators (`operator <op>(...) -> Ret`), plus optional generic parameters and `implements` conformances:
 
 ```lila
 object Person {
     private var age: Int32 := 0
     public let name: String
 
-    func init(name: String, age: Int32) {
+    fn init(name: String, age: Int32) {
         self.name := name
         self.age := age
     }
 
-    public func getAge() -> Int32 {
+    public fn getAge() -> Int32 {
         return self.age
     }
 
-    public mutating func setAge(age: Int32) {
+    public mutating fn setAge(age: Int32) {
         self.age := age
     }
 }
@@ -363,22 +363,22 @@ object Person {
   - `isolated`, `private`, and `public` are mutually exclusive visibility modifiers.
   - Object **fields** default to **`isolated`** when visibility is omitted.
   - Object **methods** and **`operator`** declarations default to **`private`** when visibility is omitted (and cannot be marked `isolated`).
-  - `func init` defaults to **`public`** when visibility is omitted (and cannot be marked `isolated`).
+  - `fn init` defaults to **`public`** when visibility is omitted (and cannot be marked `isolated`).
   - `private` is type-level: an object's methods, `init`, and `operator` bodies may access `private` fields and methods on `self` and on other instances of the same object type, while external code and other object types cannot.
   - `isolated` is **per-instance**: an `isolated` field can only be accessed when the immediate syntactic target is the literal `self` inside a method or `init` of that object (not on another instance `other.field` or chained `self.next.field`), and its data is exclusively owned by that instance (see **Object Isolation** below).
 - **Fields (`let` / `var`)**:
   - Must specify `let` or `var` and an explicit type annotation, with an optional default initializer (`:= expr`). Default field initializers cannot reference `self` or other fields of the object.
   - Directly or mutually recursive objects (without an intervening `union` or function type introducing indirection) are rejected at compile time.
-- **Constructors (`func init` vs. Automatic Constructor)**:
-  - An object may declare at most one explicit initializer (`[public | private] func init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
+- **Constructors (`fn init` vs. Automatic Constructor)**:
+  - An object may declare at most one explicit initializer (`[public | private] fn init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
   - Default field initializers are evaluated before the `init` body. Inside `init`, the compiler enforces **compile-time definite initialization** across all control-flow paths: an individual field `self.f` cannot be read or borrowed until definitely initialized, a `let` field (including one with a default initializer) can be assigned at most once along any path, `self` as a whole cannot be used or used to call `self.method(...)` until every field is definitely initialized (`self.init(...)` is not supported), and every field must be initialized before `init` returns.
-  - When no explicit `func init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression (`LP011`). Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `func init` when internal fields should not be caller-supplied.
+  - When no explicit `fn init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression (`LP011`). Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `fn init` when internal fields should not be caller-supplied.
 - **Deinitializers (`deinit { ... }`)**:
   - An object (or `struct`) may declare at most one `deinit { ... }` block (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; objects may annotate `@sideEffects(...)` within the object's effect bound; `deinit` cannot be marked `@pure`).
   - Inside `init` and `deinit`, `self` has temporary local mutable access (`self` cannot escape via return, storage, or capture — `LP005`).
   - Types declaring `deinit` are non-copyable (`LP011`), cannot be owned by `multiple [mut] ptr` (`LP013`), and clean up by running `deinit` first followed by fields in reverse declaration order.
 - **`self` & Methods**:
-  - All member methods inside `object` require `func`.
+  - All member methods inside `object` require `fn`.
   - Inside methods, `init`, and `deinit`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
 - **Associated Type Bindings (`type AssocName = Type`)**:
   - Supply concrete or parameterized types for typespecs requiring associated types (e.g., `type Element = T`). Inside the object's signatures, `Element` or `Self.Element` resolves to the bound type.
@@ -388,8 +388,8 @@ object Person {
   - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (`LP011`).
 - **Mutating Methods & Value Semantics**:
   - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or a `deinit` struct/object), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
-  - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating func` on `p` is allowed (except shallow mutability through a nested mutable pointer field).
-  - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating func`. Calling a `mutating func` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time.
+  - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating fn` on `p` is allowed (except shallow mutability through a nested mutable pointer field).
+  - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating fn`. Calling a `mutating fn` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time.
 
 #### Object Isolation (`isolated` fields)
 
@@ -398,19 +398,19 @@ object Person {
 - **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned. A `multiple ptr` or `multiple mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single [mut] ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error; declare such fields `private` or `public`.
 - **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving a `single [mut] ptr` via `takes`.
 - **Pointer-Free / Copyable Values (Rule 0)**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
-- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, borrowed in-place by `for..in` (when elements are copyable and pointer-free, enforcing `LP007` exclusivity), or aliased via an inferred `let`/`var` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `func`, moved out of fields via `takes` (`LP010`), or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, or custom `operator`s.
+- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, borrowed in-place by `for..in` (when elements are copyable and pointer-free, enforcing `LP007` exclusivity), or aliased via an inferred `let`/`var` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `fn`, moved out of fields via `takes` (`LP010`), or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, or custom `operator`s.
 - **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a `local` receiver (mutating method calls also enforce receiver-aware Rule A `LP007` exclusivity against overlapping `self`-rooted arguments).
 - **Non-Copyable Buffers & `deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct` / `object` `deinit` blocks cannot leak references to `self` or non-copyable/pointer fields (`LP005`).
 
 ### Functions
-User-defined functions are declared with `func`, optionally with generic parameters:
+User-defined functions are declared with `fn`, optionally with generic parameters:
 
 ```lila
-func add(a: Int, b: Int) -> Int {
+fn add(a: Int, b: Int) -> Int {
     return a + b
 }
 
-func greet(name: String) {
+fn greet(name: String) {
     println("Hello, " ++ name ++ "!")
 }
 ```
@@ -427,12 +427,12 @@ func greet(name: String) {
   - Bare `return` exits a void function early.
   - Reaching the end of a non-`Void` function (or method/operator) without executing a `return` raises a runtime error (there is currently no compile-time definite-return analysis).
 - **Recursion**: Functions (including generic functions) can call themselves recursively and resolve through lexical scoping.
-- **Single-Expression Functions (`= expr`)**: Functions (including `comptime func`), object methods, and operators whose body is a single expression can use `= expr` instead of `{ return expr }`:
+- **Single-Expression Functions (`= expr`)**: Functions (including `comptime fn`), object methods, and operators whose body is a single expression can use `= expr` instead of `{ return expr }`:
   ```lila
-  func isPositive(n: Int32) -> Bool = n > 0
-  func square(n: Int32) -> Int32 = n * n
+  fn isPositive(n: Int32) -> Bool = n > 0
+  fn square(n: Int32) -> Int32 = n * n
   @sideEffects(IO.Console)
-  func printHello() -> Void = println("Hello!")
+  fn printHello() -> Void = println("Hello!")
   ```
   - The return type **must** be explicitly declared (including `-> Void`).
   - The expression may start on the same line or on the next line after `=`.
@@ -525,7 +525,7 @@ println(fixed.count())     // 4
 fixed[1] := 25             // Desugars to fixed.set(1, 25)
 println(fixed[1])          // 25
 ```
-- **API**: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating func set(index: Int, value: T)`.
+- **API**: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`.
 - **Indexing & Iteration**: `a[i]` desugars to `a.get(i)`; `a[i] := v` requires a mutable l-value and desugars to `a.set(i, v)`.
 
 ### `Array<T>`
@@ -543,9 +543,9 @@ for n in numbers {
 }
 numbers.clear()
 ```
-- **API**: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating func set(index: Int, value: T)`, `mutating func add(value: T)`, `mutating func remove(at: Int) -> T`, `mutating func clear()`.
+- **API**: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`, `mutating fn add(value: T)`, `mutating fn remove(at: Int) -> T`, `mutating fn clear()`.
 - **Literals & Inference**: Non-empty literals `[10, 20, 30]` infer `Array<T>`; empty `[]` requires an explicit `Array<T>` or `FixedArray<T, 0>` type context.
-- **Value Semantics & Equality**: Copying or passing an `Array<T>` or `FixedArray<T, N>` preserves value semantics (no implicit reference counting or copy-on-write). `==` and `!=` compare active elements logically when `T` supports equality. Both `Array<T>` and `FixedArray<T, N>` are supported in `comptime` code and can be returned from `comptime func`s.
+- **Value Semantics & Equality**: Copying or passing an `Array<T>` or `FixedArray<T, N>` preserves value semantics (no implicit reference counting or copy-on-write). `==` and `!=` compare active elements logically when `T` supports equality. Both `Array<T>` and `FixedArray<T, N>` are supported in `comptime` code and can be returned from `comptime fn`s.
 
 ---
 
@@ -554,16 +554,16 @@ numbers.clear()
 LILA uses **typespecs** as a unified, compile-time-only mechanism for describing behavioral requirements, operator requirements, type categories, and semantic capabilities. Typespecs do **not** create runtime interface objects or dynamic dispatch; generic code is verified parametrically at declaration time and monomorphized statically at compile time.
 
 ### Behavioral Typespecs
-A behavioral typespec uses `= object { ... }` to specify required associated types, public fields (`let` / `var`), public methods (`[mutating] func`), and public operators (`operator`):
+A behavioral typespec uses `= object { ... }` to specify required associated types, public fields (`let` / `var`), public methods (`[mutating] fn`), and public operators (`operator`):
 
 ```lila
 typespec Container = object {
-    func count() -> Int
-    func isEmpty() -> Bool
+    fn count() -> Int
+    fn isEmpty() -> Bool
 }
 
 typespec Describable = object {
-    func describe() -> String
+    fn describe() -> String
 }
 ```
 
@@ -589,8 +589,8 @@ LILA also pre-defines three **behavioral** typespecs (which cannot be redefined,
 | Built-In Typespec | Required Members |
 |---|---|
 | `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool` |
-| `Comparable` | `func compare(other: Self) -> Int` |
-| `Hashable` | `func hash() -> UInt64` |
+| `Comparable` | `fn compare(other: Self) -> Int` |
+| `Hashable` | `fn hash() -> UInt64` |
 
 Built-in value types are a special case whose implementations and conformances are provided directly by the compiler and runtime:
 
@@ -605,9 +605,9 @@ Built-in value types expose `.compare(other: Self) -> Int` (returning `-1`, `0`,
 
 ### Hierarchical Composition (`&`, `|`) & Transitive Conformance
 Typespecs compose using intersection (`&`, higher precedence), union (`|`, lower precedence), and parentheses `( ... )`:
-- **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { func clear() }`. Generic parameters can combine constraints directly:
+- **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { fn clear() }`. Generic parameters can combine constraints directly:
   ```lila
-  func process<T: Container & Comparable>(value: T) -> Int {
+  fn process<T: Container & Comparable>(value: T) -> Int {
       return value.count()
   }
   ```
@@ -631,13 +631,13 @@ Every user-defined type in LILA must have its complete definition in one place. 
 object UserId implements Comparable, Hashable {
     public let value: UInt64
 
-    public func compare(other: UserId) -> Int {
+    public fn compare(other: UserId) -> Int {
         if self.value < other.value { return -1 }
         if self.value > other.value { return 1 }
         return 0
     }
 
-    public func hash() -> UInt64 {
+    public fn hash() -> UInt64 {
         return self.value
     }
 }
@@ -652,7 +652,7 @@ object UserId implements Comparable, Hashable {
 `sealed typespec` restricts which types may implement a typespec. Use `for TypeA, TypeB` to specify an explicit allow-list of base type names (including built-in types or generic type base names):
 ```lila
 sealed typespec KernelHandle for DeviceHandle, PipeHandle = object {
-    func close()
+    fn close()
 }
 ```
 A `sealed typespec` without `for` allows no user implementations.
@@ -661,12 +661,12 @@ A `sealed typespec` without `for` allows no user implementations.
 Functions, `object`s, `struct`s, `union`s, `typespec`s, and parameterized `alias`es can declare generic parameters `<T, U: Constraint>`:
 
 ```lila
-func calculate<T: Number>(a: T, b: T) -> T {
+fn calculate<T: Number>(a: T, b: T) -> T {
     return a + b
 }
 
 typespec IndexedContainer<T> = object {
-    func get(index: Int) -> T
+    fn get(index: Int) -> T
 }
 ```
 
@@ -681,10 +681,10 @@ Behavioral typespecs can declare associated types (`type Name` or `type Name: Co
 ```lila
 typespec Iterable = object {
     type Element: Number
-    func first() -> Element
+    fn first() -> Element
 }
 
-func firstDouble<C: Iterable>(c: C) -> C.Element {
+fn firstDouble<C: Iterable>(c: C) -> C.Element {
     return c.first() + c.first()
 }
 ```
@@ -709,15 +709,15 @@ Named functions are first-class values. A function type is written `[@pure | @si
 ```lila
 alias IntOperation = (Int, Int) -> Int
 
-func add(a: Int, b: Int) -> Int { return a + b }
-func apply(op: IntOperation, a: Int, b: Int) -> Int { return op(a, b) }
-func getOperation() -> IntOperation { return add }
+fn add(a: Int, b: Int) -> Int { return a + b }
+fn apply(op: IntOperation, a: Int, b: Int) -> Int { return op(a, b) }
+fn getOperation() -> IntOperation { return add }
 
 struct Holder<T> {
     value: T
 }
 
-func main() {
+fn main() {
     var op: IntOperation := add      // no call, no allocation
     println(op(1, 2))
     println(apply(add, 3, 4))
@@ -758,7 +758,7 @@ union List<T> =
 - **Pattern Matching (`match`)**:
   Statement-only branching over union values (with arms separated by newlines, `;`, or `,`) supporting variant patterns (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), field wildcards (`_`), and a catch-all wildcard arm (`_ => { ... }`):
   ```lila
-  func describeResult(res: Result<List<Int>, ParseError>) {
+  fn describeResult(res: Result<List<Int>, ParseError>) {
       match res {
           Ok(Empty) => {
               println("empty list")
@@ -793,7 +793,7 @@ LILA verifies external side effects and functional purity statically at compile 
 
 ### Default Permissions
 - **Functions & Objects**: Unannotated functions, `object`s, and function types default to `@sideEffects(none)` (no external side effects allowed).
-- **Entry Point & REPL**: Unannotated top-level `func main()` and top-level REPL statements default to allowing all effect categories (`@sideEffects(IO, Environment, Time, Random, State)`). Explicit annotations on `func main()` restrict it accordingly.
+- **Entry Point & REPL**: Unannotated top-level `fn main()` and top-level REPL statements default to allowing all effect categories (`@sideEffects(IO, Environment, Time, Random, State)`). Explicit annotations on `fn main()` restrict it accordingly.
 
 ### Effect Hierarchy
 Built-in effect categories are hierarchical:
@@ -814,15 +814,15 @@ An `object` declaration specifies an upper bound on effects permitted to its mem
 ```lila
 @sideEffects(IO.Console, State)
 object Logger {
-    public func log(msg: String) {        // inherits IO.Console, State
+    public fn log(msg: String) {        // inherits IO.Console, State
         println(msg)
     }
     @sideEffects(IO.Console)
-    public func printOnly(msg: String) {  // restricts further
+    public fn printOnly(msg: String) {  // restricts further
         println(msg)
     }
     @pure
-    public func label() -> String {       // restricts to @pure
+    public fn label() -> String {       // restricts to @pure
         return "logger"
     }
 }
@@ -830,10 +830,10 @@ object Logger {
 Members that declare an explicit `@sideEffects(...)` outside the object's bound fail at compile time.
 
 ### Purity (`@pure`)
-Functions, methods, `func init`, operators, and function types marked `@pure` enforce stronger guarantees:
+Functions, methods, `fn init`, operators, and function types marked `@pure` enforce stronger guarantees:
 - Cannot perform any external side effects or call non-`@pure` functions, methods, constructors, or operators.
 - Cannot read or modify mutable top-level `var` globals (reading immutable `let` globals is permitted).
-- Cannot mutate parameters or call `mutating` methods on parameters or `self` (`mutating func` cannot be marked `@pure`; `@pure func init` may initialize `self`'s fields).
+- Cannot mutate parameters or call `mutating` methods on parameters or `self` (`mutating fn` cannot be marked `@pure`; `@pure fn init` may initialize `self`'s fields).
 - Cannot combine `@pure` with non-empty `@sideEffects(...)`.
 - Local `var` mutation and pure local helper calls inside a `@pure` body remain allowed.
 
@@ -844,9 +844,9 @@ Functions, methods, `func init`, operators, and function types marked `@pure` en
 LILA executes compile-time code in **Pass 5**, after static type checking and generic monomorphization.
 
 ### `comptime` Constructs
-- **`comptime func`**: Functions marked `comptime func` execute only at compile time, cannot declare runtime side effects or be called/referenced at runtime, and are stripped from the lowered runtime AST.
-- **`takes comptime` Parameters**: A runtime function or generic function may declare a `takes comptime` parameter of type `single ptr Invocation<R>` (e.g. `func run<R>(takes comptime job: single ptr Invocation<R>) -> R`). Each call site with a statically unique invocation is specialized at compile time, allowing `comptime { ... }` blocks and `comptime <expr>` inside the function body to inspect the concrete invocation via `reflect.*`. Calling `reflect.invocation` requires the passed `Invocation<R>` variable to have a statically unique origin along the control-flow path.
-- **`comptime <expr>`**: Prefix unary expression that evaluates `<expr>` at compile time (returning primitives, `struct`s, `object`s without a custom `func init`, `union`s, or non-`comptime` function references) and folds the result directly into a constant expression.
+- **`comptime fn`**: Functions marked `comptime fn` execute only at compile time, cannot declare runtime side effects or be called/referenced at runtime, and are stripped from the lowered runtime AST.
+- **`takes comptime` Parameters**: A runtime function or generic function may declare a `takes comptime` parameter of type `single ptr Invocation<R>` (e.g. `fn run<R>(takes comptime job: single ptr Invocation<R>) -> R`). Each call site with a statically unique invocation is specialized at compile time, allowing `comptime { ... }` blocks and `comptime <expr>` inside the function body to inspect the concrete invocation via `reflect.*`. Calling `reflect.invocation` requires the passed `Invocation<R>` variable to have a statically unique origin along the control-flow path.
+- **`comptime <expr>`**: Prefix unary expression that evaluates `<expr>` at compile time (returning primitives, `struct`s, `object`s without a custom `fn init`, `union`s, or non-`comptime` function references) and folds the result directly into a constant expression.
 - **`comptime { ... }`**: Compile-time block (at top level or inside functions/objects) that executes statements at compile time (e.g., to validate invariants with `compileError`) and is removed before runtime execution.
 - **`compileError(msg)`**: Valid only in `comptime` contexts; halts compilation with a user-defined `String` error message if executed.
 
@@ -868,10 +868,10 @@ Inside `comptime` contexts (and abstractly inside generic functions or `takes co
 | `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner/element/underlying type handle |
 | `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
 | `reflect.variants(T)` | `Array<ReflectVariantInfo>` (`.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`, `.fieldTypeHandle(i) -> ReflectType`) |
-| `reflect.params(fn)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.access()`, `.isMutable()`, `.isTransferred()`) |
+| `reflect.params(f)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.access()`, `.isMutable()`, `.isTransferred()`) |
 | `reflect.returnType(target)` | `ReflectType` return type handle of function or `Invocation` |
 | `reflect.annotations(target)` | `Array<String>` annotation names |
-| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(fn)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
+| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(f)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
 | `reflect.hasSideEffect(target, name)` | `Bool` (hierarchy-aware; `"IO"` satisfies `"IO.Console"`, etc.) |
 | `reflect.callerSideEffects()` | `Array<String>` side-effect names permitted in the enclosing caller |
@@ -934,13 +934,13 @@ alias UserName = String
 newtype Celsius = Float
 newtype CustomerID = Int
 
-func toFahrenheit(temp: Celsius) -> Float {
+fn toFahrenheit(temp: Celsius) -> Float {
     return Float(temp) * 1.8 + 32.0
 }
 
 alias convertToF = toFahrenheit
 
-func main() -> Int {
+fn main() -> Int {
     let name: UserName := "Alice"
     let id := CustomerID(42)
     let roomTemp := Celsius(20.0)
@@ -960,21 +960,21 @@ object Person {
     private var age: Int32 := 0
     public let name: String
 
-    func init(name: String, age: Int32) {
+    fn init(name: String, age: Int32) {
         self.name := name
         self.age := age
     }
 
-    public func getAge() -> Int32 {
+    public fn getAge() -> Int32 {
         return self.age
     }
 
-    public mutating func haveBirthday() {
+    public mutating fn haveBirthday() {
         self.age := self.age + 1
     }
 }
 
-func main() {
+fn main() {
     var alice := Person("Alice", 30)
     alice.haveBirthday()
     println(alice.name)     // Prints Alice
@@ -989,14 +989,14 @@ struct Vector2D {
     y: Int32
 }
 
-func addVectors(v1: Vector2D, v2: Vector2D) -> Vector2D {
+fn addVectors(v1: Vector2D, v2: Vector2D) -> Vector2D {
     return Vector2D(x: v1.x + v2.x, y: v1.y + v2.y)
 }
 
 var position: Vector2D := Vector2D(x: 0, y: 0)
 let velocity: Vector2D := Vector2D(x: 5, y: 10)
 
-func main() {
+fn main() {
     for step in 1..3 {
         position := addVectors(position, velocity)
     }
@@ -1014,19 +1014,19 @@ typespec Addable = object {
 
 typespec ValueContainer = object {
     type Element: Number
-    func first() -> Element
+    fn first() -> Element
 }
 
 object Vec2 implements Addable {
     private var x: Int32
     private var y: Int32
 
-    public func init(x: Int32, y: Int32) {
+    public fn init(x: Int32, y: Int32) {
         self.x := x
         self.y := y
     }
 
-    public func sumComponents() -> Int32 {
+    public fn sumComponents() -> Int32 {
         return self.x + self.y
     }
 
@@ -1038,39 +1038,39 @@ object Vec2 implements Addable {
 object ValueBox<T: Number> implements ValueContainer {
     type Element = T
     public let val: T
-    public func first() -> T { return self.val }
+    public fn first() -> T { return self.val }
 }
 
 object UserId implements Comparable, Hashable {
     public let value: UInt64
 
-    public func compare(other: UserId) -> Int {
+    public fn compare(other: UserId) -> Int {
         if self.value < other.value { return -1 }
         if self.value > other.value { return 1 }
         return 0
     }
 
-    public func hash() -> UInt64 {
+    public fn hash() -> UInt64 {
         return self.value
     }
 }
 
-func combine<T: Addable>(a: T, b: T) -> T {
+fn combine<T: Addable>(a: T, b: T) -> T {
     return a + b
 }
 
-func maxVal<T: Comparable>(a: T, b: T) -> T {
+fn maxVal<T: Comparable>(a: T, b: T) -> T {
     if a.compare(b) >= 0 {
         return a
     }
     return b
 }
 
-func extract<C: ValueContainer>(c: C) -> C.Element {
+fn extract<C: ValueContainer>(c: C) -> C.Element {
     return c.first()
 }
 
-func main() {
+fn main() {
     let sumVec := combine(Vec2(1, 2), Vec2(3, 4))
     println(sumVec.sumComponents()) // Prints 10
 
@@ -1117,11 +1117,11 @@ struct WorkItem {
     deinit { println("cleaned") }
 }
 
-@pure func process(takes item: single ptr WorkItem) -> Int {
+@pure fn process(takes item: single ptr WorkItem) -> Int {
     return item.value * 2
 }
 
-func main() {
+fn main() {
     let item: single ptr WorkItem := WorkItem(value: 21)
     let handle := LiThreads.launch(invocation process(takes item))
     let result := LiThreads.join(takes handle)
@@ -1133,7 +1133,7 @@ func main() {
 A `synchronized object` provides implicitly shared, heap-allocated mutable state protected by a per-instance reentrant monitor across `LiThreads`:
 
 - **Declaration & Mandatory Effect Discipline**: Declared with `@sideEffects(none) [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Non-empty `@sideEffects(...)` and `@pure` on the header or methods are rejected.
-- **Shared-Reference Semantics & Interior Mutability**: Instantiation allocates on the shared heap; assignments, parameters, and `LiThreads` transfers share the same instance. `mutating func` may be called on `let` and `var` bindings externally, while internal `self` mutation remains gated on `mutating func`. Explicit pointers directly to synchronized objects (`LP009`), built-in `==`/`!=`, and direct `print`/`println` are disallowed.
+- **Shared-Reference Semantics & Interior Mutability**: Instantiation allocates on the shared heap; assignments, parameters, and `LiThreads` transfers share the same instance. `mutating fn` may be called on `let` and `var` bindings externally, while internal `self` mutation remains gated on `mutating fn`. Explicit pointers directly to synchronized objects (`LP009`), built-in `==`/`!=`, and direct `print`/`println` are disallowed.
 - **Fields & Members**: Mutable `var` fields must be `isolated`; `private let` and `public let` fields must be deeply immutable and thread-transferable (and are read lock-free). `deinit`, `deinit`-bearing/`Invocation`/`LiThreadHandle` fields, and `operator` declarations are disallowed.
 - **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` calls succeed, contending `LiThreads` wait asynchronously in FIFO order, and monitors release on every exit path. Calling methods on any other synchronized object (including another instance of the same type) or `LiThreads.launch`/`join` is rejected directly and transitively at compile time.
 
@@ -1143,10 +1143,10 @@ See the complete specification in [Specifications/SYNCHRONIZED_OBJECTS.md](../Sp
 
 ## 14. Function-Associated Modules (`where`)
 
-A `where` clause attaches a private, compile-time local module directly to the immediately preceding callable declaration (`func`, `comptime func`, or `object` `init` / `deinit` / methods / operators):
+A `where` clause attaches a private, compile-time local module directly to the immediately preceding callable declaration (`fn`, `comptime fn`, or `object` `init` / `deinit` / methods / operators):
 
 - **Syntax**: Braced `where { ... }` (with `{` on the same line as `where`) or braceless single-declaration `where <decl>`.
-- **Permitted Declarations**: `func`, `comptime func`, compile-time `let` constants, `struct`, `union`, `object`, `newtype`, `alias`, `typespec`/`sealed typespec`, `comptime { ... }`, and module-scoped `open` directives. Mutable `var` declarations, visibility modifiers, nested `module` declarations, and executable statements directly inside `where` are disallowed.
+- **Permitted Declarations**: `fn`, `comptime fn`, compile-time `let` constants, `struct`, `union`, `object`, `newtype`, `alias`, `typespec`/`sealed typespec`, `comptime { ... }`, and module-scoped `open` directives. Mutable `var` declarations, visibility modifiers, nested `module` declarations, and executable statements directly inside `where` are disallowed.
 - **No Capture & Privacy**: `where` modules do not capture enclosing parameters, local variables, or `self`, and their declarations cannot be referenced outside the enclosing callable or in its signature. Shadowing an outer declaration emits a compile-time warning, while colliding with the enclosing callable name, its parameter names, or a visible module name is a compile error.
 - **Type Inference & Effects**: Non-generic `where` functions may omit parameter and return types when unambiguously determinable by monomorphic inference, and inherit the enclosing callable's effective `@sideEffects`/`@pure` bound unless narrowed explicitly.
 

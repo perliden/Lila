@@ -2,8 +2,8 @@ module std.collections
 
 public typespec IndexedCollection = object {
     type Element
-    func count() -> Int
-    func get(index: Int) -> Element
+    fn count() -> Int
+    fn get(index: Int) -> Element
 }
 
 public object Array<T> implements IndexedCollection {
@@ -14,29 +14,29 @@ public object Array<T> implements IndexedCollection {
     private var cap: Int
 
     @pure
-    public func init() {
+    public fn init() {
         self.storage := __bufAlloc<T>(4)
         self.len := 0
         self.cap := 4
     }
 
     @pure
-    public func count() -> Int {
+    public fn count() -> Int {
         return self.len
     }
 
     @pure
-    public func capacity() -> Int {
+    public fn capacity() -> Int {
         return self.cap
     }
 
     @pure
-    public func isEmpty() -> Bool {
+    public fn isEmpty() -> Bool {
         return self.len == 0
     }
 
     @pure
-    public func get(index: Int) -> T {
+    public fn get(index: Int) -> T {
         if index < 0 || index >= self.len {
             __trap("Array index out of bounds")
         }
@@ -44,7 +44,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     @pure
-    public func tryGet(index: Int) -> Optional<T> {
+    public fn tryGet(index: Int) -> Optional<T> {
         if index < 0 || index >= self.len {
             return None
         }
@@ -52,7 +52,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     @pure
-    public func first() -> Optional<T> {
+    public fn first() -> Optional<T> {
         if self.len == 0 {
             return None
         }
@@ -60,21 +60,21 @@ public object Array<T> implements IndexedCollection {
     }
 
     @pure
-    public func last() -> Optional<T> {
+    public fn last() -> Optional<T> {
         if self.len == 0 {
             return None
         }
         return Some(__bufGet<T>(self.storage, self.len - 1))
     }
 
-    public mutating func set(index: Int, value: T) {
+    public mutating fn set(index: Int, value: T) {
         if index < 0 || index >= self.len {
             __trap("Array index out of bounds")
         }
         self.storage := __bufSet<T>(self.storage, index, value)
     }
 
-    public mutating func reserve(minCapacity: Int) {
+    public mutating fn reserve(minCapacity: Int) {
         if minCapacity <= self.cap {
             return
         }
@@ -96,7 +96,7 @@ public object Array<T> implements IndexedCollection {
         self.cap := newCap
     }
 
-    public mutating func add(value: T) {
+    public mutating fn add(value: T) {
         if self.len >= self.cap {
             self.reserve(self.len + 1)
         }
@@ -104,7 +104,7 @@ public object Array<T> implements IndexedCollection {
         self.len := self.len + 1
     }
 
-    public mutating func pop() -> Optional<T> {
+    public mutating fn pop() -> Optional<T> {
         if self.len == 0 {
             return None
         }
@@ -115,7 +115,7 @@ public object Array<T> implements IndexedCollection {
         return Some(val)
     }
 
-    public mutating func insert(at: Int, value: T) {
+    public mutating fn insert(at: Int, value: T) {
         if at < 0 || at > self.len {
             __trap("Array insert index out of bounds")
         }
@@ -132,7 +132,7 @@ public object Array<T> implements IndexedCollection {
         self.len := self.len + 1
     }
 
-    public mutating func remove(at: Int) -> T {
+    public mutating fn remove(at: Int) -> T {
         if at < 0 || at >= self.len {
             __trap("Array remove index out of bounds")
         }
@@ -148,7 +148,7 @@ public object Array<T> implements IndexedCollection {
         return removed
     }
 
-    public mutating func swap(i: Int, j: Int) {
+    public mutating fn swap(i: Int, j: Int) {
         if i < 0 || i >= self.len || j < 0 || j >= self.len {
             __trap("Array swap index out of bounds")
         }
@@ -161,7 +161,7 @@ public object Array<T> implements IndexedCollection {
         self.storage := __bufSet<T>(self.storage, j, a)
     }
 
-    public mutating func reverse() {
+    public mutating fn reverse() {
         var lo := 0
         var hi := self.len - 1
         while lo < hi {
@@ -171,7 +171,7 @@ public object Array<T> implements IndexedCollection {
         }
     }
 
-    public func slice(start: Int, end: Int) -> Array<T> {
+    public fn slice(start: Int, end: Int) -> Array<T> {
         if start < 0 || end < start || end > self.len {
             __trap("Array slice range out of bounds")
         }
@@ -185,7 +185,7 @@ public object Array<T> implements IndexedCollection {
         return out
     }
 
-    public mutating func appendAll(other: Array<T>) {
+    public mutating fn appendAll(other: Array<T>) {
         let needed := self.len + other.count()
         self.reserve(needed)
         var i := 0
@@ -195,7 +195,7 @@ public object Array<T> implements IndexedCollection {
         }
     }
 
-    public func clone() -> Array<T> {
+    public fn clone() -> Array<T> {
         var out := Array<T>()
         out.reserve(self.len)
         var i := 0
@@ -206,7 +206,7 @@ public object Array<T> implements IndexedCollection {
         return out
     }
 
-    public mutating func clear() {
+    public mutating fn clear() {
         var i := 0
         while i < self.len {
             self.storage := __bufClear<T>(self.storage, i)
@@ -217,7 +217,7 @@ public object Array<T> implements IndexedCollection {
 }
 
 @sideEffects(none)
-public func arrayWithCapacity<T>(capacity: Int) -> Array<T> {
+public fn arrayWithCapacity<T>(capacity: Int) -> Array<T> {
     if capacity < 0 {
         __trap("arrayWithCapacity cannot take negative capacity")
     }

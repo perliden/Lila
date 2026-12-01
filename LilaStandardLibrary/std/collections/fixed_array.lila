@@ -6,7 +6,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
     private var storage: __Buffer<T>
 
     @pure
-    public func init() {
+    public fn init() {
         comptime {
             if N < 0 {
                 compileError("FixedArray size N must be non-negative")
@@ -16,17 +16,17 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
     }
 
     @pure
-    public func count() -> Int {
+    public fn count() -> Int {
         return N
     }
 
     @pure
-    public func isEmpty() -> Bool {
+    public fn isEmpty() -> Bool {
         return N == 0
     }
 
     @pure
-    public func get(index: Int) -> T {
+    public fn get(index: Int) -> T {
         if index < 0 || index >= N {
             __trap("FixedArray index out of bounds")
         }
@@ -34,7 +34,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
     }
 
     @pure
-    public func tryGet(index: Int) -> Optional<T> {
+    public fn tryGet(index: Int) -> Optional<T> {
         if index < 0 || index >= N {
             return None
         }
@@ -42,7 +42,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
     }
 
     @pure
-    public func first() -> Optional<T> {
+    public fn first() -> Optional<T> {
         if N <= 0 {
             return None
         }
@@ -50,21 +50,21 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
     }
 
     @pure
-    public func last() -> Optional<T> {
+    public fn last() -> Optional<T> {
         if N <= 0 {
             return None
         }
         return Some(__bufGet<T>(self.storage, N - 1))
     }
 
-    public mutating func set(index: Int, value: T) {
+    public mutating fn set(index: Int, value: T) {
         if index < 0 || index >= N {
             __trap("FixedArray index out of bounds")
         }
         self.storage := __bufSet<T>(self.storage, index, value)
     }
 
-    public func toArray() -> Array<T> {
+    public fn toArray() -> Array<T> {
         var out := Array<T>()
         out.reserve(N)
         var i := 0
@@ -77,7 +77,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
 }
 
 @sideEffects(none)
-public func filledFixedArray<T, comptime N: Int>(value: T) -> FixedArray<T, N> {
+public fn filledFixedArray<T, comptime N: Int>(value: T) -> FixedArray<T, N> {
     var fa := FixedArray<T, N>()
     var i := 0
     while i < N {

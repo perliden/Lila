@@ -1,7 +1,7 @@
 module std.math
 
 @pure
-public func abs<T: SignedInt>(x: T) -> T {
+public fn abs<T: SignedInt>(x: T) -> T {
     let zero := x - x
     if x < zero {
         return zero - x
@@ -10,7 +10,7 @@ public func abs<T: SignedInt>(x: T) -> T {
 }
 
 @pure
-public func absFloat<T: FloatingPoint>(x: T) -> T {
+public fn absFloat<T: FloatingPoint>(x: T) -> T {
     let zero := x - x
     if x < zero {
         return zero - x
@@ -19,7 +19,7 @@ public func absFloat<T: FloatingPoint>(x: T) -> T {
 }
 
 @pure
-public func sign<T: SignedInt>(x: T) -> T {
+public fn sign<T: SignedInt>(x: T) -> T {
     let zero := x - x
     if x == zero {
         return zero
@@ -32,7 +32,7 @@ public func sign<T: SignedInt>(x: T) -> T {
 }
 
 @pure
-public func rem<T: Integer>(a: T, b: T) -> T {
+public fn rem<T: Integer>(a: T, b: T) -> T {
     let zero := b - b
     if b == zero {
         __trap("division by zero in rem")
@@ -41,7 +41,7 @@ public func rem<T: Integer>(a: T, b: T) -> T {
 }
 
 @pure
-public func powInt(base: Int, exp: Int) -> Int {
+public fn powInt(base: Int, exp: Int) -> Int {
     if exp < 0 {
         __trap("powInt exponent cannot be negative")
     }
@@ -63,7 +63,7 @@ public func powInt(base: Int, exp: Int) -> Int {
 }
 
 @pure
-public func gcd(a: Int, b: Int) -> Int {
+public fn gcd(a: Int, b: Int) -> Int {
     var x := abs<Int>(a)
     var y := abs<Int>(b)
     while y != 0 {
@@ -75,7 +75,7 @@ public func gcd(a: Int, b: Int) -> Int {
 }
 
 @pure
-public func lcm(a: Int, b: Int) -> Int {
+public fn lcm(a: Int, b: Int) -> Int {
     if a == 0 || b == 0 {
         return 0
     }

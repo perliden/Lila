@@ -25,14 +25,14 @@ final class LilaComptimeTests: XCTestCase {
 
     func testComptimeFunctionsExpressionsAndBlocks() async throws {
         let source = """
-        comptime func fact(n: Int) -> Int {
+        comptime fn fact(n: Int) -> Int {
             if n <= 1 {
                 return 1
             }
             return n * fact(n - 1)
         }
 
-        comptime func fib(n: Int) -> Int {
+        comptime fn fib(n: Int) -> Int {
             var a := 0
             var b := 1
             for _ in 0..n - 1 {
@@ -51,7 +51,7 @@ final class LilaComptimeTests: XCTestCase {
             b: Int
         }
 
-        comptime func makePair(x: Int) -> Pair {
+        comptime fn makePair(x: Int) -> Pair {
             return Pair(a: x + globalConst, b: fact(x))
         }
 
@@ -61,7 +61,7 @@ final class LilaComptimeTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let f6 := comptime fib(6)
             let p := comptime makePair(4)
             comptime {
@@ -86,22 +86,22 @@ final class LilaComptimeTests: XCTestCase {
             public let v: Int
         }
 
-        func pureHelper(x: Int) -> Int {
+        fn pureHelper(x: Int) -> Int {
             return x * x
         }
 
-        comptime func buildOpt(flag: Bool) -> Opt {
+        comptime fn buildOpt(flag: Bool) -> Opt {
             if flag {
                 return Value(pureHelper(5))
             }
             return Empty
         }
 
-        comptime func buildBox(n: Int) -> Box {
+        comptime fn buildBox(n: Int) -> Box {
             return Box(v: n + 1)
         }
 
-        func main() {
+        fn main() {
             let o := comptime buildOpt(true)
             let b := comptime buildBox(41)
             match o {
@@ -122,20 +122,20 @@ final class LilaComptimeTests: XCTestCase {
             value: T
         }
 
-        func formatTagged<comptime Prefix: String>(x: Int) -> String {
+        fn formatTagged<comptime Prefix: String>(x: Int) -> String {
             return Prefix ++ ": " ++ reflectStub(x)
         }
 
-        func reflectStub(n: Int) -> String {
+        fn reflectStub(n: Int) -> String {
             if n == 10 { return "10" }
             return "other"
         }
 
-        comptime func tagName<comptime Prefix: String>() -> String {
+        comptime fn tagName<comptime Prefix: String>() -> String {
             return Prefix ++ "_checked"
         }
 
-        func main() {
+        fn main() {
             let t1 := Tagged<Int, "user">(value: 10)
             let msg := formatTagged<"item">(t1.value)
             let tn := comptime tagName<"cfg">()
@@ -147,8 +147,8 @@ final class LilaComptimeTests: XCTestCase {
         try await assertEqualAsync(try await run(source), "10\nitem: 10\ncfg_checked\n")
 
         await assertCompileError("""
-        func greet<comptime Tag: String>() -> String { return Tag }
-        func main() {
+        fn greet<comptime Tag: String>() -> String { return Tag }
+        fn main() {
             println(greet<123>())
         }
         """) { err in
@@ -171,7 +171,7 @@ final class LilaComptimeTests: XCTestCase {
         object Account {
             public let id: Int32
             private var balance: Int
-            public func init(id: Int32, balance: Int) {
+            public fn init(id: Int32, balance: Int) {
                 self.id := id
                 self.balance := balance
             }
@@ -223,7 +223,7 @@ final class LilaComptimeTests: XCTestCase {
             }
         }
 
-        comptime func describeStructFields() -> String {
+        comptime fn describeStructFields() -> String {
             let fs := reflect.fields(Point)
             var out := ""
             for i in 0..fs.count() - 1 {
@@ -236,7 +236,7 @@ final class LilaComptimeTests: XCTestCase {
             return out
         }
 
-        func main() {
+        fn main() {
             println(comptime describeStructFields())
         }
         """
@@ -246,12 +246,12 @@ final class LilaComptimeTests: XCTestCase {
     func testFunctionAnnotationAndEffectReflection() async throws {
         let source = """
         @pure
-        func calc(a: Int, label: String) -> Bool {
+        fn calc(a: Int, label: String) -> Bool {
             return a > 0
         }
 
         @sideEffects(IO.Console, State)
-        func writeLog(msg: String) {
+        fn writeLog(msg: String) {
             println(msg)
         }
 
@@ -296,7 +296,7 @@ final class LilaComptimeTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             println(comptime reflect.returnType(calc).name())
             println(comptime reflect.isPure(calc))
         }
@@ -308,16 +308,16 @@ final class LilaComptimeTests: XCTestCase {
         let source = """
         struct Vec2 { x: Float64, y: Float64 }
 
-        func inspectType<T>(v: T) -> String {
+        fn inspectType<T>(v: T) -> String {
             let n := comptime reflect.name(T)
             return n
         }
 
-        func countFields<T>(v: T) -> Int {
+        fn countFields<T>(v: T) -> Int {
             return comptime reflect.fields(T).count()
         }
 
-        func main() {
+        fn main() {
             let v := Vec2(x: 1.0, y: 2.0)
             println(inspectType(v))
             println(inspectType(42))
@@ -337,7 +337,7 @@ final class LilaComptimeTests: XCTestCase {
                 compileError("should not fire")
             }
         }
-        func main() { println("ok") }
+        fn main() { println("ok") }
         """
         try await assertEqualAsync(try await run(safeDead), "ok\n")
 
@@ -345,7 +345,7 @@ final class LilaComptimeTests: XCTestCase {
         comptime {
             compileError("custom diagnostic message")
         }
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .comptimeError("custom diagnostic message"))
         }
@@ -359,7 +359,7 @@ final class LilaComptimeTests: XCTestCase {
                 i := i + 1
             }
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .comptimeLimitExceeded = err else {
                 XCTFail("expected comptimeLimitExceeded, got \(err)")
@@ -368,10 +368,10 @@ final class LilaComptimeTests: XCTestCase {
         }
 
         await assertCompileError("""
-        comptime func recurse(n: Int) -> Int {
+        comptime fn recurse(n: Int) -> Int {
             return recurse(n + 1)
         }
-        func main() {
+        fn main() {
             let x := comptime recurse(0)
         }
         """) { err in
@@ -388,7 +388,7 @@ final class LilaComptimeTests: XCTestCase {
         comptime {
             println("no io")
         }
-        func main() {}
+        fn main() {}
         """) { err in
             guard case .comptimeUnsupportedOperation = err else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
@@ -399,7 +399,7 @@ final class LilaComptimeTests: XCTestCase {
         // reading mutable global inside comptime is forbidden
         await assertCompileError("""
         var mutableGlobal: Int := 5
-        func main() {
+        fn main() {
             let x := comptime mutableGlobal
         }
         """) { err in
@@ -409,10 +409,10 @@ final class LilaComptimeTests: XCTestCase {
             }
         }
 
-        // calling comptime func at runtime is forbidden
+        // calling comptime fn at runtime is forbidden
         await assertCompileError("""
-        comptime func ctOnly() -> Int { return 7 }
-        func main() {
+        comptime fn ctOnly() -> Int { return 7 }
+        fn main() {
             println(ctOnly())
         }
         """) { err in
@@ -424,7 +424,7 @@ final class LilaComptimeTests: XCTestCase {
 
         // reflect.* outside comptime is forbidden
         await assertCompileError("""
-        func main() {
+        fn main() {
             let n := reflect.name(Int)
         }
         """) { err in
@@ -437,7 +437,7 @@ final class LilaComptimeTests: XCTestCase {
         // reflection descriptor cannot escape comptime expression to runtime
         await assertCompileError("""
         struct Pt { x: Int }
-        func main() {
+        fn main() {
             let fs := comptime reflect.fields(Pt)
         }
         """) { err in

@@ -5,7 +5,7 @@ public module Formatting.Labels
 open Geometry.Shapes
 
 @sideEffects(IO.Console)
-public func printRectSummary(name: String, r: Rect) {
+public fn printRectSummary(name: String, r: Rect) {
     print(name ++ " -> area: ")
     print(area(r))
     print(", perimeter: ")

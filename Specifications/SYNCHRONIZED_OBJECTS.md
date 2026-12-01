@@ -31,20 +31,20 @@ A `synchronized object` fills this gap safely without requiring manual lock mana
 synchronized object Counter {
     isolated var value: Int := 0
 
-    public mutating func increment() {
+    public mutating fn increment() {
         self.value := self.value + 1
     }
 
-    public mutating func add(delta: Int) {
+    public mutating fn add(delta: Int) {
         self.value := self.value + delta
     }
 
-    public func getValue() -> Int {
+    public fn getValue() -> Int {
         return self.value
     }
 }
 
-func bumpMany(counter: Counter, times: Int) {
+fn bumpMany(counter: Counter, times: Int) {
     var i := 0
     while i < times {
         counter.increment()
@@ -52,7 +52,7 @@ func bumpMany(counter: Counter, times: Int) {
     }
 }
 
-func main() {
+fn main() {
     let counter := Counter()
     let h1 := LiThreads.launch(invocation bumpMany(counter, 100))
     let h2 := LiThreads.launch(invocation bumpMany(counter, 100))
@@ -73,21 +73,21 @@ public synchronized object BoundedQueue<T> {
     public let capacity: Int
     isolated var items: Array<T> := []
 
-    public func init(name: String, capacity: Int) {
+    public fn init(name: String, capacity: Int) {
         self.name := name
         self.capacity := capacity
     }
 
-    public func count() -> Int {
+    public fn count() -> Int {
         return self.items.count()
     }
 
-    public func isFull() -> Bool {
+    public fn isFull() -> Bool {
         // Reentrant call on `self`: succeeds without deadlocking
         return self.count() >= self.capacity
     }
 
-    public mutating func tryPush(item: T) -> Bool {
+    public mutating fn tryPush(item: T) -> Bool {
         if self.isFull() {
             return false
         }
@@ -95,18 +95,18 @@ public synchronized object BoundedQueue<T> {
         return true
     }
 
-    public mutating func tryPop() -> Optional<T> {
+    public mutating fn tryPop() -> Optional<T> {
         if self.items.isEmpty() {
             return None
         }
         return Some(self.items.remove(at: 0))
     }
 
-    public func remainingCapacity() -> Int {
+    public fn remainingCapacity() -> Int {
         return clampNonNegative(self.capacity - self.count())
     }
     where
-        func clampNonNegative(n: Int) -> Int {
+        fn clampNonNegative(n: Int) -> Int {
             if n < 0 { return 0 }
             return n
         }
@@ -117,24 +117,24 @@ public synchronized object BoundedQueue<T> {
 
 ```lila
 typespec Incrementable = object {
-    mutating func increment()
-    func getValue() -> Int
+    mutating fn increment()
+    fn getValue() -> Int
 }
 
 @sideEffects(none)
 synchronized object AtomicCounter implements Incrementable {
     isolated var count: Int := 0
 
-    public mutating func increment() {
+    public mutating fn increment() {
         self.count := self.count + 1
     }
 
-    public func getValue() -> Int {
+    public fn getValue() -> Int {
         return self.count
     }
 }
 
-func stepTwice<T: Incrementable>(target: T) -> Int {
+fn stepTwice<T: Incrementable>(target: T) -> Int {
     target.increment()
     target.increment()
     return target.getValue()
@@ -151,7 +151,7 @@ func stepTwice<T: Incrementable>(target: T) -> Int {
 
 1. **Mandatory Annotation First**: Annotations (`@sideEffects(none)`) must appear **before** any visibility modifier and before `synchronized`, matching existing LILA declaration syntax.
 2. **Visibility Before `synchronized`**: Optional module visibility (`public` or `private`, defaulting to `private`) appears immediately before `synchronized` (mirroring `public sealed typespec`).
-3. **Only Modifies `object`**: `synchronized` must be immediately followed by `object`. Using `synchronized` before `struct`, `union`, `func`, `typespec`, `newtype`, `alias`, or individual object members is a parse error.
+3. **Only Modifies `object`**: `synchronized` must be immediately followed by `object`. Using `synchronized` before `struct`, `union`, `fn`, `typespec`, `newtype`, `alias`, or individual object members is a parse error.
 4. **Valid Scopes**: A `synchronized object` may be declared anywhere an ordinary `object` is permitted:
    - Top level of a file
    - Inside a `module` block or file-level module
@@ -171,8 +171,8 @@ sync_member_list_opt     ::= sep_opt ( sync_member ( sep sync_member )* sep_opt 
 
 sync_member              ::= "type" ident "=" type_expr
                            | member_vis_opt ( "let" | "var" ) ident ":" type_expr ( ":=" expr )?
-                           | annotations_opt ( "public" | "private" )? "func" "init" "(" param_list_opt ")" block [ newlines_opt where_clause ]
-                           | annotations_opt ( "public" | "private" )? "mutating"? "func" ident "(" param_list_opt ")" return_type_opt callable_body [ newlines_opt where_clause ]
+                           | annotations_opt ( "public" | "private" )? "fn" "init" "(" param_list_opt ")" block [ newlines_opt where_clause ]
+                           | annotations_opt ( "public" | "private" )? "mutating"? "fn" ident "(" param_list_opt ")" return_type_opt callable_body [ newlines_opt where_clause ]
 
 member_vis_opt           ::= ( "isolated" | "private" | "public" )?
 ```
@@ -191,20 +191,20 @@ Unlike ordinary `object` types (which use value/copy semantics), a `synchronized
 - Assigning `let c2 := c`, storing `c` in a struct/union/array/field, returning `c`, or passing `c` as an argument to a function, method, or `invocation` **copies the shared handle** — never the object's fields or monitor. Both `c` and `c2` reference the exact same synchronized instance.
 - Passing `c` to a function parameter `param: Counter` shares the same underlying instance; mutations performed via `param.increment()` are visible through `c` and across all `LiThreads` holding a handle to that instance. (Reassigning the local parameter variable itself, e.g. `param := Counter()`, only rebinds the local handle variable, matching standard LILA parameter semantics.)
 
-### Interior Mutability & `mutating func`
+### Interior Mutability & `mutating fn`
 
-- **External Call Sites**: Because the instance's monitor safely serializes all mutations, calling a `mutating func` on a synchronized object is permitted on **both `let` and `var` bindings** (as well as expressions and fields that evaluate to a synchronized object, e.g. `let c := Counter(); c.increment()` or `counters[0].increment()`).
-  - `let c := Counter()` prevents rebinding `c := otherCounter`, while permitting synchronized method calls including `mutating func`.
+- **External Call Sites**: Because the instance's monitor safely serializes all mutations, calling a `mutating fn` on a synchronized object is permitted on **both `let` and `var` bindings** (as well as expressions and fields that evaluate to a synchronized object, e.g. `let c := Counter(); c.increment()` or `counters[0].increment()`).
+  - `let c := Counter()` prevents rebinding `c := otherCounter`, while permitting synchronized method calls including `mutating fn`.
   - `var c := Counter()` additionally allows rebinding `c`.
-- **Internal `self` Enforcement**: Inside the `synchronized object`'s own methods, LILA's `mutating func` vs. `func` distinction is **strictly enforced** on `self`:
-  - A non-`mutating func` may read `self`'s fields and call non-`mutating` `self.method()`, but **cannot** assign to `self.<varField>`, call mutating methods on `self.<varField>`, or call `self.<mutatingMethod>()`.
-  - A `mutating func` may mutate `self`'s `isolated var` fields and call both `func` and `mutating func` on `self`.
+- **Internal `self` Enforcement**: Inside the `synchronized object`'s own methods, LILA's `mutating fn` vs. `fn` distinction is **strictly enforced** on `self`:
+  - A non-`mutating fn` may read `self`'s fields and call non-`mutating` `self.method()`, but **cannot** assign to `self.<varField>`, call mutating methods on `self.<varField>`, or call `self.<mutatingMethod>()`.
+  - A `mutating fn` may mutate `self`'s `isolated var` fields and call both `fn` and `mutating fn` on `self`.
   - Preserving this strict internal distinction keeps synchronized objects directly compatible with a future reader-writer synchronization upgrade (Section 11).
 
 ### Returning `self`
 
-- Inside `func init`, `self` has temporary initialization-only access and **cannot escape** via return, storage, or passing out (`LP005`), guaranteeing no other thread can observe a partially initialized instance.
-- Inside a normal method (`func` or `mutating func`), `return self` is permitted (returning a shared handle to the already-initialized instance of type `Self`). Passing `self` to a helper function is only allowed if that helper obeys the deadlock-prevention rules in Section 8 (i.e., cannot call methods on synchronized objects).
+- Inside `fn init`, `self` has temporary initialization-only access and **cannot escape** via return, storage, or passing out (`LP005`), guaranteeing no other thread can observe a partially initialized instance.
+- Inside a normal method (`fn` or `mutating fn`), `return self` is permitted (returning a shared handle to the already-initialized instance of type `Self`). Passing `self` to a helper function is only allowed if that helper obeys the deadlock-prevention rules in Section 8 (i.e., cannot call methods on synchronized objects).
 
 ### Interaction with Explicit Pointer Types
 
@@ -234,7 +234,7 @@ Composites containing a `synchronized object` field (such as `struct AppState { 
   - `private var name: T` — **compile-time error**.
   - `public var name: T` — **compile-time error**.
 - All existing LILA `isolated` field rules apply to `isolated` fields of a `synchronized object`:
-  - `isolated` fields can only be accessed when the immediate syntactic target is the literal `self` inside a method or `func init` of that object (never on `other.field` or from outside).
+  - `isolated` fields can only be accessed when the immediate syntactic target is the literal `self` inside a method or `fn init` of that object (never on `other.field` or from outside).
   - Types containing `multiple ptr` or `multiple mut ptr` anywhere reachable are forbidden in `isolated` fields.
   - `single [mut] ptr T` (where `T` contains no `deinit`, `Invocation`, `LiThreadHandle`, or `multiple [mut] ptr`), `Array<T>`, `FixedArray<T, N>`, and pointer-free types are permitted in `isolated` fields; pointer-bearing isolated values remain confined by LILA's non-escape rules.
   - **Isolation Transparency of Synchronized Handles**: A `synchronized object` handle itself is thread-safe and protected by its own monitor. Therefore, a `synchronized object` type `OtherSync` (or a composite containing it, such as `Array<OtherSync>`) **is permitted** inside an `isolated` field (for example, `BoundedQueue<Counter>`) and carries no isolation-escape taint when copied or returned as a handle, while still remaining subject to Section 8's prohibition against calling methods on it from inside a synchronized context.
@@ -270,12 +270,12 @@ Because a `synchronized object` has shared lifetime across bindings and `LiThrea
 
 ### Constructors, Default Initializers, Methods, Associated Types & `where` Modules
 
-- **Default Field Initializers**: Evaluated before `func init` (if present), cannot reference `self` or other fields, and are checked under `@sideEffects(none)` and Section 8's synchronized-context restrictions.
-- **Explicit `func init`**: Optional (`[public | private] func init(...) { ... }`, defaults to `public`, cannot be `mutating` or `isolated`, no return type). Enforces LILA's compile-time definite-initialization rules, `@sideEffects(none)`, `LP005` non-escape of `self`, and Section 8's rules.
-- **Automatic Constructor**: Generated when no explicit `func init` is declared, following standard LILA `object` rules (all-labeled or all-positional arguments, overriding defaults; `single [mut] ptr` fields require a fresh allocation or `takes <var>`).
-- **Methods**: `[public | private] [mutating] func name(...) [-> Ret]` (defaults to `private`, cannot be `isolated`), supporting both `{ ... }` and `= expr` forms.
+- **Default Field Initializers**: Evaluated before `fn init` (if present), cannot reference `self` or other fields, and are checked under `@sideEffects(none)` and Section 8's synchronized-context restrictions.
+- **Explicit `fn init`**: Optional (`[public | private] fn init(...) { ... }`, defaults to `public`, cannot be `mutating` or `isolated`, no return type). Enforces LILA's compile-time definite-initialization rules, `@sideEffects(none)`, `LP005` non-escape of `self`, and Section 8's rules.
+- **Automatic Constructor**: Generated when no explicit `fn init` is declared, following standard LILA `object` rules (all-labeled or all-positional arguments, overriding defaults; `single [mut] ptr` fields require a fresh allocation or `takes <var>`).
+- **Methods**: `[public | private] [mutating] fn name(...) [-> Ret]` (defaults to `private`, cannot be `isolated`), supporting both `{ ... }` and `= expr` forms.
 - **Associated Types**: `type AssocName = Type` is supported for typespec conformance.
-- **`where` Modules**: Methods and `func init` may attach braced or braceless `where` modules. All `where` declarations inherit `@sideEffects(none)` and execute under Section 8's synchronized-context restrictions.
+- **`where` Modules**: Methods and `fn init` may attach braced or braceless `where` modules. All `where` declarations inherit `@sideEffects(none)` and execute under Section 8's synchronized-context restrictions.
 
 ---
 
@@ -306,14 +306,14 @@ Enforced transitively across all called functions, methods, constructors, and `w
   - Calling any function, method, or `Invocation` requiring any non-empty effect
   - Launching or joining threads: calling `LiThreads.launch`, `LiThreads.join`, `__spawnUnchecked`, or `__joinThread` directly or transitively (see Section 8)
 - **Permitted**:
-  - Reading and mutating `self`'s own `isolated` state (within `mutating func` / `func init`)
+  - Reading and mutating `self`'s own `isolated` state (within `mutating fn` / `fn init`)
   - Reading immutable `let` globals
   - Local `var` mutation and heap allocation (e.g. `Array`, structs, objects, `single [mut] ptr`)
   - Calling effect-free, monitor-free functions and methods on ordinary objects/structs/unions
 
 ### Interaction with `@pure`
 
-- Methods and `func init` of a `synchronized object` **cannot be marked `@pure`** (compile-time error).
+- Methods and `fn init` of a `synchronized object` **cannot be marked `@pure`** (compile-time error).
   - **Rationale**: Even a non-`mutating` method on a `synchronized object` observes mutable shared state that other `LiThreads` can modify concurrently, and acquires a runtime monitor. It is therefore not referentially transparent.
 - Consequently, a `@pure` function can **never** construct a `synchronized object` or invoke any method on a `synchronized object` (calling a non-`@pure` method/constructor from `@pure` is already rejected by LILA's purity checker). Reading an immutable `public let` field of a `synchronized object` passed into a `@pure` function remains permitted.
 - **Payoff for Higher-Order Calls**: Because `@pure` code can never call any synchronized object method or `LiThreads` primitive, `@pure` function values (e.g., `@pure (T, T) -> Bool` comparators) are statically guaranteed to be monitor-free and may be called safely inside a `synchronized object` (Section 8.3).
@@ -355,9 +355,9 @@ When any thread invokes `receiver.method(arg1, arg2, ...)` on a `synchronized ob
 - Monitor ownership is keyed by **`LiThread` identity** (e.g. `"main"`, `"LiThread-1"`, `"LiThread-2"`, ...), **not** by OS pthread identity. Because `LiThreads` execute on cooperative async tasks that may migrate across OS threads at suspension points, keying on `LiThread` identity ensures reentrancy works reliably without deadlocking or misidentifying owners.
 - Waiting `LiThreads` must be suspended asynchronously in FIFO order (never blocking an OS worker thread in a cooperative thread pool with a raw mutex wait), preventing cooperative thread-pool starvation and guaranteeing progress under contention.
 
-### Construction (`func init`)
+### Construction (`fn init`)
 
-- During construction, the newly allocated synchronized instance is not yet reachable by any other thread. Default field initializers and `func init` execute exclusively; if `func init` calls `self.method()` after all fields are definitely initialized, acquiring the instance's own monitor succeeds immediately and reentrantly.
+- During construction, the newly allocated synchronized instance is not yet reachable by any other thread. Default field initializers and `fn init` execute exclusively; if `fn init` calls `self.method()` after all fields are definitely initialized, acquiring the instance's own monitor succeeds immediately and reentrantly.
 
 ---
 
@@ -368,10 +368,10 @@ To prevent circular lock dependencies (both cross-type `A -> B -> C -> A` and sa
 ### Synchronized Execution Context
 
 The following code regions constitute a **synchronized execution context** for a `synchronized object S`:
-- Every `func` and `mutating func` body of `S`
-- `func init` of `S`
+- Every `fn` and `mutating fn` body of `S`
+- `fn init` of `S`
 - Default field initializer expressions of `S`
-- All `where` module functions, `where` `let` initializers, and nested local `func` declarations inside members of `S`
+- All `where` module functions, `where` `let` initializers, and nested local `fn` declarations inside members of `S`
 
 ### 8.1 Direct Method Calls
 
@@ -387,7 +387,7 @@ Inside a synchronized execution context for `S`:
 
 ### 8.2 Transitive Call-Graph Enforcement (`mayAcquireMonitor`)
 
-The compiler computes a static boolean property `mayAcquireMonitor` across all callables (free `func`s, `where` helpers, local nested `func`s, ordinary `object` methods, `init`s, `deinit`s, custom `operator`s, and monomorphized generic instances) via a fixed-point analysis over the call graph:
+The compiler computes a static boolean property `mayAcquireMonitor` across all callables (free `fn`s, `where` helpers, local nested `fn`s, ordinary `object` methods, `init`s, `deinit`s, custom `operator`s, and monomorphized generic instances) via a fixed-point analysis over the call graph:
 
 A callable `f` has `mayAcquireMonitor = true` if its body (directly or transitively):
 1. Calls any method on any `synchronized object` (other than literal `self.method(...)` inside that synchronized object itself); or
@@ -401,7 +401,7 @@ Inside any synchronized execution context for `S`:
 ### 8.3 Indirect Calls, `execute`, and Generic Type Parameters
 
 - **Function Values (`callValue`) and `execute(takes inv)`**:
-  - Invoking a function value `fn(args...)` or `execute(takes inv)` inside a synchronized context (or inside any callable reached from a synchronized context) is **only permitted if the function type or `Invocation` type is `@pure`** (e.g. `@pure (T, T) -> Bool` or `single ptr @pure Invocation<R>`).
+  - Invoking a function value `f(args...)` or `execute(takes inv)` inside a synchronized context (or inside any callable reached from a synchronized context) is **only permitted if the function type or `Invocation` type is `@pure`** (e.g. `@pure (T, T) -> Bool` or `single ptr @pure Invocation<R>`).
   - Invoking a non-`@pure` function value or non-`@pure` `Invocation` inside a synchronized context is a **compile-time error**, because it could dynamically invoke a method on another synchronized object or launch/join a thread.
 - **Generic Type Parameters**:
   - Inside a generic `synchronized object S<T: Spec>`, calling `x.method(...)` on a value of abstract type `T` is checked upon monomorphization of `S<ConcreteType>`:
@@ -427,12 +427,12 @@ Inside any synchronized execution context for `S`:
 - A `synchronized object` **cannot** implement a typespec that requires:
   - a mutable field (`var field: T`), because `public var` fields are forbidden on synchronized objects; or
   - an `operator` requirement (including built-in `Equatable`), because `operator` declarations are forbidden on synchronized objects.
-- Built-in `Comparable` (`func compare(other: Self) -> Int`) and `Hashable` (`func hash() -> UInt64`) may be implemented only if the method bodies obey all synchronized object rules (for example, `compare` may only inspect `private let` / `public let` fields on `other`, never call methods on `other`).
+- Built-in `Comparable` (`fn compare(other: Self) -> Int`) and `Hashable` (`fn hash() -> UInt64`) may be implemented only if the method bodies obey all synchronized object rules (for example, `compare` may only inspect `private let` / `public let` fields on `other`, never call methods on `other`).
 
 ### `LiThreads` Integration
 
 - Every `synchronized object` type is **directly transferable across `LiThreads`**:
-  - May be passed directly as an argument in `invocation fn(counter, ...)` to `LiThreads.launch(...)`
+  - May be passed directly as an argument in `invocation work(counter, ...)` to `LiThreads.launch(...)`
   - May be returned as the result `R` of a launched `LiThread` (`LiThreads.join(...) -> Counter`)
   - May appear inside transferable composites (`struct`, `union`, `Array`, `FixedArray`, ordinary `object`, `newtype`, and `single`/`multiple ptr` to such composites) crossing `LiThreads`
 - In `LilaStandardLibrary/LiThreads.lila`, `isTransferableType` recognizes synchronized objects via compile-time reflection:
@@ -443,7 +443,7 @@ Inside any synchronized execution context for `S`:
 
 ### Compile-Time Execution (`comptime`) & Read-Only Reflection (`reflect.*`)
 
-- **No `comptime` Instantiation**: Constructing a `synchronized object` or calling methods on one inside `comptime <expr>`, `comptime { ... }`, `comptime func`, or a module/`where` `let` constant initializer is a **compile-time error** (synchronized monitors exist only at runtime).
+- **No `comptime` Instantiation**: Constructing a `synchronized object` or calling methods on one inside `comptime <expr>`, `comptime { ... }`, `comptime fn`, or a module/`where` `let` constant initializer is a **compile-time error** (synchronized monitors exist only at runtime).
 - **Reflection Support (`reflect.*`)**: Inspecting a `synchronized object` type at compile time is fully supported:
   - **New Query**: `reflect.isSynchronized(T) -> Bool` — returns `true` if `T` is a `synchronized object` type (concrete or monomorphized generic), and `false` for all other types (ordinary `object`, `struct`, `union`, pointers, primitives, etc.).
   - `reflect.isObject(T)` returns `true` for synchronized objects.
@@ -460,8 +460,8 @@ Inside any synchronized execution context for `S`:
 |---|---|---|
 | Semantics | Value type (copies on assignment/pass) | Implicit shared heap reference (copies handle) |
 | Per-Instance Monitor | None | Automatic reentrant exclusive monitor |
-| Calling `mutating func` on `let` Binding | Forbidden | Permitted (monitor serializes interior mutation) |
-| Calling `mutating func` in non-mutating `func` on `self` | Forbidden | Forbidden |
+| Calling `mutating fn` on `let` Binding | Forbidden | Permitted (monitor serializes interior mutation) |
+| Calling `mutating fn` in non-mutating `fn` on `self` | Forbidden | Forbidden |
 | `@sideEffects(none)` Annotation | Optional (default) | **Mandatory** (explicit on declaration) |
 | Non-Empty `@sideEffects(...)` | Allowed | Forbidden |
 | `@pure` Methods | Allowed (non-mutating) | Forbidden |
@@ -486,7 +486,7 @@ When implementing this specification in the LILA compiler and interpreter:
    - Support `[public | private] synchronized object` (after annotations) in top-level, module, block, `where`, and REPL parsers.
 2. **Type Checker, Isolation & Deadlock Analysis (`LilaTypeChecker.swift`, `LilaPointerChecker.swift`, `LilaTypespecChecker.swift`)**:
    - Validate mandatory explicit `annotations.sideEffects == .none && !annotations.isPure` on synchronized objects.
-   - Enforce field visibility (`var` must be `.isolated`; `private`/`public` `let` deeply immutable/transferable; no `deinit`-bearing/`Invocation`/`LiThreadHandle` fields), forbid `deinit`/`operator`/`@pure` members, forbid `==`/`!=` and `print`/`println`, forbid explicit pointers directly to synchronized object types (`LP009`), allow `mutating func` calls on `let`/rvalue synchronized receivers, and treat synchronized handles as isolation-transparent in `LilaPointerChecker`.
+   - Enforce field visibility (`var` must be `.isolated`; `private`/`public` `let` deeply immutable/transferable; no `deinit`-bearing/`Invocation`/`LiThreadHandle` fields), forbid `deinit`/`operator`/`@pure` members, forbid `==`/`!=` and `print`/`println`, forbid explicit pointers directly to synchronized object types (`LP009`), allow `mutating fn` calls on `let`/rvalue synchronized receivers, and treat synchronized handles as isolation-transparent in `LilaPointerChecker`.
    - Implement fixed-point `mayAcquireMonitor` call-graph pass and validate all synchronized execution contexts (Section 8).
    - Reject synchronized object construction/calls inside `comptime` evaluation.
 3. **Reflection & Standard Library (`LilaComptimeEvaluator.swift`, `LilaTypeChecker.swift`, `LilaStandardLibrary/LiThreads.lila`)**:
@@ -506,9 +506,9 @@ The following capabilities are intentionally deferred beyond v1 and remain compa
 
 1. **Reader-Writer Synchronization**:
    - A future runtime may replace the exclusive per-instance monitor with a fair, writer-preferring reader-writer lock:
-     - Non-`mutating func` acquires a shared read lock (allowing concurrent readers).
-     - `mutating func` acquires an exclusive write lock.
-   - Because LILA already statically forbids a non-`mutating func` from calling a `mutating func` on `self`, read-to-write lock-upgrade deadlocks are prevented by construction.
+     - Non-`mutating fn` acquires a shared read lock (allowing concurrent readers).
+     - `mutating fn` acquires an exclusive write lock.
+   - Because LILA already statically forbids a non-`mutating fn` from calling a `mutating fn` on `self`, read-to-write lock-upgrade deadlocks are prevented by construction.
    - Fairness (writer preference / FIFO queuing) will ensure waiting writers are not starved by continuous streams of incoming readers.
 2. **`Sendable` Typespec Integration**:
    - Once a formal `Sendable` typespec is introduced, every `synchronized object` will automatically satisfy `Sendable`.
@@ -523,11 +523,11 @@ The following capabilities are intentionally deferred beyond v1 and remain compa
 
 | Condition | Kind |
 |---|---|
-| `synchronized` used on anything other than `object` (`struct`, `union`, `func`, etc.) | Parse Error |
+| `synchronized` used on anything other than `object` (`struct`, `union`, `fn`, etc.) | Parse Error |
 | Annotations placed after `public`/`private` or after `synchronized`, or visibility placed after `synchronized` | Parse Error |
 | `synchronized object` omits explicit `@sideEffects(none)` | Compile Error |
 | `synchronized object` (or member) declares non-empty `@sideEffects(...)` or `@pure` on header | Compile Error |
-| Method or `func init` of a `synchronized object` marked `@pure` | Compile Error |
+| Method or `fn init` of a `synchronized object` marked `@pure` | Compile Error |
 | `private var` or `public var` field in a `synchronized object` | Compile Error |
 | `private let` or `public let` field with non-transferable or mutable-pointer type | Compile Error |
 | `isolated` field reaching a `multiple [mut] ptr` | Compile Error |
@@ -543,4 +543,4 @@ The following capabilities are intentionally deferred beyond v1 and remain compa
 | Calling a non-`@pure` function value or non-`@pure` `execute(takes inv)` from a synchronized context | Compile Error |
 | Monomorphizing a generic `synchronized object` with a type argument whose invoked method may acquire a monitor | Compile Error |
 | Constructing or invoking a `synchronized object` inside a `comptime` context | Compile Error |
-| Escaping `self` from `func init` of a `synchronized object` | Compile Error (`LP005`) |
+| Escaping `self` from `fn init` of a `synchronized object` | Compile Error (`LP005`) |

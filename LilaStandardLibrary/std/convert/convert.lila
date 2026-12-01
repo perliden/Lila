@@ -8,12 +8,12 @@ public union ParseError =
     | Overflow(input: String)
 
 @pure
-public func toString<T>(value: T) -> String {
+public fn toString<T>(value: T) -> String {
     return __formatValue<T>(value)
 }
 
 @pure
-public func boolToString(b: Bool) -> String {
+public fn boolToString(b: Bool) -> String {
     if b {
         return "true"
     }
@@ -21,12 +21,12 @@ public func boolToString(b: Bool) -> String {
 }
 
 @pure
-public func floatToString(x: Float) -> String {
+public fn floatToString(x: Float) -> String {
     return __floatToString(x)
 }
 
 @pure
-fileprivate func digitToString(d: Int) -> String {
+fileprivate fn digitToString(d: Int) -> String {
     if d == 0 { return "0" }
     if d == 1 { return "1" }
     if d == 2 { return "2" }
@@ -40,7 +40,7 @@ fileprivate func digitToString(d: Int) -> String {
 }
 
 @pure
-public func intToString(n: Int) -> String {
+public fn intToString(n: Int) -> String {
     if n == 0 {
         return "0"
     }
@@ -66,7 +66,7 @@ public func intToString(n: Int) -> String {
 }
 
 @pure
-public func uintToString(n: UInt64) -> String {
+public fn uintToString(n: UInt64) -> String {
     if n == UInt64(0) {
         return "0"
     }
@@ -83,7 +83,7 @@ public func uintToString(n: UInt64) -> String {
 }
 
 @pure
-public func parseBool(s: String) -> Result<Bool, ParseError> {
+public fn parseBool(s: String) -> Result<Bool, ParseError> {
     let trimmed := trim(s)
     if __strByteLen(trimmed) == 0 {
         return Err(ParseError.EmptyInput)
@@ -98,7 +98,7 @@ public func parseBool(s: String) -> Result<Bool, ParseError> {
 }
 
 @pure
-public func parseInt(s: String) -> Result<Int, ParseError> {
+public fn parseInt(s: String) -> Result<Int, ParseError> {
     let trimmed := trim(s)
     let len := __strLen(trimmed)
     if len == 0 {
@@ -148,7 +148,7 @@ public func parseInt(s: String) -> Result<Int, ParseError> {
 }
 
 @pure
-public func parseInt32(s: String) -> Result<Int32, ParseError> {
+public fn parseInt32(s: String) -> Result<Int32, ParseError> {
     let val := try parseInt(s)
     if val < -2147483648 || val > 2147483647 {
         return Err(ParseError.Overflow(s))
@@ -157,7 +157,7 @@ public func parseInt32(s: String) -> Result<Int32, ParseError> {
 }
 
 @pure
-public func parseUInt64(s: String) -> Result<UInt64, ParseError> {
+public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     let trimmed := trim(s)
     let len := __strLen(trimmed)
     if len == 0 {
@@ -210,7 +210,7 @@ public func parseUInt64(s: String) -> Result<UInt64, ParseError> {
 }
 
 @pure
-public func parseFloat(s: String) -> Result<Float, ParseError> {
+public fn parseFloat(s: String) -> Result<Float, ParseError> {
     let trimmed := trim(s)
     if __strByteLen(trimmed) == 0 {
         return Err(ParseError.EmptyInput)

@@ -1,111 +1,111 @@
 module std.math
 
 @pure
-public func sqrt(x: Float) -> Float {
+public fn sqrt(x: Float) -> Float {
     return __mathSqrt(x)
 }
 
 @pure
-public func cbrt(x: Float) -> Float {
+public fn cbrt(x: Float) -> Float {
     return __mathCbrt(x)
 }
 
 @pure
-public func pow(base: Float, exp: Float) -> Float {
+public fn pow(base: Float, exp: Float) -> Float {
     return __mathPow(base, exp)
 }
 
 @pure
-public func exp(x: Float) -> Float {
+public fn exp(x: Float) -> Float {
     return __mathExp(x)
 }
 
 @pure
-public func log(x: Float) -> Float {
+public fn log(x: Float) -> Float {
     return __mathLn(x)
 }
 
 @pure
-public func log2(x: Float) -> Float {
+public fn log2(x: Float) -> Float {
     return __mathLog2(x)
 }
 
 @pure
-public func log10(x: Float) -> Float {
+public fn log10(x: Float) -> Float {
     return __mathLog10(x)
 }
 
 @pure
-public func floor(x: Float) -> Float {
+public fn floor(x: Float) -> Float {
     return __mathFloor(x)
 }
 
 @pure
-public func ceil(x: Float) -> Float {
+public fn ceil(x: Float) -> Float {
     return __mathCeil(x)
 }
 
 @pure
-public func round(x: Float) -> Float {
+public fn round(x: Float) -> Float {
     return __mathRound(x)
 }
 
 @pure
-public func trunc(x: Float) -> Float {
+public fn trunc(x: Float) -> Float {
     return __mathTrunc(x)
 }
 
 @pure
-public func sin(x: Float) -> Float {
+public fn sin(x: Float) -> Float {
     return __mathSin(x)
 }
 
 @pure
-public func cos(x: Float) -> Float {
+public fn cos(x: Float) -> Float {
     return __mathCos(x)
 }
 
 @pure
-public func tan(x: Float) -> Float {
+public fn tan(x: Float) -> Float {
     return __mathTan(x)
 }
 
 @pure
-public func asin(x: Float) -> Float {
+public fn asin(x: Float) -> Float {
     return __mathAsin(x)
 }
 
 @pure
-public func acos(x: Float) -> Float {
+public fn acos(x: Float) -> Float {
     return __mathAcos(x)
 }
 
 @pure
-public func atan(x: Float) -> Float {
+public fn atan(x: Float) -> Float {
     return __mathAtan(x)
 }
 
 @pure
-public func atan2(y: Float, x: Float) -> Float {
+public fn atan2(y: Float, x: Float) -> Float {
     return __mathAtan2(y, x)
 }
 
 @pure
-public func hypot(x: Float, y: Float) -> Float {
+public fn hypot(x: Float, y: Float) -> Float {
     return __mathHypot(x, y)
 }
 
 @pure
-public func isNaN(x: Float) -> Bool {
+public fn isNaN(x: Float) -> Bool {
     return __mathIsNaN(x)
 }
 
 @pure
-public func isInfinite(x: Float) -> Bool {
+public fn isInfinite(x: Float) -> Bool {
     return __mathIsInfinite(x)
 }
 
 @pure
-public func isFinite(x: Float) -> Bool {
+public fn isFinite(x: Float) -> Bool {
     return __mathIsFinite(x)
 }

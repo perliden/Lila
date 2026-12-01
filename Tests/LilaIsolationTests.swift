@@ -48,10 +48,10 @@ final class LilaIsolationTests: XCTestCase {
             var implicitIso: Int := 2
             private var shared: Int := 3
             public let tag: String := "v"
-            func helper() -> Int { return self.secret + self.implicitIso + self.shared }
-            public func read() -> Int { return self.helper() }
+            fn helper() -> Int { return self.secret + self.implicitIso + self.shared }
+            public fn read() -> Int { return self.helper() }
         }
-        func main() {
+        fn main() {
             let v := Vault()
             println(v.read())
         }
@@ -62,13 +62,13 @@ final class LilaIsolationTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "object A { isolated private var x: Int := 0 }"))
         XCTAssertThrowsError(try parseLila(source: "object A { public isolated var x: Int := 0 }"))
         // Invalid placements of `isolated`
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated func f() {} }"))
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated func init() {} }"))
+        XCTAssertThrowsError(try parseLila(source: "object A { isolated fn f() {} }"))
+        XCTAssertThrowsError(try parseLila(source: "object A { isolated fn init() {} }"))
         XCTAssertThrowsError(try parseLila(source: "object A { isolated operator +(a: Self, b: Self) -> Self { return a } }"))
         XCTAssertThrowsError(try parseLila(source: "object A { isolated type Item = Int }"))
         XCTAssertThrowsError(try parseLila(source: "struct S { isolated x: Int }"))
         XCTAssertThrowsError(try parseLila(source: "isolated let g: Int := 1"))
-        XCTAssertThrowsError(try parseLila(source: "func main() { isolated var x: Int := 1 }"))
+        XCTAssertThrowsError(try parseLila(source: "fn main() { isolated var x: Int := 1 }"))
         XCTAssertThrowsError(try parseLila(source: "typespec T = object { isolated var x: Int }"))
     }
 
@@ -79,7 +79,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             var next: multiple ptr Node
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(defaultIsoMultiple, containing: "Declare this field 'private' or 'public'")
 
@@ -89,7 +89,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var next: multiple mut ptr Node
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(explicitIsoMultiple, containing: "multiple ptr")
 
@@ -100,7 +100,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var w: Wrap
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(viaStruct, containing: "multiple ptr")
 
@@ -111,7 +111,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var w: single mut ptr Wrap
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(viaSinglePtr, containing: "multiple ptr")
 
@@ -124,7 +124,7 @@ final class LilaIsolationTests: XCTestCase {
         object Outer {
             isolated var inner: Inner
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(viaNestedObjectPrivate, containing: "multiple ptr")
 
@@ -135,7 +135,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var link: Link
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(viaUnion, containing: "multiple ptr")
 
@@ -146,7 +146,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var nodes: Array<multiple ptr Node>
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(viaArray, containing: "multiple ptr")
 
@@ -158,7 +158,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var w: NodePtr
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(viaNewtypeAlias, containing: "multiple ptr")
 
@@ -167,9 +167,9 @@ final class LilaIsolationTests: XCTestCase {
         struct Node { v: Int }
         object Holder {
             private var next: multiple ptr Node
-            public func get() -> Int { return self.next.v }
+            public fn get() -> Int { return self.next.v }
         }
-        func main() {
+        fn main() {
             let p: multiple ptr Node := Node(v: 42)
             let h := Holder(next: p)
             println(h.get())
@@ -186,11 +186,11 @@ final class LilaIsolationTests: XCTestCase {
         object Worker {
             isolated var buf: single mut ptr Data
             isolated var pair: Pair
-            public func sum() -> Int {
+            public fn sum() -> Int {
                 return self.buf.v + self.pair.p.v
             }
         }
-        func main() {
+        fn main() {
             var d: single mut ptr Data := Data(v: 10)
             let w := Worker(buf: takes d, pair: Pair(p: Data(v: 32)))
             println(w.sum())
@@ -204,7 +204,7 @@ final class LilaIsolationTests: XCTestCase {
         object Worker {
             isolated var buf: single mut ptr Data
         }
-        func main() {
+        fn main() {
             var d: single mut ptr Data := Data(v: 10)
             let w := Worker(buf: d)
         }
@@ -218,7 +218,7 @@ final class LilaIsolationTests: XCTestCase {
         object Worker {
             isolated var pair: Pair
         }
-        func main() {
+        fn main() {
             let p := Pair(p: Data(v: 1))
             let w := Worker(pair: p)
         }
@@ -234,7 +234,7 @@ final class LilaIsolationTests: XCTestCase {
                 return Vec(x: a.x + b.x)
             }
         }
-        func main() {
+        fn main() {
             let v := Vec(x: 1) + Vec(x: 2)
         }
         """
@@ -244,12 +244,12 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Box {
             isolated var p: single mut ptr Data
-            public func get() -> Int { return self.p.v }
+            public fn get() -> Int { return self.p.v }
             public operator +(a: Self, b: Self) -> Int {
                 return a.get() + b.get()
             }
         }
-        func main() {
+        fn main() {
             let a := Box(p: Data(v: 1))
             let b := Box(p: Data(v: 2))
             println(a + b)
@@ -265,11 +265,11 @@ final class LilaIsolationTests: XCTestCase {
         let otherParam = """
         object Counter {
             isolated var count: Int := 0
-            public mutating func merge(other: Counter) {
+            public mutating fn merge(other: Counter) {
                 self.count := self.count + other.count
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(otherParam, containing: "only be accessed on 'self'")
 
@@ -278,11 +278,11 @@ final class LilaIsolationTests: XCTestCase {
         object Counter {
             isolated var count: Int := 0
             private var next: multiple ptr Counter
-            public mutating func mergeNext() {
+            public mutating fn mergeNext() {
                 self.count := self.count + self.next.count
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(chainedSelf, containing: "only be accessed on 'self'")
 
@@ -290,12 +290,12 @@ final class LilaIsolationTests: XCTestCase {
         let viaMethod = """
         object Counter {
             isolated var count: Int := 0
-            public func getValue() -> Int { return self.count }
-            public mutating func merge(other: Counter) {
+            public fn getValue() -> Int { return self.count }
+            public mutating fn merge(other: Counter) {
                 self.count := self.count + other.getValue()
             }
         }
-        func main() {
+        fn main() {
             var a := Counter(count: 10)
             let b := Counter(count: 32)
             a.merge(b)
@@ -311,23 +311,23 @@ final class LilaIsolationTests: XCTestCase {
         object Worker {
             isolated var buf: single mut ptr Buffer := Buffer(size: 10)
 
-            public func init(takes buf: single mut ptr Buffer) {
+            public fn init(takes buf: single mut ptr Buffer) {
                 self.buf := takes buf
             }
 
-            public mutating func replace(takes next: single mut ptr Buffer) {
+            public mutating fn replace(takes next: single mut ptr Buffer) {
                 self.buf := takes next
             }
 
-            public mutating func reset() {
+            public mutating fn reset() {
                 self.buf := Buffer(size: 99)
             }
 
-            public func size() -> Int {
+            public fn size() -> Int {
                 return self.buf.size
             }
         }
-        func main() {
+        fn main() {
             var b1: single mut ptr Buffer := Buffer(size: 20)
             var w := Worker(takes b1)
             println(w.size())
@@ -348,7 +348,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var d: single mut ptr Data
         }
-        func main() {
+        fn main() {
             let p: multiple ptr Holder := Holder(d: Data(v: 1))
         }
         """
@@ -358,9 +358,9 @@ final class LilaIsolationTests: XCTestCase {
         let copyableBehindMultiple = """
         object Counter {
             isolated var n: Int := 5
-            public func get() -> Int { return self.n }
+            public fn get() -> Int { return self.n }
         }
-        func main() {
+        fn main() {
             let p: multiple ptr Counter := Counter()
             println(p.get())
         }
@@ -373,7 +373,7 @@ final class LilaIsolationTests: XCTestCase {
         object Counter {
             isolated var n: Int := 0
         }
-        func main() {
+        fn main() {
             let a := Counter(n: 7)
             let b := Counter(n: 7)
             let c := Counter(n: 8)
@@ -392,25 +392,25 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Holder {
             isolated var data: single mut ptr Data
-            public func leak() -> single mut ptr Data {
+            public fn leak() -> single mut ptr Data {
                 return self.data
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(returnPtr, containing: "cannot be returned")
 
         // Moving out of isolated field via takes -> LP010
         let takesField = """
         struct Data { v: Int }
-        func consume(takes p: single mut ptr Data) {}
+        fn consume(takes p: single mut ptr Data) {}
         object Holder {
             isolated var data: single mut ptr Data
-            public mutating func steal() {
+            public mutating fn steal() {
                 consume(takes self.data)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(takesField, code: .LP010)
 
@@ -420,11 +420,11 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var data: single mut ptr Data
             public var leaked: single mut ptr Data
-            public mutating func escape() {
+            public mutating fn escape() {
                 self.leaked := self.data
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(assignToPublicField, containing: "cannot be stored in field")
 
@@ -435,24 +435,24 @@ final class LilaIsolationTests: XCTestCase {
         @sideEffects(State)
         object Holder {
             isolated var data: single mut ptr Data
-            public func leak() {
+            public fn leak() {
                 globalData := self.data
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(assignToGlobal, containing: "global variable")
 
-        // Capturing local pointer in nested func
+        // Capturing local pointer in nested fn
         let nestedFuncCapture = """
         struct Data { v: Int }
-        func useLocal(d: local ptr Data) -> Int {
-            func inner() -> Int {
+        fn useLocal(d: local ptr Data) -> Int {
+            fn inner() -> Int {
                 return d.v
             }
             return inner()
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(nestedFuncCapture, code: .LP005)
     }
@@ -460,9 +460,9 @@ final class LilaIsolationTests: XCTestCase {
     func testScopedLocalAccessAndReadOnlyDowngrade() async throws {
         let validLocalBorrows = """
         struct Data { v: Int }
-        func readVal(d: local ptr Data) -> Int { return d.v }
-        func bumpVal(d: local mut ptr Data) { d.v := d.v + 1 }
-        func readAlias(a: local multiple ptr Data, b: local multiple ptr Data) -> Int {
+        fn readVal(d: local ptr Data) -> Int { return d.v }
+        fn bumpVal(d: local mut ptr Data) { d.v := d.v + 1 }
+        fn readAlias(a: local multiple ptr Data, b: local multiple ptr Data) -> Int {
             let a2 := a
             return a2.v + b.v
         }
@@ -470,15 +470,15 @@ final class LilaIsolationTests: XCTestCase {
             isolated var data: single mut ptr Data
             isolated var count: Int := 10
 
-            public func inspect() -> Int {
+            public fn inspect() -> Int {
                 return readVal(self.data) + readAlias(self.data, self.data)
             }
 
-            public mutating func increment() {
+            public mutating fn increment() {
                 bumpVal(mut self.data)
             }
         }
-        func main() {
+        fn main() {
             var h := Holder(data: Data(v: 5))
             println(h.inspect())
             h.increment()
@@ -490,14 +490,14 @@ final class LilaIsolationTests: XCTestCase {
         // Non-mutating method cannot lend `isolated var data: single mut ptr Data` as `local mut ptr`
         let readOnlyMethodMutBorrow = """
         struct Data { v: Int }
-        func bumpVal(d: local mut ptr Data) { d.v := d.v + 1 }
+        fn bumpVal(d: local mut ptr Data) { d.v := d.v + 1 }
         object Holder {
             isolated var data: single mut ptr Data
-            public func illegalBump() {
+            public fn illegalBump() {
                 bumpVal(mut self.data)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(readOnlyMethodMutBorrow, code: .LP004)
 
@@ -506,11 +506,11 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Holder {
             isolated var data: single mut ptr Data
-            public func illegalWrite() {
+            public fn illegalWrite() {
                 self.data.v := 99
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await run(readOnlyMethodDirectWrite)) { error in
             XCTAssertEqual(error as? LilaCompileError, .mutatingInNonMutatingMethod(member: "v"))
@@ -523,28 +523,28 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Holder {
             isolated var data: single mut ptr Data
-            mutating func modify(d: local ptr Data) {
+            mutating fn modify(d: local ptr Data) {
                 self.data.v := d.v + 1
             }
-            public mutating func trigger() {
+            public mutating fn trigger() {
                 self.modify(self.data)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(mutatingMethodOverlap, code: .LP007)
 
         // `clobber(mut self, self.data)` overlaps
         let selfAndFieldOverlap = """
         struct Data { v: Int }
-        func clobber(h: local mut ptr Holder, d: local ptr Data) {}
+        fn clobber(h: local mut ptr Holder, d: local ptr Data) {}
         object Holder {
             isolated var data: single mut ptr Data
-            public mutating func trigger() {
+            public mutating fn trigger() {
                 clobber(mut self, self.data)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(selfAndFieldOverlap, code: .LP007)
     }
@@ -557,14 +557,14 @@ final class LilaIsolationTests: XCTestCase {
         object Department {
             public var lead: single mut ptr Employee
         }
-        func viewEmp(e: local ptr Employee) -> Int { return e.id }
+        fn viewEmp(e: local ptr Employee) -> Int { return e.id }
         object Company {
             isolated var eng: Department
-            public func leadId() -> Int {
+            public fn leadId() -> Int {
                 return viewEmp(self.eng.lead)
             }
         }
-        func main() {
+        fn main() {
             let c := Company(eng: Department(lead: Employee(id: 77)))
             println(c.leadId())
         }
@@ -579,11 +579,11 @@ final class LilaIsolationTests: XCTestCase {
         }
         object Company {
             isolated var eng: Department
-            public func leak() -> single mut ptr Employee {
+            public fn leak() -> single mut ptr Employee {
                 return self.eng.lead
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(leakNested, containing: "self.eng.lead")
     }
@@ -594,7 +594,7 @@ final class LilaIsolationTests: XCTestCase {
         open std.collections
         object Bag {
             isolated var items: Array<Int>
-            public func sum() -> Int {
+            public fn sum() -> Int {
                 var total := 0
                 for x in self.items {
                     total := total + x
@@ -602,7 +602,7 @@ final class LilaIsolationTests: XCTestCase {
                 return total
             }
         }
-        func main() {
+        fn main() {
             let b := Bag(items: [10, 20, 12])
             println(b.sum())
         }
@@ -613,7 +613,7 @@ final class LilaIsolationTests: XCTestCase {
         let arrayOfSinglePtr = """
         open std.collections
         struct Data { v: Int }
-        func main() {
+        fn main() {
             var a: Array<single mut ptr Data> := [Data(v: 1)]
         }
         """
@@ -625,14 +625,14 @@ final class LilaIsolationTests: XCTestCase {
         union OptData = | None | Some(p: single mut ptr Data)
         object Holder {
             isolated var opt: OptData
-            public func read() -> Int {
+            public fn read() -> Int {
                 match self.opt {
                     None => { return 0 }
                     Some(p) => { return p.v }
                 }
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(matchIsolatedUnion, containing: "cannot match by value")
     }
@@ -643,11 +643,11 @@ final class LilaIsolationTests: XCTestCase {
         newtype SecretData = single mut ptr Data
         object Holder {
             isolated var data: single mut ptr Data
-            public func wrap() -> SecretData {
+            public fn wrap() -> SecretData {
                 return SecretData(self.data)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(wrapIsolated, containing: "cannot be wrapped in newtype")
     }
@@ -657,12 +657,12 @@ final class LilaIsolationTests: XCTestCase {
         let copyableSelf = """
         object Counter {
             isolated var n: Int := 0
-            public func clone() -> Counter {
+            public fn clone() -> Counter {
                 return self
             }
-            public func get() -> Int { return self.n }
+            public fn get() -> Int { return self.n }
         }
-        func main() {
+        fn main() {
             let a := Counter(n: 9)
             let b := a.clone()
             println(b.get())
@@ -675,11 +675,11 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Holder {
             isolated var d: single mut ptr Data
-            public func clone() -> Holder {
+            public fn clone() -> Holder {
                 return self
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertIsolationError(nonCopyableSelf, containing: "cannot be returned")
     }
@@ -691,11 +691,11 @@ final class LilaIsolationTests: XCTestCase {
         let boxInt = """
         object Box<T> {
             var value: T
-            public func get() -> T {
+            public fn get() -> T {
                 return self.value
             }
         }
-        func main() {
+        fn main() {
             let b := Box<Int>(value: 42)
             println(b.get())
         }
@@ -708,7 +708,7 @@ final class LilaIsolationTests: XCTestCase {
         object Box<T> {
             var value: T
         }
-        func main() {
+        fn main() {
             let p: multiple ptr Data := Data(v: 1)
             let b := Box<multiple ptr Data>(value: p)
         }
@@ -720,11 +720,11 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Box<T> {
             var value: T
-            public func get() -> T {
+            public fn get() -> T {
                 return self.value
             }
         }
-        func main() {
+        fn main() {
             let b := Box<single mut ptr Data>(value: Data(v: 1))
         }
         """
@@ -734,14 +734,14 @@ final class LilaIsolationTests: XCTestCase {
     func testGenericFunctionWithLocalPtrAndFactoryReturnValues() async throws {
         let source = """
         struct Data { v: Int }
-        func readGeneric<T>(x: local ptr T) -> Bool {
+        fn readGeneric<T>(x: local ptr T) -> Bool {
             return true
         }
-        func cloneData(src: local ptr Data) -> single mut ptr Data {
+        fn cloneData(src: local ptr Data) -> single mut ptr Data {
             return Data(v: src.v * 2)
         }
         object Factory {
-            public func make(v: Int) -> single mut ptr Data {
+            public fn make(v: Int) -> single mut ptr Data {
                 return Data(v: v)
             }
         }
@@ -749,11 +749,11 @@ final class LilaIsolationTests: XCTestCase {
             isolated var data: single mut ptr Data
             isolated var factory: Factory
 
-            private func makeOwn() -> single mut ptr Data {
+            private fn makeOwn() -> single mut ptr Data {
                 return Data(v: 100)
             }
 
-            public mutating func rebuild() -> Bool {
+            public mutating fn rebuild() -> Bool {
                 let ok := readGeneric(self.data)
                 self.data := cloneData(self.data)
                 let doubled := self.data.v
@@ -761,13 +761,13 @@ final class LilaIsolationTests: XCTestCase {
                 return ok
             }
 
-            public mutating func reset() {
+            public mutating fn reset() {
                 self.data := self.makeOwn()
             }
 
-            public func get() -> Int { return self.data.v }
+            public fn get() -> Int { return self.data.v }
         }
-        func main() {
+        fn main() {
             var w := Worker(data: Data(v: 20), factory: Factory())
             let ok := w.rebuild()
             println(ok)
@@ -786,16 +786,16 @@ final class LilaIsolationTests: XCTestCase {
         let bothBranches = """
         object Pair {
             isolated let x: Int
-            public func init(flag: Bool) {
+            public fn init(flag: Bool) {
                 if flag {
                     self.x := 10
                 } else {
                     self.x := 20
                 }
             }
-            public func get() -> Int { return self.x }
+            public fn get() -> Int { return self.x }
         }
-        func main() {
+        fn main() {
             let a := Pair(true)
             let b := Pair(false)
             println(a.get() + b.get())
@@ -807,13 +807,13 @@ final class LilaIsolationTests: XCTestCase {
         let oneBranchOnly = """
         object Pair {
             isolated let x: Int
-            public func init(flag: Bool) {
+            public fn init(flag: Bool) {
                 if flag {
                     self.x := 10
                 }
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await run(oneBranchOnly)) { error in
             XCTAssertEqual(error as? LilaCompileError, .uninitializedField(type: "Pair", field: "x"))
@@ -823,12 +823,12 @@ final class LilaIsolationTests: XCTestCase {
         let readBeforeInit = """
         object Pair {
             isolated var x: Int
-            public func init() {
+            public fn init() {
                 let y := self.x
                 self.x := y
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await run(readBeforeInit)) { error in
             XCTAssertEqual(error as? LilaCompileError, .uninitializedField(type: "Pair", field: "x"))
@@ -836,15 +836,15 @@ final class LilaIsolationTests: XCTestCase {
 
         // Borrowing self.x before initialization -> compile error
         let borrowBeforeInit = """
-        func peek(v: local ptr Int) {}
+        fn peek(v: local ptr Int) {}
         object Pair {
             isolated var x: Int
-            public func init() {
+            public fn init() {
                 peek(self.x)
                 self.x := 1
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await run(borrowBeforeInit)) { error in
             XCTAssertEqual(error as? LilaCompileError, .uninitializedField(type: "Pair", field: "x"))
@@ -854,14 +854,14 @@ final class LilaIsolationTests: XCTestCase {
         let letInLoop = """
         object Pair {
             isolated let x: Int
-            public func init() {
+            public fn init() {
                 for i in 1..2 {
                     self.x := i
                 }
                 self.x := 3
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await run(letInLoop)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Pair", field: "x"))
@@ -879,7 +879,7 @@ final class LilaIsolationTests: XCTestCase {
                 escaped := takes p
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(deinitLeak, code: .LP010)
 
@@ -896,7 +896,7 @@ final class LilaIsolationTests: XCTestCase {
             isolated var tag: Tag
             isolated var opt: MaybeTag
         }
-        func main() {
+        fn main() {
             if true {
                 let h := Holder(tag: Tag(id: 1), opt: Held(t: Tag(id: 2)))
             }
@@ -939,7 +939,7 @@ final class LilaIsolationTests: XCTestCase {
                 compileError("pub flags mismatch")
             }
         }
-        func main() {
+        fn main() {
             println("ok")
         }
         """
@@ -963,7 +963,7 @@ final class LilaIsolationTests: XCTestCase {
                 println(self.first.id * 10 + self.second.id)
             }
         }
-        func main() {
+        fn main() {
             if true {
                 let b: ptr Box := Box(first: Tag(id: 1), second: Tag(id: 2))
                 println(0)
@@ -976,15 +976,15 @@ final class LilaIsolationTests: XCTestCase {
         // `self` escape inside init or object deinit -> LP005 (even when holding isolated fields)
         let selfEscapeInit = """
         struct Data { v: Int }
-        func takeObj(takes g: single mut ptr Guard) {}
+        fn takeObj(takes g: single mut ptr Guard) {}
         object Guard {
             isolated var d: mut ptr Data
-            public func init(takes d: ptr Data) {
+            public fn init(takes d: ptr Data) {
                 self.d := Data(v: 1)
                 takeObj(takes self)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(selfEscapeInit, code: .LP005)
 
@@ -993,26 +993,26 @@ final class LilaIsolationTests: XCTestCase {
         var leaked: single mut ptr Guard := Guard()
         object Guard {
             isolated var d: mut ptr Data
-            public func init() { self.d := Data(v: 1) }
+            public fn init() { self.d := Data(v: 1) }
             deinit {
                 let leak: single mut ptr Guard := self
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(selfEscapeDeinit, code: .LP005)
 
         // `takes self.iso` in object deinit -> LP010
         let takesFieldInObjDeinit = """
         struct Data { v: Int }
-        func consume(takes d: single mut ptr Data) {}
+        fn consume(takes d: single mut ptr Data) {}
         object Guard {
             isolated var d: mut ptr Data
             deinit {
                 consume(takes self.d)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(takesFieldInObjDeinit, code: .LP010)
 
@@ -1021,12 +1021,12 @@ final class LilaIsolationTests: XCTestCase {
         struct Data { v: Int }
         object Worker {
             isolated var data: mut ptr Data
-            public func init(takes data: mut ptr Data) {
+            public fn init(takes data: mut ptr Data) {
                 self.data := takes data
             }
-            public func value() -> Int { return self.data.v }
+            public fn value() -> Int { return self.data.v }
         }
-        func main() {
+        fn main() {
             let w := Worker(Data(v: 55))
             println(w.value())
         }
@@ -1037,9 +1037,9 @@ final class LilaIsolationTests: XCTestCase {
         let freezeCopyableIsolated = """
         object Counter {
             isolated var n: Int := 7
-            public func get() -> Int { return self.n }
+            public fn get() -> Int { return self.n }
         }
-        func main() {
+        fn main() {
             var s: single mut ptr Counter := Counter()
             var m: multiple ptr Counter := takes s
             println(m.get())
@@ -1052,7 +1052,7 @@ final class LilaIsolationTests: XCTestCase {
             isolated let id: Int
             deinit {}
         }
-        func main() {
+        fn main() {
             var g: single mut ptr Guard := Guard(id: 1)
             var m: multiple ptr Guard := takes g
         }
@@ -1064,7 +1064,7 @@ final class LilaIsolationTests: XCTestCase {
         object Holder {
             isolated var d: single mut ptr Data
         }
-        func main() {
+        fn main() {
             var h: single mut ptr Holder := Holder(d: Data(v: 1))
             var m: multiple ptr Holder := takes h
         }
@@ -1074,18 +1074,18 @@ final class LilaIsolationTests: XCTestCase {
         // `var a := d` on `local multiple ptr` aliasing isolated borrow works read-only and cannot escape
         let varLocalMultipleAlias = """
         struct Data { v: Int }
-        func readTwo(d: local multiple ptr Data) -> Int {
+        fn readTwo(d: local multiple ptr Data) -> Int {
             var a := d
             var b := d
             return a.v + b.v
         }
         object Holder {
             isolated var d: mut ptr Data
-            public func total() -> Int {
+            public fn total() -> Int {
                 return readTwo(self.d)
             }
         }
-        func main() {
+        fn main() {
             let h := Holder(d: Data(v: 21))
             println(h.total())
         }
@@ -1094,17 +1094,17 @@ final class LilaIsolationTests: XCTestCase {
 
         let varLocalMultipleEscape = """
         struct Data { v: Int }
-        func badHelper(d: local multiple ptr Data) -> multiple ptr Data {
+        fn badHelper(d: local multiple ptr Data) -> multiple ptr Data {
             var a := d
             return a
         }
         object Holder {
             isolated var d: mut ptr Data
-            public func leak() -> multiple ptr Data {
+            public fn leak() -> multiple ptr Data {
                 return badHelper(self.d)
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(varLocalMultipleEscape, code: .LP005)
 
@@ -1113,7 +1113,7 @@ final class LilaIsolationTests: XCTestCase {
         open std.collections
         object Bag {
             isolated var items: mut ptr Array<Int>
-            public func sum() -> Int {
+            public fn sum() -> Int {
                 var total := 0
                 for x in self.items {
                     total := total + x
@@ -1121,7 +1121,7 @@ final class LilaIsolationTests: XCTestCase {
                 return total
             }
         }
-        func main() {
+        fn main() {
             let b := Bag(items: [10, 20, 12])
             println(b.sum())
         }
@@ -1130,16 +1130,16 @@ final class LilaIsolationTests: XCTestCase {
 
         let forOverIsolatedPtrMutate = """
         open std.collections
-        func bumpArr(a: local mut ptr Array<Int>) { a.add(9) }
+        fn bumpArr(a: local mut ptr Array<Int>) { a.add(9) }
         object Bag {
             isolated var items: mut ptr Array<Int>
-            public mutating func bad() {
+            public mutating fn bad() {
                 for x in self.items {
                     bumpArr(mut self.items)
                 }
             }
         }
-        func main() {}
+        fn main() {}
         """
         await assertPointerError(forOverIsolatedPtrMutate, code: .LP007)
     }

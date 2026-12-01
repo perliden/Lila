@@ -8,7 +8,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testMissingMainEntryPointThrows() async throws {
         let source = """
         let x: Int32 := 10
-        func notMain() {}
+        fn notMain() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .missingEntryPoint("main"))
@@ -17,7 +17,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testMainWithParametersThrows() async throws {
         let source = """
-        func main(x: Int32) {}
+        fn main(x: Int32) {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .invalidEntryPoint("entry point 'main' must take no parameters"))
@@ -26,7 +26,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testMainWithInvalidReturnTypeThrows() async throws {
         let source = """
-        func main() -> String {
+        fn main() -> String {
             return "not allowed"
         }
         """
@@ -37,7 +37,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testMainReturnsExitCode() async throws {
         let source = """
-        func main() -> Int32 {
+        fn main() -> Int32 {
             return 42
         }
         """
@@ -48,7 +48,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testMainVoidReturnsZeroExitCode() async throws {
         let source = """
-        func main() {
+        fn main() {
             println("running")
         }
         """
@@ -59,11 +59,11 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testTopLevelExecutableStatementsRejected() async throws {
         let badSources: [(String, LilaCompileError)] = [
-            ("println(\"bad\")\nfunc main() {}", .invalidTopLevelStatement("call to 'println'")),
-            ("if true {}\nfunc main() {}", .invalidTopLevelStatement("if")),
-            ("while true {}\nfunc main() {}", .invalidTopLevelStatement("while")),
-            ("for i in 1..2 {}\nfunc main() {}", .invalidTopLevelStatement("for")),
-            ("x := 10\nfunc main() {}", .invalidTopLevelStatement("assignment to 'x'")),
+            ("println(\"bad\")\nfn main() {}", .invalidTopLevelStatement("call to 'println'")),
+            ("if true {}\nfn main() {}", .invalidTopLevelStatement("if")),
+            ("while true {}\nfn main() {}", .invalidTopLevelStatement("while")),
+            ("for i in 1..2 {}\nfn main() {}", .invalidTopLevelStatement("for")),
+            ("x := 10\nfn main() {}", .invalidTopLevelStatement("assignment to 'x'")),
         ]
         for (source, expectedError) in badSources {
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
@@ -77,7 +77,7 @@ final class LilaInterpreterTests: XCTestCase {
         let gConst: Int32 := 100
         var gCounter: Int32 := 50
 
-        func main() {
+        fn main() {
             gCounter := gCounter + gConst
             println(gCounter)
         }
@@ -109,7 +109,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testArithmeticEvaluation() async throws {
         let output = try await LilaInterpreter.runAndCaptureOutput(source: """
-        func main() {
+        fn main() {
             let a: Int32 := 10 + 2 * 5
             let b: Int32 := (10 + 2) * 5
             let c: Int32 := 20 - 5 - 3
@@ -125,7 +125,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testDivisionByZero() async throws {
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := 10 / 0
         }
         """
@@ -137,7 +137,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testIntegerOverflowOnAddition() async throws {
         let maxInt = Int32.max
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := \(maxInt) + 1
         }
         """
@@ -149,7 +149,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testIntegerOverflowOnSubtraction() async throws {
         let minInt = Int32.min
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := \(minInt) - 1
         }
         """
@@ -161,7 +161,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testIntegerOverflowOnMultiplication() async throws {
         let maxInt = Int32.max
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := \(maxInt) * 2
         }
         """
@@ -173,7 +173,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testIntegerOverflowOnDivision() async throws {
         let minInt = Int32.min
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := \(minInt) / -1
         }
         """
@@ -186,7 +186,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testStringConcatenationAndPrinting() async throws {
         let output = try await LilaInterpreter.runAndCaptureOutput(source: """
-        func main() {
+        fn main() {
             var greeting: String := "Hello" ++ " " ++ "world!"
             print(greeting)
             println(" - Done.")
@@ -199,7 +199,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testComparisons() async throws {
         let output = try await LilaInterpreter.runAndCaptureOutput(source: """
-        func main() {
+        fn main() {
             println(10 == 10)
             println(10 != 10)
             println(5 < 10)
@@ -217,7 +217,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testComparisonTypeMismatch() async throws {
         let source = """
-        func main() {
+        fn main() {
             let b: Bool := 10 == true
         }
         """
@@ -235,7 +235,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testVariableLookupAndShadowing() async throws {
         let output = try await LilaInterpreter.runAndCaptureOutput(source: """
-        func main() {
+        fn main() {
             let x: Int32 := 100
             if true {
                 let x: Int32 := 200
@@ -249,7 +249,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testUndefinedVariable() async throws {
         let source = """
-        func main() {
+        fn main() {
             println(unknownVar)
         }
         """
@@ -260,7 +260,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testDuplicateVariableInSameScope() async throws {
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := 1
             let x: Int32 := 2
         }
@@ -272,7 +272,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testInnerVariableOutOfScope() async throws {
         let source = """
-        func main() {
+        fn main() {
             if true {
                 let inner: Int32 := 42
             }
@@ -286,7 +286,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testDeclarationTypeMismatch() async throws {
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := "not an int"
         }
         """
@@ -297,7 +297,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testCustomTypeDeclarationFails() async throws {
         let source = """
-        func main() {
+        fn main() {
             let x: MyType := 10
         }
         """
@@ -310,7 +310,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testIfElseBranching() async throws {
         let output = try await LilaInterpreter.runAndCaptureOutput(source: """
-        func main() {
+        fn main() {
             let flag: Bool := false
             if flag {
                 println("Branch true")
@@ -324,7 +324,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testNonBooleanConditionInIf() async throws {
         let source = """
-        func main() {
+        fn main() {
             if 42 {
                 println("bad")
             }
@@ -340,7 +340,7 @@ final class LilaInterpreterTests: XCTestCase {
         let count: Int32 := 20
         var name: String := "Hello " ++ "world"
 
-        func main() {
+        fn main() {
             if count == 20 {
                 println(name)
             } else {
@@ -360,7 +360,7 @@ final class LilaInterpreterTests: XCTestCase {
         let x: Int32 := 10 /* inline */ + 20
         /* Multi-line
            comment block */
-        func main() {
+        fn main() {
             println(x) // Trailing comment
         }
         """
@@ -372,7 +372,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testVariableReassignment() async throws {
         let source = """
-        func main() {
+        fn main() {
             var x: Int32 := 1
             x := 10
             println(x)
@@ -386,7 +386,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testReassignImmutableVariableThrows() async throws {
         let source = """
-        func main() {
+        fn main() {
             let x: Int32 := 10
             x := 20
         }
@@ -398,7 +398,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testReassignTypeMismatchThrows() async throws {
         let source = """
-        func main() {
+        fn main() {
             var x: Int32 := 10
             x := "hello"
         }
@@ -410,7 +410,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testReassignOuterScopeVariable() async throws {
         let source = """
-        func main() {
+        fn main() {
             var x: Int32 := 1
             if true {
                 x := 99
@@ -426,7 +426,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testWhileLoop() async throws {
         let source = """
-        func main() {
+        fn main() {
             var sum: Int32 := 0
             var i: Int32 := 1
             while i <= 5 {
@@ -442,7 +442,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testForLoopClosedRange() async throws {
         let source = """
-        func main() {
+        fn main() {
             var sum: Int := 0
             for i in 1..5 {
                 sum := sum + i
@@ -456,7 +456,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testForLoopEmptyRangeDoesNotExecute() async throws {
         let source = """
-        func main() {
+        fn main() {
             var executed: Bool := false
             for i in 5..1 {
                 executed := true
@@ -470,7 +470,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testForLoopMaxIntBoundDoesNotOverflow() async throws {
         let source = """
-        func main() {
+        fn main() {
             var count: Int32 := 0
             let max32: Int32 := 2147483647
             for i in max32..2147483647 {
@@ -492,7 +492,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testBreakInLoop() async throws {
         let source = """
-        func main() {
+        fn main() {
             var count: Int32 := 0
             for i in 1..10 {
                 if i == 4 {
@@ -509,7 +509,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testContinueInLoop() async throws {
         let source = """
-        func main() {
+        fn main() {
             var sum: Int := 0
             for i in 1..5 {
                 if i == 3 {
@@ -526,7 +526,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testBreakOutsideLoopThrows() async throws {
         let source = """
-        func main() {
+        fn main() {
             break
         }
         """
@@ -539,7 +539,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testLogicalOperators() async throws {
         let source = """
-        func main() {
+        fn main() {
             println(true && true)
             println(true && false)
             println(false || true)
@@ -554,7 +554,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testLogicalAndShortCircuit() async throws {
         let source = """
-        func main() {
+        fn main() {
             let res: Bool := false && (10 / 0 == 0)
             println(res)
         }
@@ -565,7 +565,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testLogicalOrShortCircuit() async throws {
         let source = """
-        func main() {
+        fn main() {
             let res: Bool := true || (10 / 0 == 0)
             println(res)
         }
@@ -578,7 +578,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testUnaryNegation() async throws {
         let source = """
-        func main() {
+        fn main() {
             let a: Int32 := 10
             let b: Int32 := -a
             let c: Int32 := -(a + 5)
@@ -595,7 +595,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testUnaryNegationOverflow() async throws {
         let minInt = Int32.min
         let source = """
-        func main() {
+        fn main() {
             let min: Int32 := \(minInt)
             let negMin: Int32 := -min
         }
@@ -609,10 +609,10 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testUserDefinedFunctions() async throws {
         let source = """
-        func add(a: Int32, b: Int32) -> Int32 {
+        fn add(a: Int32, b: Int32) -> Int32 {
             return a + b
         }
-        func main() {
+        fn main() {
             let result: Int32 := add(15, 27)
             println(result)
         }
@@ -623,13 +623,13 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testRecursiveFunction() async throws {
         let source = """
-        func factorial(n: Int32) -> Int32 {
+        fn factorial(n: Int32) -> Int32 {
             if n <= 1 {
                 return 1
             }
             return n * factorial(n - 1)
         }
-        func main() {
+        fn main() {
             println(factorial(5))
         }
         """
@@ -640,10 +640,10 @@ final class LilaInterpreterTests: XCTestCase {
     func testVoidFunction() async throws {
         let source = """
         @sideEffects(IO.Console)
-        func greet(name: String) {
+        fn greet(name: String) {
             println("Hello, " ++ name ++ "!")
         }
-        func main() {
+        fn main() {
             greet("Lila")
         }
         """
@@ -653,10 +653,10 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testFunctionArgumentCountMismatch() async throws {
         let source = """
-        func add(a: Int32, b: Int32) -> Int32 {
+        fn add(a: Int32, b: Int32) -> Int32 {
             return a + b
         }
-        func main() {
+        fn main() {
             let res: Int32 := add(1)
         }
         """
@@ -673,7 +673,7 @@ final class LilaInterpreterTests: XCTestCase {
             x: Int32
             y: Int32
         }
-        func main() {
+        fn main() {
             let p: Point := Point(x: 10, y: 20)
             println(p.x)
             println(p.y)
@@ -690,7 +690,7 @@ final class LilaInterpreterTests: XCTestCase {
             x: Int32
             y: Int32
         }
-        func main() {
+        fn main() {
             var p: Point := Point(x: 1, y: 2)
             p.x := 100
             p.y := 200
@@ -709,7 +709,7 @@ final class LilaInterpreterTests: XCTestCase {
             x: Int32
             y: Int32
         }
-        func main() {
+        fn main() {
             let p: Point := Point(x: 1, y: 2)
             p.x := 100
         }
@@ -725,7 +725,7 @@ final class LilaInterpreterTests: XCTestCase {
             x: Int32
             y: Int32
         }
-        func main() {
+        fn main() {
             let p: Point := Point(x: 1, y: 2)
             println(p.z)
         }
@@ -736,7 +736,7 @@ final class LilaInterpreterTests: XCTestCase {
     }
 
     func testStructDoesNotAllowMethods() async throws {
-        XCTAssertThrowsError(try parseLila(source: "struct Point { x: Int32\n func foo() {} }"))
+        XCTAssertThrowsError(try parseLila(source: "struct Point { x: Int32\n fn foo() {} }"))
     }
 
     // MARK: - Objects
@@ -745,18 +745,18 @@ final class LilaInterpreterTests: XCTestCase {
         let source = """
         object Person {
             private var age: Int32
-            public func init(age: Int32) {
+            public fn init(age: Int32) {
                 self.age := age
             }
-            public func getAge() -> Int32 {
+            public fn getAge() -> Int32 {
                 return self.age
             }
-            public mutating func setAge(age: Int32) -> Int32 {
+            public mutating fn setAge(age: Int32) -> Int32 {
                 self.age := age
                 return self.age
             }
         }
-        func main() {
+        fn main() {
             var p: Person := Person(30)
             println(p.getAge())
             let updated: Int32 := p.setAge(31)
@@ -774,7 +774,7 @@ final class LilaInterpreterTests: XCTestCase {
             private var age: Int32 := 18
             public let name: String := "Anonymous"
         }
-        func main() {
+        fn main() {
             let p1: Person := Person()
             let p2: Person := Person(30)
             let p3: Person := Person(name: "Alice")
@@ -795,7 +795,7 @@ final class LilaInterpreterTests: XCTestCase {
             private var age: Int32
             private var name: String := "A"
         }
-        func main() {
+        fn main() {
             let p: Person := Person(name: "Bob")
         }
         """
@@ -807,7 +807,7 @@ final class LilaInterpreterTests: XCTestCase {
         object Person {
             private var age: Int32 := 0
         }
-        func main() {
+        fn main() {
             let p: Person := Person(height: 180)
         }
         """
@@ -820,9 +820,9 @@ final class LilaInterpreterTests: XCTestCase {
         let uninitialized = """
         object Person {
             private var age: Int32
-            func init() {}
+            fn init() {}
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
         }
         """
@@ -833,12 +833,12 @@ final class LilaInterpreterTests: XCTestCase {
         let letAssignedTwiceInInit = """
         object Person {
             private let id: Int32
-            func init() {
+            fn init() {
                 self.id := 1
                 self.id := 2
             }
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
         }
         """
@@ -848,11 +848,11 @@ final class LilaInterpreterTests: XCTestCase {
 
         let returnExprInInit = """
         object Person {
-            func init() {
+            fn init() {
                 return 1
             }
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
         }
         """
@@ -865,14 +865,14 @@ final class LilaInterpreterTests: XCTestCase {
         let source = """
         object Person {
             public let id: Int32
-            func init(id: Int32) {
+            fn init(id: Int32) {
                 self.id := id
             }
-            public mutating func tryChange(newId: Int32) {
+            public mutating fn tryChange(newId: Int32) {
                 self.id := newId
             }
         }
-        func main() {
+        fn main() {
             var p: Person := Person(10)
             println(p.id)
             p.tryChange(20)
@@ -887,17 +887,17 @@ final class LilaInterpreterTests: XCTestCase {
         let sameTypeSuccess = """
         object Person {
             private var age: Int32
-            func init(age: Int32) {
+            fn init(age: Int32) {
                 self.age := age
             }
-            func secretAdd(delta: Int32) -> Int32 {
+            fn secretAdd(delta: Int32) -> Int32 {
                 return self.age + delta
             }
-            public func combinedAge(other: Person) -> Int32 {
+            public fn combinedAge(other: Person) -> Int32 {
                 return self.secretAdd(other.age)
             }
         }
-        func main() {
+        fn main() {
             let a: Person := Person(20)
             let b: Person := Person(22)
             println(a.combinedAge(b))
@@ -910,7 +910,7 @@ final class LilaInterpreterTests: XCTestCase {
         object Person {
             private var age: Int32 := 10
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
             println(p.age)
         }
@@ -924,7 +924,7 @@ final class LilaInterpreterTests: XCTestCase {
         object Person {
             private var age: Int32 := 10
         }
-        func main() {
+        fn main() {
             var p: Person := Person()
             p.age := 20
         }
@@ -937,9 +937,9 @@ final class LilaInterpreterTests: XCTestCase {
         let privateMethodCall = """
         object Person {
             var age: Int32 := 10
-            func secret() -> Int32 { return self.age }
+            fn secret() -> Int32 { return self.age }
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
             println(p.secret())
         }
@@ -952,11 +952,11 @@ final class LilaInterpreterTests: XCTestCase {
         let privateInitFail = """
         object Token {
             public let code: Int32
-            private func init(code: Int32) {
+            private fn init(code: Int32) {
                 self.code := code
             }
         }
-        func main() {
+        fn main() {
             let t: Token := Token(99)
         }
         """
@@ -969,11 +969,11 @@ final class LilaInterpreterTests: XCTestCase {
             private var x: Int32 := 1
         }
         object B {
-            public func peek(a: A) -> Int32 {
+            public fn peek(a: A) -> Int32 {
                 return a.x
             }
         }
-        func main() {
+        fn main() {
             let a: A := A()
             let b: B := B()
             println(b.peek(a))
@@ -988,11 +988,11 @@ final class LilaInterpreterTests: XCTestCase {
         let implicitFieldAccess = """
         object Person {
             private var age: Int32 := 10
-            public func getAge() -> Int32 {
+            public fn getAge() -> Int32 {
                 return age
             }
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
             println(p.getAge())
         }
@@ -1003,10 +1003,10 @@ final class LilaInterpreterTests: XCTestCase {
 
         let implicitMethodCall = """
         object Person {
-            func helper() -> Int32 { return 5 }
-            public func run() -> Int32 { return helper() }
+            fn helper() -> Int32 { return 5 }
+            public fn run() -> Int32 { return helper() }
         }
-        func main() {
+        fn main() {
             let p: Person := Person()
             println(p.run())
         }
@@ -1016,7 +1016,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
 
         let selfOutside = """
-        func main() {
+        fn main() {
             println(self)
         }
         """
@@ -1030,11 +1030,11 @@ final class LilaInterpreterTests: XCTestCase {
         let mutateLetObject = """
         object Counter {
             public var count: Int32 := 0
-            public mutating func inc() {
+            public mutating fn inc() {
                 self.count := self.count + 1
             }
         }
-        func main() {
+        fn main() {
             let c: Counter := Counter()
             c.inc()
         }
@@ -1048,7 +1048,7 @@ final class LilaInterpreterTests: XCTestCase {
         object Counter {
             public var count: Int32 := 0
         }
-        func main() {
+        fn main() {
             let c: Counter := Counter()
             c.count := 5
         }
@@ -1061,11 +1061,11 @@ final class LilaInterpreterTests: XCTestCase {
         let mutateTemporary = """
         object Counter {
             public var count: Int32 := 0
-            public mutating func inc() {
+            public mutating fn inc() {
                 self.count := self.count + 1
             }
         }
-        func main() {
+        fn main() {
             Counter().inc()
         }
         """
@@ -1077,11 +1077,11 @@ final class LilaInterpreterTests: XCTestCase {
         let mutateInNonMutating = """
         object Counter {
             public var count: Int32 := 0
-            public func badInc() {
+            public fn badInc() {
                 self.count := self.count + 1
             }
         }
-        func main() {
+        fn main() {
             var c: Counter := Counter()
             c.badInc()
         }
@@ -1094,14 +1094,14 @@ final class LilaInterpreterTests: XCTestCase {
         let callMutatingFromNonMutating = """
         object Counter {
             public var count: Int32 := 0
-            mutating func inc() {
+            mutating fn inc() {
                 self.count := self.count + 1
             }
-            public func badCaller() {
+            public fn badCaller() {
                 self.inc()
             }
         }
-        func main() {
+        fn main() {
             var c: Counter := Counter()
             c.badCaller()
         }
@@ -1114,16 +1114,16 @@ final class LilaInterpreterTests: XCTestCase {
         let nestedSelfMutating = """
         object Counter {
             public var count: Int32 := 0
-            mutating func inc() {
+            mutating fn inc() {
                 self.count := self.count + 1
             }
-            public mutating func incTwice() -> Int32 {
+            public mutating fn incTwice() -> Int32 {
                 self.inc()
                 self.inc()
                 return self.count
             }
         }
-        func main() {
+        fn main() {
             var c: Counter := Counter()
             println(c.incTwice())
             println(c.count)
@@ -1136,13 +1136,13 @@ final class LilaInterpreterTests: XCTestCase {
         let source = """
         object Person {
             private var age: Int32
-            func init(age: Int32) {
+            fn init(age: Int32) {
                 self.age := age
             }
-            public func getAge() -> Int32 {
+            public fn getAge() -> Int32 {
                 return self.age
             }
-            public mutating func setAge(age: Int32) {
+            public mutating fn setAge(age: Int32) {
                 self.age := age
             }
         }
@@ -1150,11 +1150,11 @@ final class LilaInterpreterTests: XCTestCase {
             public var person: Person
             public let fixedPerson: Person
         }
-        func tryMutateArg(p: Person) {
+        fn tryMutateArg(p: Person) {
             // Parameter is a local mutable copy; caller should remain unaffected
             p.setAge(99)
         }
-        func main() {
+        fn main() {
             var p1: Person := Person(20)
             var p2: Person := p1
             println(p1 == p2)
@@ -1179,13 +1179,13 @@ final class LilaInterpreterTests: XCTestCase {
         let nestedImmutableField = """
         object Person {
             private var age: Int32
-            func init(age: Int32) { self.age := age }
-            public mutating func setAge(age: Int32) { self.age := age }
+            fn init(age: Int32) { self.age := age }
+            public mutating fn setAge(age: Int32) { self.age := age }
         }
         object Wrapper {
             public let fixedPerson: Person
         }
-        func main() {
+        fn main() {
             var w: Wrapper := Wrapper(fixedPerson: Person(20))
             w.fixedPerson.setAge(25)
         }
@@ -1200,13 +1200,13 @@ final class LilaInterpreterTests: XCTestCase {
         let objDecl = """
         object Person {
             private var age: Int32 := 0
-            public func init(age: Int32) {
+            public fn init(age: Int32) {
                 self.age := age
             }
-            public func getAge() -> Int32 {
+            public fn getAge() -> Int32 {
                 return self.age
             }
-            public mutating func setAge(age: Int32) {
+            public mutating fn setAge(age: Int32) {
                 self.age := age
             }
         }
@@ -1223,7 +1223,7 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testNonFiniteFloatsAndConversions() async throws {
         let source = """
-        func main() {
+        fn main() {
             let huge := 1.0e308
             let infVal := huge * 10.0
             let nanVal := infVal - infVal
@@ -1242,7 +1242,7 @@ final class LilaInterpreterTests: XCTestCase {
         )
 
         let nanToInt = """
-        func main() {
+        fn main() {
             let infVal := 1.0e308 * 10.0
             let nanVal := infVal - infVal
             let i := Int(nanVal)
@@ -1253,7 +1253,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
 
         let infToInt = """
-        func main() {
+        fn main() {
             let infVal := 1.0e308 * 10.0
             let i := Int32(infVal)
         }
@@ -1268,18 +1268,18 @@ final class LilaInterpreterTests: XCTestCase {
         struct Inner { x: Int32 }
         object Holder {
             public var inner: Inner
-            public mutating func bump() {
+            public mutating fn bump() {
                 self.inner.x := self.inner.x + 1
             }
         }
         object Outer {
             public var holder: Holder
-            public mutating func advance() {
+            public mutating fn advance() {
                 self.holder.bump()
                 self.holder.inner.x := self.holder.inner.x + 10
             }
         }
-        func main() {
+        fn main() {
             var o := Outer(holder: Holder(inner: Inner(x: 1)))
             o.advance()
             println(o.holder.inner.x)
@@ -1290,15 +1290,15 @@ final class LilaInterpreterTests: XCTestCase {
         let uninitMethodReadInInit = """
         object Bad {
             private let val: Int32
-            func init() {
+            fn init() {
                 let x := self.readVal()
                 self.val := x
             }
-            func readVal() -> Int32 {
+            fn readVal() -> Int32 {
                 return self.val
             }
         }
-        func main() {
+        fn main() {
             let b := Bad()
         }
         """
@@ -1307,12 +1307,12 @@ final class LilaInterpreterTests: XCTestCase {
         }
 
         let missingReturn = """
-        func f(flag: Bool) -> Int {
+        fn f(flag: Bool) -> Int {
             if flag {
                 return 1
             }
         }
-        func main() {
+        fn main() {
             println(f(false))
         }
         """
@@ -1322,12 +1322,12 @@ final class LilaInterpreterTests: XCTestCase {
 
         let globalInitFailure = """
         @sideEffects(IO.Console)
-        func boom() -> Int {
+        fn boom() -> Int {
             println("before boom")
             return 1 / 0
         }
         let g := boom()
-        func main() {
+        fn main() {
             println("main reached")
         }
         """
@@ -1337,7 +1337,7 @@ final class LilaInterpreterTests: XCTestCase {
 
         let whileMatchAndForBounds = """
         union Step = | Skip | Stop | Value(n: Int)
-        func main() {
+        fn main() {
             var i := 0
             var acc := 0
             while i < 5 {
@@ -1364,7 +1364,7 @@ final class LilaInterpreterTests: XCTestCase {
         """
         try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: whileMatchAndForBounds), "4\n6\n")
 
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "func main() { continue }")) { err in
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { continue }")) { err in
             XCTAssertEqual(err as? LilaCompileError, .invalidControlFlow("continue outside of loop"))
         }
     }
@@ -1372,8 +1372,8 @@ final class LilaInterpreterTests: XCTestCase {
     func testCrossCategoryLexicalShadowing() async throws {
         let source = """
         struct Foo { x: Int }
-        func main() {
-            func Foo(v: Int) -> Int {
+        fn main() {
+            fn Foo(v: Int) -> Int {
                 return v * 10
             }
             println(Foo(4))
@@ -1387,15 +1387,15 @@ final class LilaInterpreterTests: XCTestCase {
         let receiverMutation = """
         object Counter {
             public var n: Int
-            public mutating func incAndReturn() -> Int {
+            public mutating fn incAndReturn() -> Int {
                 self.n := self.n + 1
                 return self.n * 10
             }
-            public mutating func add(delta: Int) {
+            public mutating fn add(delta: Int) {
                 self.n := self.n + delta
             }
         }
-        func main() {
+        fn main() {
             var c := Counter(n: 0)
             c.add(c.incAndReturn())
             println(c.n)
@@ -1403,15 +1403,15 @@ final class LilaInterpreterTests: XCTestCase {
         """
         try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: receiverMutation), "11\n")
 
-        // A defaulted `let` field may be overridden once in `func init`, but not twice.
+        // A defaulted `let` field may be overridden once in `fn init`, but not twice.
         let overrideOnce = """
         object Config {
             public let port: Int := 8080
-            func init(port: Int) {
+            fn init(port: Int) {
                 self.port := port
             }
         }
-        func main() {
+        fn main() {
             let c := Config(port: 9090)
             println(c.port)
         }
@@ -1421,12 +1421,12 @@ final class LilaInterpreterTests: XCTestCase {
         let overrideTwice = """
         object BadConfig {
             public let port: Int := 8080
-            func init() {
+            fn init() {
                 self.port := 1000
                 self.port := 2000
             }
         }
-        func main() {
+        fn main() {
             let c := BadConfig()
         }
         """
@@ -1438,7 +1438,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testLoopScopeReuseAndLocalClosureIsolationAndChainedMutatingPath() async throws {
         // Loop scope reuse resets local variables safely while isolating local declarations
         let loops = """
-        func main() {
+        fn main() {
             var total := 0
             for i in 1..100 {
                 let doubled := i * 2
@@ -1448,13 +1448,13 @@ final class LilaInterpreterTests: XCTestCase {
             }
             println(total)
 
-            func dummy() -> Int { return -1 }
+            fn dummy() -> Int { return -1 }
             var savedFn: () -> Int := dummy
             var j := 0
             var funcsSum := 0
             while j < 4 {
                 let captured := j * 10 + 1
-                func getCaptured() -> Int {
+                fn getCaptured() -> Int {
                     return captured
                 }
                 let f := getCaptured
@@ -1474,14 +1474,14 @@ final class LilaInterpreterTests: XCTestCase {
         let chainedMutating = """
         object Leaf {
             public var count: Int
-            public mutating func addAndGet(n: Int) -> Int {
+            public mutating fn addAndGet(n: Int) -> Int {
                 self.count := self.count + n
                 return self.count
             }
         }
         struct Branch { leaf: Leaf }
         struct Root { branch: Branch }
-        func main() {
+        fn main() {
             var r := Root(branch: Branch(leaf: Leaf(count: 5)))
             let res := r.branch.leaf.addAndGet(r.branch.leaf.addAndGet(3))
             println(res)
@@ -1493,39 +1493,39 @@ final class LilaInterpreterTests: XCTestCase {
 
     func testSingleExpressionFunctions() async throws {
         let source = """
-        func isPositive(n: Int32) -> Bool = n > 0
+        fn isPositive(n: Int32) -> Bool = n > 0
 
-        func square(n: Int32) -> Int32 = n * n
+        fn square(n: Int32) -> Int32 = n * n
 
-        func add(a: Int32, b: Int32) -> Int32 =
+        fn add(a: Int32, b: Int32) -> Int32 =
             a + b
 
         @sideEffects(IO.Console)
-        func printHello() -> Void = println("Hello!")
+        fn printHello() -> Void = println("Hello!")
 
-        func identity<T>(x: T) -> T = x
+        fn identity<T>(x: T) -> T = x
 
-        comptime func ctDouble(n: Int) -> Int = n * 2
+        comptime fn ctDouble(n: Int) -> Int = n * 2
 
         object Vec2 {
             public var x: Int32
             public var y: Int32
 
-            public func sum() -> Int32 = self.x + self.y
+            public fn sum() -> Int32 = self.x + self.y
 
-            public mutating func bumpX() -> Int32 {
+            public mutating fn bumpX() -> Int32 {
                 self.x := self.x + 1
                 return self.x
             }
 
-            public mutating func bumpTwice() -> Int32 = self.bumpX() + self.bumpX()
+            public mutating fn bumpTwice() -> Int32 = self.bumpX() + self.bumpX()
 
             public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 = Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y)
         }
 
-        func apply(f: (Int32) -> Int32, x: Int32) -> Int32 = f(x)
+        fn apply(f: (Int32) -> Int32, x: Int32) -> Int32 = f(x)
 
-        func main() {
+        fn main() {
             println(isPositive(5))
             println(isPositive(-2))
             println(square(6))
@@ -1547,13 +1547,13 @@ final class LilaInterpreterTests: XCTestCase {
         XCTAssertEqual(output, "true\nfalse\n36\n35\nHello!\nhi\n42\n5\n35\n7\n4\n49\n")
 
         // Single-expression `main` returning Void works directly.
-        let singleExprMain = #"func main() -> Void = println("single-expr main")"#
+        let singleExprMain = #"fn main() -> Void = println("single-expr main")"#
         try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: singleExprMain), "single-expr main\n")
 
         // Type mismatch on return value is rejected at compile time.
         let wrongReturnType = """
-        func bad(n: Int32) -> Bool = n * n
-        func main() {}
+        fn bad(n: Int32) -> Bool = n * n
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: wrongReturnType)) { err in
             XCTAssertTrue(err is LilaCompileError)
@@ -1561,8 +1561,8 @@ final class LilaInterpreterTests: XCTestCase {
 
         // Returning a non-Void expression from a `-> Void` single-expression function is rejected.
         let nonVoidInVoid = """
-        func bad() -> Void = 42
-        func main() {}
+        fn bad() -> Void = 42
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: nonVoidInVoid)) { err in
             XCTAssertTrue(err is LilaCompileError)
@@ -1570,8 +1570,8 @@ final class LilaInterpreterTests: XCTestCase {
 
         // Side-effect checking still applies to single-expression functions.
         let missingSideEffects = """
-        func printHello() -> Void = println("Hello!")
-        func main() { printHello() }
+        fn printHello() -> Void = println("Hello!")
+        fn main() { printHello() }
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: missingSideEffects)) { err in
             XCTAssertTrue(err is LilaCompileError)

@@ -7,7 +7,7 @@ final class LilaStep4Tests: XCTestCase {
 
     func testAllNumericTypeBoundariesAndAliases() async throws {
         let source = """
-        func main() -> Int {
+        fn main() -> Int {
             let i16Min: Int16 := -32768
             let i16Max: Int16 := 32767
             let i32Min: Int32 := -2147483648
@@ -70,7 +70,7 @@ final class LilaStep4Tests: XCTestCase {
 
     func testMainReturningIntExitCode() async throws {
         let source = """
-        func main() -> Int {
+        fn main() -> Int {
             return 7
         }
         """
@@ -78,7 +78,7 @@ final class LilaStep4Tests: XCTestCase {
         try await assertEqualAsync(try await interpreter.run(source: source), 7)
 
         let overflowExitCode = """
-        func main() -> Int {
+        fn main() -> Int {
             return 9223372036854775807
         }
         """
@@ -91,7 +91,7 @@ final class LilaStep4Tests: XCTestCase {
 
     func testMinimumSignedIntegerLiteralsAndNegationOverflow() async throws {
         let validSource = """
-        func main() {
+        fn main() {
             let a: Int16 := -32768
             let b: Int32 := -2147483648
             let c: Int64 := -9223372036854775808
@@ -107,7 +107,7 @@ final class LilaStep4Tests: XCTestCase {
 
         for (typeName, literal) in [("Int16", "-32768"), ("Int32", "-2147483648"), ("Int64", "-9223372036854775808")] {
             let negateVar = """
-            func main() {
+            fn main() {
                 let m: \(typeName) := \(literal)
                 let bad: \(typeName) := -m
             }
@@ -137,7 +137,7 @@ final class LilaStep4Tests: XCTestCase {
         ]
         for (declType, lit, expectedErrType) in cases {
             let source = """
-            func main() {
+            fn main() {
                 let v: \(declType) := \(lit)
             }
             """
@@ -148,7 +148,7 @@ final class LilaStep4Tests: XCTestCase {
 
         // Default Int64 overflow without type annotation, even inside dead branch
         let deadBranchOverflow = """
-        func main() {
+        fn main() {
             if false {
                 let x := 9223372036854775808
             }
@@ -171,10 +171,10 @@ final class LilaStep4Tests: XCTestCase {
             public let x: UInt32 := 100
             public let f: Float32 := 2.5
         }
-        func takeU64(v: UInt64) -> UInt64 {
+        fn takeU64(v: UInt64) -> UInt64 {
             return v + 1
         }
-        func main() {
+        fn main() {
             let a := 100
             let b: Int32 := 200
             let c: UInt32 := 300
@@ -213,7 +213,7 @@ final class LilaStep4Tests: XCTestCase {
 
     func testUnaryMinusRejectedOnUnsignedType() async throws {
         let source = """
-        func main() {
+        fn main() {
             let u: UInt32 := 10
             let bad := -u
         }
@@ -227,7 +227,7 @@ final class LilaStep4Tests: XCTestCase {
 
     func testExplicitNumericConversions() async throws {
         let source = """
-        func main() {
+        fn main() {
             let a: Int32 := 100
             let b: Int64 := Int64(a)
             let c: Float32 := Float32(3.14)
@@ -264,7 +264,7 @@ final class LilaStep4Tests: XCTestCase {
             ("let a: Int := 10.0", "Int64", "Float64"),
         ]
         for (body, expected, actual) in cases {
-            let source = "func main() {\n\(body)\n}"
+            let source = "fn main() {\n\(body)\n}"
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
                 XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: expected, actual: actual))
             }
@@ -286,7 +286,7 @@ final class LilaStep4Tests: XCTestCase {
             ("let x := Float32(1.0e100)", "Float64", "Float32"),
         ]
         for (body, fromType, toType) in cases {
-            let source = "func main() {\n\(body)\n}"
+            let source = "fn main() {\n\(body)\n}"
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
                 XCTAssertEqual(error as? LilaRuntimeError, .conversionOverflow(from: fromType, to: toType))
             }
@@ -300,7 +300,7 @@ final class LilaStep4Tests: XCTestCase {
         // 16777217.0 is halfway between 16777216 and 16777218 -> rounds to even (16777216.0)
         // 16777219.0 is halfway between 16777218 and 16777220 -> rounds to even (16777220.0)
         let source = """
-        func main() {
+        fn main() {
             let r1 := Float32(16777217.0)
             let r2 := Float32(16777219.0)
             let smallPi: Float32 := Float32(3.141592653589793)
@@ -325,7 +325,7 @@ final class LilaStep4Tests: XCTestCase {
             ("if false { let x := 1 + 2.5 }", "+", "Int64", "Float64"),
         ]
         for (body, op, lhs, rhs) in cases {
-            let source = "func main() {\n\(body)\n}"
+            let source = "fn main() {\n\(body)\n}"
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
                 XCTAssertEqual(error as? LilaCompileError, .mixedTypeArithmetic(op: op, lhs: lhs, rhs: rhs))
             }
@@ -333,7 +333,7 @@ final class LilaStep4Tests: XCTestCase {
 
         // Mixed-type relative comparisons also fail at compile time
         let mixedComparison = """
-        func main() {
+        fn main() {
             let a: Int32 := 1
             let b: Int64 := 2
             let c := a < b
@@ -363,7 +363,7 @@ final class LilaStep4Tests: XCTestCase {
             "let a: UInt64 := 0\nlet b := a - 1",
         ]
         for body in cases {
-            let source = "func main() {\n\(body)\n}"
+            let source = "fn main() {\n\(body)\n}"
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
                 XCTAssertEqual(error as? LilaRuntimeError, .integerOverflow)
             }
@@ -383,7 +383,7 @@ final class LilaStep4Tests: XCTestCase {
             "let x: Float32 := 1.0 / 0.0",
         ]
         for body in cases {
-            let source = "func main() {\n\(body)\n}"
+            let source = "fn main() {\n\(body)\n}"
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
                 XCTAssertEqual(error as? LilaRuntimeError, .divisionByZero)
             }
@@ -392,7 +392,7 @@ final class LilaStep4Tests: XCTestCase {
 
     func testIntegerDivisionTruncatesTowardZero() async throws {
         let source = """
-        func main() {
+        fn main() {
             println(7 / 2)
             println(-7 / 2)
             let neg: Int := -2
@@ -419,17 +419,17 @@ final class LilaStep4Tests: XCTestCase {
 
         object Person {
             public let name: String
-            public func greet() -> String {
+            public fn greet() -> String {
                 return "Hi " ++ self.name
             }
         }
         newtype RegisteredPerson = Person
 
-        func toFahrenheit(temperature: Celsius) -> Float {
+        fn toFahrenheit(temperature: Celsius) -> Float {
             return Float(temperature) * 1.8 + 32.0
         }
 
-        func main() {
+        fn main() {
             let cid := CustomerID(42)
             let rawCid: Int := Int(cid)
 
@@ -472,7 +472,7 @@ final class LilaStep4Tests: XCTestCase {
         let distinctAssignment = """
         newtype CustomerID = Int
         newtype OrderID = Int
-        func main() {
+        fn main() {
             let customer: CustomerID := CustomerID(123)
             let order: OrderID := customer
         }
@@ -484,8 +484,8 @@ final class LilaStep4Tests: XCTestCase {
         // No implicit conversion from Int to CustomerID
         let implicitWrap = """
         newtype CustomerID = Int
-        func process(customer: CustomerID) {}
-        func main() {
+        fn process(customer: CustomerID) {}
+        fn main() {
             process(123)
         }
         """
@@ -497,7 +497,7 @@ final class LilaStep4Tests: XCTestCase {
         let crossNewtypeConv = """
         newtype CustomerID = Int
         newtype OrderID = Int
-        func main() {
+        fn main() {
             let order := OrderID(10)
             let bad := CustomerID(order)
         }
@@ -509,7 +509,7 @@ final class LilaStep4Tests: XCTestCase {
         // No automatic operator, member, or method forwarding
         let noOperatorForward = """
         newtype Celsius = Float
-        func main() {
+        fn main() {
             let a := Celsius(10.0)
             let b := Celsius(20.0)
             let c := a + b
@@ -522,7 +522,7 @@ final class LilaStep4Tests: XCTestCase {
         let noMemberForward = """
         struct Point { x: Int, y: Int }
         newtype Position = Point
-        func main() {
+        fn main() {
             let pos := Position(Point(1, 2))
             println(pos.x)
         }
@@ -534,10 +534,10 @@ final class LilaStep4Tests: XCTestCase {
         let noMethodForward = """
         object Person {
             public let name: String
-            public func greet() -> String { return self.name }
+            public fn greet() -> String { return self.name }
         }
         newtype RegisteredPerson = Person
-        func main() {
+        fn main() {
             let rp := RegisteredPerson(Person("Alice"))
             println(rp.greet())
         }
@@ -550,7 +550,7 @@ final class LilaStep4Tests: XCTestCase {
         let crossEquality = """
         newtype CustomerID = Int
         newtype OrderID = Int
-        func main() {
+        fn main() {
             let a := CustomerID(1)
             let b := OrderID(1)
             println(a == b)
@@ -564,7 +564,7 @@ final class LilaStep4Tests: XCTestCase {
     func testNewtypeCircularAndUnresolvedDefinitions() async throws {
         let selfCycle = """
         newtype A = A
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: selfCycle)) { error in
             XCTAssertEqual(error as? LilaCompileError, .circularNewtype("A"))
@@ -573,7 +573,7 @@ final class LilaStep4Tests: XCTestCase {
         let twoCycle = """
         newtype A = B
         newtype B = A
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: twoCycle)) { error in
             XCTAssertEqual(error as? LilaCompileError, .circularNewtype("A"))
@@ -583,7 +583,7 @@ final class LilaStep4Tests: XCTestCase {
         newtype A = B
         newtype B = C
         newtype C = A
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: threeCycle)) { error in
             XCTAssertEqual(error as? LilaCompileError, .circularNewtype("A"))
@@ -591,16 +591,16 @@ final class LilaStep4Tests: XCTestCase {
 
         let unresolved = """
         newtype A = DoesNotExist
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: unresolved)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedType("DoesNotExist"))
         }
 
         let functionTarget = """
-        func helper() {}
+        fn helper() {}
         newtype A = helper
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: functionTarget)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedType("helper"))
@@ -621,22 +621,22 @@ final class LilaStep4Tests: XCTestCase {
 
         object Counter {
             private var value: Int := 0
-            public func init(start: Int) { self.value := start }
-            public func current() -> Int { return self.value }
+            public fn init(start: Int) { self.value := start }
+            public fn current() -> Int { return self.value }
         }
         alias Tally = Counter
 
         newtype OrderID = Int
         alias OrderIdentifier = OrderID
 
-        func calculateSomething(value: Int) -> Int {
+        fn calculateSomething(value: Int) -> Int {
             return value * 2
         }
         alias calculate = calculateSomething
         alias dbl = calculate
 
         @sideEffects(IO.Console)
-        func start() -> Int {
+        fn start() -> Int {
             let id: CustomerID := 42
             let value: Int := id
             let anotherID: CID := value
@@ -659,7 +659,7 @@ final class LilaStep4Tests: XCTestCase {
             return 0
         }
 
-        func main() -> Int {
+        fn main() -> Int {
             return start()
         }
         """
@@ -669,13 +669,13 @@ final class LilaStep4Tests: XCTestCase {
 
     func testFunctionAliasPreservesLexicalBindingUnderShadowing() async throws {
         let source = """
-        func greet() -> String {
+        fn greet() -> String {
             return "outer"
         }
         alias outerGreet = greet
 
-        func main() {
-            func greet() -> String {
+        fn main() {
+            fn greet() -> String {
                 return "inner"
             }
             alias innerGreet = greet
@@ -692,11 +692,11 @@ final class LilaStep4Tests: XCTestCase {
         let source = """
         alias MyInt = Int
         newtype SpecialInt = MyInt
-        func addOne(x: MyInt) -> MyInt {
+        fn addOne(x: MyInt) -> MyInt {
             return x + 1
         }
         alias inc = addOne
-        func main() {
+        fn main() {
             let s := SpecialInt(10)
             println(inc(MyInt(s)))
         }
@@ -714,7 +714,7 @@ final class LilaStep4Tests: XCTestCase {
     func testAliasErrorCases() async throws {
         let unresolved = """
         alias A = MissingSymbol
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: unresolved)) { error in
             XCTAssertEqual(error as? LilaCompileError, .unresolvedAliasTarget(alias: "A", target: "MissingSymbol"))
@@ -722,7 +722,7 @@ final class LilaStep4Tests: XCTestCase {
 
         let selfCircular = """
         alias A = A
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: selfCircular)) { error in
             XCTAssertEqual(error as? LilaCompileError, .circularAlias("A"))
@@ -731,7 +731,7 @@ final class LilaStep4Tests: XCTestCase {
         let twoCircular = """
         alias A = B
         alias B = A
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: twoCircular)) { error in
             XCTAssertEqual(error as? LilaCompileError, .circularAlias("A"))
@@ -740,7 +740,7 @@ final class LilaStep4Tests: XCTestCase {
         let mixedCycle = """
         newtype A = B
         alias B = A
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: mixedCycle)) { error in
             XCTAssertEqual(error as? LilaCompileError, .circularNewtype("A"))
@@ -749,7 +749,7 @@ final class LilaStep4Tests: XCTestCase {
         let aliasVariable = """
         let x := 42
         alias Bad = x
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: aliasVariable)) { error in
             XCTAssertEqual(
@@ -760,16 +760,16 @@ final class LilaStep4Tests: XCTestCase {
 
         let redefineBuiltin = """
         alias Int = Int32
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: redefineBuiltin)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotRedefineBuiltInType("Int"))
         }
 
         let funcAliasAsType = """
-        func foo() -> Int { return 1 }
+        fn foo() -> Int { return 1 }
         alias F = foo
-        func main() {
+        fn main() {
             let x: F := 1
         }
         """
@@ -780,7 +780,7 @@ final class LilaStep4Tests: XCTestCase {
         let aliasVsNewtypeError = """
         alias CustomerID = Int
         newtype OrderID = Int
-        func main() {
+        fn main() {
             let c: CustomerID := 123
             let o: OrderID := c
         }
@@ -814,14 +814,14 @@ final class LilaStep4Tests: XCTestCase {
 
     func testGlobalsDeclaredAfterFunctionsAreVisibleEverywhere() async throws {
         let source = """
-        func getValue() -> Int {
+        fn getValue() -> Int {
             return globalValue
         }
 
         @sideEffects(State)
         object Reader {
             @sideEffects(State)
-            public func readBoth() -> Int {
+            public fn readBoth() -> Int {
                 return globalValue + inferredGlobal
             }
         }
@@ -830,14 +830,14 @@ final class LilaStep4Tests: XCTestCase {
 
         struct Point { x: Int, y: Int }
 
-        func makePoint() -> Point {
+        fn makePoint() -> Point {
             return Point(x: 3, y: 4)
         }
 
         let globalValue: Int := 42
         var inferredGlobal := 8
 
-        func main() {
+        fn main() {
             let r := Reader()
             println(getValue())
             println(r.readBoth())
@@ -851,7 +851,7 @@ final class LilaStep4Tests: XCTestCase {
         let forwardGlobalInit = """
         let a := b + 1
         let b := 10
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: forwardGlobalInit)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("b"))
@@ -861,7 +861,7 @@ final class LilaStep4Tests: XCTestCase {
     func testInteractiveModeFunctionAliasAcrossLines() async throws {
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "func calculate() -> Int { return 42 }",
+            source: "fn calculate() -> Int { return 42 }",
             environment: env
         )
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
@@ -884,17 +884,17 @@ final class LilaStep4Tests: XCTestCase {
     func testSharedNamespaceDuplicateDeclarationsAcrossCategories() async throws {
         let varBeforeFunc = """
         let calculate := 10
-        func calculate() {}
-        func main() {}
+        fn calculate() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: varBeforeFunc)) { error in
             XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("calculate"))
         }
 
         let funcBeforeVar = """
-        func calculate() {}
+        fn calculate() {}
         let calculate := 10
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: funcBeforeVar)) { error in
             XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("calculate"))
@@ -903,7 +903,7 @@ final class LilaStep4Tests: XCTestCase {
         let varBeforeType = """
         var Item := 1
         struct Item { x: Int }
-        func main() {}
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: varBeforeType)) { error in
             XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("Item"))
@@ -913,7 +913,7 @@ final class LilaStep4Tests: XCTestCase {
         let env = LilaEnvironment()
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "let calc := 10", environment: env)
         await assertThrowsAsync(
-            try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "func calc() {}", environment: env)
+            try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "fn calc() {}", environment: env)
         ) { error in
             XCTAssertEqual(error as? LilaCompileError, .duplicateDeclaration("calc"))
         }
@@ -922,7 +922,7 @@ final class LilaStep4Tests: XCTestCase {
     func testDuplicateConstructorLabelsAndAstMembersRejected() async throws {
         let dupStructLabel = """
         struct Point { x: Int, y: Int }
-        func main() {
+        fn main() {
             let p := Point(x: 1, x: 2, y: 3)
         }
         """
@@ -934,7 +934,7 @@ final class LilaStep4Tests: XCTestCase {
         object Person {
             public var age: Int := 0
         }
-        func main() {
+        fn main() {
             let p := Person(age: 1, age: 2)
         }
         """
@@ -947,7 +947,7 @@ final class LilaStep4Tests: XCTestCase {
         object Person {
             public var age: Int := 0
         }
-        func main() {
+        fn main() {
             let p := Person(age: 40)
             println(p.age)
         }
@@ -1026,11 +1026,11 @@ final class LilaStep4Tests: XCTestCase {
         struct Pair<A, B> { first: A, second: B }
         alias SamePair<T> = Pair<T, T>
 
-        func sumSame<T: Num>(p: SamePair<T>) -> T {
+        fn sumSame<T: Num>(p: SamePair<T>) -> T {
             return p.first + p.second
         }
 
-        func main() {
+        fn main() {
             let p := SamePair<Int32>(first: 10, second: 25)
             println(sumSame(p))
         }
@@ -1039,8 +1039,8 @@ final class LilaStep4Tests: XCTestCase {
 
         // Unary `-` on `T: Number` is rejected (includes unsigned types)
         let negNumber = """
-        func neg<T: Number>(x: T) -> T { return -x }
-        func main() {}
+        fn neg<T: Number>(x: T) -> T { return -x }
+        fn main() {}
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: negNumber)) { err in
             XCTAssertTrue(err is LilaCompileError)
@@ -1048,10 +1048,10 @@ final class LilaStep4Tests: XCTestCase {
 
         // `Void` rejected in variables, parameters, struct fields, and generic arguments
         let voidSources = [
-            "func main() { let x: Void := 1 }",
-            "func f(x: Void) {} ; func main() {}",
-            "struct Bad { x: Void } ; func main() {}",
-            "struct Box<T> { x: T } ; func main() { let b: Box<Void> := 1 }",
+            "fn main() { let x: Void := 1 }",
+            "fn f(x: Void) {} ; fn main() {}",
+            "struct Bad { x: Void } ; fn main() {}",
+            "struct Box<T> { x: T } ; fn main() { let b: Box<Void> := 1 }",
         ]
         for bad in voidSources {
             await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: bad)) { err in

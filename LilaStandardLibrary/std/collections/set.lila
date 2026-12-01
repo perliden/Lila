@@ -5,7 +5,7 @@ fileprivate union SetSlot<T> =
     | Occupied(value: T)
     | Tombstone
 
-fileprivate func allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
+fileprivate fn allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
     var buf := __bufAlloc<SetSlot<T>>(cap)
     var i := 0
     while i < cap {
@@ -15,7 +15,7 @@ fileprivate func allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
     return buf
 }
 
-fileprivate func setBucketIndex(hashVal: UInt64, cap: Int) -> Int {
+fileprivate fn setBucketIndex(hashVal: UInt64, cap: Int) -> Int {
     let ucap := UInt64(cap)
     let rem := hashVal - (hashVal / ucap) * ucap
     return Int(rem)
@@ -27,22 +27,22 @@ public object Set<T: Hashable & Equatable> {
     private var len: Int
     private var tombstones: Int
 
-    public func init() {
+    public fn init() {
         self.cap := 8
         self.len := 0
         self.tombstones := 0
         self.buckets := allocEmptySetSlots<T>(8)
     }
 
-    public func count() -> Int {
+    public fn count() -> Int {
         return self.len
     }
 
-    public func isEmpty() -> Bool {
+    public fn isEmpty() -> Bool {
         return self.len == 0
     }
 
-    private func findSlot(value: T) -> Int {
+    private fn findSlot(value: T) -> Int {
         let start := setBucketIndex(value.hash(), self.cap)
         var idx := start
         var _loopIdx1 := 0
@@ -66,11 +66,11 @@ public object Set<T: Hashable & Equatable> {
         return -1
     }
 
-    public func contains(value: T) -> Bool {
+    public fn contains(value: T) -> Bool {
         return self.findSlot(value) >= 0
     }
 
-    private mutating func rehash(newCap: Int) {
+    private mutating fn rehash(newCap: Int) {
         let oldCap := self.cap
         let oldBuckets := self.buckets
         self.buckets := allocEmptySetSlots<T>(newCap)
@@ -90,7 +90,7 @@ public object Set<T: Hashable & Equatable> {
         }
     }
 
-    public mutating func insert(value: T) -> Bool {
+    public mutating fn insert(value: T) -> Bool {
         if (self.len + self.tombstones + 1) * 4 >= self.cap * 3 {
             var nextCap := self.cap
             if (self.len + 1) * 2 >= self.cap {
@@ -146,7 +146,7 @@ public object Set<T: Hashable & Equatable> {
         return self.insert(value)
     }
 
-    public mutating func remove(value: T) -> Bool {
+    public mutating fn remove(value: T) -> Bool {
         let idx := self.findSlot(value)
         if idx < 0 {
             return false
@@ -157,13 +157,13 @@ public object Set<T: Hashable & Equatable> {
         return true
     }
 
-    public mutating func clear() {
+    public mutating fn clear() {
         self.buckets := allocEmptySetSlots<T>(self.cap)
         self.len := 0
         self.tombstones := 0
     }
 
-    public func toArray() -> Array<T> {
+    public fn toArray() -> Array<T> {
         var out := arrayWithCapacity<T>(self.len)
         var i := 0
         while i < self.cap {
@@ -177,7 +177,7 @@ public object Set<T: Hashable & Equatable> {
         return out
     }
 
-    public func unionWith(other: Set<T>) -> Set<T> {
+    public fn unionWith(other: Set<T>) -> Set<T> {
         var result := Set<T>()
         let a := self.toArray()
         var i := 0
@@ -194,7 +194,7 @@ public object Set<T: Hashable & Equatable> {
         return result
     }
 
-    public func intersectionWith(other: Set<T>) -> Set<T> {
+    public fn intersectionWith(other: Set<T>) -> Set<T> {
         var result := Set<T>()
         let items := self.toArray()
         var i := 0
@@ -208,7 +208,7 @@ public object Set<T: Hashable & Equatable> {
         return result
     }
 
-    public func differenceWith(other: Set<T>) -> Set<T> {
+    public fn differenceWith(other: Set<T>) -> Set<T> {
         var result := Set<T>()
         let items := self.toArray()
         var i := 0
@@ -222,7 +222,7 @@ public object Set<T: Hashable & Equatable> {
         return result
     }
 
-    public func isSubsetOf(other: Set<T>) -> Bool {
+    public fn isSubsetOf(other: Set<T>) -> Bool {
         if self.len > other.count() {
             return false
         }

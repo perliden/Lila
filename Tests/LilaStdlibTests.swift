@@ -43,7 +43,7 @@ final class LilaStdlibTests: XCTestCase {
         open std.collections
         open std.collections
 
-        func main() {
+        fn main() {
             var a: Array<Int> := [1, 2, 3]
             let f: FixedArray<Int, 2> := [4, 5]
             println(a.count())
@@ -53,7 +53,7 @@ final class LilaStdlibTests: XCTestCase {
         try await assertEqualAsync(try await run(withOpen), "3\n2\n")
 
         let qualifiedWithoutOpen = """
-        func main() {
+        fn main() {
             var a: std.collections.Array<Int> := [10, 20]
             let f: std.collections.FixedArray<Int, 2> := [30, 40]
             let b := std.collections.Array<Int>()
@@ -68,7 +68,7 @@ final class LilaStdlibTests: XCTestCase {
     func testCollectionsRequireOpenOrQualification() async throws {
         // Array and FixedArray are implicitly available via std.prelude
         let preludeWorks = """
-        func main() {
+        fn main() {
             var a: Array<Int> := [1, 2]
             var b := [3, 4]
             var f: FixedArray<Int, 2> := [5, 6]
@@ -79,7 +79,7 @@ final class LilaStdlibTests: XCTestCase {
 
         // Non-prelude stdlib symbols (Map, sqrt) still require open or qualification
         await assertCompileError("""
-        func main() {
+        fn main() {
             var m := Map<String, Int>()
         }
         """) { err in
@@ -87,7 +87,7 @@ final class LilaStdlibTests: XCTestCase {
         }
 
         await assertCompileError("""
-        func main() {
+        fn main() {
             let x := sqrt(4.0)
         }
         """) { err in
@@ -97,7 +97,7 @@ final class LilaStdlibTests: XCTestCase {
         // User-defined symbol cleanly shadows std.prelude
         let userShadow = """
         struct Array { tag: Int }
-        func main() {
+        fn main() {
             let a := Array(tag: 42)
             println(a.tag)
         }
@@ -108,13 +108,13 @@ final class LilaStdlibTests: XCTestCase {
     func testMissingModuleAndBlockScopedOpen() async throws {
         await assertCompileError("""
         open NonExistentModule
-        func main() {}
+        fn main() {}
         """) { err in
             XCTAssertEqual(err, .invalidOpenPath("NonExistentModule"))
         }
 
         let blockOpen = """
-        func main() {
+        fn main() {
             open std.collections
             var a := [10, 20]
             println(a[1])
@@ -168,12 +168,12 @@ final class LilaStdlibTests: XCTestCase {
 
         struct Point { x: Int, y: Int }
 
-        func mutateCopy(f: FixedArray<Int, 3>) -> Int {
+        fn mutateCopy(f: FixedArray<Int, 3>) -> Int {
             f[0] := 999
             return f[0]
         }
 
-        func main() {
+        fn main() {
             var numbers: FixedArray<Int, 4> := [10, 20, 30, 40]
             println(numbers.count())
             println(numbers.isEmpty())
@@ -216,7 +216,7 @@ final class LilaStdlibTests: XCTestCase {
     func testFixedArrayErrorsAndBounds() async throws {
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             let bad: FixedArray<Int, 3> := [1, 2]
         }
         """) { err in
@@ -228,7 +228,7 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             let bad: FixedArray<Int, -1> := []
         }
         """) { err in
@@ -240,8 +240,8 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertCompileError("""
         open std.collections
-        func takeNeg(x: FixedArray<Int, -2>) {}
-        func main() {}
+        fn takeNeg(x: FixedArray<Int, -2>) {}
+        fn main() {}
         """) { err in
             guard case .comptimeError = err else {
                 XCTFail("expected comptimeError for negative FixedArray size, got \(err)")
@@ -251,7 +251,7 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             let f: FixedArray<Int, 2> := [1, 2]
             f[0] := 9
         }
@@ -261,7 +261,7 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertRuntimeError("""
         open std.collections
-        func main() {
+        fn main() {
             let f: FixedArray<Int, 2> := [1, 2]
             println(f[2])
         }
@@ -279,12 +279,12 @@ final class LilaStdlibTests: XCTestCase {
         let source = """
         open std.collections
 
-        func mutateArg(arr: Array<Int>) -> Int {
+        fn mutateArg(arr: Array<Int>) -> Int {
             arr.add(99)
             return arr.count()
         }
 
-        func main() {
+        fn main() {
             var numbers: Array<Int> := [10, 20, 30]
             numbers.add(40)
             println(numbers.count())
@@ -332,17 +332,17 @@ final class LilaStdlibTests: XCTestCase {
 
         object Box {
             public let id: Int
-            public func init(id: Int) {
+            public fn init(id: Int) {
                 self.id := id
             }
         }
 
         union Tag = | Empty | Code(n: Int)
 
-        func addOne(x: Int) -> Int { return x + 1 }
-        func double(x: Int) -> Int { return x * 2 }
+        fn addOne(x: Int) -> Int { return x + 1 }
+        fn double(x: Int) -> Int { return x * 2 }
 
-        func main() {
+        fn main() {
             var sum := 0
             for x in [1, 2, 3, 4, 5, 6] {
                 if x == 2 { continue }
@@ -395,7 +395,7 @@ final class LilaStdlibTests: XCTestCase {
     func testArrayErrorsAndBounds() async throws {
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             let bad := []
         }
         """) { err in
@@ -407,7 +407,7 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             let a := [1, 2]
             a.add(3)
         }
@@ -417,7 +417,7 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             var a := [1, 2]
             a.remove(wrongLabel: 0)
         }
@@ -427,8 +427,8 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertCompileError("""
         open std.collections
-        func id(x: Int) -> Int { return x }
-        func main() {
+        fn id(x: Int) -> Int { return x }
+        fn main() {
             let a := [id]
             let b := [id]
             let eq := a == b
@@ -442,7 +442,7 @@ final class LilaStdlibTests: XCTestCase {
 
         await assertRuntimeError("""
         open std.collections
-        func main() {
+        fn main() {
             var a := [10]
             a.remove(at: 1)
         }
@@ -466,7 +466,7 @@ final class LilaStdlibTests: XCTestCase {
             active: Bool
         }
 
-        comptime func getFieldNames<T>() -> Array<String> {
+        comptime fn getFieldNames<T>() -> Array<String> {
             var names: Array<String> := []
             for f in reflect.fields(T) {
                 names.add(f.name())
@@ -474,7 +474,7 @@ final class LilaStdlibTests: XCTestCase {
             return names
         }
 
-        comptime func buildFibonacci(count: Int) -> Array<Int> {
+        comptime fn buildFibonacci(count: Int) -> Array<Int> {
             var arr: Array<Int> := []
             var a := 0
             var b := 1
@@ -489,7 +489,7 @@ final class LilaStdlibTests: XCTestCase {
             return arr
         }
 
-        comptime func buildFixedSquares() -> FixedArray<Int, 4> {
+        comptime fn buildFixedSquares() -> FixedArray<Int, 4> {
             var out: FixedArray<Int, 4> := [0, 0, 0, 0]
             for i in 0..3 {
                 out[i] := (i + 1) * (i + 1)
@@ -509,7 +509,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let userFields := comptime getFieldNames<User>()
             println(userFields)
             let fibs := comptime buildFibonacci(6)
@@ -527,7 +527,7 @@ final class LilaStdlibTests: XCTestCase {
     func testComptimeArrayErrors() async throws {
         await assertCompileError("""
         open std.collections
-        func main() {
+        fn main() {
             let x := comptime [1, 2][5]
         }
         """) { err in
@@ -540,7 +540,7 @@ final class LilaStdlibTests: XCTestCase {
         await assertCompileError("""
         open std.collections
         struct S { a: Int }
-        func main() {
+        fn main() {
             let fs := comptime reflect.fields(S)
         }
         """) { err in
@@ -555,7 +555,7 @@ final class LilaStdlibTests: XCTestCase {
         let genericSource = """
         open std.collections
 
-        func countNonZero<T>(arr: Array<T>, zero: T) -> Int {
+        fn countNonZero<T>(arr: Array<T>, zero: T) -> Int {
             var n := 0
             for item in arr {
                 if item != zero {
@@ -565,7 +565,7 @@ final class LilaStdlibTests: XCTestCase {
             return n
         }
 
-        func replaceFirst<T>(arr: Array<T>, val: T) -> Array<T> {
+        fn replaceFirst<T>(arr: Array<T>, val: T) -> Array<T> {
             var copy := arr
             copy[0] := val
             return copy
@@ -573,19 +573,19 @@ final class LilaStdlibTests: XCTestCase {
 
         object Bag {
             public var items: Array<Int>
-            public func init(items: Array<Int>) {
+            public fn init(items: Array<Int>) {
                 self.items := items
             }
         }
 
-        comptime func buildBagItems() -> Array<Int> {
+        comptime fn buildBagItems() -> Array<Int> {
             var bag := Bag([1, 2])
             bag.items.add(3)
             bag.items[0] := 10
             return bag.items
         }
 
-        func main() {
+        fn main() {
             println(countNonZero([0, 1, 0, 2, 3], 0))
             println(replaceFirst(["a", "b"], "z"))
             println(comptime buildBagItems())
@@ -599,7 +599,7 @@ final class LilaStdlibTests: XCTestCase {
         union Opt = | None | Some(v: Int)
 
         @sideEffects(IO.Console)
-        func log(msg: String) { println(msg) }
+        fn log(msg: String) { println(msg) }
 
         comptime {
             var fieldNames := ""
@@ -620,7 +620,7 @@ final class LilaStdlibTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             println("ok")
         }
         """

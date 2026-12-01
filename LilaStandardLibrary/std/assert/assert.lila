@@ -1,25 +1,25 @@
 module std.assert
 
 @pure
-public func panic(message: String) -> Void {
+public fn panic(message: String) -> Void {
     __trap(message)
 }
 
 @pure
-public func assert(condition: Bool, message: String) -> Void {
+public fn assert(condition: Bool, message: String) -> Void {
     if !condition {
         __trap("assertion failed: " ++ message)
     }
 }
 
 @sideEffects(none)
-public func assertEq<T: Equatable>(actual: T, expected: T) -> Void {
+public fn assertEq<T: Equatable>(actual: T, expected: T) -> Void {
     if actual != expected {
         __trap("assertion failed: expected " ++ __formatValue<T>(expected) ++ ", got " ++ __formatValue<T>(actual))
     }
 }
 
-public comptime func staticAssert(condition: Bool, message: String) -> Void {
+public comptime fn staticAssert(condition: Bool, message: String) -> Void {
     if !condition {
         compileError(message)
     }

@@ -6,41 +6,41 @@
 // - Single-expression custom binary (+), unary (-, !), and equality (==, !=) operators
 // - First-class function usage of single-expression functions
 
-func isPositive(n: Int32) -> Bool = n > 0
+fn isPositive(n: Int32) -> Bool = n > 0
 
-func square(n: Int32) -> Int32 = n * n
+fn square(n: Int32) -> Int32 = n * n
 
-func add(a: Int32, b: Int32) -> Int32 =
+fn add(a: Int32, b: Int32) -> Int32 =
     a + b
 
 @sideEffects(IO.Console)
-func printLineLabel(label: String, value: Int32) -> Void =
+fn printLineLabel(label: String, value: Int32) -> Void =
     println(label ++ ": " ++ toText(value))
 
 @pure
-func toText(n: Int32) -> String {
+fn toText(n: Int32) -> String {
     if n == 0 { return "0" }
     if n == 5 { return "5" }
     if n == 10 { return "10" }
     return "num"
 }
 
-func identity<T>(x: T) -> T = x
+fn identity<T>(x: T) -> T = x
 
-comptime func ctDouble(n: Int) -> Int = n * 2
+comptime fn ctDouble(n: Int) -> Int = n * 2
 
 object Vec2 {
     public var x: Int32
     public var y: Int32
 
-    public func sum() -> Int32 = self.x + self.y
+    public fn sum() -> Int32 = self.x + self.y
 
-    public mutating func bumpX() -> Int32 {
+    public mutating fn bumpX() -> Int32 {
         self.x := self.x + 1
         return self.x
     }
 
-    public mutating func bumpTwice() -> Int32 = self.bumpX() + self.bumpX()
+    public mutating fn bumpTwice() -> Int32 = self.bumpX() + self.bumpX()
 
     public operator +(lhs: Self, rhs: Self) -> Self =
         Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y)
@@ -58,9 +58,9 @@ object Vec2 {
         !(lhs == rhs)
 }
 
-func apply(f: (Int32) -> Int32, x: Int32) -> Int32 = f(x)
+fn apply(f: (Int32) -> Int32, x: Int32) -> Int32 = f(x)
 
-func main() -> Void {
+fn main() -> Void {
     println(isPositive(5))
     println(isPositive(-2))
     println(square(6))

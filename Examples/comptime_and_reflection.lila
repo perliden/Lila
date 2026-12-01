@@ -1,5 +1,5 @@
 // Example demonstrating compile-time execution (comptime) and read-only reflection (reflect.*) in LILA:
-// - comptime func (recursion, loops, calling effect-free runtime functions, returning structs/unions/objects/arrays)
+// - comptime fn (recursion, loops, calling effect-free runtime functions, returning structs/unions/objects/arrays)
 // - comptime <expr> constant folding (top-level let and inside functions)
 // - comptime { ... } verification blocks with compileError(...)
 // - comptime generic parameters (Int, String, Bool, and compile-time function parameters)
@@ -38,10 +38,10 @@ struct Tuple2<A, B> {
 alias TuplePair<T> = Tuple2<T, T>
 
 @pure
-func square(n: Int) -> Int = n * n
+fn square(n: Int) -> Int = n * n
 
 @sideEffects(IO.Console, State)
-func logAudit(msg: String, count: Int) {
+fn logAudit(msg: String, count: Int) {
     println(msg)
 }
 
@@ -50,16 +50,16 @@ object Service {
     public let name: String
 }
 
-func takePointers(takes a: single ptr Point, b: multiple mut ptr Int, c: local ptr Meter) -> Void {}
+fn takePointers(takes a: single ptr Point, b: multiple mut ptr Int, c: local ptr Meter) -> Void {}
 
-comptime func factorial(n: Int) -> Int {
+comptime fn factorial(n: Int) -> Int {
     if n <= 1 { return 1 }
     return n * factorial(n - 1)
 }
 
-comptime func makePoint(x: Int) -> Point = Point(x: x, y: Float64(square(x)))
+comptime fn makePoint(x: Int) -> Point = Point(x: x, y: Float64(square(x)))
 
-comptime func pickExpr(useNum: Bool) -> Expr {
+comptime fn pickExpr(useNum: Bool) -> Expr {
     if useNum {
         return Expr.Num(v: factorial(4))
     }
@@ -72,19 +72,19 @@ struct Tagged<T, comptime Label: String, comptime Enabled: Bool> {
     value: T
 }
 
-func transformAndOffset<comptime Offset: Int, comptime fn: (Int) -> Int>(x: Int) -> Int {
-    return fn(x) + Offset
+fn transformAndOffset<comptime Offset: Int, comptime f: (Int) -> Int>(x: Int) -> Int {
+    return f(x) + Offset
 }
 
 @sideEffects(IO.Console)
-func checkCallerEffects() -> Bool {
+fn checkCallerEffects() -> Bool {
     let ok := comptime reflect.callerPermitsSideEffect("IO.Console")
     let hasTime := comptime reflect.callerPermitsSideEffect("Time")
     let count := comptime reflect.callerSideEffects().count()
     return ok && !hasTime && count == 1
 }
 
-func describeType<T>(value: T) -> String {
+fn describeType<T>(value: T) -> String {
     let name := comptime reflect.name(T)
     let kind := comptime reflect.kind(T)
     return name ++ " (" ++ kind ++ ")"
@@ -166,7 +166,7 @@ comptime {
     }
 }
 
-func main() {
+fn main() {
     println(TOP_FACTORIAL)
 
     let foldedPt := comptime makePoint(6)

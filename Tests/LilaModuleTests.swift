@@ -28,7 +28,7 @@ final class LilaModuleTests: XCTestCase {
         let entry = ("entry.lila", """
         open Math.Statistics
 
-        func main() {
+        fn main() {
             println(calculateMean(10, 20))
             println(Math.Geometry.square(5))
         }
@@ -38,13 +38,13 @@ final class LilaModuleTests: XCTestCase {
         module Math
 
         public module Statistics {
-            public func calculateMean(a: Int, b: Int) -> Int {
+            public fn calculateMean(a: Int, b: Int) -> Int {
                 return (a + b) / 2
             }
         }
 
         public module Geometry {
-            public func square(x: Int) -> Int {
+            public fn square(x: Int) -> Int {
                 return x * x
             }
         }
@@ -58,10 +58,10 @@ final class LilaModuleTests: XCTestCase {
         let lib = ("lib.lila", """
         public module Alpha.Beta
 
-        public func value() -> Int = 42
+        public fn value() -> Int = 42
         """)
         let app = ("app.lila", """
-        func main() {
+        fn main() {
             println(Alpha.Beta.value())
         }
         """)
@@ -69,43 +69,43 @@ final class LilaModuleTests: XCTestCase {
 
         // Private file-level module header rejected
         await assertCompileError([
-            ("bad.lila", "private module Secret\npublic func x() -> Int = 1"),
-            ("main.lila", "func main() {}"),
+            ("bad.lila", "private module Secret\npublic fn x() -> Int = 1"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .privateFileLevelModule("Secret"))
         }
 
         // Multiple entry files rejected
         await assertCompileError([
-            ("a.lila", "func helper() -> Int = 1"),
-            ("b.lila", "func main() {}"),
+            ("a.lila", "fn helper() -> Int = 1"),
+            ("b.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .multipleEntryFiles(["a.lila", "b.lila"]))
         }
 
         // No entry file rejected on `run`
         await assertCompileError([
-            ("lib.lila", "module Lib\npublic func f() -> Int = 1"),
+            ("lib.lila", "module Lib\npublic fn f() -> Int = 1"),
         ]) { err in
             XCTAssertEqual(err, .noEntryFile)
         }
 
         // Check-only over library modules without entry file succeeds
         try LilaInterpreter.checkOnly(files: [
-            LilaSourceFile(name: "lib1.lila", source: "module LibA\npublic func a() -> Int = 1"),
-            LilaSourceFile(name: "lib2.lila", source: "module LibB\npublic func b() -> Int = LibA.a() + 1"),
+            LilaSourceFile(name: "lib1.lila", source: "module LibA\npublic fn a() -> Int = 1"),
+            LilaSourceFile(name: "lib2.lila", source: "module LibB\npublic fn b() -> Int = LibA.a() + 1"),
         ])
 
         // Entry file missing `main`
         await assertCompileError([
-            ("main.lila", "func notMain() -> Int = 1"),
+            ("main.lila", "fn notMain() -> Int = 1"),
         ]) { err in
             XCTAssertEqual(err, .missingEntryPoint("main"))
         }
 
         // `main` cannot be an alias, constant, type, or imported via `open`
         await assertCompileError([
-            ("main.lila", "func start() {}\nalias main = start"),
+            ("main.lila", "fn start() {}\nalias main = start"),
         ]) { err in
             guard case .invalidEntryPoint = err else {
                 XCTFail("expected invalidEntryPoint, got \(err)")
@@ -121,7 +121,7 @@ final class LilaModuleTests: XCTestCase {
             }
         }
         await assertCompileError([
-            ("mod.lila", "module Mod\npublic func main() {}"),
+            ("mod.lila", "module Mod\npublic fn main() {}"),
             ("main.lila", "open Mod"),
         ]) { err in
             XCTAssertEqual(err, .missingEntryPoint("main"))
@@ -129,10 +129,10 @@ final class LilaModuleTests: XCTestCase {
     }
 
     func testImplicitParentAndSiblingSubmodulesAcrossFiles() async throws {
-        let stats = ("stats.lila", "module Math.Statistics\npublic func a() -> Int = 1")
-        let prob = ("prob.lila", "module Math.Probability\npublic func b() -> Int = 2")
+        let stats = ("stats.lila", "module Math.Statistics\npublic fn a() -> Int = 1")
+        let prob = ("prob.lila", "module Math.Probability\npublic fn b() -> Int = 2")
         let main = ("main.lila", """
-        func main() {
+        fn main() {
             println(Math.Statistics.a() + Math.Probability.b())
         }
         """)
@@ -143,16 +143,16 @@ final class LilaModuleTests: XCTestCase {
     // MARK: - 2. Parse Rules, Nested Modules & Dotted Paths
 
     func testBracelessHeaderPlacementAndSameLineBraceParseErrors() throws {
-        XCTAssertThrowsError(try parseLila(source: "module A\n{\n func f() {} \n}")) { err in
+        XCTAssertThrowsError(try parseLila(source: "module A\n{\n fn f() {} \n}")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        XCTAssertThrowsError(try parseLila(source: "func f() {}\nmodule A")) { err in
+        XCTAssertThrowsError(try parseLila(source: "fn f() {}\nmodule A")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        XCTAssertThrowsError(try parseLila(source: "module Outer {\n module Inner\n func f() {} \n}")) { err in
+        XCTAssertThrowsError(try parseLila(source: "module Outer {\n module Inner\n fn f() {} \n}")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        XCTAssertThrowsError(try parseLila(source: "func f() {\n module Inner\n}")) { err in
+        XCTAssertThrowsError(try parseLila(source: "fn f() {\n module Inner\n}")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
     }
@@ -162,11 +162,11 @@ final class LilaModuleTests: XCTestCase {
         let nestedPublic = """
         module Outer {
             public module A.B {
-                public func val() -> Int = 99
+                public fn val() -> Int = 99
             }
-            public func call() -> Int = A.B.val()
+            public fn call() -> Int = A.B.val()
         }
-        func main() {
+        fn main() {
             println(Outer.call())
             println(Outer.A.B.val())
         }
@@ -178,11 +178,11 @@ final class LilaModuleTests: XCTestCase {
             ("main.lila", """
             module Outer {
                 module A.B {
-                    public func val() -> Int = 99
+                    public fn val() -> Int = 99
                 }
-                public func call() -> Int = A.B.val()
+                public fn call() -> Int = A.B.val()
             }
-            func main() {}
+            fn main() {}
             """),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleModule("Outer.A.B"))
@@ -193,10 +193,10 @@ final class LilaModuleTests: XCTestCase {
             ("main.lila", """
             module Outer {
                 module A.B {
-                    public func val() -> Int = 99
+                    public fn val() -> Int = 99
                 }
             }
-            func main() {
+            fn main() {
                 println(Outer.A.B.val())
             }
             """),
@@ -208,10 +208,10 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("main.lila", """
             module Outer {
-                module Internal.A { public func f() -> Int = 1 }
-                module Internal.B { public func g() -> Int = 2 }
+                module Internal.A { public fn f() -> Int = 1 }
+                module Internal.B { public fn g() -> Int = 2 }
             }
-            func main() {}
+            fn main() {}
             """),
         ]) { err in
             XCTAssertEqual(err, .duplicateDeclaration("Internal"))
@@ -224,7 +224,7 @@ final class LilaModuleTests: XCTestCase {
                 module Outer {
                 }
             }
-            func main() {}
+            fn main() {}
             """),
         ]) { err in
             guard case .nameShadowsModule = err else {
@@ -236,7 +236,7 @@ final class LilaModuleTests: XCTestCase {
         // Module cannot be declared inside a function
         await assertCompileError([
             ("main.lila", """
-            func main() {
+            fn main() {
                 module Local { }
             }
             """),
@@ -251,10 +251,10 @@ final class LilaModuleTests: XCTestCase {
         let statsFile = ("statistics.lila", """
         module Statistics
 
-        func internalHelper() -> Int = 7
+        fn internalHelper() -> Int = 7
 
         module Helpers {
-            public func assist() -> Int {
+            public fn assist() -> Int {
                 return internalHelper() + 3
             }
         }
@@ -262,13 +262,13 @@ final class LilaModuleTests: XCTestCase {
         public module Algorithms {
             open Helpers
 
-            public func calculate() -> Int {
+            public fn calculate() -> Int {
                 return internalHelper() + assist()
             }
         }
         """)
         let mainFile = ("main.lila", """
-        func main() {
+        fn main() {
             println(Statistics.Algorithms.calculate())
         }
         """)
@@ -277,14 +277,14 @@ final class LilaModuleTests: XCTestCase {
         // Outside code cannot access private nested module `Helpers` or `internalHelper`
         await assertCompileError([
             statsFile,
-            ("main.lila", "func main() { println(Statistics.Helpers.assist()) }"),
+            ("main.lila", "fn main() { println(Statistics.Helpers.assist()) }"),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleModule("Statistics.Helpers"))
         }
 
         await assertCompileError([
             statsFile,
-            ("main.lila", "func main() { println(Statistics.internalHelper()) }"),
+            ("main.lila", "fn main() { println(Statistics.internalHelper()) }"),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleDeclaration("Statistics.internalHelper"))
         }
@@ -292,7 +292,7 @@ final class LilaModuleTests: XCTestCase {
         // `open` cannot bypass visibility
         await assertCompileError([
             statsFile,
-            ("main.lila", "open Statistics\nfunc main() { println(internalHelper()) }"),
+            ("main.lila", "open Statistics\nfn main() { println(internalHelper()) }"),
         ]) { err in
             XCTAssertEqual(err, .undefinedFunction("internalHelper"))
         }
@@ -310,18 +310,18 @@ final class LilaModuleTests: XCTestCase {
             private var key: SecretKey := SecretKey(code: 99)
             public let tag: String := "ok"
 
-            public func sumWith(other: Vault) -> Int {
+            public fn sumWith(other: Vault) -> Int {
                 return self.secret + self.shared + other.shared + self.key.code
             }
         }
 
-        public func readPublic(v: Vault) -> String {
+        public fn readPublic(v: Vault) -> String {
             return v.tag
         }
         """)
 
         let okMain = ("main.lila", """
-        func main() {
+        fn main() {
             let a := VaultMod.Vault()
             let b := VaultMod.Vault()
             println(a.sumWith(b))
@@ -337,11 +337,11 @@ final class LilaModuleTests: XCTestCase {
             public object Box {
                 private var x: Int := 1
             }
-            public func peek(b: Box) -> Int {
+            public fn peek(b: Box) -> Int {
                 return b.x
             }
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleMember(type: "M.Box", member: "x"))
         }
@@ -352,12 +352,12 @@ final class LilaModuleTests: XCTestCase {
             module M
             public object Box {
                 isolated var x: Int := 1
-                public func peek(other: Box) -> Int {
+                public fn peek(other: Box) -> Int {
                     return other.x
                 }
             }
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .isolationError = err else {
                 XCTFail("expected isolationError, got \(err)")
@@ -369,49 +369,49 @@ final class LilaModuleTests: XCTestCase {
     // MARK: - 3.1 Effective Visibility & 3.3 Reflection
 
     func testPublicSignatureEffectiveVisibilityRule() async throws {
-        // Allowed: `public func` inside `private` nested module `M` using a type `private` to `M`'s parent
+        // Allowed: `public fn` inside `private` nested module `M` using a type `private` to `M`'s parent
         let allowed = """
         module Outer {
             struct ParentPrivate { x: Int }
 
             module M {
-                public func make() -> ParentPrivate {
+                public fn make() -> ParentPrivate {
                     return ParentPrivate(x: 42)
                 }
             }
 
-            public func run() -> Int {
+            public fn run() -> Int {
                 return M.make().x
             }
         }
-        func main() {
+        fn main() {
             println(Outer.run())
         }
         """
         try await assertEqualAsync(try await runFiles([("main.lila", allowed)]), "42\n")
 
-        // Rejected: `public func` in `public` module exposing `private` struct
+        // Rejected: `public fn` in `public` module exposing `private` struct
         await assertCompileError([
             ("m.lila", """
             module M
             struct Hidden { x: Int }
-            public func leak() -> Hidden { return Hidden(x: 1) }
+            public fn leak() -> Hidden { return Hidden(x: 1) }
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .publicSignatureExposesLessVisibleType(declaration: "M.leak", type: "M.Hidden"))
         }
 
-        // Rejected: `public func` inside `private` nested module `M` exposing type `private` to `M` itself
+        // Rejected: `public fn` inside `private` nested module `M` exposing type `private` to `M` itself
         await assertCompileError([
             ("m.lila", """
             module Outer
             module M {
                 struct InnerHidden { x: Int }
-                public func leak() -> InnerHidden { return InnerHidden(x: 1) }
+                public fn leak() -> InnerHidden { return InnerHidden(x: 1) }
             }
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .publicSignatureExposesLessVisibleType(declaration: "Outer.M.leak", type: "Outer.M.InnerHidden"))
         }
@@ -423,7 +423,7 @@ final class LilaModuleTests: XCTestCase {
             struct Hidden { x: Int }
             public let leaked := Hidden(x: 5)
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .publicSignatureExposesLessVisibleType(declaration: "M.leaked", type: "M.Hidden"))
         }
@@ -437,7 +437,7 @@ final class LilaModuleTests: XCTestCase {
                 public let bad: Hidden
             }
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .publicSignatureExposesLessVisibleType(declaration: "M.Pub", type: "M.Hidden"))
         }
@@ -446,10 +446,10 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("m.lila", """
             module M
-            func secret() -> Int = 1
+            fn secret() -> Int = 1
             public alias pubSecret = secret
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .publicSignatureExposesLessVisibleType(declaration: "M.pubSecret", type: "M.secret"))
         }
@@ -467,10 +467,10 @@ final class LilaModuleTests: XCTestCase {
         public object SecretHolder {
             isolated var val: Int := 21
             private var bonus: Int := 21
-            @pure public func total() -> Int = self.val + self.bonus
+            @pure public fn total() -> Int = self.val + self.bonus
         }
 
-        @pure public func doubleIt(h: SecretHolder) -> Int {
+        @pure public fn doubleIt(h: SecretHolder) -> Int {
             return h.total()
         }
         """)
@@ -492,7 +492,7 @@ final class LilaModuleTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let h := Math.Geo.SecretHolder()
             let t := std.threads.launch(invocation Math.Geo.doubleIt(h))
             println(std.threads.join(takes t))
@@ -508,7 +508,7 @@ final class LilaModuleTests: XCTestCase {
         module Lib
 
         public typespec Measurable = object {
-            func size() -> Int
+            fn size() -> Int
         }
 
         public newtype Score = Int
@@ -524,22 +524,22 @@ final class LilaModuleTests: XCTestCase {
 
         public object Meter implements Measurable {
             public let n: Int
-            public func size() -> Int = self.n
+            public fn size() -> Int = self.n
         }
 
-        public func measure<T: Measurable>(x: T) -> Int = x.size()
+        public fn measure<T: Measurable>(x: T) -> Int = x.size()
         public alias NumScore = Score
         """)
 
         let main = ("main.lila", """
-        func checkOutcome(o: Lib.Outcome<Int, String>) -> Int {
+        fn checkOutcome(o: Lib.Outcome<Int, String>) -> Int {
             match o {
                 Lib.Outcome.Ok(v) => { return v }
                 Err(_) => { return -1 }
             }
         }
 
-        func main() {
+        fn main() {
             let s := Lib.NumScore(10)
             let p := Lib.Pair<Int, String>(Int(s), "hi")
             let m := Lib.Meter(n: p.first)
@@ -560,20 +560,20 @@ final class LilaModuleTests: XCTestCase {
             module A
             public let x := 10
             public module Sub {
-                public func subFn() -> Int = 77
+                public fn subFn() -> Int = 77
             }
             """),
             ("b.lila", """
             module B
             open A
             public let x := 20
-            public func fromB() -> Int = A.x
+            public fn fromB() -> Int = A.x
             """),
         ]
 
         // `open B` does NOT transitively open `A` (`Sub` not in scope)
         await assertCompileError(mods + [
-            ("main.lila", "open B\nfunc main() { println(Sub.subFn()) }"),
+            ("main.lila", "open B\nfn main() { println(Sub.subFn()) }"),
         ]) { err in
             XCTAssertEqual(err, .undefinedVariable("Sub"))
         }
@@ -581,7 +581,7 @@ final class LilaModuleTests: XCTestCase {
         // `open` path cannot rely on another `open` (`open Sub` after `open A` fails!)
         await assertCompileError([
             mods[0],
-            ("main.lila", "open A\nopen Sub\nfunc main() {}"),
+            ("main.lila", "open A\nopen Sub\nfn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .invalidOpenPath("Sub"))
         }
@@ -591,7 +591,7 @@ final class LilaModuleTests: XCTestCase {
             ("main.lila", """
             open A
             open B
-            func main() {
+            fn main() {
                 println(A.x + B.x)
             }
             """),
@@ -600,7 +600,7 @@ final class LilaModuleTests: XCTestCase {
 
         // Using ambiguous opened name IS an error
         await assertCompileError(mods + [
-            ("main.lila", "open A\nopen B\nfunc main() { println(x) }"),
+            ("main.lila", "open A\nopen B\nfn main() { println(x) }"),
         ]) { err in
             guard case .ambiguousName(let name, _) = err else {
                 XCTFail("expected ambiguousName, got \(err)")
@@ -612,7 +612,7 @@ final class LilaModuleTests: XCTestCase {
         // Entry-file declaration + opened name ambiguity
         await assertCompileError([
             mods[0],
-            ("main.lila", "open A\nlet x := 5\nfunc main() { println(x) }"),
+            ("main.lila", "open A\nlet x := 5\nfn main() { println(x) }"),
         ]) { err in
             guard case .ambiguousName(let name, _) = err else {
                 XCTFail("expected ambiguousName, got \(err)")
@@ -626,7 +626,7 @@ final class LilaModuleTests: XCTestCase {
             mods[0],
             ("main.lila", """
             open A
-            func f(x: Int) -> Int {
+            fn f(x: Int) -> Int {
                 let y := x + 1
                 if true {
                     let x := 100
@@ -634,7 +634,7 @@ final class LilaModuleTests: XCTestCase {
                 }
                 return y
             }
-            func main() {
+            fn main() {
                 println(f(5))
                 println(x)
             }
@@ -647,8 +647,8 @@ final class LilaModuleTests: XCTestCase {
             mods[0],
             ("main.lila", """
             union U = | One(v: Int)
-            func f(A: Int) -> Int = A + 1
-            func main() {
+            fn f(A: Int) -> Int = A + 1
+            fn main() {
                 let A := 10
                 println(A)
                 println(f(20))
@@ -669,8 +669,8 @@ final class LilaModuleTests: XCTestCase {
         // Module-level declaration still CANNOT shadow visible module
         await assertCompileError([
             mods[0],
-            ("app.lila", "module App\npublic func A() -> Int = 1"),
-            ("main.lila", "func main() {}"),
+            ("app.lila", "module App\npublic fn A() -> Int = 1"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .nameShadowsModule(name: "A", module: "A"))
         }
@@ -678,13 +678,13 @@ final class LilaModuleTests: XCTestCase {
         // Module used as value or type
         await assertCompileError([
             mods[0],
-            ("main.lila", "func main() { let y := A }"),
+            ("main.lila", "fn main() { let y := A }"),
         ]) { err in
             XCTAssertEqual(err, .moduleUsedAsValue("A"))
         }
         await assertCompileError([
             mods[0],
-            ("main.lila", "func main() { let y: A := 1 }"),
+            ("main.lila", "fn main() { let y: A := 1 }"),
         ]) { err in
             XCTAssertEqual(err, .moduleUsedAsType("A"))
         }
@@ -693,12 +693,12 @@ final class LilaModuleTests: XCTestCase {
     func testModuleScopeOpenAppliesForwardToModuleAndNestedModules() async throws {
         let src = """
         module M {
-            public func callHelper() -> Int {
+            public fn callHelper() -> Int {
                 return helper()
             }
 
             public module Inner {
-                public func innerCall() -> Int {
+                public fn innerCall() -> Int {
                     return helper() + 1
                 }
             }
@@ -707,10 +707,10 @@ final class LilaModuleTests: XCTestCase {
         }
 
         module Tools {
-            public func helper() -> Int = 41
+            public fn helper() -> Int = 41
         }
 
-        func main() {
+        fn main() {
             println(M.callHelper())
             println(M.Inner.innerCall())
         }
@@ -724,7 +724,7 @@ final class LilaModuleTests: XCTestCase {
         let a = ("a.lila", """
         module ConstA
         public let first := ConstB.second + helper(3)
-        func helper(n: Int) -> Int = n * 2
+        fn helper(n: Int) -> Int = n * 2
         """)
         let b = ("b.lila", """
         module ConstB
@@ -734,12 +734,12 @@ final class LilaModuleTests: XCTestCase {
         var entryMutable := 100
 
         @sideEffects(State)
-        func bump() -> Int {
+        fn bump() -> Int {
             entryMutable := entryMutable + ConstA.first
             return entryMutable
         }
 
-        func main() {
+        fn main() {
             println(ConstA.first)
             println(bump())
         }
@@ -750,7 +750,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("a.lila", "module A\npublic let x := B.y + 1"),
             ("b.lila", "module B\npublic let y := A.x + 1"),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .circularConstant = err else {
                 XCTFail("expected circularConstant, got \(err)")
@@ -763,9 +763,9 @@ final class LilaModuleTests: XCTestCase {
             ("a.lila", """
             module A
             public let x := f() + 1
-            func f() -> Int = x
+            fn f() -> Int = x
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .circularConstant = err else {
                 XCTFail("expected circularConstant, got \(err)")
@@ -776,7 +776,7 @@ final class LilaModuleTests: XCTestCase {
         // Module-level `var` rejected
         await assertCompileError([
             ("a.lila", "module A\nvar state := 0"),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .moduleLevelVarNotSupported("state"))
         }
@@ -786,13 +786,13 @@ final class LilaModuleTests: XCTestCase {
             ("a.lila", """
             module A
             @sideEffects(IO.Console)
-            func sideEffect() -> Int {
+            fn sideEffect() -> Int {
                 println("hi")
                 return 1
             }
             let bad := sideEffect()
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .comptimeUnsupportedOperation = err else {
                 XCTFail("expected comptimeUnsupportedOperation, got \(err)")
@@ -809,7 +809,7 @@ final class LilaModuleTests: XCTestCase {
             source: """
             module Math {
                 public let piInt := 3
-                public func add(a: Int, b: Int) -> Int = a + b
+                public fn add(a: Int, b: Int) -> Int = a + b
             }
             """,
             environment: env
@@ -842,7 +842,7 @@ final class LilaModuleTests: XCTestCase {
         let listFile = ("collection/list.lila", """
         module collection
 
-        func nextCapacity(current: Int) -> Int {
+        fn nextCapacity(current: Int) -> Int {
             if current == 0 { return 4 }
             return current * 2
         }
@@ -851,7 +851,7 @@ final class LilaModuleTests: XCTestCase {
             size: Int
         }
 
-        public func listWithDefaultCap() -> Int {
+        public fn listWithDefaultCap() -> Int {
             return defaultDictCap() + 1
         }
         """)
@@ -861,14 +861,14 @@ final class LilaModuleTests: XCTestCase {
         public let baseSize := secretBase + 2
         let secretBase := 8
 
-        public func defaultDictCap() -> Int {
+        public fn defaultDictCap() -> Int {
             return nextCapacity(0)
         }
         """)
         let algoFile = ("collection/algorithms.lila", """
         module collection
 
-        public func doubleListSize(l: List) -> Int {
+        public fn doubleListSize(l: List) -> Int {
             return nextCapacity(l.size) + baseSize
         }
         """)
@@ -879,7 +879,7 @@ final class LilaModuleTests: XCTestCase {
             }
         }
 
-        func main() {
+        fn main() {
             let l := collection.List(size: 5)
             println(collection.doubleListSize(l))
             println(collection.listWithDefaultCap())
@@ -890,9 +890,9 @@ final class LilaModuleTests: XCTestCase {
 
         // Duplicate declaration across two files of the same module rejected (even if private)
         await assertCompileError([
-            ("a.lila", "module collection\nfunc helper() -> Int = 1"),
-            ("b.lila", "module collection\nfunc helper() -> Int = 2"),
-            ("main.lila", "func main() {}"),
+            ("a.lila", "module collection\nfn helper() -> Int = 1"),
+            ("b.lila", "module collection\nfn helper() -> Int = 2"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .duplicateDeclaration("helper"))
         }
@@ -901,7 +901,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("a.lila", "module collection\npublic let x := y + 1"),
             ("b.lila", "module collection\npublic let y := x + 1"),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .circularConstant = err else {
                 XCTFail("expected circularConstant, got \(err)")
@@ -915,21 +915,21 @@ final class LilaModuleTests: XCTestCase {
         let parentFile = ("math/constants.lila", """
         module math
 
-        func internalScale() -> Int = 10
+        fn internalScale() -> Int = 10
 
         public module extra {
-            public func value() -> Int = internalScale() + 1
+            public fn value() -> Int = internalScale() + 1
         }
         """)
         let statsFile = ("math/statistics/mean.lila", """
         module math.statistics
 
-        public func scaledMean(a: Int, b: Int) -> Int {
+        public fn scaledMean(a: Int, b: Int) -> Int {
             return ((a + b) / 2) * internalScale()
         }
         """)
         let mainFile = ("main.lila", """
-        func main() {
+        fn main() {
             println(math.statistics.scaledMean(4, 6))
             println(math.extra.value())
         }
@@ -941,16 +941,16 @@ final class LilaModuleTests: XCTestCase {
         module math
 
         public module statistics {
-            public func fromInline() -> Int = 7
+            public fn fromInline() -> Int = 7
         }
         """)
         let fileChild = ("math/statistics/extra.lila", """
         module math.statistics
 
-        public func combined() -> Int = fromInline() + 5
+        public fn combined() -> Int = fromInline() + 5
         """)
         let mergeMain = ("main.lila", """
-        func main() {
+        fn main() {
             println(math.statistics.fromInline())
             println(math.statistics.combined())
         }
@@ -962,11 +962,11 @@ final class LilaModuleTests: XCTestCase {
             ("math/base.lila", """
             module math
             module statistics {
-                public func secret() -> Int = 1
+                public fn secret() -> Int = 1
             }
             """),
-            ("math/statistics/extra.lila", "module math.statistics\npublic func pub() -> Int = 2"),
-            ("main.lila", "func main() {}"),
+            ("math/statistics/extra.lila", "module math.statistics\npublic fn pub() -> Int = 2"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .moduleVisibilityConflict(module: "math.statistics"))
         }
@@ -976,28 +976,28 @@ final class LilaModuleTests: XCTestCase {
             ("math/base.lila", """
             module math
             module statistics {
-                public func secret() -> Int = 1
+                public fn secret() -> Int = 1
             }
             """),
-            ("math/statistics/sub/leaf.lila", "module math.statistics.sub\npublic func leaf() -> Int = 2"),
-            ("main.lila", "func main() {}"),
+            ("math/statistics/sub/leaf.lila", "module math.statistics.sub\npublic fn leaf() -> Int = 2"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .moduleVisibilityConflict(module: "math.statistics"))
         }
 
         // Duplicate inline `module { ... }` across two files of the same module rejected
         await assertCompileError([
-            ("math/a.lila", "module math\npublic module helpers { public func a() -> Int = 1 }"),
-            ("math/b.lila", "module math\npublic module helpers { public func b() -> Int = 2 }"),
-            ("main.lila", "func main() {}"),
+            ("math/a.lila", "module math\npublic module helpers { public fn a() -> Int = 1 }"),
+            ("math/b.lila", "module math\npublic module helpers { public fn b() -> Int = 2 }"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .duplicateDeclaration("helpers"))
         }
 
         // File-level dotted path cannot shadow an ancestor segment (`module math.math`)
         await assertCompileError([
-            ("bad.lila", "module math.math\npublic func f() -> Int = 1"),
-            ("main.lila", "func main() {}"),
+            ("bad.lila", "module math.math\npublic fn f() -> Int = 1"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .nameShadowsModule(name: "math", module: "math"))
         }
@@ -1006,24 +1006,24 @@ final class LilaModuleTests: XCTestCase {
     func testFileScopedOpenDoesNotLeakAcrossSiblingFilesOrSubmoduleFiles() async throws {
         let tools = ("tools.lila", """
         module tools
-        public func magic() -> Int = 42
+        public fn magic() -> Int = 42
         """)
         let mean = ("math/statistics/mean.lila", """
         module math.statistics
         open tools
 
-        public func fromMean() -> Int = magic()
+        public fn fromMean() -> Int = magic()
 
         public module nested {
-            public func fromNested() -> Int = magic() + 1
+            public fn fromNested() -> Int = magic() + 1
         }
         """)
         let varianceOk = ("math/statistics/variance.lila", """
         module math.statistics
-        public func fromVarianceQualified() -> Int = tools.magic() + 2
+        public fn fromVarianceQualified() -> Int = tools.magic() + 2
         """)
         let mainOk = ("main.lila", """
-        func main() {
+        fn main() {
             println(math.statistics.fromMean())
             println(math.statistics.nested.fromNested())
             println(math.statistics.fromVarianceQualified())
@@ -1037,9 +1037,9 @@ final class LilaModuleTests: XCTestCase {
             mean,
             ("math/statistics/variance.lila", """
             module math.statistics
-            public func bad() -> Int = magic()
+            public fn bad() -> Int = magic()
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .undefinedFunction("magic"))
         }
@@ -1047,9 +1047,9 @@ final class LilaModuleTests: XCTestCase {
         // `open tools` in parent file `math/base.lila` must NOT leak into separate child file `math/statistics/child.lila`
         await assertCompileError([
             tools,
-            ("math/base.lila", "module math\nopen tools\npublic func p() -> Int = magic()"),
-            ("math/statistics/child.lila", "module math.statistics\npublic func c() -> Int = magic()"),
-            ("main.lila", "func main() {}"),
+            ("math/base.lila", "module math\nopen tools\npublic fn p() -> Int = magic()"),
+            ("math/statistics/child.lila", "module math.statistics\npublic fn c() -> Int = magic()"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .undefinedFunction("magic"))
         }
@@ -1063,7 +1063,7 @@ final class LilaModuleTests: XCTestCase {
             count: Int
         }
 
-        public func makeList(n: Int) -> List = List(count: n)
+        public fn makeList(n: Int) -> List = List(count: n)
         """)
         let mathFile = ("math/ops.lila", """
         module math
@@ -1072,20 +1072,20 @@ final class LilaModuleTests: XCTestCase {
             public let k := 3
         }
 
-        public func addOne(x: Int) -> Int = x + 1
+        public fn addOne(x: Int) -> Int = x + 1
         """)
         let mainFile = ("main.lila", """
         open math
 
-        func inspect(collection: collection.List) -> Int {
+        fn inspect(collection: collection.List) -> Int {
             return collection.count
         }
 
-        func scaleWith<comptime math: Int>(v: Int) -> Int {
+        fn scaleWith<comptime math: Int>(v: Int) -> Int {
             return v * math
         }
 
-        func main() {
+        fn main() {
             let list := collection.makeList(7)
             let collection := 100
             let typedVar: collection.List := list
@@ -1097,8 +1097,8 @@ final class LilaModuleTests: XCTestCase {
             let sub := 9
             println(sub)
 
-            func localShadow() -> Int {
-                func math() -> Int = 12
+            fn localShadow() -> Int {
+                fn math() -> Int = 12
                 return math()
             }
             println(localShadow())
@@ -1128,10 +1128,10 @@ final class LilaModuleTests: XCTestCase {
         """)
         try writeTempFile("clean_proj/math/statistics/mean.lila", """
         module math.statistics
-        public func mean2(a: Int, b: Int) -> Int = (a + b) / 2
+        public fn mean2(a: Int, b: Int) -> Int = (a + b) / 2
         """)
         try writeTempFile("clean_proj/main.lila", """
-        func main() {
+        fn main() {
             let l := collection.List(size: 3)
             println(l.size + math.statistics.mean2(10, 20))
         }
@@ -1149,10 +1149,10 @@ final class LilaModuleTests: XCTestCase {
         let mismatchDir = tempRoot.appendingPathComponent("mismatch_proj")
         try writeTempFile("mismatch_proj/math/wrong_dir/mean.lila", """
         module math.statistics
-        public func mean2(a: Int, b: Int) -> Int = (a + b) / 2
+        public fn mean2(a: Int, b: Int) -> Int = (a + b) / 2
         """)
         try writeTempFile("mismatch_proj/main.lila", """
-        func main() {
+        fn main() {
             println(math.statistics.mean2(4, 8))
         }
         """)
@@ -1172,10 +1172,10 @@ final class LilaModuleTests: XCTestCase {
         let stdDir = tempRoot.appendingPathComponent("custom_stdlib")
         try writeTempFile("custom_stdlib/extra/math_helpers.lila", """
         module extra.math_helpers
-        public func triple(x: Int) -> Int = x * 3
+        public fn triple(x: Int) -> Int = x * 3
         """)
         let stdUser = [LilaSourceFile(name: "main.lila", source: """
-        func main() {
+        fn main() {
             println(extra.math_helpers.triple(7))
         }
         """)]
@@ -1187,21 +1187,21 @@ final class LilaModuleTests: XCTestCase {
 
     func testReservedStdNamespaceRejectedInUserCode() async throws {
         await assertCompileError([
-            ("bad_std.lila", "module std\npublic func f() -> Int = 1"),
-            ("main.lila", "func main() {}"),
+            ("bad_std.lila", "module std\npublic fn f() -> Int = 1"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .reservedModuleName("std"))
         }
 
         await assertCompileError([
-            ("bad_sub.lila", "module std.custom\npublic func f() -> Int = 1"),
-            ("main.lila", "func main() {}"),
+            ("bad_sub.lila", "module std.custom\npublic fn f() -> Int = 1"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .reservedModuleName("std"))
         }
 
         await assertCompileError([
-            ("main.lila", "module std { public func f() -> Int = 1 }\nfunc main() {}"),
+            ("main.lila", "module std { public fn f() -> Int = 1 }\nfn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .reservedModuleName("std"))
         }
@@ -1215,21 +1215,21 @@ final class LilaModuleTests: XCTestCase {
             | Red
             | RGB(r: Int, g: Int, b: Int)
 
-        public func alpha() -> Int = 10
-        public func beta() -> Int = 20
-        func secret() -> Int = 99
+        public fn alpha() -> Int = 10
+        public fn beta() -> Int = 20
+        fn secret() -> Int = 99
         """)
 
         let mainAlias = ("main.lila", """
         open std.string as str
         open tools as tl
 
-        func checkLocal() -> Int {
+        fn checkLocal() -> Int {
             open tools { alpha as a, beta }
             return a() + beta()
         }
 
-        func main() {
+        fn main() {
             open tools { Color }
             let c1 := Color.Red
             let c2 := RGB(1, 2, 3)
@@ -1250,7 +1250,7 @@ final class LilaModuleTests: XCTestCase {
         // Module alias must NOT import unqualified members
         await assertCompileError([
             mod,
-            ("main.lila", "open tools as tl\nfunc main() { println(alpha()) }"),
+            ("main.lila", "open tools as tl\nfn main() { println(alpha()) }"),
         ]) { err in
             XCTAssertEqual(err, .undefinedFunction("alpha"))
         }
@@ -1258,21 +1258,21 @@ final class LilaModuleTests: XCTestCase {
         // Selective open excludes non-listed items and rejects missing/private items
         await assertCompileError([
             mod,
-            ("main.lila", "open tools { alpha }\nfunc main() { println(beta()) }"),
+            ("main.lila", "open tools { alpha }\nfn main() { println(beta()) }"),
         ]) { err in
             XCTAssertEqual(err, .undefinedFunction("beta"))
         }
 
         await assertCompileError([
             mod,
-            ("main.lila", "open tools { missingItem }\nfunc main() {}"),
+            ("main.lila", "open tools { missingItem }\nfn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .invalidOpenItem(module: "tools", item: "missingItem"))
         }
 
         await assertCompileError([
             mod,
-            ("main.lila", "open tools { secret }\nfunc main() {}"),
+            ("main.lila", "open tools { secret }\nfn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleDeclaration("tools.secret"))
         }
@@ -1281,9 +1281,9 @@ final class LilaModuleTests: XCTestCase {
     func testPublicOpenReexportsCyclesAndScopeRestrictions() async throws {
         let core = ("core.lila", """
         module core
-        public func addOne(x: Int) -> Int = x + 1
-        public func mulTwo(x: Int) -> Int = x * 2
-        func hiddenCore() -> Int = 7
+        public fn addOne(x: Int) -> Int = x + 1
+        public fn mulTwo(x: Int) -> Int = x * 2
+        fn hiddenCore() -> Int = 7
         """)
         let facade = ("facade.lila", """
         module facade
@@ -1295,7 +1295,7 @@ final class LilaModuleTests: XCTestCase {
         public open core
         """)
         let entry = ("main.lila", """
-        func main() {
+        fn main() {
             println(facade.inc(10))
             println(facade.mulTwo(4))
             println(facade.coreAlias.addOne(5))
@@ -1308,7 +1308,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             core,
             ("bad_facade.lila", "module bad_facade\npublic open core { hiddenCore }"),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleDeclaration("core.hiddenCore"))
         }
@@ -1316,7 +1316,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             core,
             ("bad_facade2.lila", "module bad_facade2\npublic open core { missingFn }"),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .invalidOpenItem(module: "core", item: "missingFn"))
         }
@@ -1325,7 +1325,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("a.lila", "module a\npublic open b"),
             ("b.lila", "module b\npublic open a"),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .circularReexport = err else {
                 XCTFail("expected circularReexport, got \(err)")
@@ -1336,18 +1336,18 @@ final class LilaModuleTests: XCTestCase {
         // `public open` forbidden inside block / `where`
         await assertCompileError([
             core,
-            ("main.lila", "func main() { public open core }"),
+            ("main.lila", "fn main() { public open core }"),
         ]) { err in
             XCTAssertEqual(err, .publicOpenNotAllowedInScope)
         }
         await assertCompileError([
             core,
             ("main.lila", """
-            func f(x: Int) -> Int = addOne(x)
+            fn f(x: Int) -> Int = addOne(x)
             where {
                 public open core
             }
-            func main() {}
+            fn main() {}
             """),
         ]) { err in
             XCTAssertEqual(err, .whereDeclNotAllowed(kind: "visibility modifier 'public'"))
@@ -1358,14 +1358,14 @@ final class LilaModuleTests: XCTestCase {
         // 1. File-level `private module parent.child` is visible from `parent`, inaccessible outside
         let parentFile = ("pkg/parent.lila", """
         module pkg
-        public func compute(x: Int) -> Int = pkg.internalHelper.bump(x)
+        public fn compute(x: Int) -> Int = pkg.internalHelper.bump(x)
         """)
         let internalFile = ("pkg/internal.lila", """
         private module pkg.internalHelper
-        public func bump(x: Int) -> Int = x + 100
+        public fn bump(x: Int) -> Int = x + 100
         """)
         let mainOk = ("main.lila", """
-        func main() {
+        fn main() {
             println(pkg.compute(5))
         }
         """)
@@ -1374,15 +1374,15 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             parentFile,
             internalFile,
-            ("main.lila", "func main() { println(pkg.internalHelper.bump(5)) }"),
+            ("main.lila", "fn main() { println(pkg.internalHelper.bump(5)) }"),
         ]) { err in
             XCTAssertEqual(err, .inaccessibleModule("pkg.internalHelper"))
         }
 
         // Single-segment `private module foo` at file level still forbidden
         await assertCompileError([
-            ("foo.lila", "private module foo\npublic func x() -> Int = 1"),
-            ("main.lila", "func main() {}"),
+            ("foo.lila", "private module foo\npublic fn x() -> Int = 1"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .privateFileLevelModule("foo"))
         }
@@ -1393,22 +1393,22 @@ final class LilaModuleTests: XCTestCase {
         fileprivate struct LocalToken {
             code: Int
         }
-        fileprivate func helperA(x: Int) -> Int {
+        fileprivate fn helperA(x: Int) -> Int {
             let t := LocalToken(code: x + 1)
             return t.code * 2
         }
         fileprivate module fileLocalMod {
-            public func ping() -> Int = 7
+            public fn ping() -> Int = 7
         }
-        public func apiA(x: Int) -> Int = helperA(x) + fileLocalMod.ping()
+        public fn apiA(x: Int) -> Int = helperA(x) + fileLocalMod.ping()
         """)
         let siblingB = ("lib/b.lila", """
         module lib
-        fileprivate func helperA(x: Int) -> Int = x + 50
-        public func apiB(x: Int) -> Int = helperA(x)
+        fileprivate fn helperA(x: Int) -> Int = x + 50
+        public fn apiB(x: Int) -> Int = helperA(x)
         """)
         let mainFp = ("main.lila", """
-        func main() {
+        fn main() {
             println(lib.apiA(3))
             println(lib.apiB(3))
         }
@@ -1418,15 +1418,15 @@ final class LilaModuleTests: XCTestCase {
         // Sibling file cannot call `helperA` or `fileLocalMod` from `a.lila`
         await assertCompileError([
             siblingA,
-            ("lib/c.lila", "module lib\npublic func bad() -> Int = helperA(1)"),
-            ("main.lila", "func main() {}"),
+            ("lib/c.lila", "module lib\npublic fn bad() -> Int = helperA(1)"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .undefinedFunction("helperA"))
         }
 
         // `fileprivate` forbidden inside struct / object / typespec / where
         await assertThrowsAsync(
-            try await runFiles([("main.lila", "struct Bad { fileprivate x: Int }\nfunc main() {}")])
+            try await runFiles([("main.lila", "struct Bad { fileprivate x: Int }\nfn main() {}")])
         ) { error in
             guard let parseErr = error as? LilaParseError else {
                 XCTFail("expected LilaParseError, got \(error)")
@@ -1435,7 +1435,7 @@ final class LilaModuleTests: XCTestCase {
             XCTAssertTrue(parseErr.description.contains("fileprivate"))
         }
         await assertThrowsAsync(
-            try await runFiles([("main.lila", "object Bad { fileprivate let x: Int := 1 }\nfunc main() {}")])
+            try await runFiles([("main.lila", "object Bad { fileprivate let x: Int := 1 }\nfn main() {}")])
         ) { error in
             guard let parseErr = error as? LilaParseError else {
                 XCTFail("expected LilaParseError, got \(error)")
@@ -1444,19 +1444,19 @@ final class LilaModuleTests: XCTestCase {
             XCTAssertTrue(parseErr.description.contains("fileprivate"))
         }
         await assertCompileError([
-            ("main.lila", "func f(x: Int) -> Int = g(x) where { fileprivate func g(y: Int) -> Int = y }\nfunc main() {}"),
+            ("main.lila", "fn f(x: Int) -> Int = g(x) where { fileprivate fn g(y: Int) -> Int = y }\nfn main() {}"),
         ]) { err in
             XCTAssertEqual(err, .whereDeclNotAllowed(kind: "visibility modifier 'fileprivate'"))
         }
 
-        // Signature leakage: module-`private` or `public` func cannot expose a `fileprivate` type
+        // Signature leakage: module-`private` or `public` fn cannot expose a `fileprivate` type
         await assertCompileError([
             ("lib/leak.lila", """
             module lib
             fileprivate struct Hidden { val: Int }
-            func leakFromModulePrivate(h: Hidden) -> Int = h.val
+            fn leakFromModulePrivate(h: Hidden) -> Int = h.val
             """),
-            ("main.lila", "func main() {}"),
+            ("main.lila", "fn main() {}"),
         ]) { err in
             guard case .publicSignatureExposesLessVisibleType = err else {
                 XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
@@ -1468,7 +1468,7 @@ final class LilaModuleTests: XCTestCase {
     func testStdlibTrustBoundaryPreludeAndDirectoryAlignment() async throws {
         // 1. User code cannot use `__Buffer<T>` or `__*` intrinsics
         await assertCompileError([
-            ("main.lila", "func main() { let b := __bufAlloc<Int>(2) }"),
+            ("main.lila", "fn main() { let b := __bufAlloc<Int>(2) }"),
         ]) { err in
             guard case .intrinsicRestrictedToStdlib = err else {
                 XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
@@ -1476,7 +1476,7 @@ final class LilaModuleTests: XCTestCase {
             }
         }
         await assertCompileError([
-            ("main.lila", "func main() { println(__strLen(\"abc\")) }"),
+            ("main.lila", "fn main() { println(__strLen(\"abc\")) }"),
         ]) { err in
             guard case .intrinsicRestrictedToStdlib = err else {
                 XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
@@ -1484,7 +1484,7 @@ final class LilaModuleTests: XCTestCase {
             }
         }
         await assertCompileError([
-            ("main.lila", "func bad(b: __Buffer<Int>) {}\nfunc main() {}"),
+            ("main.lila", "fn bad(b: __Buffer<Int>) {}\nfn main() {}"),
         ]) { err in
             guard case .intrinsicRestrictedToStdlib = err else {
                 XCTFail("expected intrinsicRestrictedToStdlib, got \(err)")
@@ -1494,8 +1494,8 @@ final class LilaModuleTests: XCTestCase {
 
         // 2. `std.prelude` auto-opens Array, FixedArray, assert, assertEq, panic; user symbols shadow cleanly
         let preludeShadow = """
-        func panic(msg: String) -> String = "user:" ++ msg
-        func main() {
+        fn panic(msg: String) -> String = "user:" ++ msg
+        fn main() {
             let a := [10, 20]
             assertEq(a.count(), 2)
             assert(a[0] == 10, "ok")
@@ -1512,10 +1512,10 @@ final class LilaModuleTests: XCTestCase {
 
         let badFile = tempRoot.appendingPathComponent("std/right/wrong.lila")
         try fm.createDirectory(at: badFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "module std.wrong\npublic func f() -> Int = 1\n".write(to: badFile, atomically: true, encoding: .utf8)
+        try "module std.wrong\npublic fn f() -> Int = 1\n".write(to: badFile, atomically: true, encoding: .utf8)
 
         let alignResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
-            files: [LilaSourceFile(name: "main.lila", source: "func main() { println(std.wrong.f()) }")],
+            files: [LilaSourceFile(name: "main.lila", source: "fn main() { println(std.wrong.f()) }")],
             stdlibPath: tempRoot.path
         )
         XCTAssertEqual(alignResult.output, "1\n")

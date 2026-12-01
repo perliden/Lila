@@ -17,7 +17,7 @@ struct Resource {
 }
 
 @pure
-func resLabel(id: Int) -> String {
+fn resLabel(id: Int) -> String {
     if id == 1 { return "1" }
     if id == 2 { return "2" }
     if id == 5 { return "5" }
@@ -30,31 +30,31 @@ struct Box {
 }
 
 @sideEffects(IO.Console)
-func traceArg(label: String, v: Int) -> Int {
+fn traceArg(label: String, v: Int) -> Int {
     println("eval:" ++ label)
     return v
 }
 
 @sideEffects(IO.Console)
-func combine(a: Int, b: Int) -> Int {
+fn combine(a: Int, b: Int) -> Int {
     println("executing combine")
     return a + b
 }
 
 @pure
-func square(n: Int) -> Int = n * n
+fn square(n: Int) -> Int = n * n
 
 @sideEffects(IO.Console)
-func logMessage(msg: String) {
+fn logMessage(msg: String) {
     println("log:" ++ msg)
 }
 
-func readLocalBox(b: local ptr Box) -> Int = b.val
+fn readLocalBox(b: local ptr Box) -> Int = b.val
 
-func consumePair(takes a: single ptr Resource, takes b: single ptr Resource) {}
+fn consumePair(takes a: single ptr Resource, takes b: single ptr Resource) {}
 
 @sideEffects(IO)
-func inspectAndExecute<R>(takes comptime job: single ptr @sideEffects(IO) Invocation<R>) -> R {
+fn inspectAndExecute<R>(takes comptime job: single ptr @sideEffects(IO) Invocation<R>) -> R {
     let argCount := comptime reflect.args(job).count()
     let retName := comptime reflect.returnType(job).name()
     let pureFlag := comptime reflect.isPure(job)
@@ -72,14 +72,14 @@ func inspectAndExecute<R>(takes comptime job: single ptr @sideEffects(IO) Invoca
     return execute(takes job)
 }
 
-func bumpResource(takes r: single ptr Resource) -> single ptr Resource {
+fn bumpResource(takes r: single ptr Resource) -> single ptr Resource {
     return Resource(id: r.id + 10)
 }
 
 @pure
-func readSharedBox(p: multiple ptr Box) -> Int = p.val * 2
+fn readSharedBox(p: multiple ptr Box) -> Int = p.val * 2
 
-func main() {
+fn main() {
     // 1. Eager left-to-right argument evaluation on `invocation`, then `execute`
     let inv1 := invocation combine(traceArg("first", 10), traceArg("second", 32))
     println("invocation created")
