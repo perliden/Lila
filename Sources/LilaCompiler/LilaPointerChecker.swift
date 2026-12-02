@@ -1070,6 +1070,10 @@ extension LilaTypeChecker {
                 let actualBaseType = valType.pointeeType ?? valType
                 let expectedBaseType = param.type.pointeeType ?? param.type
                 if param.type.isPointer {
+                    if !valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type) {
+                        try checkImplicitNewtypeConversion(from: valType, to: param.type, ctx: &ctx)
+                        return
+                    }
                     guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
                         throw LilaCompileError.typeMismatch(
                             expected: param.type.descriptionName,
@@ -1077,12 +1081,7 @@ extension LilaTypeChecker {
                         )
                     }
                 } else if !valType.isPointer {
-                    guard isTypeAssignable(valType, to: param.type) else {
-                        throw LilaCompileError.typeMismatch(
-                            expected: param.type.descriptionName,
-                            actual: valType.descriptionName
-                        )
-                    }
+                    try checkTypeAssignableOrImplicitNewtype(actual: valType, expected: param.type, ctx: &ctx)
                 } else {
                     guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
                         throw LilaCompileError.typeMismatch(
@@ -1208,7 +1207,10 @@ extension LilaTypeChecker {
                             "'\(varName)' is captured by the closure and cannot be given away inside it, because the closure may be called more than once"
                         )
                     }
-                    let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
+                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.env.eraseToRuntimeType(valType)
+                        : valType
+                    let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
                     if case .localPtr = srcKind {
                         throw LilaCompileError.pointerError(code: .LP005, message: "local access cannot be passed to 'takes' parameter '\(param.name)'")
                     }
@@ -1219,7 +1221,7 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError(code: .LP005, message: "local access cannot be passed to 'takes' parameter '\(param.name)'")
                     }
                     try verifyBaseType(valType)
-                    let nonCopyable = isNonCopyable(valType, ctx: ctx)
+                    let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
                         throw LilaCompileError.pointerError(
                             code: diag,
@@ -1256,8 +1258,11 @@ extension LilaTypeChecker {
                 let (checkedExpr, evaluatedType, _) = try evaluateArg()
                 valType = evaluatedType
                 try verifyBaseType(valType)
-                let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
-                let nonCopyable = isNonCopyable(valType, ctx: ctx)
+                let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                    ? ctx.env.eraseToRuntimeType(valType)
+                    : valType
+                let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+                let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
                 if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
                     throw LilaCompileError.pointerError(
                         code: diag,
@@ -1294,8 +1299,11 @@ extension LilaTypeChecker {
                             "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to non-local parameter '\(param.name)' of type '\(param.type.descriptionName)'; use a 'local' pointer parameter"
                         )
                     }
-                    let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
-                    let nonCopyable = isNonCopyable(valType, ctx: ctx)
+                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.env.eraseToRuntimeType(valType)
+                        : valType
+                    let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+                    let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
                         throw LilaCompileError.pointerError(
                             code: diag,
@@ -1395,8 +1403,11 @@ extension LilaTypeChecker {
                         )
                     }
                 } else {
-                    let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
-                    let nonCopyable = !isTemp && isNonCopyable(valType, ctx: ctx)
+                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.env.eraseToRuntimeType(valType)
+                        : valType
+                    let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+                    let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
                         throw LilaCompileError.pointerError(
                             code: diag,
@@ -1454,8 +1465,11 @@ extension LilaTypeChecker {
                         )
                     }
                 } else {
-                    let srcKind = sourceKind(for: arg.expr, type: valType, ctx: ctx)
-                    let nonCopyable = !isTemp && isNonCopyable(valType, ctx: ctx)
+                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.env.eraseToRuntimeType(valType)
+                        : valType
+                    let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+                    let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
                         if diag == .LP009, targetMode == .byValue,
                            case .pointer(let lk, .function) = valType, lk.isLocal {
@@ -1698,9 +1712,27 @@ extension LilaTypeChecker {
                     }
                 }
 
+                if ctx.env.isImmediateNewtypeConversion(from: inferredType, to: target) {
+                    try checkImplicitNewtypeConversion(from: inferredType, to: target, ctx: &ctx)
+                    let (finalExpr, _, localOrigin) = try checkAndLowerPointerValueTransfer(
+                        rawValueExpr: rawValueExpr,
+                        loweredValue: loweredValue,
+                        inferredType: ctx.env.eraseToRuntimeType(inferredType),
+                        targetType: target,
+                        isMutableBinding: isMutableBinding,
+                        contextDesc: contextDesc,
+                        ctx: &ctx
+                    )
+                    return (finalExpr, target, localOrigin)
+                }
+
                 // Case 2: RHS is an ordinary value — allowed ONLY if fresh (Section 5.2 / 5.3)
-                guard isTypeAssignable(inferredType, to: targetPointee) else {
-                    throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+                if !isTypeAssignable(inferredType, to: targetPointee) {
+                    if ctx.env.isImmediateNewtypeConversion(from: inferredType, to: targetPointee) {
+                        try checkImplicitNewtypeConversion(from: inferredType, to: targetPointee, ctx: &ctx)
+                    } else {
+                        throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+                    }
                 }
                 if isAddressablePath(rawValueExpr, ctx: ctx) {
                     throw LilaCompileError.pointerError(
@@ -1715,6 +1747,20 @@ extension LilaTypeChecker {
             }
 
             // Target is non-pointer type
+            if ctx.env.isImmediateNewtypeConversion(from: inferredType, to: target) {
+                try checkImplicitNewtypeConversion(from: inferredType, to: target, ctx: &ctx)
+                let (finalExpr, _, localOrigin) = try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: rawValueExpr,
+                    loweredValue: loweredValue,
+                    inferredType: ctx.env.eraseToRuntimeType(inferredType),
+                    targetType: ctx.env.eraseToRuntimeType(target),
+                    isMutableBinding: isMutableBinding,
+                    contextDesc: contextDesc,
+                    ctx: &ctx
+                )
+                return (finalExpr, target, localOrigin)
+            }
+
             if case .pointer(let srcKind, let srcPointee) = inferredType {
                 if srcKind.isLocal {
                     throw LilaCompileError.pointerError(

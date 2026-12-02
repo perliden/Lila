@@ -1410,7 +1410,7 @@ public final class LilaInterpreter: Sendable {
 
     public init(
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner,
+        strictness: LilaStrictnessLevel = .easy,
         output: @escaping OutputHandler = { Swift.print($0, terminator: "") },
         warningHandler: @escaping WarningHandler = { _ in }
     ) {
@@ -1423,7 +1423,7 @@ public final class LilaInterpreter: Sendable {
 
     public init(
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner,
+        strictness: LilaStrictnessLevel = .easy,
         runtimeHost: LilaRuntimeHost,
         warningHandler: @escaping WarningHandler = { _ in }
     ) {
@@ -3396,7 +3396,7 @@ public final class LilaInterpreter: Sendable {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) throws {
         _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath, sourceRoot: sourceRoot, backend: backend, strictness: strictness)
     }
@@ -3407,7 +3407,7 @@ public final class LilaInterpreter: Sendable {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) throws -> [LilaCompileWarning] {
         let parsedFiles = try files.map {
             LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
@@ -3429,7 +3429,7 @@ public final class LilaInterpreter: Sendable {
         includeBytecode: Bool = false,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) throws -> String {
         let parsedFiles = try files.map {
             LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
@@ -3455,7 +3455,7 @@ public final class LilaInterpreter: Sendable {
         source: String,
         includeBytecode: Bool = false,
         stdlibPath: String? = nil,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) throws -> String {
         try dumpIR(files: [LilaSourceFile(name: "main.lila", source: source)], includeBytecode: includeBytecode, stdlibPath: stdlibPath, strictness: strictness)
     }
@@ -3529,7 +3529,7 @@ public final class LilaInterpreter: Sendable {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> String {
         try await runAndCaptureOutputWithWarnings(
             files: files,
@@ -3548,7 +3548,7 @@ public final class LilaInterpreter: Sendable {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = OutputCollector()
         let warningCollector = WarningCollector()
@@ -3700,7 +3700,7 @@ public final class LilaInterpreter: Sendable {
         programArgs: [String] = [],
         environment: LilaEnvironment = LilaEnvironment(),
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (stdout: String, stderr: String) {
         try await runAndCaptureIO(
             files: [LilaSourceFile(name: "main.lila", source: source)],
@@ -3721,7 +3721,7 @@ public final class LilaInterpreter: Sendable {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (stdout: String, stderr: String) {
         let outCollector = OutputCollector()
         let errCollector = OutputCollector()
@@ -3767,7 +3767,7 @@ public final class LilaInterpreter: Sendable {
         source: String,
         environment: LilaEnvironment = LilaEnvironment(),
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> String {
         try await runAndCaptureOutputWithWarnings(source: source, environment: environment, backend: backend, strictness: strictness).output
     }
@@ -3777,7 +3777,7 @@ public final class LilaInterpreter: Sendable {
         source: String,
         environment: LilaEnvironment = LilaEnvironment(),
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = OutputCollector()
         let warningCollector = WarningCollector()
@@ -3800,7 +3800,7 @@ public final class LilaInterpreter: Sendable {
         source: String,
         environment: LilaEnvironment = LilaEnvironment(),
         backend: LilaExecutionBackend = .vm,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, value: LilaValue?) {
         let collector = OutputCollector()
         let interpreter = LilaInterpreter(backend: backend, strictness: strictness) { text in

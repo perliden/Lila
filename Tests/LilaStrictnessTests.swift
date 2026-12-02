@@ -4,21 +4,21 @@ import XCTest
 final class LilaStrictnessTests: XCTestCase {
     private func run(
         _ source: String,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, strictness: strictness)
     }
 
     private func runFiles(
         _ files: [LilaSourceFile],
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         try await LilaInterpreter.runAndCaptureOutputWithWarnings(files: files, strictness: strictness)
     }
 
     private func check(
         _ source: String,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) throws -> [LilaCompileWarning] {
         try LilaInterpreter.checkOnlyWithWarnings(
             files: [LilaSourceFile(name: "main.lila", source: source)],
@@ -29,7 +29,7 @@ final class LilaStrictnessTests: XCTestCase {
     private func checkFiles(
         _ files: [LilaSourceFile],
         stdlibPath: String? = nil,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) throws -> [LilaCompileWarning] {
         try LilaInterpreter.checkOnlyWithWarnings(
             files: files,
@@ -40,7 +40,7 @@ final class LilaStrictnessTests: XCTestCase {
 
     private func assertCompileError(
         _ source: String,
-        strictness: LilaStrictnessLevel = .beginner,
+        strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line,
         check: (LilaCompileError) -> Void = { _ in }
@@ -57,7 +57,7 @@ final class LilaStrictnessTests: XCTestCase {
 
     private func assertCheckError(
         _ files: [LilaSourceFile],
-        strictness: LilaStrictnessLevel = .beginner,
+        strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line,
         check: (LilaCompileError) -> Void = { _ in }
@@ -88,15 +88,15 @@ final class LilaStrictnessTests: XCTestCase {
         }
         """
 
-        // Beginner: warnings for x, y, i (not _ignored)
-        let (_, begWarnings) = try await run(unusedSrc, strictness: .beginner)
+        // Easy: warnings for x, y, i (not _ignored)
+        let (_, begWarnings) = try await run(unusedSrc, strictness: .easy)
         XCTAssertTrue(begWarnings.contains { $0.description.contains("[unusedLocal]") && $0.description.contains("'x'") })
         XCTAssertTrue(begWarnings.contains { $0.description.contains("[unusedLocal]") && $0.description.contains("'y'") })
         XCTAssertTrue(begWarnings.contains { $0.description.contains("[unusedLocal]") && $0.description.contains("'i'") })
         XCTAssertFalse(begWarnings.contains { $0.description.contains("_ignored") })
 
-        // Strict: warnings for unusedLocal (not redundant unnecessaryMutability on unread y)
-        let (_, strictWarnings) = try await run(unusedSrc, strictness: .strict)
+        // Moderate: warnings for unusedLocal (not redundant unnecessaryMutability on unread y)
+        let (_, strictWarnings) = try await run(unusedSrc, strictness: .moderate)
         XCTAssertTrue(strictWarnings.contains { $0.description.contains("[unusedLocal]") && $0.description.contains("'y'") })
         XCTAssertFalse(strictWarnings.contains { $0.description.contains("[unnecessaryMutability]") && $0.description.contains("'y'") })
 
@@ -152,11 +152,11 @@ final class LilaStrictnessTests: XCTestCase {
             work()
         }
         """
-        let (_, begWarnings) = try await run(src, strictness: .beginner)
+        let (_, begWarnings) = try await run(src, strictness: .easy)
         XCTAssertEqual(begWarnings.count, 1)
         XCTAssertTrue(begWarnings[0].description.contains("[discardedResult]"))
 
-        let (_, strictWarnings) = try await run(src, strictness: .strict)
+        let (_, strictWarnings) = try await run(src, strictness: .moderate)
         XCTAssertEqual(strictWarnings.count, 1)
         XCTAssertTrue(strictWarnings[0].description.contains("[discardedResult]"))
 
@@ -164,7 +164,7 @@ final class LilaStrictnessTests: XCTestCase {
             XCTAssertTrue(err.description.contains("[discardedResult]"), "got: \(err.description)")
         }
 
-        // `let _ := work()` silences discardedResult in beginner and strict; `try` does not warn
+        // `let _ := work()` silences discardedResult in easy and strict; `try` does not warn
         let silencedSrc = """
         fn work() -> Result<Void, String> {
             return Ok
@@ -178,9 +178,9 @@ final class LilaStrictnessTests: XCTestCase {
             let _ := caller()
         }
         """
-        let (_, bw) = try await run(silencedSrc, strictness: .beginner)
+        let (_, bw) = try await run(silencedSrc, strictness: .easy)
         XCTAssertTrue(bw.isEmpty, "unexpected warnings: \(bw)")
-        let (_, sw) = try await run(silencedSrc, strictness: .strict)
+        let (_, sw) = try await run(silencedSrc, strictness: .moderate)
         XCTAssertTrue(sw.isEmpty, "unexpected warnings: \(sw)")
     }
 
@@ -198,10 +198,10 @@ final class LilaStrictnessTests: XCTestCase {
             greet("Lila", 42)
         }
         """
-        let (_, bw) = try await run(src, strictness: .beginner)
+        let (_, bw) = try await run(src, strictness: .easy)
         XCTAssertFalse(bw.contains { $0.description.contains("[unusedParameter]") })
 
-        let (_, sw) = try await run(src, strictness: .strict)
+        let (_, sw) = try await run(src, strictness: .moderate)
         XCTAssertTrue(sw.contains { $0.description.contains("[unusedParameter]") && $0.description.contains("'extra'") })
 
         await assertCompileError(src, strictness: .laborious) { err in
@@ -272,12 +272,12 @@ final class LilaStrictnessTests: XCTestCase {
         XCTAssertFalse(try checkFiles([
             LilaSourceFile(name: "mathlib.lila", source: modSrc),
             LilaSourceFile(name: "main.lila", source: wholeUnusedEntry),
-        ], strictness: .beginner).contains { $0.description.contains("[unusedOpen]") })
+        ], strictness: .easy).contains { $0.description.contains("[unusedOpen]") })
 
         let wholeStrict = try checkFiles([
             LilaSourceFile(name: "mathlib.lila", source: modSrc),
             LilaSourceFile(name: "main.lila", source: wholeUnusedEntry),
-        ], strictness: .strict)
+        ], strictness: .moderate)
         XCTAssertTrue(wholeStrict.contains { $0.description.contains("[unusedOpen]") })
 
         assertCheckError([
@@ -299,7 +299,7 @@ final class LilaStrictnessTests: XCTestCase {
         let selWarnings = try checkFiles([
             LilaSourceFile(name: "mathlib.lila", source: modSrc),
             LilaSourceFile(name: "main.lila", source: selectiveSrc),
-        ], strictness: .strict)
+        ], strictness: .moderate)
         XCTAssertTrue(selWarnings.contains { $0.description.contains("[unusedOpen]") && $0.description.contains("M") })
         XCTAssertTrue(selWarnings.contains { $0.description.contains("[unusedOpen]") && $0.description.contains("tripleFn") })
         XCTAssertFalse(selWarnings.contains { $0.description.contains("[unusedOpen]") && $0.description.contains("'dbl'") })
@@ -330,10 +330,10 @@ final class LilaStrictnessTests: XCTestCase {
             println(localX + globalCounter)
         }
         """
-        let (_, bw) = try await run(unmutatedVarSrc, strictness: .beginner)
+        let (_, bw) = try await run(unmutatedVarSrc, strictness: .easy)
         XCTAssertFalse(bw.contains { $0.description.contains("[unnecessaryMutability]") })
 
-        let (_, sw) = try await run(unmutatedVarSrc, strictness: .strict)
+        let (_, sw) = try await run(unmutatedVarSrc, strictness: .moderate)
         XCTAssertTrue(sw.contains { $0.description.contains("[unnecessaryMutability]") && $0.description.contains("'localX'") })
         XCTAssertTrue(sw.contains { $0.description.contains("[unnecessaryMutability]") && $0.description.contains("'globalCounter'") })
 
@@ -423,9 +423,9 @@ final class LilaStrictnessTests: XCTestCase {
             public fn get() -> Int = self.count
         }
         """
-        XCTAssertTrue(try checkFiles([LilaSourceFile(name: "docs_test.lila", source: missingSrc)], strictness: .beginner).isEmpty)
+        XCTAssertTrue(try checkFiles([LilaSourceFile(name: "docs_test.lila", source: missingSrc)], strictness: .easy).isEmpty)
 
-        let strictWarnings = try checkFiles([LilaSourceFile(name: "docs_test.lila", source: missingSrc)], strictness: .strict)
+        let strictWarnings = try checkFiles([LilaSourceFile(name: "docs_test.lila", source: missingSrc)], strictness: .moderate)
         XCTAssertGreaterThanOrEqual(strictWarnings.count, 6)
         XCTAssertTrue(strictWarnings.allSatisfy { $0.description.contains("[missingDocumentation]") })
 
@@ -518,7 +518,7 @@ final class LilaStrictnessTests: XCTestCase {
     // MARK: - 7. Rules 7 & 8: tryForbidden & unexaminedResult
 
     func testTryForbiddenAndUnexaminedResultInLaborious() async throws {
-        // `try` allowed in beginner/strict, forbidden in laborious
+        // `try` allowed in easy/strict, forbidden in laborious
         let trySrc = """
         fn inner() -> Result<Int, String> = Ok(10)
         fn outer() -> Result<Int, String> {
@@ -529,8 +529,8 @@ final class LilaStrictnessTests: XCTestCase {
             let _ := outer()
         }
         """
-        _ = try await run(trySrc, strictness: .beginner)
-        _ = try await run(trySrc, strictness: .strict)
+        _ = try await run(trySrc, strictness: .easy)
+        _ = try await run(trySrc, strictness: .moderate)
         await assertCompileError(trySrc, strictness: .laborious) { err in
             XCTAssertTrue(err.description.contains("[tryForbidden]"), "got: \(err.description)")
         }
@@ -545,7 +545,7 @@ final class LilaStrictnessTests: XCTestCase {
             }
         }
         """
-        _ = try await run(wildcardMatchSrc, strictness: .strict)
+        _ = try await run(wildcardMatchSrc, strictness: .moderate)
         await assertCompileError(wildcardMatchSrc, strictness: .laborious) { err in
             XCTAssertTrue(err.description.contains("[unexaminedResult]"), "got: \(err.description)")
         }
@@ -670,8 +670,8 @@ final class LilaStrictnessTests: XCTestCase {
     // MARK: - 8. Scoping, Precedence, Multi-file, std, Syntax Errors & Identifier Compatibility
 
     func testScopingPrecedenceAndGradualAdoption() async throws {
-        // File-level `@strictness(laborious)` overrides CLI `--strictness=beginner`,
-        // while inline `@strictness(beginner) module` overrides outer `laborious` AND vice versa.
+        // File-level `@strictness(laborious)` overrides CLI `--strictness=easy`,
+        // while inline `@strictness(easy) module` overrides outer `laborious` AND vice versa.
         let libFile = LilaSourceFile(name: "lib.lila", source: """
         @strictness(laborious)
         /// Core math module.
@@ -681,7 +681,7 @@ final class LilaStrictnessTests: XCTestCase {
         public fn add(a: Int, b: Int) -> Int = a + b
 
         /// Legacy helper submodule allowed to opt down.
-        @strictness(beginner)
+        @strictness(easy)
         public module legacy {
             public fn oldHelper(unusedParam: Int) -> Int = 5
         }
@@ -699,7 +699,7 @@ final class LilaStrictnessTests: XCTestCase {
         }
         """)
 
-        let (out, warnings) = try await runFiles([libFile, entryFile], strictness: .beginner)
+        let (out, warnings) = try await runFiles([libFile, entryFile], strictness: .easy)
         XCTAssertEqual(out, "10\n")
         XCTAssertTrue(warnings.isEmpty, "unexpected warnings: \(warnings)")
 
@@ -712,7 +712,7 @@ final class LilaStrictnessTests: XCTestCase {
         public fn fnA() -> Int = 4
         """)
         let partB = LilaSourceFile(name: "part_b.lila", source: """
-        @strictness(beginner)
+        @strictness(easy)
         module split_mod
 
         public fn fnB(unused: Int) -> Int = 6
@@ -724,7 +724,7 @@ final class LilaStrictnessTests: XCTestCase {
             println(fnA() + fnB(0))
         }
         """)
-        let (splitOut, splitWarnings) = try await runFiles([partA, partB, splitMain], strictness: .beginner)
+        let (splitOut, splitWarnings) = try await runFiles([partA, partB, splitMain], strictness: .easy)
         XCTAssertEqual(splitOut, "10\n")
         XCTAssertTrue(splitWarnings.isEmpty, "unexpected warnings: \(splitWarnings)")
 
@@ -765,15 +765,17 @@ final class LilaStrictnessTests: XCTestCase {
     }
 
     func testStrictnessParseAndPlacementErrorsAndIdentifierUsage() async throws {
-        // Parse errors on invalid strictness level or bad placement
+        // Parse errors on invalid/removed strictness levels or bad placement
         for badSource in [
             "@strictness(rigorous)\nfn main() {}",
+            "@strictness(beginner)\nfn main() {}",
+            "@strictness(strict)\nfn main() {}",
             "@strictness()\nfn main() {}",
             "module foo\n@strictness(laborious)\nfn main() {}",
             "let x := 1\n@strictness(laborious)\nfn main() {}",
-            "@strictness(strict)\n@strictness(laborious)\nmodule m",
-            "@strictness(strict) fn f() {}\nfn main() {}",
-            "fn f() {\n    @strictness(strict)\n    let x := 1\n}\nfn main() {}",
+            "@strictness(moderate)\n@strictness(laborious)\nmodule m",
+            "@strictness(moderate) fn f() {}\nfn main() {}",
+            "fn f() {\n    @strictness(moderate)\n    let x := 1\n}\nfn main() {}",
         ] {
             XCTAssertThrowsError(try parseLila(source: badSource), "expected parse error for:\n\(badSource)")
         }
@@ -806,21 +808,21 @@ final class LilaStrictnessTests: XCTestCase {
         }
         let env = LilaEnvironment()
         let warnings = Collector()
-        let repl = LilaInterpreter(backend: .vm, strictness: .beginner, warningHandler: { w in
+        let repl = LilaInterpreter(backend: .vm, strictness: .easy, warningHandler: { w in
             warnings.items.append(w)
         })
 
         // Beginner turn: unused parameter allowed
-        _ = try await repl.runInteractive(source: "fn f(unused: Int) -> Int = 1", environment: env, strictness: .beginner)
+        _ = try await repl.runInteractive(source: "fn f(unused: Int) -> Int = 1", environment: env, strictness: .easy)
         XCTAssertFalse(warnings.items.contains { $0.description.contains("[unusedParameter]") })
 
         // Switch to strict: unused parameter warns
-        _ = try await repl.runInteractive(source: "fn g(unused: Int) -> Int = 2", environment: env, strictness: .strict)
+        _ = try await repl.runInteractive(source: "fn g(unused: Int) -> Int = 2", environment: env, strictness: .moderate)
         XCTAssertTrue(warnings.items.contains { $0.description.contains("[unusedParameter]") && $0.description.contains("'unused'") })
 
         // Top-level @strictness rejected in REPL
         do {
-            _ = try await repl.runInteractive(source: "@strictness(laborious)", environment: env, strictness: .beginner)
+            _ = try await repl.runInteractive(source: "@strictness(laborious)", environment: env, strictness: .easy)
             XCTFail("Expected top-level @strictness directive to fail in REPL")
         } catch let err as LilaCompileError {
             XCTAssertTrue(err.description.contains("@strictness"), "got: \(err)")
@@ -833,7 +835,7 @@ final class LilaStrictnessTests: XCTestCase {
             module repl_strict {
                 public fn bad(u: Int) -> Int = 1
             }
-            """, environment: env, strictness: .beginner)
+            """, environment: env, strictness: .easy)
             XCTFail("Expected missingDocumentation error inside laborious REPL inline module")
         } catch let err as LilaCompileError {
             XCTAssertTrue(err.description.contains("[missingDocumentation]"), "got: \(err)")
@@ -883,8 +885,8 @@ final class LilaStrictnessTests: XCTestCase {
             return (proc.terminationStatus, out, err)
         }
 
-        // `--strictness=strict`: exits 0 and prints warning to stderr
-        let strictRes = try runCLI(["check", "--strictness=strict", srcFile.path])
+        // `--strictness=moderate`: exits 0 and prints warning to stderr
+        let strictRes = try runCLI(["check", "--strictness=moderate", srcFile.path])
         XCTAssertEqual(strictRes.status, 0, "stderr: \(strictRes.stderr)")
         XCTAssertTrue(strictRes.stderr.contains("Warning: [unusedParameter]"), "stderr: \(strictRes.stderr)")
 
@@ -893,15 +895,335 @@ final class LilaStrictnessTests: XCTestCase {
         XCTAssertNotEqual(labRes.status, 0)
         XCTAssertTrue(labRes.stderr.contains("[unusedParameter]"), "stderr: \(labRes.stderr)")
 
-        // Invalid `--strictness=bogus`: exits non-zero
-        let badFlagRes = try runCLI(["check", "--strictness=bogus", srcFile.path])
-        XCTAssertNotEqual(badFlagRes.status, 0)
-        XCTAssertTrue(badFlagRes.stderr.contains("unknown strictness level"))
+        // Invalid `--strictness=bogus` and removed names `--strictness=beginner` / `--strictness=strict`: exit non-zero
+        for oldOrBad in ["bogus", "beginner", "strict"] {
+            let badFlagRes = try runCLI(["check", "--strictness=\(oldOrBad)", srcFile.path])
+            XCTAssertNotEqual(badFlagRes.status, 0)
+            XCTAssertTrue(badFlagRes.stderr.contains("unknown strictness level"))
+        }
 
         // REPL `:strictness` and `:strictness laborious`
         let replRes = try runCLI([], stdin: ":strictness\n:strictness laborious\nfn u(a: Int) -> Int = 1\nexit\n")
-        XCTAssertTrue(replRes.stdout.contains("Strictness: beginner"), "stdout: \(replRes.stdout)")
+        XCTAssertTrue(replRes.stdout.contains("Strictness: easy"), "stdout: \(replRes.stdout)")
         XCTAssertTrue(replRes.stdout.contains("Strictness set to laborious"), "stdout: \(replRes.stdout)")
         XCTAssertTrue(replRes.stderr.contains("[unusedParameter]"), "stderr: \(replRes.stderr)")
+    }
+
+    // MARK: - 10. Newtype Conversions Across Strictness Levels
+
+    func testNewtypeImplicitAndExplicitConversionsAcrossStrictnessLevels() async throws {
+        let implicitBidirectionalSrc = """
+        newtype Customer = Int
+
+        fn greetCustomer(c: Customer) -> Int {
+            let raw: Int := c
+            return raw + 1
+        }
+
+        fn makeCustomer(id: Int) -> Customer {
+            return id
+        }
+
+        fn singleExprWrap(id: Int) -> Customer = id
+        fn singleExprUnwrap(c: Customer) -> Int = c
+
+        @sideEffects(IO.Console)
+        fn main() {
+            let c1: Customer := 100
+            let c2 := makeCustomer(200)
+            let c3 := singleExprWrap(300)
+            let raw1: Int := c1
+            var raw2: Int := 0
+            raw2 := c2
+            let sum := greetCustomer(10) + raw1 + raw2 + singleExprUnwrap(c3)
+            println(sum)
+        }
+        """
+
+        // Easy: implicit conversions succeed silently on both VM and tree-walk backends
+        for backend in [LilaExecutionBackend.vm, .treeWalk] {
+            let (out, warnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+                source: implicitBidirectionalSrc,
+                backend: backend,
+                strictness: .easy
+            )
+            XCTAssertEqual(out, "611\n")
+            XCTAssertTrue(warnings.isEmpty, "unexpected warnings in easy (\(backend)): \(warnings)")
+        }
+
+        // Moderate: implicit conversions succeed with [implicitNewtypeConversion] warnings
+        for backend in [LilaExecutionBackend.vm, .treeWalk] {
+            let (out, warnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+                source: implicitBidirectionalSrc,
+                backend: backend,
+                strictness: .moderate
+            )
+            XCTAssertEqual(out, "611\n")
+            XCTAssertFalse(warnings.isEmpty, "expected warnings in moderate (\(backend))")
+            XCTAssertTrue(
+                warnings.allSatisfy { $0.description.contains("[implicitNewtypeConversion]") },
+                "unexpected warnings in moderate: \(warnings)"
+            )
+        }
+
+        // Laborious: implicit conversion produces compile error
+        await assertCompileError(implicitBidirectionalSrc, strictness: .laborious) { err in
+            XCTAssertTrue(err.description.contains("[implicitNewtypeConversion]"), "got: \(err.description)")
+        }
+
+        // Explicit conversions succeed with zero warnings at all three levels
+        let explicitSrc = """
+        newtype Customer = Int
+
+        fn greetCustomer(c: Customer) -> Int {
+            let raw: Int := Int(c)
+            return raw + 1
+        }
+
+        fn makeCustomer(id: Int) -> Customer {
+            return Customer(id)
+        }
+
+        @sideEffects(IO.Console)
+        fn main() {
+            let id: Int := 123
+            let customer: Customer := Customer(id)
+            let raw: Int := Int(customer)
+            let fromFn := makeCustomer(10)
+            println(greetCustomer(fromFn) + raw)
+        }
+        """
+        for level in [LilaStrictnessLevel.easy, .moderate, .laborious] {
+            for backend in [LilaExecutionBackend.vm, .treeWalk] {
+                let (out, warnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+                    source: explicitSrc,
+                    backend: backend,
+                    strictness: level
+                )
+                XCTAssertEqual(out, "134\n")
+                XCTAssertTrue(warnings.isEmpty, "unexpected warnings at \(level): \(warnings)")
+            }
+        }
+    }
+
+    func testNewtypeContextualSitesConditionsAndConstructorsAcrossStrictnessLevels() async throws {
+        let contextualSrc = """
+        newtype Flag = Bool
+        newtype SmallId = Int32
+        newtype Name = String
+        newtype IntList = Array<Int>
+
+        struct Box {
+            id: SmallId
+            flag: Flag
+        }
+
+        union Wrapper =
+            | Val(value: SmallId)
+
+        @sideEffects(IO.Console)
+        fn main() {
+            let f: Flag := true
+            var count: Int := 0
+            if f {
+                count := count + 1
+            }
+            var keep: Flag := false
+            while keep {
+                count := count + 10
+            }
+            let b := Box(id: 42, flag: f)
+            let w := Val(7)
+            let list: IntList := [1, 2, 3]
+            let rawList: Array<Int> := list
+            let msg: Name := "ok"
+            println(msg)
+            println(Int32(b.id))
+            println(rawList.count())
+            println(count)
+            match w {
+                Val(v) => { println(Int32(v)) }
+            }
+        }
+        """
+
+        let (easyOut, easyWarnings) = try await run(contextualSrc, strictness: .easy)
+        XCTAssertEqual(easyOut, "ok\n42\n3\n1\n7\n")
+        XCTAssertTrue(easyWarnings.isEmpty, "unexpected warnings in easy: \(easyWarnings)")
+
+        let (modOut, modWarnings) = try await run(contextualSrc, strictness: .moderate)
+        XCTAssertEqual(modOut, "ok\n42\n3\n1\n7\n")
+        XCTAssertTrue(modWarnings.contains { $0.description.contains("[implicitNewtypeConversion]") })
+
+        await assertCompileError(contextualSrc, strictness: .laborious) { err in
+            XCTAssertTrue(err.description.contains("[implicitNewtypeConversion]"), "got: \(err.description)")
+        }
+    }
+
+    func testUnrelatedAndNestedNewtypesRemainRestrictedAtAllStrictnessLevels() async throws {
+        // Unrelated newtypes never convert implicitly, even at easy
+        let unrelatedAssign = """
+        newtype CustomerId = Int
+        newtype ProductId = Int
+        fn main() {
+            let customer: CustomerId := CustomerId(123)
+            let product: ProductId := customer
+        }
+        """
+        for level in [LilaStrictnessLevel.easy, .moderate, .laborious] {
+            await assertCompileError(unrelatedAssign, strictness: level) { err in
+                XCTAssertEqual(err, .typeMismatch(expected: "ProductId", actual: "CustomerId"))
+            }
+        }
+
+        // Passing unrelated newtype to function expecting another newtype fails at easy
+        let unrelatedArg = """
+        newtype CustomerId = Int
+        newtype ProductId = Int
+        fn takeProduct(p: ProductId) {}
+        fn main() {
+            let customer := CustomerId(123)
+            takeProduct(customer)
+        }
+        """
+        await assertCompileError(unrelatedArg, strictness: .easy) { err in
+            XCTAssertEqual(err, .typeMismatch(expected: "ProductId", actual: "CustomerId"))
+        }
+
+        // Explicit unwrap + rewrap works cleanly at all levels
+        let explicitRoundTrip = """
+        newtype CustomerId = Int
+        newtype ProductId = Int
+        @sideEffects(IO.Console)
+        fn main() {
+            let customer: CustomerId := CustomerId(123)
+            let product: ProductId := ProductId(Int(customer))
+            println(Int(product))
+        }
+        """
+        for level in [LilaStrictnessLevel.easy, .moderate, .laborious] {
+            let (out, warnings) = try await run(explicitRoundTrip, strictness: level)
+            XCTAssertEqual(out, "123\n")
+            XCTAssertTrue(warnings.isEmpty, "unexpected warnings at \(level): \(warnings)")
+        }
+
+        // Multi-step nested newtypes are NOT implicitly convertible (immediate underlying only)
+        let multiStepWrap = """
+        newtype CustomerId = Int
+        newtype SpecialCustomerId = CustomerId
+        fn main() {
+            let s: SpecialCustomerId := 42
+        }
+        """
+        await assertCompileError(multiStepWrap, strictness: .easy) { err in
+            XCTAssertEqual(err, .typeMismatch(expected: "SpecialCustomerId", actual: "Int64"))
+        }
+
+        let multiStepUnwrap = """
+        newtype CustomerId = Int
+        newtype SpecialCustomerId = CustomerId
+        fn main() {
+            let s := SpecialCustomerId(42)
+            let x: Int := s
+        }
+        """
+        await assertCompileError(multiStepUnwrap, strictness: .easy) { err in
+            XCTAssertEqual(err, .typeMismatch(expected: "Int64", actual: "SpecialCustomerId"))
+        }
+
+        // Single-step nested newtype conversion (CustomerId <-> SpecialCustomerId) follows strictness rules
+        let singleStepNested = """
+        newtype CustomerId = Int
+        newtype SpecialCustomerId = CustomerId
+        @sideEffects(IO.Console)
+        fn main() {
+            let base := CustomerId(42)
+            let special: SpecialCustomerId := base
+            let back: CustomerId := special
+            println(Int(back))
+        }
+        """
+        let (singleOut, singleEasyW) = try await run(singleStepNested, strictness: .easy)
+        XCTAssertEqual(singleOut, "42\n")
+        XCTAssertTrue(singleEasyW.isEmpty, "unexpected warnings: \(singleEasyW)")
+
+        let (_, singleModW) = try await run(singleStepNested, strictness: .moderate)
+        XCTAssertEqual(singleModW.count, 2)
+        XCTAssertTrue(singleModW.allSatisfy { $0.description.contains("[implicitNewtypeConversion]") })
+
+        await assertCompileError(singleStepNested, strictness: .laborious) { err in
+            XCTAssertTrue(err.description.contains("[implicitNewtypeConversion]"))
+        }
+    }
+
+    func testNewtypeStrictnessScopingAndPointerSafetyPreserved() async throws {
+        // Inline module strictness overrides file strictness for newtype conversions
+        let scopedSrc = """
+        @strictness(laborious)
+        module app
+
+        @strictness(easy)
+        public module legacy {
+            public newtype LegacyId = Int
+            public fn wrap(x: Int) -> LegacyId = x
+        }
+
+        /// Transition module.
+        @strictness(moderate)
+        public module transition {
+            /// Transition ID.
+            public newtype TransId = Int
+            /// Wraps implicitly with warning in moderate.
+            public fn wrapWarn(x: Int) -> TransId = x
+        }
+        """
+        let entrySrc = """
+        @strictness(laborious)
+        open app.legacy
+        open app.transition
+
+        @sideEffects(IO.Console)
+        fn main() {
+            let a := wrap(10)
+            let b := wrapWarn(20)
+            println(Int(a) + Int(b))
+        }
+        """
+        let (out, warnings) = try await runFiles([
+            LilaSourceFile(name: "app.lila", source: scopedSrc),
+            LilaSourceFile(name: "main.lila", source: entrySrc),
+        ])
+        XCTAssertEqual(out, "30\n")
+        XCTAssertEqual(warnings.count, 1)
+        XCTAssertTrue(warnings[0].description.contains("[implicitNewtypeConversion]"))
+
+        // Isolation & pointer ownership safety still enforced on implicit newtype conversions at `easy`
+        let isolatedWrap = """
+        struct Data { v: Int }
+        newtype SecretData = single mut ptr Data
+        object Holder {
+            isolated var data: single mut ptr Data
+            public fn wrap() -> SecretData {
+                return self.data
+            }
+        }
+        fn main() {}
+        """
+        await assertCompileError(isolatedWrap, strictness: .easy) { err in
+            XCTAssertTrue(err.description.contains("isolated"), "got: \(err.description)")
+        }
+
+        let singlePtrTakesRequired = """
+        struct Item { v: Int }
+        newtype OwnedItem = single ptr Item
+        fn consume(takes p: single ptr Item) {}
+        fn main() {
+            let wrapped := OwnedItem(Item(v: 1))
+            consume(wrapped)
+        }
+        """
+        await assertCompileError(singlePtrTakesRequired, strictness: .easy) { err in
+            XCTAssertTrue(err.description.contains("takes"), "got: \(err.description)")
+        }
     }
 }

@@ -98,7 +98,7 @@ func printUsage() {
 
     Options:
       --backend=vm|tree-walk                  Select execution backend (default: vm)
-      --strictness=beginner|strict|laborious  Set compiler strictness level (default: beginner)
+      --strictness=easy|moderate|laborious    Set compiler strictness level (default: easy)
       --bytecode                              Include disassembled register bytecode in 'dump-ir'
       -h, --help                              Show this help message and exit
     """
@@ -277,7 +277,7 @@ func runREPL(backend: LilaExecutionBackend, strictness: LilaStrictnessLevel) asy
                 currentStrictness = nextLevel
                 print("Strictness set to \(currentStrictness.rawValue)")
             } else {
-                printError("Error: unknown strictness level '\(rest)' (expected 'beginner', 'strict', or 'laborious')")
+                printError("Error: unknown strictness level '\(rest)' (expected 'easy', 'moderate', or 'laborious')")
             }
             continue
         }
@@ -313,14 +313,14 @@ if rawArgs.contains("-h") || rawArgs.contains("--help") {
 }
 
 var selectedBackend: LilaExecutionBackend = .vm
-var selectedStrictness: LilaStrictnessLevel = .beginner
+var selectedStrictness: LilaStrictnessLevel = .easy
 var includeBytecode = false
 var positionalArgs: [String] = []
 var forwardedProgramArgs: [String] = []
 
 func parseStrictnessValue(_ raw: String) -> LilaStrictnessLevel {
     guard let s = LilaStrictnessLevel(rawValue: raw) else {
-        printError("Error: unknown strictness level '\(raw)' (expected 'beginner', 'strict', or 'laborious')")
+        printError("Error: unknown strictness level '\(raw)' (expected 'easy', 'moderate', or 'laborious')")
         exit(1)
     }
     return s
@@ -346,7 +346,7 @@ while argIdx < rawArgs.count {
         selectedStrictness = parseStrictnessValue(val)
     } else if arg == "--strictness" {
         guard argIdx + 1 < rawArgs.count else {
-            printError("Error: '--strictness' requires a value ('beginner', 'strict', or 'laborious')")
+            printError("Error: '--strictness' requires a value ('easy', 'moderate', or 'laborious')")
             exit(1)
         }
         argIdx += 1

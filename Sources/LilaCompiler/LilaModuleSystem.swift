@@ -232,7 +232,7 @@ public struct LilaOpenScope: Equatable, Sendable {
     public let moduleID: ModuleID
     public let parent: OpenScopeID?
     public let fileID: FileID?
-    public var strictness: LilaStrictnessLevel = .beginner
+    public var strictness: LilaStrictnessLevel = .easy
     public var rawOpens: [RawOpenDirective] = []
     public var openedAll: [ModuleID] = []
     public var openedItems: [String: [ResolvedOpenTarget]] = [:]
@@ -375,7 +375,7 @@ public struct LilaModuleTree: Equatable, Sendable {
         moduleID: ModuleID,
         parent: OpenScopeID?,
         fileID: FileID?,
-        strictness: LilaStrictnessLevel = .beginner
+        strictness: LilaStrictnessLevel = .easy
     ) -> OpenScopeID {
         let id = openScopes.count
         openScopes.append(LilaOpenScope(id: id, moduleID: moduleID, parent: parent, fileID: fileID, strictness: strictness))
@@ -500,7 +500,7 @@ public struct ResolvedProgram: Sendable {
         stdlibCanonicalNames: Set<String> = [],
         warnings: [LilaCompileWarning] = [],
         declStrictness: [String: LilaStrictnessLevel] = [:],
-        entryStrictness: LilaStrictnessLevel = .beginner,
+        entryStrictness: LilaStrictnessLevel = .easy,
         comptimeBlockStrictness: [Int: LilaStrictnessLevel] = [:]
     ) {
         self.moduleConstStmts = moduleConstStmts
@@ -540,7 +540,7 @@ public enum LilaModuleSystem {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
         isInteractiveRoot: Bool = false,
-        defaultStrictness: LilaStrictnessLevel = .beginner
+        defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> ResolvedProgram {
         let std = try loadStandardLibraryParsedFiles(
             stdlibPath: stdlibPath,
@@ -563,7 +563,7 @@ public enum LilaModuleSystem {
         _ statements: [LilaStmt],
         into existingTree: LilaModuleTree?,
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .beginner
+        defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (prelude: ResolvedProgram?, turn: ResolvedProgram) {
         for rawStmt in statements {
             let stmt = rawStmt.unwrappingDoc.stmt
@@ -679,7 +679,7 @@ public enum LilaModuleSystem {
         sourceRoot: String? = nil,
         stdlibRootPath: String? = nil,
         isInteractiveRoot: Bool = false,
-        defaultStrictness: LilaStrictnessLevel = .beginner
+        defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> LilaModuleTree {
         var tree = LilaModuleTree()
 
@@ -711,7 +711,7 @@ public enum LilaModuleSystem {
         for file in stdlibFiles {
             let parsed = stripLeadingDirectives(file.statements)
             if let header = parsed.header {
-                let effectiveStrictness = parsed.strictness ?? .beginner
+                let effectiveStrictness = parsed.strictness ?? .easy
                 moduleFiles.append((file, header.vis, header.path, parsed.remaining, true, effectiveStrictness))
             }
         }
@@ -2266,7 +2266,7 @@ public enum LilaModuleSystem {
         var usedWherePrefixes: Set<String> = []
         var hasUserItems = false
         var declStrictness: [String: LilaStrictnessLevel] = [:]
-        let entryStrictness: LilaStrictnessLevel = tree.entryOpenScopeID.map { tree.openScopes[$0].strictness } ?? .beginner
+        let entryStrictness: LilaStrictnessLevel = tree.entryOpenScopeID.map { tree.openScopes[$0].strictness } ?? .easy
         let openTracker = OpenUsageTracker()
 
         for scope in tree.openScopes {
@@ -2287,9 +2287,9 @@ public enum LilaModuleSystem {
         ) throws {
             guard !hasDoc else { return }
             switch strictness {
-            case .beginner:
+            case .easy:
                 break
-            case .strict:
+            case .moderate:
                 warnings.append(LilaCompileWarning(message: "[missingDocumentation] public \(kind) '\(name)' is missing documentation"))
             case .laborious:
                 throw LilaCompileError.strictnessMissingDocumentation(kind: kind, name: name)
@@ -2988,7 +2988,7 @@ public enum LilaModuleSystem {
                 }
                 var closureScopes = localScopes
                 closureScopes.append(LocalScope(valueLocals: closureLocals))
-                let closureStrictness = openScopeID.map { tree.openScopes[$0].strictness } ?? .beginner
+                let closureStrictness = openScopeID.map { tree.openScopes[$0].strictness } ?? .easy
                 let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: closureScopes, activeTypeParams: activeTypeParams, strictness: closureStrictness)
                 return .closureExpr(annotations: annotations, captures: captures, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody)
 
@@ -4014,7 +4014,7 @@ public enum LilaModuleSystem {
                     kind: "module",
                     name: node.canonicalPrefix,
                     hasDoc: node.hasDocComment,
-                    strictness: node.strictness ?? .beginner
+                    strictness: node.strictness ?? .easy
                 )
             }
             for item in node.childDeclOrder.dropFirst(startItemIndex) {
@@ -4247,9 +4247,9 @@ public enum LilaModuleSystem {
 
         for entry in openTracker.entries where !entry.isUsed {
             switch entry.strictness {
-            case .beginner:
+            case .easy:
                 break
-            case .strict:
+            case .moderate:
                 warnings.append(LilaCompileWarning(message: "[unusedOpen] unused '\(entry.description)'"))
             case .laborious:
                 throw LilaCompileError.strictnessUnusedOpen(description: entry.description)

@@ -276,12 +276,20 @@ newtype SpecialCustomerID = CustomerID
 newtype Celsius = Float implements TemperatureUnit
 ```
 
-- **Nominal Identity**: `CustomerID`, `OrderID`, and `Int` are three distinct, incompatible types at compile time.
+- **Nominal Identity**: `CustomerID`, `OrderID`, and `Int` are three distinct, incompatible types at compile time. Unrelated newtypes (`CustomerID` vs `OrderID`) are never implicitly interchangeable at any strictness level.
+- **Strictness-Controlled Immediate Conversions**:
+  - Implicit conversions between a `newtype` and its **immediate** underlying type (in either direction: underlying → newtype or newtype → underlying) depend on the active `@strictness(...)` level:
+    - **`easy`** *(default)*: Implicit conversion permitted with no warning.
+    - **`moderate`**: Implicit conversion permitted with a compiler warning (`[implicitNewtypeConversion]`).
+    - **`laborious`**: Compilation error; explicit conversion required.
+  - Multi-step nested chains (e.g., `Int` ↔ `SpecialCustomerID` when `SpecialCustomerID = CustomerID`) are **not** implicitly convertible at any level; only a single step with the immediate underlying type is covered.
 - **Explicit Bidirectional Conversions**:
+  - Supported at all three strictness levels (and removes the warning under `moderate`):
   - Wrap an underlying value: `let id: CustomerID := CustomerID(42)`
   - Unwrap to the underlying type: `let raw: Int := Int(id)`
   - Unwrapping and converting to a *different* numeric type are separate steps (`Int32(Int(id))`, not `Int32(id)`).
-  - Nested newtypes convert directly in both directions with intermediate or original underlying types:
+  - Unwrapping and rewrapping between unrelated newtypes requires explicit steps (`OrderID(Int(customer))`).
+  - Nested newtypes convert explicitly in both directions with intermediate or original underlying types:
     ```lila
     let special := SpecialCustomerID(42)
     let baseId := CustomerID(special)
@@ -317,8 +325,8 @@ alias calculate = calculateSomething
 | Feature | `alias` | `newtype` |
 |---|---|---|
 | Introduces a new type identity | No | Yes |
-| Compatible with underlying type | Yes | No |
-| Requires explicit conversions | No | Yes |
+| Compatible with underlying type | Yes | Controlled by `@strictness` (`easy`: silent, `moderate`: warning, `laborious`: error; immediate underlying type only) |
+| Requires explicit conversions | No | Required in `laborious` (recommended in `moderate`; always required across unrelated newtypes) |
 | Runtime overhead | None | None (erased at compile time) |
 | Supported targets | Types, parameterized types, typespecs, and functions | Concrete / instantiated types |
 
@@ -750,7 +758,7 @@ fn main() {
   - `@sideEffects(none)` closures with captures and `@pure` closures capturing a `single [mut] ptr` have `single ptr (...) -> R` ownership (`takes` to transfer, borrowable as `local ptr`).
   - Strictly local closures capturing `local [multiple] ptr` have `local ptr (...) -> R` and cannot escape their call site (`LP005`/`LP008`).
 - **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and `@sideEffects(none)` only. Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or via statement-level `where` on an expression-bearing statement) infer parameter types, return type, and purity from context; standalone closures require explicit `@pure`/`@sideEffects(none)`, explicit parameter types, and `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object`, `isolated` fields, `local mut ptr`, `multiple mut ptr`, bare non-copyable composites, mutating captured value copies, `takes` on captured pointers inside the body, and using closures with `invocation` / `LiThreads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
-- **Representation & Lifetime**: Named functions and copyable closures act as value-typed function references (equality `==`/`!=`, printing `print`/`println`, and uninstantiated generic function values remain unsupported). Nested non-capturing `fn` declarations inside function bodies should live in function-level `where` clauses (warned under `strict` and `laborious` profiles). See [Specifications/CLOSURES.md](../Specifications/CLOSURES.md).
+- **Representation & Lifetime**: Named functions and copyable closures act as value-typed function references (equality `==`/`!=`, printing `print`/`println`, and uninstantiated generic function values remain unsupported). Nested non-capturing `fn` declarations inside function bodies should live in function-level `where` clauses (warned under `moderate` and `laborious` profiles). See [Specifications/CLOSURES.md](../Specifications/CLOSURES.md).
 
 ---
 

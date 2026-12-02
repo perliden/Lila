@@ -101,14 +101,14 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
 
 /// Compile-time strictness profile governing diagnostic severities and explicitness checks.
 public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable, Comparable {
-    case beginner
-    case strict
+    case easy
+    case moderate
     case laborious
 
     public var rank: Int {
         switch self {
-        case .beginner: return 0
-        case .strict: return 1
+        case .easy: return 0
+        case .moderate: return 1
         case .laborious: return 2
         }
     }

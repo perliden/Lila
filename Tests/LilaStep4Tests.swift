@@ -481,7 +481,7 @@ final class LilaStep4Tests: XCTestCase {
             XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "OrderID", actual: "CustomerID"))
         }
 
-        // No implicit conversion from Int to CustomerID
+        // Implicit conversion from Int to CustomerID is allowed in easy, rejected in laborious
         let implicitWrap = """
         newtype CustomerID = Int
         fn process(customer: CustomerID) {}
@@ -489,8 +489,8 @@ final class LilaStep4Tests: XCTestCase {
             process(123)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: implicitWrap)) { error in
-            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "CustomerID", actual: "Int64"))
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: implicitWrap, strictness: .laborious)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .strictnessImplicitNewtypeConversion(from: "Int64", to: "CustomerID"))
         }
 
         // Cross-newtype conversion rejected
@@ -777,6 +777,7 @@ final class LilaStep4Tests: XCTestCase {
             XCTAssertEqual(error as? LilaCompileError, .undefinedType("F"))
         }
 
+        // `alias CustomerID = Int` resolves to `OrderID`'s underlying type, so implicit conversion fails under laborious
         let aliasVsNewtypeError = """
         alias CustomerID = Int
         newtype OrderID = Int
@@ -785,8 +786,8 @@ final class LilaStep4Tests: XCTestCase {
             let o: OrderID := c
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: aliasVsNewtypeError)) { error in
-            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "OrderID", actual: "Int64"))
+        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: aliasVsNewtypeError, strictness: .laborious)) { error in
+            XCTAssertEqual(error as? LilaCompileError, .strictnessImplicitNewtypeConversion(from: "Int64", to: "OrderID"))
         }
     }
 
@@ -798,11 +799,19 @@ final class LilaStep4Tests: XCTestCase {
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "alias UID = UserID", environment: env)
         _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "let u: UID := UserID(77)", environment: env)
 
-        // Type mismatch in REPL should throw compile error and leave environment intact
+        // Implicit newtype conversion in REPL fails under laborious and leaves environment intact
         await assertThrowsAsync(
-            try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "let bad: UserID := 77", environment: env)
+            try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "let bad: UserID := 77", environment: env, strictness: .laborious)
         ) { error in
-            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "UserID", actual: "Int64"))
+            XCTAssertEqual(error as? LilaCompileError, .strictnessImplicitNewtypeConversion(from: "Int64", to: "UserID"))
+        }
+
+        // Unrelated newtype mismatch in REPL still fails even at default easy strictness
+        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "newtype OtherID = Int", environment: env)
+        await assertThrowsAsync(
+            try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "let bad2: OtherID := u", environment: env)
+        ) { error in
+            XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "OtherID", actual: "UserID"))
         }
 
         let (out, val) = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "Int(u)", environment: env)

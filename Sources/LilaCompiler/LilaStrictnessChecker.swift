@@ -1,6 +1,6 @@
 // LilaStrictnessChecker.swift
 //
-// Compile-time strictness analysis for LILA (`beginner`, `strict`, `laborious`).
+// Compile-time strictness analysis for LILA (`easy`, `moderate`, `laborious`).
 // Enforces local usage, parameter usage, unnecessary mutability, discarded Result
 // warnings/errors, `try` prohibition in `laborious`, and explicit `Result` examination
 // without altering language semantics.
@@ -41,55 +41,77 @@ public struct LilaStrictnessTracker: Sendable {
 
     public static func unusedLocalSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner: return .warning
-        case .strict: return .warning
+        case .easy: return .warning
+        case .moderate: return .warning
         case .laborious: return .error
         }
     }
 
     public static func unusedParameterSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner: return .off
-        case .strict: return .warning
+        case .easy: return .off
+        case .moderate: return .warning
         case .laborious: return .error
         }
     }
 
     public static func unnecessaryMutabilitySeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner: return .off
-        case .strict: return .warning
+        case .easy: return .off
+        case .moderate: return .warning
         case .laborious: return .error
         }
     }
 
     public static func discardedResultSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner: return .warning
-        case .strict: return .warning
+        case .easy: return .warning
+        case .moderate: return .warning
         case .laborious: return .error
         }
     }
 
     public static func tryForbiddenSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner, .strict: return .off
+        case .easy, .moderate: return .off
         case .laborious: return .error
         }
     }
 
     public static func unexaminedResultSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner, .strict: return .off
+        case .easy, .moderate: return .off
         case .laborious: return .error
         }
     }
 
     public static func nestedNonCapturingFunctionSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
-        case .beginner: return .off
-        case .strict, .laborious: return .warning
+        case .easy: return .off
+        case .moderate, .laborious: return .warning
         }
+    }
+
+    public static func implicitNewtypeConversionSeverity(for level: LilaStrictnessLevel) -> Severity {
+        switch level {
+        case .easy: return .off
+        case .moderate: return .warning
+        case .laborious: return .error
+        }
+    }
+
+    public mutating func recordImplicitNewtypeConversionWarning(
+        from sourceType: String,
+        to targetType: String,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        guard !suppress, Self.implicitNewtypeConversionSeverity(for: level) == .warning else { return }
+        warnings.append(
+            LilaCompileWarning(
+                message: "[implicitNewtypeConversion] Implicit conversion from '\(sourceType)' to '\(targetType)'; use explicit '\(targetType)(...)' conversion"
+            )
+        )
     }
 
     public mutating func recordNestedNonCapturingFunction(

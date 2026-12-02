@@ -297,8 +297,8 @@ In v1, declaring a single-access stateful closure with `let` (`let next := @side
    - Ordinary nested `fn` declarations inside a function/method body (written without a `[...]` capture list) **may no longer implicitly capture** outer parameters or local variables. Any reference to an enclosing parameter or local inside a bare nested `fn` is a compile-time error instructing the programmer either to add an explicit capture list `[...]` or to pass the value as a parameter.
    - Adding an explicit capture list `fn helper [x] (...)` turns the nested `fn` into a named closure subject to all rules in §§3–5.
 2. **Strictness Diagnostic for Non-Capturing Nested `fn`**:
-   - A bare non-capturing nested `fn` inside a callable body is permitted under `@strictness(beginner)`, but because it captures nothing, it is cleaner as a helper in a function-level `where` module.
-   - Under `@strictness(strict)` and `@strictness(laborious)`, declaring a non-capturing nested `fn` inside a callable body emits a **warning** (`[nestedNonCapturingFunction]`): *"non-capturing nested function 'name' should be placed in a function-level 'where' clause"*. (Under `laborious`, per strictness rules, warnings may be promoted if configured as diagnostics, or remain advisory — see `STRICTNESS_LEVELS.md` for warning-to-error promotion rules: specifically in `laborious`, strictness checks become compile errors, encouraging clean separation into `where`.)
+   - A bare non-capturing nested `fn` inside a callable body is permitted under `@strictness(easy)`, but because it captures nothing, it is cleaner as a helper in a function-level `where` module.
+   - Under `@strictness(moderate)` and `@strictness(laborious)`, declaring a non-capturing nested `fn` inside a callable body emits a **warning** (`[nestedNonCapturingFunction]`): *"non-capturing nested function 'name' should be placed in a function-level 'where' clause"*. (Under `laborious`, per strictness rules, warnings may be promoted if configured as diagnostics, or remain advisory — see `STRICTNESS_LEVELS.md` for warning-to-error promotion rules: specifically in `laborious`, strictness checks become compile errors, encouraging clean separation into `where`.)
 
 ---
 
@@ -359,7 +359,7 @@ In v1, declaring a single-access stateful closure with `let` (`let next := @side
 | **Wider effect in closure** | Performing `IO`, `State`, `Time`, `Random`, `Environment`, or thread operations in a closure: *"closures in v1 only support '@pure' or '@sideEffects(none)'"*. |
 | **Standalone explicitness** | Omitting effect annotation, parameter types, or return type on a standalone closure: *"standalone closures must explicitly declare '@pure' or '@sideEffects(none)', parameter types, and return type"*. |
 | **Unsupported `invocation` / `launch`** | Using a closure as the callee of `invocation` or passing to `LiThreads.launch`: *"closures cannot be used with 'invocation' or 'LiThreads.launch' in v1"*. |
-| `[nestedNonCapturingFunction]` | Under `@strictness(strict)` / `@strictness(laborious)`: *"non-capturing nested function 'helper' should be placed in a function-level 'where' clause"*. |
+| `[nestedNonCapturingFunction]` | Under `@strictness(moderate)` / `@strictness(laborious)`: *"non-capturing nested function 'helper' should be placed in a function-level 'where' clause"*. |
 
 ---
 

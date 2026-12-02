@@ -2,7 +2,7 @@
 
 **Updated: 30 November 2026 — Normative Language Specification**
 
-LILA Strictness Levels are **compile-time diagnostic and explicitness profiles** (`beginner`, `strict`, `laborious`) that govern how demanding the compiler is about programming practices, documentation, cleanliness, and explicit error handling. Strictness Levels scale compiler discipline progressively without altering LILA's fundamental safety guarantees or runtime semantics.
+LILA Strictness Levels are **compile-time diagnostic and explicitness profiles** (`easy`, `moderate`, `laborious`) that govern how demanding the compiler is about programming practices, documentation, cleanliness, and explicit error handling. Strictness Levels scale compiler discipline progressively without altering LILA's fundamental safety guarantees or runtime semantics.
 
 ---
 
@@ -10,14 +10,14 @@ LILA Strictness Levels are **compile-time diagnostic and explicitness profiles**
 
 LILA defines three ordered strictness levels:
 
-1. **`beginner`** *(default)* — Prioritizes accessibility, convenience, and low friction for learning, prototyping, scripts, and the interactive REPL. Existing unannotated code compiles under `beginner` by default.
-2. **`strict`** — An intermediate, warning-driven discipline that encourages documentation, clean imports and bindings, minimal mutability, and explicitness without blocking iterative development.
-3. **`laborious`** — The most demanding level. Promotes all strictness checks to hard compile-time errors and replaces convenience `try` propagation with mandatory explicit handling of `Result<T, E>` values.
+1. **`easy`** *(default)* — Prioritizes convenience and low friction for learning, prototyping, scripts, and the interactive REPL. Existing unannotated code compiles under `easy` by default, and implicit conversions between a `newtype` and its immediate underlying type are permitted without warnings.
+2. **`moderate`** — Balances convenience with compiler warnings, encouraging documentation, clean imports and bindings, minimal mutability, and explicit newtype conversions without blocking iterative development.
+3. **`laborious`** — Requires maximum explicitness and discipline. Promotes all strictness checks (including implicit newtype conversions) to hard compile-time errors and replaces convenience `try` propagation with mandatory explicit handling of `Result<T, E>` values.
 
 ### Core Design Principles
 
-1. **Fundamental safety is never optional.** Type correctness, memory and pointer safety (`takes`, `local ptr`, `single`/`multiple`), object isolation, `synchronized object` deadlock and isolation rules, `match` exhaustiveness, checked integer arithmetic, and `@sideEffects` / `@pure` verification remain hard compile-time or runtime guarantees at every level, including `beginner`.
-2. **Strictness controls additional requirements.** Documentation completeness, unused variables/parameters/imports, unnecessary mutability, and explicit `Result` handling become progressively more demanding across levels.
+1. **Fundamental safety is never optional.** Type correctness, memory and pointer safety (`takes`, `local ptr`, `single`/`multiple`), object isolation, `synchronized object` deadlock and isolation rules, `match` exhaustiveness, checked integer arithmetic, unrelated newtype incompatibility, and `@sideEffects` / `@pure` verification remain hard compile-time or runtime guarantees at every level, including `easy`.
+2. **Strictness controls additional requirements.** Documentation completeness, unused variables/parameters/imports, unnecessary mutability, implicit immediate newtype conversions, and explicit `Result` handling become progressively more demanding across levels.
 3. **Explicitness over convenience.** Particularly in `laborious`, programmers must explicitly acknowledge outcomes and communicate intent rather than relying on convenience shortcuts such as `try`.
 4. **No change to language semantics.** Lowered `LilaIR`, register bytecode, and runtime execution behavior are identical across all three levels for any program that compiles. Strictness is purely a compile-time analysis layer with zero runtime overhead and full cross-level interoperability.
 5. **Gradual adoption.** Individual source files and inline nested modules can adopt stricter (or looser) levels independently, even across sibling files contributing to the same multi-file logical module.
@@ -26,19 +26,19 @@ LILA defines three ordered strictness levels:
 
 ## 2. Examples
 
-### Progressive Tightening (`beginner` → `strict` → `laborious`)
+### Progressive Tightening (`easy` → `moderate` → `laborious`)
 
-Consider a small module written at `beginner` level:
+Consider a small module written at `easy` level:
 
 ```lila
-// math_helpers.lila (defaults to beginner)
+// math_helpers.lila (defaults to easy)
 module math_helpers
 
 open std.collections { Array, Map }   // Map is unused
 
 public fn positiveSum(values: Array<Int>, label: String) -> Result<Int, String> {
     var total := 0                    // Never mutated after initialization
-    let unusedTag := "v1"             // Unused local -> Warning in beginner
+    let unusedTag := "v1"             // Unused local -> Warning in easy
 
     for v in values {
         if v < 0 {
@@ -46,7 +46,7 @@ public fn positiveSum(values: Array<Int>, label: String) -> Result<Int, String> 
         }
     }
 
-    let first := try getFirst(values) // `try` allowed in beginner and strict
+    let first := try getFirst(values) // `try` allowed in easy and moderate
     return Ok(total + first)
 }
 
@@ -58,8 +58,8 @@ fn getFirst(values: Array<Int>) -> Result<Int, String> {
 }
 ```
 
-- Under **`beginner`**: emits a single warning for `unusedTag` (`[unusedLocal]`); `Map`, `label`, `var total`, missing documentation on `positiveSum`, and `try` are accepted silently.
-- Under **`strict`**: emits warnings for `unusedTag` (`[unusedLocal]`), `label` (`[unusedParameter]`), `Map` (`[unusedOpen]`), `var total` (`[unnecessaryMutability]`), and missing doc comment on `positiveSum` (`[missingDocumentation]`). `try` remains permitted.
+- Under **`easy`**: emits a single warning for `unusedTag` (`[unusedLocal]`); `Map`, `label`, `var total`, missing documentation on `positiveSum`, and `try` are accepted silently.
+- Under **`moderate`**: emits warnings for `unusedTag` (`[unusedLocal]`), `label` (`[unusedParameter]`), `Map` (`[unusedOpen]`), `var total` (`[unnecessaryMutability]`), and missing doc comment on `positiveSum` (`[missingDocumentation]`). `try` remains permitted.
 - Under **`laborious`**: all of those issues become **compile errors**, and `try getFirst(values)` is rejected (`[tryForbidden]`) until rewritten with explicit `match`:
 
 ```lila
@@ -96,7 +96,7 @@ Sibling files contributing to the same logical module may independently declare 
 
 ```lila
 // math/legacy.lila
-@strictness(strict)
+@strictness(moderate)
 module math
 
 /// Legacy helper still undergoing cleanup.
@@ -124,10 +124,10 @@ public fn validatePositive(x: Int) -> Result<Int, String> {
 Narrower scopes override enclosing scopes freely in either direction:
 
 ```lila
-@strictness(strict)
+@strictness(moderate)
 module app
 
-/// Strict by default across `app`, but `verified` requires laborious checks.
+/// Moderate by default across `app`, but `verified` requires laborious checks.
 @strictness(laborious)
 public module verified {
     /// Parses and validates a port number with explicit Result handling.
@@ -146,10 +146,10 @@ public module verified {
     }
 
     // Narrower scope may also loosen strictness locally when appropriate.
-    @strictness(beginner)
+    @strictness(easy)
     module scratch {
         public fn quickDebug(x: Int) -> Int {
-            let note := "debug" // Warning [unusedLocal] in beginner, not an error
+            let note := "debug" // Warning [unusedLocal] in easy, not an error
             return x
         }
     }
@@ -168,11 +168,11 @@ public module verified {
 
 The three valid level arguments are lowercase, case-sensitive tokens:
 
-- `beginner`
-- `strict`
+- `easy`
+- `moderate`
 - `laborious`
 
-Any other token, empty parentheses `@strictness()`, missing parentheses `@strictness`, or multiple arguments `@strictness(strict, laborious)` is a **parse error**.
+Any other token, empty parentheses `@strictness()`, missing parentheses `@strictness`, or multiple arguments `@strictness(moderate, laborious)` is a **parse error**.
 
 ### Source Annotation (`@strictness(...)`) Placement Rules
 
@@ -198,7 +198,7 @@ To set file-level strictness on an entry file whose first declaration is an inli
 
 ```ebnf
 strictness_attr     ::= "@strictness" inline_spaces_opt "(" inline_spaces_opt strictness_level inline_spaces_opt ")"
-strictness_level    ::= "beginner" | "strict" | "laborious"
+strictness_level    ::= "easy" | "moderate" | "laborious"
 
 source_file         ::= leading_trivia file_strictness_opt file_module_header? top_item_list_opt
 file_strictness_opt ::= strictness_attr sep   /* when not immediately preceding inline braced `module` */
@@ -221,7 +221,7 @@ annotated_decl      ::= doc_comment_opt annotations_opt visibility_opt declarati
 
 #### CLI Option (`--strictness=<level>`)
 
-The `lila` CLI accepts `--strictness=beginner`, `--strictness=strict`, or `--strictness=laborious` on all execution and checking subcommands:
+The `lila` CLI accepts `--strictness=easy`, `--strictness=moderate`, or `--strictness=laborious` on all execution and checking subcommands:
 
 - `lila run [--strictness=<level>] ...`
 - `lila check [--strictness=<level>] ...`
@@ -233,9 +233,9 @@ Passing an unknown level or missing value (e.g., `--strictness=pedantic` or `--s
 
 #### Interactive REPL
 
-- The REPL defaults to `beginner` (or the `--strictness=<level>` passed on launch).
+- The REPL defaults to `easy` (or the `--strictness=<level>` passed on launch).
 - `:strictness` prints the current session strictness level.
-- `:strictness beginner|strict|laborious` updates the active session strictness for subsequent REPL inputs (existing already-compiled declarations are not retroactively re-checked).
+- `:strictness easy|moderate|laborious` updates the active session strictness for subsequent REPL inputs (existing already-compiled declarations are not retroactively re-checked).
 - Inline `module name { ... }` blocks entered in the REPL may carry `@strictness(...)`, while standalone file-level `@strictness(...)` directives are rejected (matching file-level `module` headers).
 
 ### Precedence & Override Semantics
@@ -245,7 +245,7 @@ Narrower scopes **freely override** enclosing scopes; a nested scope may either 
 1. **Innermost enclosing inline `@strictness(...) module { ... }`**
 2. **Enclosing file-level `@strictness(...)`**
 3. **CLI `--strictness=<level>`** (or compiler API `strictness` parameter)
-4. **Default:** `beginner`
+4. **Default:** `easy`
 
 Additional scoping rules:
 
@@ -255,7 +255,7 @@ Additional scoping rules:
 
 ### Standard Library (`std`) Handling
 
-- When `LilaStandardLibrary/` is loaded implicitly as the standard library for a user program (`isStdlib == true`), user-supplied `--strictness=<level>` does **not** apply to standard library files. Standard library files are checked under their own in-file `@strictness(...)` annotations (defaulting to `beginner`).
+- When `LilaStandardLibrary/` is loaded implicitly as the standard library for a user program (`isStdlib == true`), user-supplied `--strictness=<level>` does **not** apply to standard library files. Standard library files are checked under their own in-file `@strictness(...)` annotations (defaulting to `easy`).
 - When `LilaStandardLibrary/` files are passed explicitly as primary targets (for example, `lila check --strictness=laborious LilaStandardLibrary/`), `--strictness=<level>` applies to those targets normally so standard library maintainers can verify strictness compliance.
 
 ---
@@ -264,7 +264,7 @@ Additional scoping rules:
 
 The table below is the normative summary of all strictness rules across the three levels:
 
-| Rule ID | Check Description | `beginner` | `strict` | `laborious` |
+| Rule ID | Check Description | `easy` | `moderate` | `laborious` |
 |---|---|---|---|---|
 | `unusedLocal` | Unused local variables and pattern bindings | **Warning** | **Warning** | **Error** |
 | `discardedResult` | Standalone expression of type `Result<T, E>` discarded | **Warning** | **Warning** | **Error** |
@@ -274,6 +274,7 @@ The table below is the normative summary of all strictness rules across the thre
 | `missingDocumentation` | Missing doc comment on `public` declarations/members | Off | **Warning** | **Error** |
 | `tryForbidden` | Use of prefix `try` syntax | Off *(Allowed)* | Off *(Allowed)* | **Error** |
 | `unexaminedResult` | `Result<T, E>` not explicitly matched or forwarded | Off | Off | **Error** |
+| `implicitNewtypeConversion` | Implicit conversion between a `newtype` and its immediate underlying type | Off *(Allowed)* | **Warning** | **Error** |
 
 ### Diagnostic Format
 
@@ -288,7 +289,7 @@ The table below is the normative summary of all strictness rules across the thre
 
 ### 5.1 Unused Local Variables & Pattern Bindings (`unusedLocal`)
 
-- **Severities**: `beginner` = Warning, `strict` = Warning, `laborious` = Error.
+- **Severities**: `easy` = Warning, `moderate` = Warning, `laborious` = Error.
 - **Scope**: Applies to:
   - Local `let` and `var` declarations inside `fn`, `comptime fn`, `object` methods, `fn init`, `deinit`, `operator`, and `comptime { ... }` blocks.
   - Loop variables introduced by `for x in start..end { ... }`.
@@ -301,14 +302,14 @@ The table below is the normative summary of all strictness rules across the thre
 
 ### 5.2 Unused Parameters (`unusedParameter`)
 
-- **Severities**: `beginner` = Off, `strict` = Warning, `laborious` = Error.
+- **Severities**: `easy` = Off, `moderate` = Warning, `laborious` = Error.
 - **Scope**: Applies to all explicit parameters of `fn`, `comptime fn`, `object` / `synchronized object` methods, `fn init`, `operator` declarations, and `where`-module helpers (excluding the implicit `self` parameter of object members).
 - **Suppression**: A parameter named `_` or starting with `_` (e.g., `_context: Context`) suppresses `unusedParameter`. Because LILA function and method calls pass arguments positionally, renaming an unused parameter to `_name` preserves full source and `typespec` conformance compatibility.
 - **Exemptions**: Abstract method and operator signatures declared inside a `typespec` (which have no body) are exempt.
 
 ### 5.3 Unused `open` Directives (`unusedOpen`)
 
-- **Severities**: `beginner` = Off, `strict` = Warning, `laborious` = Error.
+- **Severities**: `easy` = Off, `moderate` = Warning, `laborious` = Error.
 - **Scope**: Applies to file-level, inline-module, block-local, and `where`-local `open` directives across all three `open` forms:
   1. **Whole-module open (`open M`)**: Flagged if zero declarations, types, union variant constructors, or child modules in the directive's lexical scope resolve through `M`.
   2. **Module alias (`open M as Alias`)**: Flagged if `Alias` is never referenced in the directive's lexical scope.
@@ -319,7 +320,7 @@ The table below is the normative summary of all strictness rules across the thre
 
 ### 5.4 Unnecessary Mutability (`unnecessaryMutability`)
 
-- **Severities**: `beginner` = Off, `strict` = Warning, `laborious` = Error.
+- **Severities**: `easy` = Off, `moderate` = Warning, `laborious` = Error.
 - **Scope**: Covers two constructs:
   1. **`var` bindings** (local `var` declarations and entry-file top-level `var` declarations): Flagged when the binding is never mutated after initialization. Any of the following counts as a mutation:
      - Direct reassignment (`x := expr`).
@@ -337,7 +338,7 @@ The table below is the normative summary of all strictness rules across the thre
 
 ### 5.5 Documentation Comments (`missingDocumentation`)
 
-- **Severities**: `beginner` = Off, `strict` = Warning, `laborious` = Error.
+- **Severities**: `easy` = Off, `moderate` = Warning, `laborious` = Error.
 
 #### Lexical Syntax
 
@@ -357,7 +358,7 @@ LILA recognizes two documentation comment forms:
 
 #### Required Targets
 
-In a `strict` or `laborious` scope, a non-empty attached doc comment is required on:
+In a `moderate` or `laborious` scope, a non-empty attached doc comment is required on:
 
 1. **Module-level `public` declarations** (in file-level or inline named modules):
    - `public fn`, `public comptime fn`
@@ -384,11 +385,11 @@ In a `strict` or `laborious` scope, a non-empty attached doc comment is required
 
 ### 5.6 Discarded `Result<T, E>` Values (`discardedResult`)
 
-- **Severities**: `beginner` = Warning, `strict` = Warning, `laborious` = Error.
+- **Severities**: `easy` = Warning, `moderate` = Warning, `laborious` = Error.
 - **Definition**: Triggered whenever a standalone expression statement has a resolved static type of `Result<T, E>` (including `Result<Void, E>`, `alias`es resolving to `Result<T, E>`, and specialized generic calls returning `Result<T, E>`).
 - **Notes**:
-  - A standalone `try expr` statement in `beginner` or `strict` has resolved type `T` (for example, `Void` for `try validate(...)`), so it is **not** a discarded `Result`.
-  - Binding a `Result` to `_` (`let _ := fallible()`) silences `discardedResult` in `beginner` and `strict`, because the programmer explicitly discarded the value with `let _ :=`. (In `laborious`, `let _ := fallible()` is rejected by `unexaminedResult` below.)
+  - A standalone `try expr` statement in `easy` or `moderate` has resolved type `T` (for example, `Void` for `try validate(...)`), so it is **not** a discarded `Result`.
+  - Binding a `Result` to `_` (`let _ := fallible()`) silences `discardedResult` in `easy` and `moderate`, because the programmer explicitly discarded the value with `let _ :=`. (In `laborious`, `let _ := fallible()` is rejected by `unexaminedResult` below.)
 
 ### 5.7 Explicit Error Handling in `laborious` (`tryForbidden` & `unexaminedResult`)
 
@@ -396,12 +397,12 @@ In `laborious` scopes, programmers must explicitly handle `Result<T, E>` outcome
 
 #### `tryForbidden`
 
-- **Severities**: `beginner` = Off, `strict` = Off, `laborious` = **Error**.
+- **Severities**: `easy` = Off, `moderate` = Off, `laborious` = **Error**.
 - **Rule**: Any use of prefix `try <expr>` inside a `laborious` scope—whether in block-bodied functions, single-expression `= expr` functions, object methods, `fn init`, `comptime fn`, or `where` helpers—is a compile-time error.
 
 #### `unexaminedResult`
 
-- **Severities**: `beginner` = Off, `strict` = Off, `laborious` = **Error**.
+- **Severities**: `easy` = Off, `moderate` = Off, `laborious` = **Error**.
 - **Rule**: Every expression or binding of type `Result<T, E>` produced within a `laborious` scope must be explicitly examined or explicitly transferred/forwarded.
 
 ##### Permitted Consumers of a `Result<T, E>` Value
@@ -468,13 +469,27 @@ public fn checkValid(path: String) -> Result<Void, String> {
 }
 ```
 
+### 5.8 Implicit Newtype Conversions (`implicitNewtypeConversion`)
+
+- **Severities**: `easy` = Off *(implicit conversion permitted silently)*, `moderate` = **Warning**, `laborious` = **Error**.
+- **Scope**: Applies to implicit conversions in **both directions** between a `newtype` and its **immediate** underlying type (`Underlying → Newtype` and `Newtype → Underlying`):
+  ```lila
+  newtype Customer = Int
+  let customer: Customer := 123   // implicit Int -> Customer
+  let id: Int := customer         // implicit Customer -> Int
+  ```
+- **Explicit Conversions**: Explicit conversions (`Customer(123)`, `Int(customer)`) are supported at all three strictness levels and remove the `moderate` warning.
+- **Unrelated Newtypes Remain Incompatible**: Implicit conversions between unrelated newtypes (`newtype CustomerId = Int; newtype ProductId = Int`) are **always a compile-time error** at every level, including `easy`. Explicit unwrapping and rewrapping (`ProductId(Int(customer))`) is required.
+- **Nested Newtypes**: Only conversions between a `newtype` and its **immediate** underlying type are controlled by strictness levels; multi-step nested chains (e.g., `Int` ↔ `SpecialCustomerId` where `newtype SpecialCustomerId = CustomerId`) are not implicitly converted at any level (use explicit conversions).
+- **Non-Forwarding & Safety Preserved**: Newtypes remain distinct nominal types—operators, struct fields, object methods, and `typespec` conformances are never forwarded implicitly, and pointer/isolation safety rules (`takes`, `isolated`) remain hard errors at all levels.
+
 ---
 
 ## 6. Interaction with Existing Language Features
 
 ### `@sideEffects(...)` and `@pure`
 
-- Existing `@sideEffects(...)` and `@pure` enforcement remains a **hard compile-time error** at every strictness level (`beginner`, `strict`, and `laborious`).
+- Existing `@sideEffects(...)` and `@pure` enforcement remains a **hard compile-time error** at every strictness level (`easy`, `moderate`, and `laborious`).
 - Strictness levels never downgrade effect or purity violations to warnings.
 
 ### Generics and `comptime`
@@ -500,25 +515,25 @@ public fn checkValid(path: String) -> Result<Void, String> {
 Implementing this specification integrates cleanly into the existing compiler pipeline:
 
 1. **[LilaAST.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaAST.swift)**:
-   - Add `public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable { case beginner, strict, laborious }`.
+   - Add `public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIterable { case easy, moderate, laborious }`.
    - Add `docComment: String?` metadata on documentable AST declarations (`fn`, `comptimeFunc`, `let`, `var`, `struct`, `union`, `object`, `synchronizedObject`, `newtype`, `alias`, `typespec`, `moduleDecl`, object members).
    - Add `strictness: LilaStrictnessLevel?` to `LilaStmt.moduleDecl` and a file-level `.strictnessDirective(LilaStrictnessLevel)` statement node.
 2. **[LilaParser.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaParser.swift)**:
    - Capture `///` line doc comments and `/** ... */` block doc comments (excluding `////...`, `/**/`, and `/***...`) and attach them across intervening single-line trivia to the immediately following declaration before annotations/visibility.
-   - Parse `@strictness(beginner | strict | laborious)` and validate placement rules (allowing only before file-level `module` headers, at entry-file statement index `0` when not followed by inline `module`, and before inline `module <path> { ... }`; rejecting duplicates and forbidden placements).
+   - Parse `@strictness(easy | moderate | laborious)` and validate placement rules (allowing only before file-level `module` headers, at entry-file statement index `0` when not followed by inline `module`, and before inline `module <path> { ... }`; rejecting duplicates and forbidden placements).
 3. **[LilaModuleSystem.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaModuleSystem.swift)**:
-   - Resolve the effective `LilaStrictnessLevel` for each file and inline module according to the precedence chain (inline `@strictness` > file `@strictness` > CLI `--strictness` > `.beginner`, respecting the `isStdlib` exemption).
+   - Resolve the effective `LilaStrictnessLevel` for each file and inline module according to the precedence chain (inline `@strictness` > file `@strictness` > CLI `--strictness` > `.easy`, respecting the `isStdlib` exemption).
    - Attach resolved strictness metadata to lowered declarations/scopes and record usage of `open`, `open ... as ...`, and selective `open ... { ... }` items during name resolution for `unusedOpen`.
 4. **`Sources/LilaCompiler/LilaStrictnessChecker.swift`** *(new pass)*:
    - Run as a post-type-checking static analysis pass invoked from [LilaTypeChecker.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaTypeChecker.swift) (after types, aliases, and `typespec` conformances are resolved, and before IR lowering) to check `unusedLocal`, `unusedParameter`, `unnecessaryMutability`, `missingDocumentation`, `discardedResult`, `tryForbidden`, and `unexaminedResult`.
 5. **[LilaTypeChecker.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaTypeChecker.swift)**:
-   - Add `LilaCompileError` cases for strictness errors (`strictnessNotAllowed`, `strictnessUnusedLocal`, `strictnessUnusedParameter`, `strictnessUnusedOpen`, `strictnessUnnecessaryMutability`, `strictnessMissingDocumentation`, `strictnessTryForbidden`, `strictnessDiscardedResult`, `strictnessUnexaminedResult`).
-   - Thread `strictness: LilaStrictnessLevel = .beginner` through `checkProgramWithWarnings`.
+   - Add `LilaCompileError` cases for strictness errors (`strictnessNotAllowed`, `strictnessUnusedLocal`, `strictnessUnusedParameter`, `strictnessUnusedOpen`, `strictnessUnnecessaryMutability`, `strictnessMissingDocumentation`, `strictnessTryForbidden`, `strictnessDiscardedResult`, `strictnessUnexaminedResult`, `strictnessImplicitNewtypeConversion`).
+   - Thread `strictness: LilaStrictnessLevel = .easy` through `checkProgramWithWarnings`.
 6. **[LilaInterpreter.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaInterpreter.swift)** & **[main.swift](file:///home/loa/Src/Lila/Sources/LilaCLI/main.swift)**:
-   - Add `--strictness=beginner|strict|laborious` option parsing across `run`, `check`, `dump-ir`, default file execution, and REPL startup.
+   - Add `--strictness=easy|moderate|laborious` option parsing across `run`, `check`, `dump-ir`, default file execution, and REPL startup.
    - Add `:strictness` / `:strictness <level>` REPL command support.
 7. **Test Suite (`Tests/LilaStrictnessTests.swift`)**:
-   - Verify all 8 rules across all 3 levels, scope override precedence (both tightening and loosening), multi-file module contributions, `where` inheritance, `std` exemption vs. explicit stdlib check, doc-comment edge cases (`////`, `/**/`, `/***`, blank-line detachment), `Result<T, E>` consumption/forwarding rules, and CLI/REPL flags.
+   - Verify all 9 rules across all 3 levels, scope override precedence (both tightening and loosening), multi-file module contributions, `where` inheritance, `std` exemption vs. explicit stdlib check, doc-comment edge cases (`////`, `/**/`, `/***`, blank-line detachment), `Result<T, E>` consumption/forwarding rules, immediate newtype conversion rules, and CLI/REPL flags.
 
 ---
 
@@ -528,7 +543,7 @@ The following extensions are intentionally deferred beyond this specification:
 
 1. **Alternative Name (`rigorous`)**: `rigorous` is retained as a potential alternative name for `laborious` if future feedback favors it, though `laborious` is normative in this specification.
 2. **Project & Package Manifest Configuration**: Once LILA introduces a package manifest format, project-wide and package-wide default strictness configuration will slot between CLI flags and file-level `@strictness(...)` in precedence.
-3. **Function Contracts (`requires` / `ensures` / invariants)**: When LILA adds contracts, they can integrate naturally with Strictness Levels (optional in `beginner`, encouraged/warned in `strict`, mandatory on public functions in `laborious`).
+3. **Function Contracts (`requires` / `ensures` / invariants)**: When LILA adds contracts, they can integrate naturally with Strictness Levels (optional in `easy`, encouraged/warned in `moderate`, mandatory on public functions in `laborious`).
 4. **Explicit Effect & Annotation Mandates**: Future revisions of `laborious` may disallow relying on implicit `@sideEffects(none)` (requiring explicit `@pure` or `@sideEffects(...)` on every function and object), require explicit type annotations on `let`/`var` bindings, require explicit `public`/`private` modifiers on module declarations, or disallow single-expression `= expr` function shorthand.
 5. **Expanded Static Hygiene & Error Rules**:
    - Flagging `private`/`isolated` `var` fields on `object`s that are never mutated after `init`.
@@ -541,7 +556,7 @@ The following extensions are intentionally deferred beyond this specification:
 
 ## 9. Diagnostics Summary
 
-| Condition | Rule / Code | `beginner` | `strict` | `laborious` |
+| Condition | Rule / Code | `easy` | `moderate` | `laborious` |
 |---|---|---|---|---|
 | Invalid level name, missing/extra argument, or duplicate `@strictness(...)` on same target | Parse Error | Parse Error | Parse Error | Parse Error |
 | `@strictness(...)` placed on non-module declaration, inside function/method, or inside `where` | `strictnessNotAllowed` | Compile Error | Compile Error | Compile Error |
@@ -554,4 +569,5 @@ The following extensions are intentionally deferred beyond this specification:
 | Missing non-empty `///` or `/** ... */` doc comment on `public` declaration or `public` object member | `missingDocumentation` | Off | **Warning** | **Compile Error** |
 | Use of prefix `try` expression | `tryForbidden` | Off | Off | **Compile Error** |
 | `Result<T, E>` value not explicitly matched (`Ok` & `Err`), forwarded, or transferred | `unexaminedResult` | Off | Off | **Compile Error** |
+| Implicit conversion between a `newtype` and its immediate underlying type | `implicitNewtypeConversion` | Off | **Warning** | **Compile Error** |
 | `@sideEffects(...)` / `@pure` violation *(fundamental language rule)* | Existing effect errors | Compile Error | Compile Error | Compile Error |

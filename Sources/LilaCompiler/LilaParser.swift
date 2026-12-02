@@ -892,7 +892,7 @@ struct TypeArgListParser: Parser {
     }
 }
 
-/// Parses `@strictness(beginner | strict | laborious)`.
+/// Parses `@strictness(easy | moderate | laborious)`.
 private func parseStrictnessAnnotation(_ input: inout Substring) throws -> LilaStrictnessLevel {
     let annPos = input
     guard input.first == "@" else {
@@ -910,12 +910,12 @@ private func parseStrictnessAnnotation(_ input: inout Substring) throws -> LilaS
     cursor = cursor.dropFirst()
     try Spaces(includesLineBreaks: false).parse(&cursor)
     guard cursor.first != ")" else {
-        throw LilaSyntaxError("expected strictness level ('beginner', 'strict', or 'laborious') in '@strictness(...)'", at: cursor)
+        throw LilaSyntaxError("expected strictness level ('easy', 'moderate', or 'laborious') in '@strictness(...)'", at: cursor)
     }
     let levelPos = cursor
     let levelWord = try Word().parse(&cursor)
     guard let level = LilaStrictnessLevel(rawValue: levelWord) else {
-        throw LilaSyntaxError("unknown strictness level '\(levelWord)' (expected 'beginner', 'strict', or 'laborious')", at: levelPos)
+        throw LilaSyntaxError("unknown strictness level '\(levelWord)' (expected 'easy', 'moderate', or 'laborious')", at: levelPos)
     }
     try Spaces(includesLineBreaks: false).parse(&cursor)
     guard cursor.first == ")" else {

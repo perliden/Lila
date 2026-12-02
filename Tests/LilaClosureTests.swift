@@ -5,7 +5,7 @@ final class LilaClosureTests: XCTestCase {
     private func assertDifferentialOutput(
         _ source: String,
         expectedOutput: String,
-        strictness: LilaStrictnessLevel = .beginner,
+        strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
@@ -17,7 +17,7 @@ final class LilaClosureTests: XCTestCase {
 
     private func assertCompileFails(
         _ source: String,
-        strictness: LilaStrictnessLevel = .beginner,
+        strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line,
         validate: (Error) -> Void
@@ -323,11 +323,11 @@ final class LilaClosureTests: XCTestCase {
         }
         """
 
-        let (begOut, begWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .beginner)
+        let (begOut, begWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .easy)
         XCTAssertEqual(begOut, "5\n")
         XCTAssertFalse(begWarnings.contains { $0.message.contains("[nestedNonCapturingFunction]") })
 
-        let (strictOut, strictWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .strict)
+        let (strictOut, strictWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .moderate)
         XCTAssertEqual(strictOut, "5\n")
         XCTAssertTrue(strictWarnings.contains { $0.message.contains("[nestedNonCapturingFunction]") })
 
