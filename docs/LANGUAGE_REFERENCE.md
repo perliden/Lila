@@ -21,11 +21,11 @@ A LILA program consists of top-level declarations:
 
 > [!IMPORTANT]
 > **Top-Level Declarations vs. Executable Statements**:
-> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) and `comptime { ... }` blocks are permitted at the top level. Standalone runtime executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, `print`/`println`, and bare expression statements) are **not permitted** at the top level of a file. All runtime executable code must reside inside functions, object methods/initializers/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
+> Global `let` and `var` declarations (including initializer expressions, which may call functions and reference earlier globals) and `comptime { ... }` blocks are permitted at the top level. Standalone runtime executable statements (such as `if`, `match`, `while`, `for`, `break`, `continue`, `return`, assignments, and bare expression statements such as `println(...)`) are **not permitted** at the top level of a file. All runtime executable code must reside inside functions, object methods/initializers/operators, or global variable initializers. Placing a standalone executable statement at the top level raises a compile-time error.
 
 > [!NOTE]
 > **Compile-Time Checking vs. Runtime Execution**:
-> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, `fn init` definite-initialization checks, and falling off the end of a non-`Void` function without `return` are enforced at runtime.
+> Before running a program, LILA performs compile-time type-checking, typespec verification, side-effect and purity verification, generic monomorphization, compile-time `comptime` evaluation (including read-only reflection), definite-return analysis, and lowering passes that validate types, resolve `alias` and `newtype` declarations, verify typespec conformances, generic constraints, definite-return paths, and `match` exhaustiveness/reachability, check literal ranges, and reject mixed-type arithmetic, visibility violations, effect violations, and mutability errors at compile time. Typespecs, aliases, newtypes, `comptime` blocks/functions, and unspecialized generic templates are completely erased, evaluated, or monomorphized before execution, introducing zero runtime polymorphism or dynamic dispatch. Arithmetic integer overflow, numeric conversion overflow, division by zero, and bounds checks are enforced at runtime.
 
 ### Entry Point (`fn main`) & Runtime Errors
 Execution of a LILA program begins with the `main` function:
@@ -319,8 +319,8 @@ alias calculate = calculateSomething
 - **Type Aliases**: Completely interchangeable with the aliased type (no new identity, no conversion required). Multiple aliases may refer to the same underlying type, including built-ins, `struct`s, `union`s, `object`s, instantiated generics, function types, `newtype`s, and other type aliases.
 - **Parameterized Type Aliases**: `alias Name<T, ...> = TargetType` defines a compile-time parameterized alias supporting type parameters and compile-time parameters (alias type parameters cannot carry typespec constraints; constrain the aliased target type instead).
 - **Typespec Aliases**: Refer to an existing typespec and may be used in constraints and `implements` clauses.
-- **Function Aliases**: Refer directly to the target function with identical parameters, return type, and behavior without introducing wrapper calls.
-- **Scope & Validation**: Aliases may appear at top level or inside block scopes and follow lexical scoping rules. Unresolved targets, circular alias definitions, built-in type/typespec redefinitions, and attempts to alias variables or constants are rejected at compile time.
+- **Function Aliases & Generic Function Aliases**: Refer directly to the target function (or another function alias) without introducing wrapper calls. Both bare (`alias calc = calculateSomething`), fully specialized (`alias intId = id<Int>`), partially specialized (`alias mapToStr<T> = std.collections.map<T, String>`), and reordered/chained (`alias flip<B, A> = pair<A, B>`) generic function aliases are supported, including as first-class function values when the target type arguments are known or inferable from context.
+- **Scope & Validation**: Aliases may appear at top level, in `where` clauses, or inside block scopes and follow lexical scoping rules. Unresolved targets, circular alias definitions, arity mismatches, invalid constraint specializations, built-in type/typespec redefinitions, and attempts to alias variables or constants are rejected at compile time.
 
 | Feature | `alias` | `newtype` |
 |---|---|---|
@@ -328,7 +328,7 @@ alias calculate = calculateSomething
 | Compatible with underlying type | Yes | Controlled by `@strictness` (`easy`: silent, `moderate`: warning, `laborious`: error; immediate underlying type only) |
 | Requires explicit conversions | No | Required in `laborious` (recommended in `moderate`; always required across unrelated newtypes) |
 | Runtime overhead | None | None (erased at compile time) |
-| Supported targets | Types, parameterized types, typespecs, and functions | Concrete / instantiated types |
+| Supported targets | Types, parameterized types, typespecs, functions, and parameterized/specialized generic functions | Concrete / instantiated types |
 
 ### Struct Declarations & Instantiation
 Structs define lightweight composite value types with always-public mutable fields and no methods. Structs may optionally declare generic parameters and `implements` conformances:
@@ -440,16 +440,18 @@ fn greet(name: String) {
 ```
 
 - **No Overloading**: Functions cannot be overloaded; function names must be unique within their scope.
-- **Parameters (Mutable Local Value Copies)**:
-  - Function, method, operator, and `init` arguments are **passed by value into local mutable parameter bindings**: reassigning a parameter or mutating fields of a `struct`/`object` parameter updates only the local copy inside the function and never affects the caller's argument.
+- **Parameters (Immutable by Default & Automatic Read-Only Borrows)**:
+  - All function, method, operator, `init`, `where`-helper, and closure parameters are **immutable bindings by default** (`let` semantics): reassigning a parameter (`x := ...`) or mutating fields/calling `mutating` methods on an ordinary value parameter (`xs.add(...)`, `p.x := ...`) is rejected at compile time. To obtain a local mutable copy, explicitly declare a `var` binding (e.g., `var copy := xs`). Mutating *through* mutable pointer parameters (`local mut ptr`, `multiple mut ptr`, `takes single mut ptr`) remains allowed.
+  - Non-pointer aggregate, buffer, string, and generic value parameters (`String`, `Array`, `FixedArray`, `Map`, `Set`, `Deque`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are **automatically read-only borrowed** under the hood (zero copy and zero callee drop overhead), while scalars and handles (`Int*`, `UInt*`, `Float*`, `Bool`, `Void`, functions, `synchronized object`) pass by value.
+  - Static exclusivity (`LP007`) rejects overlapping mutating/exclusive and addressable borrowed paths (such as `arr.appendAll(arr)`, `box.appendFrom(box.items)`, or `merge(mut a, a)`), as well as borrowing a mutable global into a call with `@sideEffects(State)`. Multiple simultaneous read-only borrows of the same variable (`sum(xs, xs)`) are always permitted.
   - Parameters belong to the function body's scope: declaring a local variable with the same name directly in the function body raises a compile-time duplicate declaration error, while inner blocks (`if`, `while`, `for`, `match`) may shadow parameters.
 - **Return Type**:
   - Specified with `-> ReturnType`.
   - Omitted for void procedures (defaults to `Void`).
-- **Return Statement**:
+- **Return Statement & Compile-Time Definite Return**:
   - `return expr` returns a value matching the declared return type.
   - Bare `return` exits a void function early.
-  - Reaching the end of a non-`Void` function (or method/operator) without executing a `return` raises a runtime error (there is currently no compile-time definite-return analysis).
+  - Every non-`Void` function, closure, object method/operator, and `union` method/operator undergoes **compile-time definite-return analysis**: every control-flow path must terminate via `return` or diverge (`__trap`, `std.assert.panic`, `compileError`, or an unconditional `while true` loop with no reachable `break`). Missing return paths are rejected at compile time.
 - **Recursion**: Functions (including generic functions) can call themselves recursively and resolve through lexical scoping.
 - **Single-Expression Functions (`= expr`)**: Functions (including `comptime fn`), object methods, and operators whose body is a single expression can use `= expr` instead of `{ return expr }`:
   ```lila
@@ -505,36 +507,38 @@ for i in 1..10 {
 }
 ```
 
-### Conditional Branching (`if` / `else`)
+### Conditional Branching (`if` / `else if` / `else`)
 ```lila
 if count > 0 {
     println("Positive")
+} else if count < 0 {
+    println("Negative")
 } else {
-    println("Zero or negative")
+    println("Zero")
 }
 ```
 
-- Condition must evaluate to a `Bool`.
-- **Same-line `else` rule**: `else` must appear on the same line as the closing `}` of the `if` block (`} else {`), because statements are newline-terminated and a newline after `}` closes the `if` statement.
-- **No `else if`**: Use nested blocks inside `else { if ... }`.
+- Every condition must evaluate to a `Bool`.
+- **Same-line `else` / `else if` rule**: `else` must appear on the same line as the closing `}` of the preceding `if` block (`} else {` or `} else if ... {`), and `if` must appear on the same line as `else`, because statements are newline-terminated and a newline after `}` closes the `if` statement.
 
-### Built-in Functions
-- `print(expr)`: Evaluates `expr` and writes its string representation without a trailing newline.
-- `println(expr)`: Evaluates `expr` and writes its string representation followed by a newline `\n`.
+### Console Output Functions (`print` / `println`)
+- `print<T>(value: T) -> Void` and `println<T>(value: T) -> Void` are regular `@sideEffects(IO.Console)` generic functions defined in `std.io` and auto-opened via `std.prelude` (not parser keywords):
+  - They can be qualified (`std.io.println(x)`), shadowed by user declarations (`fn println`, `let println`), aliased (`alias log = std.io.println<String>`), and passed as `@sideEffects(IO.Console) (T) -> Void` first-class function values.
+  - `print` writes the formatted representation of `value` without a trailing newline; `println` appends `\n`.
 
 - **Printable Types & Formats**:
-- Integers, `Float32`/`Float64`, `Bool` (`true`/`false`), and `String` (raw characters) format directly.
-- `newtype` values print using their underlying representation.
-- `Array<T>` and `FixedArray<T, N>` print as `[elem0, elem1, ...]`.
-- `struct` and `object` values print as `TypeName(fieldA: valA, fieldB: valB)` with fields sorted alphabetically by field name.
-- `union` values print as `VariantName` (for zero-field variants) or `VariantName(field1: val1, ...)` with fields in declaration order.
-- `Void` and function values cannot be passed to `print` or `println` (compile-time error).
+  - Integers, `Float32`/`Float64`, `Bool` (`true`/`false`), and `String` (raw characters) format directly.
+  - `newtype` values print using their underlying representation.
+  - `Array<T>` and `FixedArray<T, N>` print as `[elem0, elem1, ...]`.
+  - `struct` and `object` values print as `TypeName(fieldA: valA, fieldB: valB)` with fields sorted alphabetically by field name.
+  - `union` values print as `VariantName` (for zero-field variants) or `VariantName(field1: val1, ...)` with fields in declaration order.
+  - `Void`, functions/pointers to functions, `Invocation<R>`, `LiThreadHandle<R>`, and `synchronized object`s cannot be passed to `print` or `println` (compile-time error).
 
 ---
 
 ## 5.5 Standard Library, Imports & Collections
 
-LILA separates the **implicit prelude** (primitive types, `Void`, `print`, and `println`) from explicit **standard-library modules** in `LilaStandardLibrary/`.
+LILA provides primitive types (`Int*`, `UInt*`, `Float*`, `String`, `Bool`, `Void`), `Optional<T>`, and `Result<T, E>` globally, re-exports core helpers (`Array`, `FixedArray`, `assert`, `assertEq`, `panic`, `print`, `println`) via `std.prelude`, and organizes standard modules under `LilaStandardLibrary/std/`.
 
 ### Module Imports (`import`)
 Top-level `import` declarations load standard-library directories (`import Collections`) or individual module files (`import Collections.Array`, `import Collections.FixedArray`). Duplicate imports are deduplicated and cyclic imports are rejected at compile time.
@@ -764,13 +768,20 @@ fn main() {
 
 ## 8. Union Types & Pattern Matching
 
-Tagged unions declare explicit variants with zero, one, or multiple named associated fields, optional `implements` clauses, and optional generic parameters:
+Tagged unions declare explicit variants with zero, one, or multiple named associated fields, optional `implements` clauses, optional generic parameters, and optional read-only methods, private helpers, associated type bindings, and custom operators inside a `{ ... }` member block:
 
 ```lila
 union ParseError =
     | UnexpectedToken(token: String, line: Int32)
     | EmptyInput
-    | OutOfBounds
+    | OutOfBounds {
+    public fn isEOF() -> Bool {
+        return match self {
+            EmptyInput => true
+            _ => false
+        }
+    }
+}
 
 union Result<T, E> =
     | Ok(value: T)
@@ -783,35 +794,35 @@ union List<T> =
 
 - **Construction**: Variants can be constructed unqualified (`Ok(42)`, `EmptyInput`, `UnexpectedToken(line: 12, token: ";")`) when unambiguous or guided by expected type, or qualified (`Result.Ok(42)`, `Result<Int, String>.Ok(42)`, `List<Int>.Empty`). Variant constructors accept all-labeled arguments (in any order) or all-positional arguments (in field declaration order).
 - **Recursive & Mutually Recursive Unions**: Self-referential and mutually recursive unions (including generic unions and recursion passing through `struct`/`object` fields) are supported directly without manual `Box` or `indirect` wrappers; recursive indirection is managed automatically while preserving value semantics.
-- **Pattern Matching (`match`)**:
-  Statement-only branching over union values (with arms separated by newlines, `;`, or `,`) supporting variant patterns (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), field wildcards (`_`), and a catch-all wildcard arm (`_ => { ... }`):
+- **Union Methods & Operators**: A `union` may optionally declare `fn` methods (with read-only `self`), `associated` type bindings (`type Assoc = Type`), and `operator`s (`==`, `+`, unary `-`, etc.) inside `{ ... }` after its variants. Unions remain immutable algebraic values: `mutating fn`, stored `let`/`var` fields, `init`, `deinit`, `isolated`, and method names colliding with variant names are rejected.
+- **Pattern Matching (`match` Statements & `match` Expressions)**:
+  `match` works both as a statement (`match res { ... }`) and as a value-producing expression (`let msg := match res { ... }`, `return match opt { ... }`, `fn f(...) -> T = match x { ... }`), with arms separated by newlines, `;`, or `,`. Patterns support variants (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), literal subpatterns (`Int`, `Bool`, `String`, such as `Some(0)` or `Some(true)`), wildcards (`_`), and optional boolean guards (`pattern if cond => ...`):
   ```lila
-  fn describeResult(res: Result<List<Int>, ParseError>) {
-      match res {
-          Ok(Empty) => {
-              println("empty list")
-          }
-          Ok(Node(head, _)) => {
-              println(head)
-          }
-          Result.Err(UnexpectedToken(tok, _)) => {
-              println("bad token: " ++ tok)
-          }
+  fn describeResult(res: Result<List<Int>, ParseError>) -> String {
+      return match res {
+          Ok(Empty) => "empty list"
+          Ok(Node(head, _)) if head > 0 => "positive head"
+          Ok(Node(_, _)) => "non-positive head"
+          Result.Err(UnexpectedToken(tok, 0)) => "bad token at line 0: " ++ tok
+          Result.Err(UnexpectedToken(tok, _)) => "bad token: " ++ tok
           _ => {
               println("other error")
+              "other error"
           }
       }
   }
   ```
-  - Subpatterns bind variant fields **positionally** in declaration order; individual fields can be ignored with `_`.
+  - Subpatterns bind variant fields **positionally** in declaration order; individual fields can be ignored with `_` or matched against integer, boolean, or string literals.
+  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and do not allow `takes`. Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
+  - Expression `match` arms accept either a single expression (`pattern => expr`), a `{ ... }` block whose last item is a value expression, or a `{ ... }` block that diverges on all paths (`return`, `__trap`, `panic`, `compileError`, infinite loop). All value-producing arms must agree on a compatible type.
   - In nested patterns, an identifier matching a variant name of the expected union is treated as a variant pattern (so omitting `(...)` on a variant that carries fields produces an arity mismatch error rather than binding a variable).
   - Bound variables are **immutable** (`let`) and scoped to their matching branch.
   - Each variable name can be bound **at most once** within the same pattern arm (reusing a binding name in the same arm is a compile-time error).
   - Wildcard `_` at the top level of an arm matches all remaining uncovered variants; nested `_` matches any value for that field.
-  - `break` and `continue` inside a `match` arm target the innermost enclosing loop (`while` or `for`).
-- **Exhaustiveness & Reachability**: The compiler rejects non-exhaustive matches (reporting missing variants) and unreachable/duplicate branches at compile time.
-- **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), and inline `implements`.
-- **Built-In Prelude Unions**: `Optional<T>` (`| Some(value: T) | None`) and `Result<T, E>` (`| Ok(value: T) | Err(error: E)`) are built-in generic unions available everywhere without imports; `Optional` and `Result` cannot be redefined.
+  - `break` and `continue` inside a statement `match` arm target the innermost enclosing loop (`while` or `for`).
+- **Exhaustiveness & Reachability**: The compiler rejects non-exhaustive matches (reporting missing variants, including boolean literal coverage) and unreachable/duplicate branches at compile time.
+- **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type or custom `operator ==` / `!=` overrides it), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), and inline `implements`.
+- **Built-In Prelude Unions & Methods**: `Optional<T>` (`| Some(value: T) | None`) and `Result<T, E>` (`| Ok(value: T) | Err(error: E)`) are built-in generic unions available everywhere without imports and expose `@pure` methods directly (`Optional`: `isSome`, `isNone`, `unwrapOr`, `unwrapOrElse`, `expect`, `orElse`, `filter`; `Result`: `isOk`, `isErr`, `unwrapOr`, `unwrapOrElse`, `expect`, `ok`, `err`, with `Result<Void, E>` exposing `isOk`, `isErr`, `err`). `Optional` and `Result` cannot be redefined.
 
 ---
 
@@ -1191,4 +1202,4 @@ The following features remain outside the current language version:
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
 6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-7. **Additional Syntax & Static Analyses**: `else if` clauses, static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and compile-time definite-return analysis.
+7. **Additional Syntax & Static Analyses**: Static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and returning borrowed views (`-> borrow T`) / Copy-on-Write (future options noted in [Specifications/READ_ONLY_BORROWS_PLAN.md](../Specifications/READ_ONLY_BORROWS_PLAN.md)).

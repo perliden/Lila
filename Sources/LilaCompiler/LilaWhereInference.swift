@@ -201,9 +201,8 @@ extension LilaTypeChecker {
                 paramOrigin = nil
                 paramContainsLocal = isLocal
             }
-            ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding(
-                type: param.type,
-                isMutable: !isLocal,
+            ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(
+                for: param,
                 invocationOrigin: paramOrigin,
                 containsLocalAccess: paramContainsLocal,
                 isAbstractComptimeInvocation: forbidComptimeParamIsolation && param.isComptime
@@ -655,9 +654,6 @@ extension LilaTypeChecker {
                 }
                 _ = try inferWalkExpr(val, expected: elemExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-            case .builtInCall(_, let arg):
-                _ = try inferWalkExpr(arg, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-
             case .ifElse(let cond, let thenB, let elseB):
                 _ = try inferWalkExpr(cond, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 var thenLocals = localVars
@@ -736,6 +732,9 @@ extension LilaTypeChecker {
                     if let subType = subSlot.concreteType {
                         bindInferencePattern(arm.pattern, expectedUnion: subType, into: &armLocals, ctx: &ctx)
                     }
+                    if let guardExpr = arm.guardExpr {
+                        _ = try inferWalkExpr(guardExpr, expected: .concrete(.bool), localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                    }
                     try inferWalkStatements(arm.body, expectedReturn: expectedReturn, localVars: &armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 }
 
@@ -779,7 +778,7 @@ extension LilaTypeChecker {
                 locals[n] = .concrete(fType)
             case .variant:
                 bindInferencePattern(sub, expectedUnion: fType, into: &locals, ctx: &ctx)
-            case .wildcard:
+            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
                 break
             }
         }
@@ -796,6 +795,27 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) -> [LilaType] {
         params.map { resolveKnownType($0.type, ctx: ctx) }
+    }
+
+    private static func typeReferencesAnyParam(_ type: LilaType, _ paramNames: Set<String>) -> Bool {
+        switch type {
+        case .custom(let n):
+            return paramNames.contains(n)
+        case .generic(_, let args):
+            return args.contains { typeReferencesAnyParam($0, paramNames) }
+        case .buffer(let elem):
+            return typeReferencesAnyParam(elem, paramNames)
+        case .pointer(_, let pointee):
+            return typeReferencesAnyParam(pointee, paramNames)
+        case .associated(let base, _):
+            return typeReferencesAnyParam(base, paramNames)
+        case .function(let params, let ret, _, _):
+            return params.contains { typeReferencesAnyParam($0, paramNames) } || typeReferencesAnyParam(ret, paramNames)
+        case .invocation(let ret, _, _), .threadHandle(let ret):
+            return typeReferencesAnyParam(ret, paramNames)
+        default:
+            return false
+        }
     }
 
     private static func inferWalkExpr(
@@ -900,6 +920,18 @@ extension LilaTypeChecker {
                 let rType = resolveKnownType(fn.returnType, ctx: ctx)
                 return .concrete(.function(params: pTypes, returnType: rType, effects: effectiveEffects(for: fn), isPure: fn.annotations.isPure))
             }
+            if let gfa = ctx.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.isEmpty {
+                let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
+                let subParams = gfa.targetFunction.params.compactMap { p -> LilaParam? in
+                    guard let st = try? substituteType(p.type, map: map, selfType: nil, ctx: ctx) else { return nil }
+                    return LilaParam(name: p.name, type: st, isTakes: p.isTakes, isComptime: p.isComptime)
+                }
+                if subParams.count == gfa.targetFunction.params.count,
+                   let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
+                    let pTypes = resolveCandidateParamTypes(params: subParams, ctx: ctx)
+                    return .concrete(.function(params: pTypes, returnType: resolveKnownType(subRet, ctx: ctx), effects: effectiveEffects(for: gfa.targetFunction), isPure: gfa.targetFunction.annotations.isPure))
+                }
+            }
             if let binding = ctx.env.lookupVariable(name) {
                 return .concrete(binding.type)
             }
@@ -933,12 +965,6 @@ extension LilaTypeChecker {
             return .unknown
 
         case .call(let calleeName, let args):
-            if calleeName == "print" || calleeName == "println" {
-                for arg in args {
-                    _ = try inferWalkExpr(arg.expr, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                }
-                return .concrete(.void)
-            }
             if let calleeEntry = inferredFuncs[calleeName], args.count == calleeEntry.paramSlots.count {
                 for i in args.indices {
                     let currentParamSlot = inferredFuncs[calleeName]?.paramSlots[i] ?? .unknown
@@ -967,6 +993,33 @@ extension LilaTypeChecker {
                     _ = try inferWalkExpr(arg.expr, expected: pExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 }
                 return .concrete(resolveKnownType(fn.returnType, ctx: ctx))
+            }
+            if let fn = ctx.env.lookupFunctionOrAlias(calleeName), !fn.typeParams.isEmpty {
+                let typeParamNames = Set(fn.typeParams.map(\.name))
+                for (i, arg) in args.enumerated() {
+                    let argExp: WhereSlotState
+                    if i < fn.params.count, !typeReferencesAnyParam(fn.params[i].type, typeParamNames) {
+                        argExp = .concrete(fn.params[i].type.pointeeType ?? fn.params[i].type)
+                    } else {
+                        argExp = .unknown
+                    }
+                    _ = try inferWalkExpr(arg.expr, expected: argExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                }
+                if !typeReferencesAnyParam(fn.returnType, typeParamNames) {
+                    return .concrete(resolveKnownType(fn.returnType, ctx: ctx))
+                }
+                return .unknown
+            }
+            if let gfa = ctx.env.lookupGenericFunctionAlias(calleeName), gfa.aliasTypeParams.isEmpty {
+                let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
+                for (i, arg) in args.enumerated() {
+                    let pType = i < gfa.targetFunction.params.count ? ((try? substituteType(gfa.targetFunction.params[i].type, map: map, selfType: nil, ctx: ctx)) ?? .inferred) : .inferred
+                    let exp: WhereSlotState = pType == .inferred ? .unknown : .concrete(pType.pointeeType ?? pType)
+                    _ = try inferWalkExpr(arg.expr, expected: exp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                }
+                if let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
+                    return .concrete(resolveKnownType(subRet, ctx: ctx))
+                }
             }
             if let stDef = ctx.env.lookupStruct(calleeName), stDef.typeParams.isEmpty {
                 for (i, arg) in args.enumerated() {
@@ -1034,6 +1087,21 @@ extension LilaTypeChecker {
             return .unknown
 
         case .genericCall(let name, let typeArgs, let args):
+            if let gfa = ctx.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.count == typeArgs.count {
+                let aliasMap = Dictionary(uniqueKeysWithValues: zip(gfa.aliasTypeParams.map(\.name), typeArgs))
+                let mappedArgs = gfa.targetTypeArgs.compactMap { try? substituteType($0, map: aliasMap, selfType: nil, ctx: ctx) }
+                if mappedArgs.count == gfa.targetFunction.typeParams.count {
+                    let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), mappedArgs))
+                    for (i, arg) in args.enumerated() {
+                        let pType = i < gfa.targetFunction.params.count ? ((try? substituteType(gfa.targetFunction.params[i].type, map: map, selfType: nil, ctx: ctx)) ?? .inferred) : .inferred
+                        let exp: WhereSlotState = pType == .inferred ? .unknown : .concrete(pType.pointeeType ?? pType)
+                        _ = try inferWalkExpr(arg.expr, expected: exp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                    }
+                    if let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
+                        return .concrete(subRet)
+                    }
+                }
+            }
             if let fn = ctx.env.lookupFunctionOrAlias(name), fn.typeParams.count == typeArgs.count {
                 let map = Dictionary(uniqueKeysWithValues: zip(fn.typeParams.map(\.name), typeArgs))
                 for (i, arg) in args.enumerated() {
@@ -1121,6 +1189,14 @@ extension LilaTypeChecker {
                 }
                 if let obj = try? lookupCheckedObject(for: deref, ctx: &ctx),
                    let m = obj.methods[method] {
+                    for (i, arg) in args.enumerated() {
+                        let pExp: WhereSlotState = i < m.params.count ? .concrete(m.params[i].type.pointeeType ?? m.params[i].type) : .unknown
+                        _ = try inferWalkExpr(arg.expr, expected: pExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                    }
+                    return .concrete(m.returnType)
+                }
+                if let uInfo = try? lookupCheckedUnionInfo(for: deref, ctx: &ctx),
+                   let m = uInfo.def.methods[method] {
                     for (i, arg) in args.enumerated() {
                         let pExp: WhereSlotState = i < m.params.count ? .concrete(m.params[i].type.pointeeType ?? m.params[i].type) : .unknown
                         _ = try inferWalkExpr(arg.expr, expected: pExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -1272,6 +1348,31 @@ extension LilaTypeChecker {
             }
             return .unknown
 
+        case .matchExpr(let subject, let arms):
+            let subSlot = try inferWalkExpr(subject, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            var resultSlot: WhereSlotState = expected
+            for arm in arms {
+                var armLocals = localVars
+                if let subType = subSlot.concreteType {
+                    bindInferencePattern(arm.pattern, expectedUnion: subType, into: &armLocals, ctx: &ctx)
+                }
+                if let guardExpr = arm.guardExpr {
+                    _ = try inferWalkExpr(guardExpr, expected: .concrete(.bool), localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                }
+                try inferWalkStatements(arm.statements, expectedReturn: .unknown, localVars: &armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                if let valueExpr = arm.valueExpr {
+                    let valSlot = try inferWalkExpr(valueExpr, expected: resultSlot, localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                    if valSlot != .unknown {
+                        if resultSlot == .unknown {
+                            resultSlot = valSlot
+                        } else if let merged = try? unifySlot(resultSlot, with: valSlot, funcName: currentFnName ?? "where", subject: "match arm") {
+                            resultSlot = merged
+                        }
+                    }
+                }
+            }
+            return resultSlot
+
         default:
             return .unknown
         }
@@ -1310,6 +1411,10 @@ extension LilaTypeChecker {
         }
         if let obj = try? lookupCheckedObject(for: operandType, ctx: &ctx),
            let opDecl = obj.operators[key] {
+            return (opDecl.params.map(\.type), opDecl.returnType)
+        }
+        if let uInfo = try? lookupCheckedUnionInfo(for: operandType, ctx: &ctx),
+           let opDecl = uInfo.def.operators[key] {
             return (opDecl.params.map(\.type), opDecl.returnType)
         }
         return nil
@@ -1473,7 +1578,7 @@ extension LilaTypeChecker {
 
     private static func rewriteWherePrefix(in pat: LilaPattern, from oldPrefix: String, to newPrefix: String) -> LilaPattern {
         switch pat {
-        case .wildcard, .identifier, .binding:
+        case .wildcard, .identifier, .binding, .intLiteral, .boolLiteral, .stringLiteral:
             return pat
         case .variant(let tn, let name, let subs):
             return .variant(
@@ -1508,8 +1613,6 @@ extension LilaTypeChecker {
             return .memberAssignment(target: rewriteWherePrefix(in: t, from: oldPrefix, to: newPrefix), member: m, value: rewriteWherePrefix(in: v, from: oldPrefix, to: newPrefix))
         case .subscriptAssignment(let t, let i, let v):
             return .subscriptAssignment(target: rewriteWherePrefix(in: t, from: oldPrefix, to: newPrefix), index: rewriteWherePrefix(in: i, from: oldPrefix, to: newPrefix), value: rewriteWherePrefix(in: v, from: oldPrefix, to: newPrefix))
-        case .builtInCall(let name, let arg):
-            return .builtInCall(name: name, arg: rewriteWherePrefix(in: arg, from: oldPrefix, to: newPrefix))
         case .ifElse(let c, let t, let e):
             return .ifElse(
                 cond: rewriteWherePrefix(in: c, from: oldPrefix, to: newPrefix),
@@ -1530,6 +1633,7 @@ extension LilaTypeChecker {
                 arms: arms.map {
                     LilaMatchArm(
                         pattern: rewriteWherePrefix(in: $0.pattern, from: oldPrefix, to: newPrefix),
+                        guardExpr: $0.guardExpr.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                         body: rewriteWherePrefix(in: $0.body, from: oldPrefix, to: newPrefix),
                         visibleModuleNames: $0.visibleModuleNames
                     )
@@ -1565,9 +1669,10 @@ extension LilaTypeChecker {
                 fields: fields.map { LilaStructField(name: $0.name, type: rewriteWherePrefix(in: $0.type, from: oldPrefix, to: newPrefix)) },
                 deinitBody: deinitBody.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
             )
-        case .unionDecl(let vis, let name, let tp, let conf, let variants):
+        case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
             return .unionDecl(
                 visibility: vis,
+                annotations: ann,
                 name: rewriteWhereName(name, from: oldPrefix, to: newPrefix),
                 typeParams: tp,
                 conformances: conf.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
@@ -1576,7 +1681,10 @@ extension LilaTypeChecker {
                         name: v.name,
                         fields: v.fields.map { LilaStructField(name: $0.name, type: rewriteWherePrefix(in: $0.type, from: oldPrefix, to: newPrefix)) }
                     )
-                }
+                },
+                associatedTypes: assoc.map { LilaAssociatedTypeBinding(name: $0.name, type: rewriteWherePrefix(in: $0.type, from: oldPrefix, to: newPrefix)) },
+                methods: methods.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                operators: ops.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
             )
         case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
             return .objectDecl(
@@ -1786,6 +1894,19 @@ extension LilaTypeChecker {
                 params: params.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 returnType: rewriteWherePrefix(in: ret, from: oldPrefix, to: newPrefix),
                 body: rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix)
+            )
+        case .matchExpr(let subject, let arms):
+            return .matchExpr(
+                subject: rewriteWherePrefix(in: subject, from: oldPrefix, to: newPrefix),
+                arms: arms.map {
+                    LilaMatchExprArm(
+                        pattern: rewriteWherePrefix(in: $0.pattern, from: oldPrefix, to: newPrefix),
+                        guardExpr: $0.guardExpr.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                        statements: rewriteWherePrefix(in: $0.statements, from: oldPrefix, to: newPrefix),
+                        valueExpr: $0.valueExpr.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                        visibleModuleNames: $0.visibleModuleNames
+                    )
+                }
             )
         }
     }

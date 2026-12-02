@@ -37,7 +37,7 @@ public final class LilaIRLowerer {
     )] = [:]
 
     // Pending bodies to lower after all declarations are registered
-    private var pendingFuncBodies: [(funcID: IRFuncID, params: [LilaParam], body: [LilaStmt], selfMode: LilaSelfMode?, selfObjID: IRTypeID?, selfStructID: IRTypeID?, comptimeInvParams: [String: InvocationDescriptor])] = []
+    private var pendingFuncBodies: [(funcID: IRFuncID, params: [LilaParam], body: [LilaStmt], selfMode: LilaSelfMode?, selfObjID: IRTypeID?, selfStructID: IRTypeID?, selfUnionID: IRTypeID?, comptimeInvParams: [String: InvocationDescriptor])] = []
     private var pendingGlobalInits: [(globalID: IRGlobalID, name: String, type: LilaType, expr: LilaExpr)] = []
 
     // Comptime-only metadata (when lowering for comptime VM)
@@ -298,7 +298,7 @@ public final class LilaIRLowerer {
                     if module.funcIDByName[name] != nil { continue }
                     let defaultEff: LilaEffectSet = (name == "main") ? .all : .none
                     let irParams = params.map {
-                        IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes)
+                        IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
                     }
                     let fid = allocateFunctionStub(
                         name: name,
@@ -318,6 +318,7 @@ public final class LilaIRLowerer {
                         selfMode: nil,
                         selfObjID: nil,
                         selfStructID: nil,
+                        selfUnionID: nil,
                         comptimeInvParams: specializedInvocationParams[name] ?? [:]
                     ))
 
@@ -370,17 +371,12 @@ public final class LilaIRLowerer {
                     module.structIDByName[name] = id
                     structASTDecls[name] = (fields, deinitBody)
                 }
-            case .unionDecl(_, let name, _, _, let variants):
+            case .unionDecl(_, _, let name, _, _, let variants, _, let methods, _):
                 if module.unionIDByName[name] == nil {
                     let id = module.unions.count
                     module.unions.append(IRUnionLayout(id: id, name: name, variants: []))
                     module.unionIDByName[name] = id
-                    let loweredVariants = variants.map { v in
-                        IRUnionVariantLayout(name: v.name, fields: [])
-                    }
-                    // Store raw fields in temporary side map via closure; populate in pass 2
-                    pendingUnionDefs.append((id, variants))
-                    _ = loweredVariants
+                    pendingUnionDefs.append((id, name, variants, methods))
                 }
             case .objectDecl(_, _, let isSync, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _):
                 if module.objectIDByName[name] == nil {
@@ -403,6 +399,12 @@ public final class LilaIRLowerer {
                 scanAndRegisterTypeSkeletons(in: body)
             case .matchStmt(_, let arms):
                 for arm in arms { scanAndRegisterTypeSkeletons(in: arm.body) }
+            case .expr(let e):
+                scanAndRegisterTypeSkeletons(in: e)
+            case .letDecl(_, _, _, let v), .varDecl(_, _, let v), .assignment(_, let v), .memberAssignment(_, _, let v):
+                scanAndRegisterTypeSkeletons(in: v)
+            case .returnStmt(let v):
+                if let v { scanAndRegisterTypeSkeletons(in: v) }
             case .funcDecl(_, _, _, _, _, _, _, let body, _):
                 scanAndRegisterTypeSkeletons(in: body)
             default:
@@ -411,7 +413,40 @@ public final class LilaIRLowerer {
         }
     }
 
-    private var pendingUnionDefs: [(id: IRTypeID, variants: [LilaUnionVariant])] = []
+    private func scanAndRegisterTypeSkeletons(in expr: LilaExpr) {
+        switch expr {
+        case .matchExpr(let sub, let arms):
+            scanAndRegisterTypeSkeletons(in: sub)
+            for arm in arms {
+                if let g = arm.guardExpr { scanAndRegisterTypeSkeletons(in: g) }
+                scanAndRegisterTypeSkeletons(in: arm.statements)
+                if let v = arm.valueExpr { scanAndRegisterTypeSkeletons(in: v) }
+            }
+        case .loweredClosure(_, _, _, _, _, let body):
+            scanAndRegisterTypeSkeletons(in: body)
+        case .unary(_, let e), .numericConvert(_, let e), .comptimeExpr(let e),
+             .compileError(let e), .takes(let e), .allocPointer(_, let e),
+             .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _):
+            scanAndRegisterTypeSkeletons(in: e)
+        case .binary(_, let l, let r), .subscriptAccess(let l, let r):
+            scanAndRegisterTypeSkeletons(in: l)
+            scanAndRegisterTypeSkeletons(in: r)
+        case .call(_, let args), .genericCall(_, _, let args), .constructUnion(_, _, let args):
+            for a in args { scanAndRegisterTypeSkeletons(in: a.expr) }
+        case .methodCall(let t, _, let args):
+            scanAndRegisterTypeSkeletons(in: t)
+            for a in args { scanAndRegisterTypeSkeletons(in: a.expr) }
+        case .callValue(let c, let args):
+            scanAndRegisterTypeSkeletons(in: c)
+            for a in args { scanAndRegisterTypeSkeletons(in: a.expr) }
+        case .memberAccess(let t, _):
+            scanAndRegisterTypeSkeletons(in: t)
+        default:
+            break
+        }
+    }
+
+    private var pendingUnionDefs: [(id: IRTypeID, name: String, variants: [LilaUnionVariant], methods: [LilaObjectMethod])] = []
 
     private func populateRegisteredTypes() throws {
         for (name, def) in structASTDecls where module.structs[module.structIDByName[name]!].fields.isEmpty && !def.fields.isEmpty {
@@ -424,7 +459,7 @@ public final class LilaIRLowerer {
         for (name, def) in structASTDecls {
             let sid = module.structIDByName[name]!
             if let deinitBody = def.deinitBody, module.structs[sid].deinitFunc == nil {
-                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: .ref(.structType(sid)))
+                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: .ref(.structType(sid)), passMode: .borrowMutable)
                 let fid = allocateFunctionStub(
                     name: "\(name).__deinit",
                     displayName: "\(name).deinit",
@@ -442,12 +477,13 @@ public final class LilaIRLowerer {
                     selfMode: .deinitializing,
                     selfObjID: nil,
                     selfStructID: sid,
+                    selfUnionID: nil,
                     comptimeInvParams: [:]
                 ))
             }
         }
 
-        for (uid, variants) in pendingUnionDefs {
+        for (uid, name, variants, methods) in pendingUnionDefs {
             let loweredVariants = variants.map { v in
                 IRUnionVariantLayout(
                     name: v.name,
@@ -457,6 +493,40 @@ public final class LilaIRLowerer {
                 )
             }
             module.unions[uid].variants = loweredVariants
+            for method in methods where module.unions[uid].methods[method.name] == nil {
+                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: .unionType(uid), passMode: .borrowReadOnly)
+                let otherParams = method.params.map {
+                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
+                }
+                let canonicalMethodName = "\(name).\(method.name)"
+                let fid = allocateFunctionStub(
+                    name: canonicalMethodName,
+                    displayName: canonicalMethodName,
+                    params: [selfParam] + otherParams,
+                    returnType: method.returnType,
+                    returnIRType: module.lowerType(method.returnType),
+                    effects: method.annotations.effectiveEffects(default: .none),
+                    isPure: method.annotations.isPure
+                )
+                module.unions[uid].methods[method.name] = IRMethodEntry(
+                    name: method.name,
+                    funcID: fid,
+                    isMutating: false,
+                    visibility: method.visibility,
+                    params: method.params,
+                    returnType: method.returnType
+                )
+                pendingFuncBodies.append((
+                    funcID: fid,
+                    params: method.params,
+                    body: method.body,
+                    selfMode: .readOnly,
+                    selfObjID: nil,
+                    selfStructID: nil,
+                    selfUnionID: uid,
+                    comptimeInvParams: specializedInvocationParams[canonicalMethodName] ?? [:]
+                ))
+            }
         }
         pendingUnionDefs.removeAll()
 
@@ -510,9 +580,10 @@ public final class LilaIRLowerer {
             )
 
             if let initDef = def.initializer, module.objects[oid].initFunc == nil {
-                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: mutSelfIRType)
+                let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : .borrowMutable
+                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: mutSelfIRType, passMode: selfPassMode)
                 let otherParams = initDef.params.map {
-                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes)
+                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
                 }
                 let fid = allocateFunctionStub(
                     name: "\(name).__init",
@@ -532,12 +603,14 @@ public final class LilaIRLowerer {
                     selfMode: .initializing,
                     selfObjID: oid,
                     selfStructID: nil,
+                    selfUnionID: nil,
                     comptimeInvParams: [:]
                 ))
             }
 
             if let deinitBody = def.deinitBody, module.objects[oid].deinitFunc == nil {
-                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: mutSelfIRType)
+                let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : .borrowMutable
+                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: mutSelfIRType, passMode: selfPassMode)
                 let fid = allocateFunctionStub(
                     name: "\(name).__deinit",
                     displayName: "\(name).deinit",
@@ -556,15 +629,17 @@ public final class LilaIRLowerer {
                     selfMode: .deinitializing,
                     selfObjID: oid,
                     selfStructID: nil,
+                    selfUnionID: nil,
                     comptimeInvParams: [:]
                 ))
             }
 
             for method in def.methods where module.objects[oid].methods[method.name] == nil {
                 let methodSelfType = method.isMutating ? mutSelfIRType : selfIRType
-                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: methodSelfType)
+                let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : (method.isMutating ? .borrowMutable : .borrowReadOnly)
+                let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: methodSelfType, passMode: selfPassMode)
                 let otherParams = method.params.map {
-                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes)
+                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
                 }
                 let canonicalMethodName = "\(name).\(method.name)"
                 let fid = allocateFunctionStub(
@@ -592,6 +667,7 @@ public final class LilaIRLowerer {
                     selfMode: method.isMutating ? .mutating : .readOnly,
                     selfObjID: oid,
                     selfStructID: nil,
+                    selfUnionID: nil,
                     comptimeInvParams: specializedInvocationParams[canonicalMethodName] ?? [:]
                 ))
             }
@@ -692,6 +768,7 @@ public final class LilaIRLowerer {
                     selfMode: item.selfMode,
                     selfObjID: item.selfObjID,
                     selfStructID: item.selfStructID,
+                    selfUnionID: item.selfUnionID,
                     captures: [],
                     comptimeInvParams: item.comptimeInvParams
                 )
@@ -763,6 +840,17 @@ public final class LilaIRLowerer {
             }
             if let fid = module.funcIDByName[name] {
                 return module.functions[fid].returnType
+            }
+            return .void
+        case .matchExpr(_, let arms):
+            for arm in arms {
+                if let v = arm.valueExpr {
+                    if case .compileError = v { continue }
+                    if case .intrinsicCall(let n, _, _) = v, n == "__trap" { continue }
+                    if case .call(let n, _) = v, n == LilaStdlibNames.assertPanic { continue }
+                    let t = inferExprType(v)
+                    if t != .void { return t }
+                }
             }
             return .void
         default:
@@ -870,6 +958,28 @@ private enum CaptureAnalyzer {
                     for f in fields { walkExpr(f.expr) }
                 case .loweredClosure(_, _, let captures, _, _, _):
                     for cap in captures { walkExpr(cap.initExpr) }
+                case .matchExpr(let subject, let arms):
+                    walkExpr(subject)
+                    for arm in arms {
+                        let depth = scopes.count
+                        var armScope: [String: (depth: Int, type: LilaType, irType: IRType, isMutable: Bool)] = [:]
+                        func collectExprPatNames(_ pat: LilaPattern) {
+                            switch pat {
+                            case .binding(let n), .identifier(let n):
+                                armScope[n] = (depth, .void, .any, false)
+                            case .variant(_, _, let subs):
+                                subs.forEach(collectExprPatNames)
+                            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
+                                break
+                            }
+                        }
+                        collectExprPatNames(arm.pattern)
+                        scopes.append(armScope)
+                        if let g = arm.guardExpr { walkExpr(g) }
+                        freeVars.formUnion(walkStmts(arm.statements, scopes: &scopes, enclosingFuncDepth: enclosingFuncDepth))
+                        if let v = arm.valueExpr { walkExpr(v) }
+                        scopes.removeLast()
+                    }
                 default:
                     break
                 }
@@ -891,8 +1001,6 @@ private enum CaptureAnalyzer {
                 case .memberAssignment(let target, _, let value):
                     walkExpr(target)
                     walkExpr(value)
-                case .builtInCall(_, let arg):
-                    walkExpr(arg)
                 case .expr(let e):
                     walkExpr(e)
                 case .returnStmt(let e):
@@ -930,12 +1038,13 @@ private enum CaptureAnalyzer {
                                 armScope[n] = (depth, .void, .any, false)
                             case .variant(_, _, let subs):
                                 subs.forEach(collectPatternNames)
-                            case .wildcard:
+                            case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
                                 break
                             }
                         }
                         collectPatternNames(arm.pattern)
                         scopes.append(armScope)
+                        if let g = arm.guardExpr { walkExpr(g) }
                         freeVars.formUnion(walkStmts(arm.body, scopes: &scopes, enclosingFuncDepth: enclosingFuncDepth))
                         scopes.removeLast()
                     }
@@ -984,6 +1093,7 @@ private final class FunctionLowerer {
     private let selfMode: LilaSelfMode?
     private let selfObjID: IRTypeID?
     private let selfStructID: IRTypeID?
+    private let selfUnionID: IRTypeID?
     private let captures: [CaptureDescriptor]
     private let comptimeInvParams: [String: InvocationDescriptor]
     private let selfClosureName: String?
@@ -1071,6 +1181,7 @@ private final class FunctionLowerer {
         selfMode: LilaSelfMode?,
         selfObjID: IRTypeID?,
         selfStructID: IRTypeID?,
+        selfUnionID: IRTypeID? = nil,
         captures: [CaptureDescriptor],
         comptimeInvParams: [String: InvocationDescriptor],
         selfClosureName: String? = nil
@@ -1083,6 +1194,7 @@ private final class FunctionLowerer {
         self.selfMode = selfMode
         self.selfObjID = selfObjID
         self.selfStructID = selfStructID
+        self.selfUnionID = selfUnionID
         self.captures = captures
         self.comptimeInvParams = comptimeInvParams
         self.selfClosureName = selfClosureName
@@ -1179,6 +1291,8 @@ private final class FunctionLowerer {
             selfReg = allocReg(name: "self", type: sType)
         } else if let selfStructID {
             selfReg = allocReg(name: "self", type: .ref(.structType(selfStructID)))
+        } else if let selfUnionID {
+            selfReg = allocReg(name: "self", type: .unionType(selfUnionID))
         }
 
         // Load capture cells into registers at function prologue
@@ -1224,7 +1338,8 @@ private final class FunctionLowerer {
                 storageReg = pReg
             }
 
-            let needsDrop = !isCap && lowerer.module.typeNeedsDrop(p.type)
+            let passMode = lowerer.module.paramPassMode(for: p)
+            let needsDrop = !isCap && passMode.calleeOwnsParameter && lowerer.module.typeNeedsDrop(p.type)
             let flagReg: IRReg?
             if needsDrop {
                 let f = allocReg(name: "\(p.name)_moved", type: .bool, isMoveFlag: true)
@@ -1239,7 +1354,7 @@ private final class FunctionLowerer {
                 irType: irT,
                 reg: storageReg,
                 moveFlagReg: flagReg,
-                isMutable: !(p.type.pointerKind?.isLocal ?? false),
+                isMutable: false,
                 isCaptured: isCap,
                 needsDrop: needsDrop,
                 scopeDepth: paramScopeDepth
@@ -1513,12 +1628,6 @@ private final class FunctionLowerer {
             let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
             emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
 
-        case .builtInCall(let name, let argExpr):
-            pushTempFrame()
-            let (argReg, _) = try lowerExpr(argExpr, recordIfTemp: true)
-            emit(.printValue(src: argReg, newline: name == "println"))
-            flushCurrentTempFrame()
-
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
             pushTempFrame()
             let (condReg, _) = try lowerExpr(condExpr)
@@ -1707,7 +1816,7 @@ private final class FunctionLowerer {
 
             for (armIdx, arm) in arms.enumerated() {
                 switchToBlock(nextTestBlock)
-                let armBodyBlock = newBlock(label: "match_arm\(armIdx)_body")
+                let armMatchBlock = newBlock(label: "match_arm\(armIdx)_match")
                 let failBlock = (armIdx + 1 < arms.count)
                     ? newBlock(label: "match_arm\(armIdx + 1)_test")
                     : newBlock(label: "match_trap")
@@ -1718,12 +1827,12 @@ private final class FunctionLowerer {
                     valueReg: subjectReg,
                     valueIRType: subjectIRType,
                     valueLilaType: inferLilaType(from: subjectIRType),
-                    onMatch: armBodyBlock,
+                    onMatch: armMatchBlock,
                     onFail: failBlock,
                     bindings: &bindings
                 )
 
-                switchToBlock(armBodyBlock)
+                switchToBlock(armMatchBlock)
                 pushScope()
                 for b in bindings {
                     let bDepth = scopeStack.count
@@ -1758,6 +1867,20 @@ private final class FunctionLowerer {
                         scopeDepth: bDepth
                     ))
                 }
+                if let guardExpr = arm.guardExpr {
+                    let guardFailBlock = newBlock(label: "match_arm\(armIdx)_guard_fail")
+                    let armBodyBlock = newBlock(label: "match_arm\(armIdx)_body")
+                    pushTempFrame()
+                    let (guardReg, _) = try lowerExpr(guardExpr)
+                    flushCurrentTempFrame(excludingReg: guardReg)
+                    terminate(.branch(cond: guardReg, thenBlock: armBodyBlock, elseBlock: guardFailBlock))
+
+                    switchToBlock(guardFailBlock)
+                    emitScopeCleanup(scopeStack[scopeStack.count - 1], excludingReg: nil)
+                    terminate(.jump(failBlock))
+
+                    switchToBlock(armBodyBlock)
+                }
                 try lowerStatements(arm.body)
                 let armTerminated = isCurrentBlockTerminated
                 popScope(emitCleanup: !armTerminated)
@@ -1788,7 +1911,7 @@ private final class FunctionLowerer {
             let capList = capturesByNestedFuncIndex[myNestedIdx] ?? []
 
             let irParams = fnParams.map {
-                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes)
+                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes, passMode: lowerer.module.paramPassMode(for: $0))
             }
             let hoistedName = "\(lowerer.module.functions[funcID].name).__nested_\(name)_\(myNestedIdx)"
             let hoistedID = lowerer.allocateFunctionStub(
@@ -1895,6 +2018,40 @@ private final class FunctionLowerer {
             emit(.copy(dst: bReg, src: valueReg))
             bindings.append((name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
             terminate(.jump(onMatch))
+
+        case .intLiteral(let v):
+            let irConst: IRConst
+            switch valueIRType {
+            case .int8: irConst = .int8(Int8(v))
+            case .int16: irConst = .int16(Int16(v))
+            case .int32: irConst = .int32(Int32(v))
+            case .int64: irConst = .int64(v)
+            case .uint8: irConst = .uint8(UInt8(v))
+            case .uint16: irConst = .uint16(UInt16(v))
+            case .uint32: irConst = .uint32(UInt32(v))
+            case .uint64: irConst = .uint64(UInt64(v))
+            default:
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(valueIRType)'")
+            }
+            let constReg = allocReg(type: valueIRType)
+            emit(.loadConst(dst: constReg, value: irConst))
+            let eqReg = allocReg(type: .bool)
+            emit(.binary(dst: eqReg, op: .equal, lhs: valueReg, rhs: constReg))
+            terminate(.branch(cond: eqReg, thenBlock: onMatch, elseBlock: onFail))
+
+        case .boolLiteral(let b):
+            let constReg = allocReg(type: .bool)
+            emit(.loadConst(dst: constReg, value: .bool(b)))
+            let eqReg = allocReg(type: .bool)
+            emit(.binary(dst: eqReg, op: .equal, lhs: valueReg, rhs: constReg))
+            terminate(.branch(cond: eqReg, thenBlock: onMatch, elseBlock: onFail))
+
+        case .stringLiteral(let s):
+            let constReg = allocReg(type: .string)
+            emit(.loadConst(dst: constReg, value: .string(s)))
+            let eqReg = allocReg(type: .bool)
+            emit(.binary(dst: eqReg, op: .equal, lhs: valueReg, rhs: constReg))
+            terminate(.branch(cond: eqReg, thenBlock: onMatch, elseBlock: onFail))
 
         case .variant(let expectedTypeName, let variantName, let subpatterns):
             let uid: IRTypeID?
@@ -2055,6 +2212,8 @@ private final class FunctionLowerer {
                 let valReg = allocReg(type: .structType(selfStructID))
                 emit(.loadRef(dst: valReg, ref: selfReg))
                 return (valReg, .structType(selfStructID))
+            } else if let selfUnionID {
+                return (selfReg, .unionType(selfUnionID))
             }
             throw LilaIRLowererError.unsupportedConstruct("'self' outside object/struct context")
 
@@ -2279,17 +2438,6 @@ private final class FunctionLowerer {
             }
 
         case .call(let name, let args):
-            if name == "print" || name == "println" {
-                guard args.count == 1 else {
-                    throw LilaIRLowererError.unsupportedConstruct("\(name) expects 1 arg")
-                }
-                let (argReg, _) = try lowerExpr(args[0].expr, recordIfTemp: true)
-                emit(.printValue(src: argReg, newline: name == "println"))
-                let v = allocReg(type: .void)
-                emit(.loadConst(dst: v, value: .void))
-                return (v, .void)
-            }
-
             if let nested = lookupNestedFunc(name) {
                 let fn = lowerer.module.functions[nested.funcID]
                 let argRegs = try lowerCallArgs(args, paramTypes: fn.params.map(\.lilaType))
@@ -2420,6 +2568,24 @@ private final class FunctionLowerer {
             } else {
                 targetReg = rawTargetReg
                 targetType = rawTargetType
+            }
+
+            if case .unionType(let uid) = targetType {
+                let uLayout = lowerer.module.unions[uid]
+                guard let methodEntry = uLayout.methods[methodName] else {
+                    throw LilaIRLowererError.unsupportedConstruct("unknown method '\(methodName)' on union '\(uLayout.name)'")
+                }
+                if !Self.isAddressableExpr(targetExpr) && needsDropForIRType(rawTargetType) {
+                    recordTemp(rawTargetReg, needsDrop: true)
+                }
+                let argRegs = try lowerCallArgs(args, paramTypes: methodEntry.params.map(\.type))
+                let retIR = lowerer.module.lowerType(methodEntry.returnType)
+                let dst = allocReg(type: retIR)
+                emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [targetReg] + argRegs))
+                if recordIfTemp && lowerer.module.typeNeedsDrop(methodEntry.returnType) {
+                    recordTemp(dst, needsDrop: true)
+                }
+                return (dst, retIR)
             }
 
             let oid: IRTypeID
@@ -2598,7 +2764,7 @@ private final class FunctionLowerer {
 
         case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body):
             let irParams = params.map {
-                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes)
+                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes, passMode: lowerer.module.paramPassMode(for: $0))
             }
             let hoistedName = "\(lowerer.module.functions[funcID].name).\(name)"
             let hoistedID = lowerer.allocateFunctionStub(
@@ -2769,6 +2935,151 @@ private final class FunctionLowerer {
             emit(.reflect(dst: dst, method: method, targetType: targetType, args: argRegs))
             return (dst, resType)
 
+        case .matchExpr(let subjectExpr, let arms):
+            pushTempFrame()
+            let (subjectReg, subjectIRType) = try lowerExpr(subjectExpr)
+            flushCurrentTempFrame(excludingReg: subjectReg)
+
+            let resReg = allocReg(type: .void)
+            var resultIRType: IRType? = nil
+            let mergeBlock = newBlock(label: "match_expr_end")
+            var allArmsTerminated = true
+
+            var nextTestBlock = newBlock(label: "match_expr_arm0_test")
+            terminate(.jump(nextTestBlock))
+
+            for (armIdx, arm) in arms.enumerated() {
+                switchToBlock(nextTestBlock)
+                let armMatchBlock = newBlock(label: "match_expr_arm\(armIdx)_match")
+                let failBlock = (armIdx + 1 < arms.count)
+                    ? newBlock(label: "match_expr_arm\(armIdx + 1)_test")
+                    : newBlock(label: "match_expr_trap")
+
+                var bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)] = []
+                try emitPatternCheck(
+                    pattern: arm.pattern,
+                    valueReg: subjectReg,
+                    valueIRType: subjectIRType,
+                    valueLilaType: inferLilaType(from: subjectIRType),
+                    onMatch: armMatchBlock,
+                    onFail: failBlock,
+                    bindings: &bindings
+                )
+
+                switchToBlock(armMatchBlock)
+                pushScope()
+                for b in bindings {
+                    let bDepth = scopeStack.count
+                    let isCap = capturedKeys.contains(CaptureKey(scopeDepth: bDepth, name: b.name))
+                    let needsDrop = !isCap && lowerer.module.typeNeedsDrop(b.lilaType)
+                    let storageReg: IRReg
+                    let flagReg: IRReg?
+                    if isCap {
+                        let cell = allocReg(name: "\(b.name)_cell", type: .captureCell(b.irType))
+                        emit(.allocCell(dst: cell, initial: b.reg))
+                        storageReg = cell
+                        flagReg = nil
+                    } else {
+                        storageReg = b.reg
+                        if needsDrop {
+                            let f = allocReg(name: "\(b.name)_moved", type: .bool, isMoveFlag: true)
+                            emit(.initMoveFlag(flag: f, isMoved: false))
+                            flagReg = f
+                        } else {
+                            flagReg = nil
+                        }
+                    }
+                    scopeStack[scopeStack.count - 1].vars.append(VarSlot(
+                        name: b.name,
+                        lilaType: b.lilaType,
+                        irType: b.irType,
+                        reg: storageReg,
+                        moveFlagReg: flagReg,
+                        isMutable: false,
+                        isCaptured: isCap,
+                        needsDrop: needsDrop,
+                        scopeDepth: bDepth
+                    ))
+                }
+                if let guardExpr = arm.guardExpr {
+                    let guardFailBlock = newBlock(label: "match_expr_arm\(armIdx)_guard_fail")
+                    let armBodyBlock = newBlock(label: "match_expr_arm\(armIdx)_body")
+                    pushTempFrame()
+                    let (guardReg, _) = try lowerExpr(guardExpr)
+                    flushCurrentTempFrame(excludingReg: guardReg)
+                    terminate(.branch(cond: guardReg, thenBlock: armBodyBlock, elseBlock: guardFailBlock))
+
+                    switchToBlock(guardFailBlock)
+                    emitScopeCleanup(scopeStack[scopeStack.count - 1], excludingReg: nil)
+                    terminate(.jump(failBlock))
+
+                    switchToBlock(armBodyBlock)
+                }
+
+                try lowerStatements(arm.statements)
+                var armTerminated = isCurrentBlockTerminated
+                if !armTerminated {
+                    if let valExpr = arm.valueExpr {
+                        pushTempFrame()
+                        let (valReg, valIRType) = try lowerExpr(valExpr, recordIfTemp: true)
+                        flushCurrentTempFrame(excludingReg: valReg)
+                        if !isCurrentBlockTerminated {
+                            let isDiverging: Bool = {
+                                if case .compileError = valExpr { return true }
+                                if case .intrinsicCall(let n, _, _) = valExpr, n == "__trap" { return true }
+                                if case .call(let n, _) = valExpr, n == LilaStdlibNames.assertPanic { return true }
+                                return false
+                            }()
+                            if isDiverging {
+                                armTerminated = true
+                            } else {
+                                if resultIRType == nil {
+                                    resultIRType = valIRType
+                                    locals[resReg] = IRLocal(
+                                        reg: resReg,
+                                        name: locals[resReg].name,
+                                        type: valIRType,
+                                        needsDrop: needsDropForIRType(valIRType),
+                                        isMoveFlag: false
+                                    )
+                                }
+                                emit(.copy(dst: resReg, src: valReg))
+                            }
+                        } else {
+                            armTerminated = true
+                        }
+                    } else {
+                        if resultIRType == nil {
+                            resultIRType = .void
+                        }
+                        emit(.loadConst(dst: resReg, value: .void))
+                    }
+                }
+                popScope(emitCleanup: !armTerminated)
+                if !armTerminated {
+                    allArmsTerminated = false
+                    terminate(.jump(mergeBlock))
+                }
+
+                nextTestBlock = failBlock
+            }
+
+            switchToBlock(nextTestBlock)
+            let msgReg = allocReg(type: .string)
+            emit(.loadConst(dst: msgReg, value: .string("non-exhaustive match at runtime")))
+            let trapOut = allocReg(type: .void)
+            emit(.intrinsic(dst: trapOut, op: .trap, args: [msgReg]))
+            terminate(.unreachable)
+
+            switchToBlock(mergeBlock)
+            let finalIRType = resultIRType ?? .void
+            if allArmsTerminated {
+                terminate(.unreachable)
+            } else if recordIfTemp && needsDropForIRType(finalIRType) {
+                recordTemp(resReg, needsDrop: true)
+            }
+            return (resReg, finalIRType)
+
         case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .genericCall, .qualifiedVariant, .variantCandidates, .invocation:
             throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
         }
@@ -2843,7 +3154,7 @@ private final class FunctionLowerer {
             } else {
                 let (valReg, valType) = try lowerExpr(arg.expr)
                 if !Self.isAddressableExpr(arg.expr) && needsDropForIRType(valType) {
-                    pushPartialTemp(valReg, needsDrop: true)
+                    recordTemp(valReg, needsDrop: true)
                 }
                 result.append(valReg)
             }
@@ -3149,8 +3460,10 @@ private final class FunctionLowerer {
         case .pointer(let kind, _):
             if case .single = kind { return true }
             return false
-        case .invocation, .threadHandle, .buffer:
+        case .invocation, .threadHandle:
             return true
+        case .buffer(let elem):
+            return needsDropForIRType(elem)
         case .structType(let sid):
             return lowerer.module.structs[sid].needsDrop
         case .objectType(let oid):

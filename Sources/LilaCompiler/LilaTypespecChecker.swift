@@ -1298,10 +1298,19 @@ extension LilaTypeChecker {
             if let obj = ctx.env.lookupObject(name) {
                 for (k, v) in obj.associatedTypes { result[k] = v }
             }
+            if let u = ctx.env.lookupUnion(name) {
+                for (k, v) in u.associatedTypes { result[k] = v }
+            }
         case .generic(let name, let args):
             if let obj = ctx.env.lookupObject(name) {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 for (k, v) in obj.associatedTypes {
+                    result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
+                }
+            }
+            if let u = ctx.env.lookupUnion(name) {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                for (k, v) in u.associatedTypes {
                     result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
                 }
             }
@@ -1357,6 +1366,10 @@ extension LilaTypeChecker {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (m, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
+            if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (m, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
+            }
         case .generic(let typeName, let args):
             if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
@@ -1376,6 +1389,24 @@ extension LilaTypeChecker {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (subM, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
+            if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                let subParams = m.params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes)
+                }
+                let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
+                let subM = LilaObjectMethod(
+                    annotations: m.annotations,
+                    visibility: m.visibility,
+                    isMutating: m.isMutating,
+                    name: m.name,
+                    params: subParams,
+                    returnType: subRet,
+                    body: m.body
+                )
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (subM, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
+            }
         default:
             break
         }
@@ -1392,6 +1423,10 @@ extension LilaTypeChecker {
             if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (opDecl, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
+            }
+            if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (opDecl, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
             }
         case .generic(let typeName, let args):
             if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
@@ -1410,6 +1445,23 @@ extension LilaTypeChecker {
                 )
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (subOp, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
+            }
+            if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                let subParams = opDecl.params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes)
+                }
+                let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
+                let subOp = LilaOperatorDecl(
+                    annotations: opDecl.annotations,
+                    visibility: opDecl.visibility,
+                    op: opDecl.op,
+                    params: subParams,
+                    returnType: subRet,
+                    body: opDecl.body
+                )
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (subOp, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
             }
         default:
             break
@@ -1831,9 +1883,6 @@ extension LilaTypeChecker {
                 value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
             )
 
-        case .builtInCall(let name, let arg):
-            return .builtInCall(name: name, arg: try substituteExpr(arg, map: map, selfType: selfType, ctx: ctx))
-
         case .ifElse(let cond, let thenBranch, let elseBranch):
             return .ifElse(
                 cond: try substituteExpr(cond, map: map, selfType: selfType, ctx: ctx),
@@ -1893,7 +1942,9 @@ extension LilaTypeChecker {
             let subArms = try arms.map { arm in
                 LilaMatchArm(
                     pattern: arm.pattern,
-                    body: try arm.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+                    guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                    body: try arm.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
+                    visibleModuleNames: arm.visibleModuleNames
                 )
             }
             return .matchStmt(subject: subSubject, arms: subArms)
@@ -1916,7 +1967,7 @@ extension LilaTypeChecker {
                 deinitBody: subDeinit
             )
 
-        case .unionDecl(let vis, let name, let typeParams, let conformances, let variants):
+        case .unionDecl(let vis, let annotations, let name, let typeParams, let conformances, let variants, let assocTypes, let methods, let operators):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -1929,12 +1980,26 @@ extension LilaTypeChecker {
                     }
                 )
             }
+            let subAssoc = try assocTypes.map {
+                LilaAssociatedTypeBinding(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+            }
+            let (subMethods, subOps) = try substituteMethodsAndOperators(
+                methods: methods,
+                operators: operators,
+                map: innerMap,
+                selfType: nil,
+                ctx: ctx
+            )
             return .unionDecl(
                 visibility: vis,
+                annotations: annotations,
                 name: name,
                 typeParams: subTypeParams,
                 conformances: subConf,
-                variants: subVariants
+                variants: subVariants,
+                associatedTypes: subAssoc,
+                methods: subMethods,
+                operators: subOps
             )
 
         case .objectDecl(let vis, let annotations, let isSynchronized, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
@@ -2269,6 +2334,19 @@ extension LilaTypeChecker {
                 returnType: subRet,
                 body: subBody
             )
+
+        case .matchExpr(let subject, let arms):
+            let subSubject = try substituteExpr(subject, map: map, selfType: selfType, ctx: ctx)
+            let subArms = try arms.map { arm in
+                LilaMatchExprArm(
+                    pattern: arm.pattern,
+                    guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                    statements: try arm.statements.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
+                    valueExpr: try arm.valueExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                    visibleModuleNames: arm.visibleModuleNames
+                )
+            }
+            return .matchExpr(subject: subSubject, arms: subArms)
         }
     }
 

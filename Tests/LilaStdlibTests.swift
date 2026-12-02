@@ -169,8 +169,9 @@ final class LilaStdlibTests: XCTestCase {
         struct Point { x: Int, y: Int }
 
         fn mutateCopy(f: FixedArray<Int, 3>) -> Int {
-            f[0] := 999
-            return f[0]
+            var copy := f
+            copy[0] := 999
+            return copy[0]
         }
 
         fn main() {
@@ -280,8 +281,9 @@ final class LilaStdlibTests: XCTestCase {
         open std.collections
 
         fn mutateArg(arr: Array<Int>) -> Int {
-            arr.add(99)
-            return arr.count()
+            var copy := arr
+            copy.add(99)
+            return copy.count()
         }
 
         fn main() {

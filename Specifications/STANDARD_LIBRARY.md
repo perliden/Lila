@@ -1,6 +1,6 @@
 # LILA Basic Standard Library (v1)
 
-**Updated: 30 November 2026 — Normative Language & Library Specification**
+**Updated: 2 December 2026 — Normative Language & Library Specification**
 
 The LILA Standard Library lives in `LilaStandardLibrary/std/` under the single reserved top-level namespace `std`. It provides core data structures, value combinators, Unicode-safe string processing, numeric/text conversions, math, console and filesystem I/O, environment and time utilities, deterministic and system randomness, assertions, and structured thread concurrency.
 
@@ -15,8 +15,8 @@ The LILA Standard Library lives in `LilaStandardLibrary/std/` under the single r
    - Unchecked bounds traps (`a[i]` / `a.get(i)`) and failed `assert` / `panic` calls trap on programmer errors.
    - Fallible queries (`tryGet`, `pop`, `first`, `last`, `Map.get`, `indexOf`, `readLine`, `env.get`) return `Optional<T>`.
    - Parsing and filesystem/environment failures return `Result<T, Err>` with structured `union` errors (`ParseError`, `FsError`) composable via prefix `try`.
-3. **Free Functions for Primitives & Unions; Methods for `object`s**:
-   - Because LILA types have complete single-site declarations without external extensions and `union`/`String` do not carry user-defined methods, operations on `String`, `Optional<T>`, and `Result<T, E>` are module-level functions (`std.string.*`, `std.optional.*`, `std.result.*`), while stateful value containers (`Array`, `FixedArray`, `Map`, `Set`, `Deque`, `StringBuilder`, `Rng`, `Duration`, `Instant`) are `object`s with methods and `implements` conformances.
+3. **Free Functions for Primitives & Generic-Transforming Combinators; Methods for `union`s & `object`s**:
+   - Because LILA types have complete single-site declarations without external extensions and `String` does not carry user-defined methods, string operations (`std.string.*`) and cross-type-transforming combinators (`std.optional.map`/`andThen`/`okOr`, `std.result.map`/`mapErr`/`andThen`/`orElse`) are module-level functions. Built-in `Optional<T>` and `Result<T, E>` provide core `@pure` read-only methods directly (and user `union`s may declare read-only methods and custom operators inline), while stateful value containers (`Array`, `FixedArray`, `Map`, `Set`, `Deque`, `StringBuilder`, `Rng`, `Duration`, `Instant`) are `object`s with methods and `implements` conformances.
    - Higher-order functions (`map`, `filter`, `fold`, `sortBy`, `andThen`, etc.) take stateless first-class function values, pairing naturally with `where` helper functions.
 4. **Value Semantics Everywhere**:
    - All standard library containers (`Array`, `FixedArray`, `Map`, `Set`, `Deque`, `StringBuilder`) are value-semantic `object`s backed by `__Buffer<T>`, supporting `isolated` ownership and compile-time isolation checks.
@@ -30,7 +30,7 @@ The LILA Standard Library lives in `LilaStandardLibrary/std/` under the single r
 ```text
 LilaStandardLibrary/
 └── std/
-    ├── prelude/        # Auto-opened lower-precedence re-exports (Array, FixedArray, assert, assertEq, panic)
+    ├── prelude/        # Auto-opened lower-precedence re-exports (Array, FixedArray, assert, assertEq, panic, print, println)
     ├── assert/         # Runtime & compile-time assertions, panic
     ├── optional/       # Optional<T> combinators
     ├── result/         # Result<T, E> combinators
@@ -39,7 +39,7 @@ LilaStandardLibrary/
     ├── string/         # UTF-8 String utilities and StringBuilder
     ├── convert/        # ParseError, text <-> number/bool conversion, toString<T>
     ├── math/           # Constants, integer math, IEEE 754 float math
-    ├── io/             # Console I/O (write, writeLine, eprint, eprintln, readLine, flush)
+    ├── io/             # Console I/O (print, println, write, writeLine, eprint, eprintln, readLine, flush)
     ├── fs/             # FsError and UTF-8 filesystem operations
     ├── path/           # Pure POSIX-style path manipulation
     ├── env/            # CLI arguments, environment variables, current directory
@@ -56,8 +56,9 @@ LilaStandardLibrary/
 Automatically opened in every file at a lookup tier below local scopes, enclosing modules, explicit `open`s, and top-level modules (user declarations shadow prelude names without errors):
 - `public open std.collections { Array, FixedArray }`
 - `public open std.assert { assert, assertEq, panic }`
+- `public open std.io { print, println }`
 
-*(Built-in compiler prelude types `Int*`, `UInt*`, `Float*`, `String`, `Bool`, `Void`, `Optional<T>`, `Result<T, E>`, `Invocation<R>`, `LiThreadHandle<R>`, `ReflectType`, built-in typespecs, `print`, and `println` remain available globally as before.)*
+*(Built-in compiler prelude types `Int*`, `UInt*`, `Float*`, `String`, `Bool`, `Void`, `Optional<T>`, `Result<T, E>`, `Invocation<R>`, `LiThreadHandle<R>`, `ReflectType`, and built-in typespecs remain available globally.)*
 
 ---
 
@@ -71,7 +72,7 @@ All runtime helpers are `@pure` so assertions work inside `@pure` functions and 
 ---
 
 ### 3.3 `std.optional` (`@pure`)
-Combinators for built-in `Optional<T>` (`Some(value: T) | None`):
+Built-in `Optional<T>` (`Some(value: T) | None`) also provides core `@pure` methods directly (`opt.isSome()`, `opt.isNone()`, `opt.unwrapOr(fallback)`, `opt.unwrapOrElse(fallbackFn)`, `opt.expect(message)`, `opt.orElse(alt)`, `opt.filter(pred)`). Module `std.optional` provides free-function combinators including cross-type transforms:
 - `isSome<T>(opt: Optional<T>) -> Bool`
 - `isNone<T>(opt: Optional<T>) -> Bool`
 - `unwrapOr<T>(opt: Optional<T>, fallback: T) -> T`
@@ -86,7 +87,7 @@ Combinators for built-in `Optional<T>` (`Some(value: T) | None`):
 ---
 
 ### 3.4 `std.result` (`@pure`)
-Combinators for built-in `Result<T, E>` (`Ok(value: T) | Err(error: E)`):
+Built-in `Result<T, E>` (`Ok(value: T) | Err(error: E)`) also provides core `@pure` methods directly (`res.isOk()`, `res.isErr()`, `res.unwrapOr(fallback)`, `res.unwrapOrElse(f)`, `res.expect(message)`, `res.ok() -> Optional<T>`, `res.err() -> Optional<E>`; for `Result<Void, E>`, `isOk`, `isErr`, and `err` are provided). Module `std.result` provides free-function combinators including cross-type transforms:
 - `isOk<T, E>(res: Result<T, E>) -> Bool`
 - `isErr<T, E>(res: Result<T, E>) -> Bool`
 - `unwrapOr<T, E>(res: Result<T, E>, fallback: T) -> T`
@@ -207,7 +208,9 @@ Multi-file module (`constants.lila`, `integer.lila`, `float.lila`):
 ---
 
 ### 3.10 `std.io` (`@sideEffects(IO.Console)`)
-*(Built-in `print` and `println` remain compiler-builtin prelude keywords.)*
+`print` and `println` are regular generic functions in `std.io` (re-exported in `std.prelude`):
+- `print<T>(value: T) -> Void`
+- `println<T>(value: T) -> Void`
 - `write<T>(value: T) -> Void`
 - `writeLine<T>(value: T) -> Void`
 - `eprint<T>(value: T) -> Void` (writes to `stderr`)
@@ -348,12 +351,12 @@ In v1, `String` remains a built-in primitive value type while string operations 
 
 ## 7. Other Language Shortcomings & Suggestions for Improvement
 
-Observations surfaced while designing and building the standard library:
+Observations surfaced while designing and building the standard library (all 7 items have been implemented):
 
-1. **No Compile-Time Definite-Return Analysis**: Reaching the end of a non-`Void` function without executing `return` is currently caught only at runtime. Adding static definite-return analysis (just as `init` already enforces definite field initialization) would catch missing returns at compile time across all branches and `match` arms.
-2. **`print` and `println` Are Parser Keywords, Not Regular Functions**: Because `print` and `println` are hard-coded in `LilaLexicon.keywords` and `LilaStmt.builtInCall`, they cannot be qualified (`std.io.println`), shadowed cleanly, or passed as `@sideEffects(IO.Console) (String) -> Void` first-class function values. Turning them into regular `std.prelude` functions (backed by a generic printable intrinsic or `Formattable` typespec) would simplify the grammar and make I/O uniform.
-3. **No `else if` Syntax**: Multi-branch condition chains (common in `std.convert`, `std.path`, `std.fs` error mapping, and `std.collections` binary search) require nested `else { if ... { } else { ... } }`, adding extra indentation. Allowing `else if cond { ... }` as sugar would markedly improve readability.
-4. **No Generic Function Aliases**: `alias` supports parameterized types (`alias PairOf<T> = Pair<T, T>`) and non-generic functions, but cannot alias a generic function—limiting clean re-export/renaming of generic utilities outside `public open { ... }`.
-5. **No `union` Methods**: Algebraic unions (`Optional<T>`, `Result<T, E>`, `Ordering`) cannot declare methods or operators inline. Allowing read-only methods on `union`s would enable `opt.unwrapOr(0)` and `res.isOk()` directly while preserving LILA's single-declaration completeness guarantee.
-6. **Large Value-Copy Overhead Without Read-Only Borrows**: Pure algorithms like `std.collections.map(items, f)` or `std.collections.contains(items, x)` accept `items: Array<T>` by value, copying the backing buffer when `items` is large. Adding lightweight read-only borrow parameters (or automatic copy-free borrowing for non-mutating parameters) would preserve value semantics conceptually while avoiding hidden $O(n)$ copies.
-7. **Limited `match` Ergonomics (Statement-Only & No Guards)**: `match` cannot be used as an expression (`let x := match opt { ... }`) and lacks literal/boolean guards (`Some(v) if v > 0 => ...`), forcing verbose temporary `var` declarations or nested `if`s.
+1. **[Implemented] Compile-Time Definite-Return Analysis**: Every control-flow path of a non-`Void` function, closure, object/union method, or operator is now verified at compile time to either `return` or diverge (`__trap`, `std.assert.panic`, `compileError`, infinite `while true` with no `break`), throwing `LilaCompileError.missingReturn` statically.
+2. **[Implemented] `print` and `println` as Regular Functions**: Removed `print`/`println` from `LilaLexicon.keywords`, `LilaStmt.builtInCall`, and dedicated bytecode/IR instructions; `print<T>` and `println<T>` are now regular `@sideEffects(IO.Console)` functions in `std.io` re-exported via `std.prelude`, supporting qualification (`std.io.println`), shadowing, aliases, and first-class function values (`@sideEffects(IO.Console) (T) -> Void`).
+3. **[Implemented] `else if` Syntax**: `if cond { ... } else if cond2 { ... } else { ... }` is supported directly in the parser via desugaring to nested `.ifElse`, preserving same-line `} else` / `else if` rules.
+4. **[Implemented] Generic Function Aliases**: `alias` now supports parameterized function aliases (including parameter reordering, duplication, `comptime` parameters, partial/full specialization, chaining, and first-class references).
+5. **[Implemented] `union` Methods & Operators**: `union` types may declare read-only methods, private helper methods, associated types, and custom operators inline (no `mutating fn`, stored fields, `init`, `deinit`, or `isolated`); built-in `Optional<T>` and `Result<T, E>` expose core `@pure` methods directly.
+6. **[Implemented — Option B] Automatic Read-Only Borrows & Immutable-by-Default Parameters**: All parameters are now immutable bindings by default (`let` semantics), and aggregate/buffer/string/generic value parameters (`Array`, `Map`, `Set`, `Deque`, `String`, `struct`, non-synchronized `object`, `union`) are automatically read-only borrowed without copying or callee drop-scans, protected by static `LP007` receiver/argument and mutable-global `@sideEffects(State)` exclusivity checks. See [READ_ONLY_BORROWS_PLAN.md](READ_ONLY_BORROWS_PLAN.md).
+7. **[Implemented] Enhanced `match` Ergonomics (Expression `match`, Pattern Guards & Literal Subpatterns)**: `match` can now be used as an expression (`let x := match opt { ... }`, `=> expr`, block arms with trailing expression or diverging exit), arms support boolean guards (`pattern if cond => ...`), and `Int`/`Bool`/`String` literal subpatterns work inside variant patterns with static exhaustiveness and reachability checking.

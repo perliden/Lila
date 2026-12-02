@@ -755,6 +755,7 @@ public final class VMCallFrame: @unchecked Sendable {
     public let dstReg: IRReg?
     public let isDropFrame: Bool
     public let lazyGlobalID: IRGlobalID?
+    public let invocationBorrowedDrops: [VMValue]
 
     public init(
         funcID: IRFuncID,
@@ -762,7 +763,8 @@ public final class VMCallFrame: @unchecked Sendable {
         captures: [VMCaptureCell],
         dstReg: IRReg?,
         isDropFrame: Bool = false,
-        lazyGlobalID: IRGlobalID? = nil
+        lazyGlobalID: IRGlobalID? = nil,
+        invocationBorrowedDrops: [VMValue] = []
     ) {
         self.funcID = funcID
         self.function = function
@@ -771,6 +773,7 @@ public final class VMCallFrame: @unchecked Sendable {
         self.dstReg = dstReg
         self.isDropFrame = isDropFrame
         self.lazyGlobalID = lazyGlobalID
+        self.invocationBorrowedDrops = invocationBorrowedDrops
     }
 }
 
@@ -1339,17 +1342,6 @@ public final class LilaVM: @unchecked Sendable {
                 let args = argRegs.map { frame.registers[$0] }
                 try pushCallFrame(funcID: calleeID, captures: caps, args: args, dstReg: dst)
 
-            case .printValue(let src, let newline):
-                switch mode {
-                case .comptime:
-                    throw LilaCompileError.comptimeUnsupportedOperation("'print' cannot execute at compile time")
-                case .runtime(let output):
-                    let str = frame.registers[src].format(in: module) { ref in
-                        (try? Self.readRefStatic(ref)) ?? .void
-                    }
-                    output(newline ? (str + "\n") : str)
-                }
-
             case .lockMonitor(let syncObjReg):
                 if mode.isComptime {
                     throw LilaCompileError.comptimeUnsupportedOperation("synchronized object method cannot be called at compile time")
@@ -1471,7 +1463,8 @@ public final class LilaVM: @unchecked Sendable {
         args: [VMValue],
         dstReg: IRReg?,
         isDropFrame: Bool = false,
-        lazyGlobalID: IRGlobalID? = nil
+        lazyGlobalID: IRGlobalID? = nil,
+        invocationBorrowedDrops: [VMValue] = []
     ) throws {
         if mode.isComptime && callStack.count >= maxCallDepth {
             throw LilaCompileError.comptimeLimitExceeded("exceeded maximum recursion depth (\(maxCallDepth))")
@@ -1489,12 +1482,25 @@ public final class LilaVM: @unchecked Sendable {
             captures: captures,
             dstReg: dstReg,
             isDropFrame: isDropFrame,
-            lazyGlobalID: lazyGlobalID
+            lazyGlobalID: lazyGlobalID,
+            invocationBorrowedDrops: invocationBorrowedDrops
         )
         for (idx, reg) in fn.paramRegisters.enumerated() {
             newFrame.registers[reg] = args[idx]
         }
         callStack.append(newFrame)
+    }
+
+    private func collectInvocationBorrowedDrops(funcID: IRFuncID, args: [VMValue]) -> [VMValue] {
+        guard funcID >= 0 && funcID < module.functions.count else { return [] }
+        let fn = module.functions[funcID]
+        var drops: [VMValue] = []
+        for (idx, param) in fn.params.enumerated() where idx < args.count {
+            if !param.passMode.calleeOwnsParameter && module.typeNeedsDrop(param.lilaType) {
+                drops.append(args[idx])
+            }
+        }
+        return drops
     }
 
     private func handleReturn(value: VMValue) throws -> VMValue? {
@@ -1514,6 +1520,12 @@ public final class LilaVM: @unchecked Sendable {
         if let caller = callStack.last {
             if let dst = finished.dstReg {
                 caller.registers[dst] = value
+            }
+            if !finished.invocationBorrowedDrops.isEmpty {
+                for v in finished.invocationBorrowedDrops {
+                    dropStack.append(.dropValue(v))
+                }
+                try drainDrops()
             }
             return nil
         }
@@ -1748,7 +1760,14 @@ public final class LilaVM: @unchecked Sendable {
             guard let (fnID, caps, invArgs) = invBox.consume() else {
                 throw LilaRuntimeError.invalidControlFlow("invocation has already been consumed")
             }
-            try pushCallFrame(funcID: fnID, captures: caps, args: invArgs, dstReg: dstReg)
+            let borrowedDrops = collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
+            try pushCallFrame(
+                funcID: fnID,
+                captures: caps,
+                args: invArgs,
+                dstReg: dstReg,
+                invocationBorrowedDrops: borrowedDrops
+            )
 
         case .spawnUnchecked:
             guard case .runtime(let outputHandler) = mode else {
@@ -1781,6 +1800,16 @@ public final class LilaVM: @unchecked Sendable {
                         )
                         do {
                             let result = try await workerVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
+                            let borrowedDrops = workerVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
+                            if !borrowedDrops.isEmpty {
+                                for v in borrowedDrops {
+                                    workerVM.dropStack.append(.dropValue(v))
+                                }
+                                try workerVM.drainDrops()
+                                while !workerVM.callStack.isEmpty {
+                                    _ = try await workerVM.runUntilSuspendStep()
+                                }
+                            }
                             if handleBox.finish(with: result) {
                                 // Handle was already detached: run a cleanup drop for the orphaned result!
                                 let cleanerVM = LilaVM(module: sharedModule, mode: .runtime(output: outputHandler), globals: sharedGlobals, runtimeHost: self.runtimeHost)

@@ -2,3 +2,4 @@ module std.prelude
 
 public open std.collections { Array, FixedArray }
 public open std.assert { assert, assertEq, panic }
+public open std.io { print, println }

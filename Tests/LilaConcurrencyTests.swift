@@ -572,9 +572,10 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError(localRejected, containing: "local access cannot cross threads")
 
         let mutableMulRejected = """
-        fn tweak(p: multiple mut ptr Int) { p := 1 }
+        struct Box { val: Int }
+        fn tweak(p: multiple mut ptr Box) { p.val := 1 }
         fn main() {
-            var p: multiple mut ptr Int := 0
+            var p: multiple mut ptr Box := Box(val: 0)
             let _ := std.threads.launch(invocation tweak(mut p))
         }
         """

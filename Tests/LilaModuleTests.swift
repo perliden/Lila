@@ -1170,6 +1170,13 @@ final class LilaModuleTests: XCTestCase {
 
         // 3. Recursive stdlib discovery picks up `.lila` files in nested subdirectories
         let stdDir = tempRoot.appendingPathComponent("custom_stdlib")
+        try writeTempFile("custom_stdlib/std/prelude/prelude.lila", """
+        module std.prelude
+        @sideEffects(IO.Console)
+        public fn println<T>(value: T) -> Void {
+            __ioWriteLine(__formatValue<T>(value))
+        }
+        """)
         try writeTempFile("custom_stdlib/extra/math_helpers.lila", """
         module extra.math_helpers
         public fn triple(x: Int) -> Int = x * 3
@@ -1509,6 +1516,16 @@ final class LilaModuleTests: XCTestCase {
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("LilaStdAlign-\(UUID().uuidString)")
         try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tempRoot) }
+
+        let preludeFile = tempRoot.appendingPathComponent("std/prelude/prelude.lila")
+        try fm.createDirectory(at: preludeFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try """
+        module std.prelude
+        @sideEffects(IO.Console)
+        public fn println<T>(value: T) -> Void {
+            __ioWriteLine(__formatValue<T>(value))
+        }
+        """.write(to: preludeFile, atomically: true, encoding: .utf8)
 
         let badFile = tempRoot.appendingPathComponent("std/right/wrong.lila")
         try fm.createDirectory(at: badFile.deletingLastPathComponent(), withIntermediateDirectories: true)

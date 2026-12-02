@@ -66,7 +66,6 @@ public enum BytecodeOp: Equatable, Sendable {
     // Calls, IO, Monitors & Intrinsics
     case callDirect(dst: IRReg, funcID: IRFuncID, args: [IRReg])
     case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
-    case printValue(src: IRReg, newline: Bool)
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
@@ -129,7 +128,6 @@ public enum BytecodeOp: Equatable, Sendable {
         case (.popDropGuard(let a1), .popDropGuard(let b1)): return a1 == b1
         case (.callDirect(let a1, let a2, let a3), .callDirect(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.callIndirect(let a1, let a2, let a3), .callIndirect(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.printValue(let a1, let a2), .printValue(let b1, let b2)): return a1 == b1 && a2 == b2
         case (.lockMonitor(let a1), .lockMonitor(let b1)): return a1 == b1
         case (.unlockMonitor(let a1), .unlockMonitor(let b1)): return a1 == b1
         case (.createInvocation(let a1, let a2, let a3, let a4), .createInvocation(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
@@ -454,8 +452,6 @@ public enum LilaBytecodeCompiler {
             return .callDirect(dst: dst, funcID: funcID, args: args)
         case .callIndirect(let dst, let callee, let args):
             return .callIndirect(dst: dst, callee: callee, args: args)
-        case .printValue(let src, let newline):
-            return .printValue(src: src, newline: newline)
         case .lockMonitor(let syncObj):
             return .lockMonitor(syncObj: syncObj)
         case .unlockMonitor(let syncObj):
@@ -590,8 +586,6 @@ extension BytecodeOp {
             return "CALL r\(dst), fn#\(funcID)(\(regs(args)))"
         case .callIndirect(let dst, let callee, let args):
             return "CALL_INDIRECT r\(dst), r\(callee)(\(regs(args)))"
-        case .printValue(let src, let newline):
-            return "\(newline ? "PRINTLN" : "PRINT") r\(src)"
         case .lockMonitor(let syncObj):
             return "LOCK_MONITOR r\(syncObj)"
         case .unlockMonitor(let syncObj):

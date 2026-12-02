@@ -626,9 +626,6 @@ public enum LilaVMComptimeEvaluator {
                     value: try lowerExpr(value)
                 )
 
-            case .builtInCall(let name, let arg):
-                return .builtInCall(name: name, arg: try lowerExpr(arg))
-
             case .ifElse(let cond, let thenBranch, let elseBranch):
                 return .ifElse(
                     cond: try lowerExpr(cond),
@@ -653,7 +650,12 @@ public enum LilaVMComptimeEvaluator {
             case .matchStmt(let subject, let arms):
                 let loweredSub = try lowerExpr(subject)
                 let loweredArms = try arms.map { arm in
-                    LilaMatchArm(pattern: arm.pattern, body: try lowerStmts(arm.body))
+                    LilaMatchArm(
+                        pattern: arm.pattern,
+                        guardExpr: try arm.guardExpr.map { try lowerExpr($0) },
+                        body: try lowerStmts(arm.body),
+                        visibleModuleNames: arm.visibleModuleNames
+                    )
                 }
                 return .matchStmt(subject: loweredSub, arms: loweredArms)
 
@@ -758,6 +760,52 @@ public enum LilaVMComptimeEvaluator {
                     operators: loweredOps
                 )
 
+            case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
+                let hasComptimeOnlyMember = methods.contains(where: {
+                    LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
+                    $0.params.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) })
+                })
+                if hasComptimeOnlyMember {
+                    return nil
+                }
+                let unionDefault = ann.effectiveEffects(default: .none)
+                let savedEff = host.currentCallerEffects
+                defer { host.currentCallerEffects = savedEff }
+                let loweredMethods = try methods.map { m in
+                    host.currentCallerEffects = m.annotations.effectiveEffects(default: unionDefault)
+                    return LilaObjectMethod(
+                        annotations: m.annotations,
+                        visibility: m.visibility,
+                        isMutating: m.isMutating,
+                        name: m.name,
+                        params: m.params,
+                        returnType: m.returnType,
+                        body: try lowerStmts(m.body)
+                    )
+                }
+                let loweredOps = try ops.map { op in
+                    host.currentCallerEffects = op.annotations.effectiveEffects(default: unionDefault)
+                    return LilaOperatorDecl(
+                        annotations: op.annotations,
+                        visibility: op.visibility,
+                        op: op.op,
+                        params: op.params,
+                        returnType: op.returnType,
+                        body: try lowerStmts(op.body)
+                    )
+                }
+                return .unionDecl(
+                    visibility: vis,
+                    annotations: ann,
+                    name: name,
+                    typeParams: tp,
+                    conformances: conf,
+                    variants: variants,
+                    associatedTypes: assoc,
+                    methods: loweredMethods,
+                    operators: loweredOps
+                )
+
             case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
                 let loweredDeinit = try deinitBody.map { try lowerStmts($0) }
                 return .structDecl(visibility: vis, name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
@@ -777,7 +825,7 @@ public enum LilaVMComptimeEvaluator {
                 }
                 return .expr(try lowerExpr(expr))
 
-            case .breakStmt, .continueStmt, .unionDecl,
+            case .breakStmt, .continueStmt,
                  .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
                  .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
                  .strictnessDirective, .documented, .closureDecl, .stmtWithWhere:
@@ -906,6 +954,19 @@ public enum LilaVMComptimeEvaluator {
                     returnType: ret,
                     body: loweredBody
                 )
+
+            case .matchExpr(let subject, let arms):
+                let loweredSub = try lowerExpr(subject)
+                let loweredArms = try arms.map { arm in
+                    LilaMatchExprArm(
+                        pattern: arm.pattern,
+                        guardExpr: try arm.guardExpr.map { try lowerExpr($0) },
+                        statements: try lowerStmts(arm.statements),
+                        valueExpr: try arm.valueExpr.map { try lowerExpr($0) },
+                        visibleModuleNames: arm.visibleModuleNames
+                    )
+                }
+                return .matchExpr(subject: loweredSub, arms: loweredArms)
 
             default:
                 return expr

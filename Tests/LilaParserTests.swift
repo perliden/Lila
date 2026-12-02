@@ -53,8 +53,8 @@ final class LilaParserTests: XCTestCase {
             ),
             .ifElse(
                 cond: .binary(op: .equal, lhs: .variable("count"), rhs: .intLiteral("20")),
-                thenBranch: [.builtInCall(name: "println", arg: .variable("name"))],
-                elseBranch: [.builtInCall(name: "print", arg: .string("No"))]
+                thenBranch: [.expr(.call(name: "println", args: [LilaCallArg(expr: .variable("name"))]))],
+                elseBranch: [.expr(.call(name: "print", args: [LilaCallArg(expr: .string("No"))]))]
             ),
         ])
     }
@@ -210,7 +210,7 @@ final class LilaParserTests: XCTestCase {
                 varName: "i",
                 start: .intLiteral("1"),
                 end: .intLiteral("5"),
-                body: [.builtInCall(name: "println", arg: .variable("i"))]
+                body: [.expr(.call(name: "println", args: [LilaCallArg(expr: .variable("i"))]))]
             ),
         ])
     }
@@ -376,7 +376,7 @@ final class LilaParserTests: XCTestCase {
                 varName: "i",
                 start: .intLiteral("1"),
                 end: .intLiteral("5"),
-                body: [.builtInCall(name: "println", arg: .variable("i"))]
+                body: [.expr(.call(name: "println", args: [LilaCallArg(expr: .variable("i"))]))]
             ),
         ])
     }
@@ -458,7 +458,7 @@ final class LilaParserTests: XCTestCase {
                 params: [],
                 returnType: .void,
                 body: [
-                    .builtInCall(name: "println", arg: .string("hi")),
+                    .expr(.call(name: "println", args: [LilaCallArg(expr: .string("hi"))])),
                     .returnStmt(nil),
                 ]
             ),
@@ -669,7 +669,7 @@ final class LilaParserTests: XCTestCase {
     func testStringEscapes() throws {
         let program = try parseLila(source: #"print("a\nb\t\"c\"\\")"#)
         XCTAssertEqual(program, [
-            .builtInCall(name: "print", arg: .string("a\nb\t\"c\"\\")),
+            .expr(.call(name: "print", args: [LilaCallArg(expr: .string("a\nb\t\"c\"\\"))])),
         ])
     }
 
@@ -683,8 +683,8 @@ final class LilaParserTests: XCTestCase {
 
     func testSemicolonsBlankLinesAndCRLF() throws {
         let expected: [LilaStmt] = [
-            .builtInCall(name: "print", arg: .intLiteral("1")),
-            .builtInCall(name: "print", arg: .intLiteral("2")),
+            .expr(.call(name: "print", args: [LilaCallArg(expr: .intLiteral("1"))])),
+            .expr(.call(name: "print", args: [LilaCallArg(expr: .intLiteral("2"))])),
         ]
         XCTAssertEqual(try parseLila(source: "print(1); print(2)"), expected)
         XCTAssertEqual(try parseLila(source: "\n\n;print(1);;\n\n print(2) ;\n"), expected)
@@ -708,7 +708,7 @@ final class LilaParserTests: XCTestCase {
 
     func testSingleLineIfAndEmptyBlock() throws {
         XCTAssertEqual(try parseLila(source: "if x { print(1) }"), [
-            .ifElse(cond: .variable("x"), thenBranch: [.builtInCall(name: "print", arg: .intLiteral("1"))], elseBranch: nil),
+            .ifElse(cond: .variable("x"), thenBranch: [.expr(.call(name: "print", args: [LilaCallArg(expr: .intLiteral("1"))]))], elseBranch: nil),
         ])
         XCTAssertEqual(try parseLila(source: "if x {} else {}"), [
             .ifElse(cond: .variable("x"), thenBranch: [], elseBranch: []),
@@ -729,7 +729,7 @@ final class LilaParserTests: XCTestCase {
                 thenBranch: [
                     .ifElse(
                         cond: .variable("b"),
-                        thenBranch: [.builtInCall(name: "print", arg: .intLiteral("1"))],
+                        thenBranch: [.expr(.call(name: "print", args: [LilaCallArg(expr: .intLiteral("1"))]))],
                         elseBranch: nil
                     ),
                 ],
@@ -742,8 +742,24 @@ final class LilaParserTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "if x {\n}\nelse {\n}"))
     }
 
-    func testElseIfIsNotSupported() {
-        XCTAssertThrowsError(try parseLila(source: "if a {\n} else if b {\n}"))
+    func testElseIfDesugarsToNestedIfElse() throws {
+        XCTAssertEqual(
+            try parseLila(source: "if a {\n} else if b {\n} else {\n}"),
+            [
+                .ifElse(
+                    cond: .variable("a"),
+                    thenBranch: [],
+                    elseBranch: [
+                        .ifElse(
+                            cond: .variable("b"),
+                            thenBranch: [],
+                            elseBranch: []
+                        ),
+                    ]
+                ),
+            ]
+        )
+        XCTAssertThrowsError(try parseLila(source: "if a {\n} else\nif b {\n}"))
     }
 
     func testMissingClosingBrace() {
@@ -754,8 +770,14 @@ final class LilaParserTests: XCTestCase {
 
     func testKeywordsCannotBeUsedAsNames() throws {
         XCTAssertThrowsError(try parseLila(source: "let if: Int32 := 1"))
-        XCTAssertThrowsError(try parseLila(source: "let x: Int32 := print"))
+        XCTAssertThrowsError(try parseLila(source: "let x: Int32 := while"))
         XCTAssertThrowsError(try parseLila(source: "let fn: Int32 := 1"))
+        XCTAssertEqual(try parseLila(source: "let println := 1"), [
+            .letDecl(name: "println", type: nil, value: .intLiteral("1")),
+        ])
+        XCTAssertEqual(try parseLila(source: "let x := print"), [
+            .letDecl(name: "x", type: nil, value: .variable("print")),
+        ])
         XCTAssertThrowsError(try parseLila(source: "func foo() {}"))
         XCTAssertEqual(try parseLila(source: "let func: Int32 := 1"), [
             .letDecl(name: "func", type: .int32, value: .intLiteral("1")),
@@ -1120,8 +1142,16 @@ final class LilaParserTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "fn f() -> Int32 == 1")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
-        // Bare `println` without `(` is still rejected as an expression.
-        XCTAssertThrowsError(try parseLila(source: "fn f() -> Void = println")) { err in
+        // `println` is a regular identifier expression, while keywords remain rejected.
+        XCTAssertEqual(try parseLila(source: "fn f() -> (Int) -> Void = println"), [
+            .funcDecl(
+                name: "f",
+                params: [],
+                returnType: .function(params: [.int64], returnType: .void, effects: .none, isPure: false),
+                body: [.returnStmt(.variable("println"))]
+            ),
+        ])
+        XCTAssertThrowsError(try parseLila(source: "fn f() -> Void = else")) { err in
             XCTAssertTrue(err is LilaParseError)
         }
     }

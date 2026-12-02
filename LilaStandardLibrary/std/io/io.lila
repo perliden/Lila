@@ -1,5 +1,17 @@
 module std.io
 
+/// Writes the formatted text representation of `value` to standard output without a trailing newline.
+@sideEffects(IO.Console)
+public fn print<T>(value: T) -> Void {
+    __ioWrite(__formatValue<T>(value))
+}
+
+/// Writes the formatted text representation of `value` to standard output followed by a newline.
+@sideEffects(IO.Console)
+public fn println<T>(value: T) -> Void {
+    __ioWriteLine(__formatValue<T>(value))
+}
+
 @sideEffects(IO.Console)
 public fn write<T>(value: T) -> Void {
     __ioWrite(__formatValue<T>(value))

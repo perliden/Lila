@@ -1115,7 +1115,7 @@ public enum LilaModuleSystem {
                 )
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
-            case .unionDecl(let vis, let name, _, _, let variants):
+            case .unionDecl(let vis, _, let name, _, _, let variants, _, _, _):
                 try registerModuleDeclaration(
                     name: name,
                     kind: .unionDecl,
@@ -1226,9 +1226,6 @@ public enum LilaModuleSystem {
             case .subscriptAssignment:
                 if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("subscript assignment") }
-            case .builtInCall(let name, _):
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("call to '\(name)'") }
             case .expr:
                 if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("expression statement") }
@@ -2722,9 +2719,6 @@ public enum LilaModuleSystem {
                 let resArgs = try args.map {
                     LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
                 }
-                if name == "print" || name == "println" {
-                    return .call(name: name, args: resArgs)
-                }
                 switch try lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                 case .localBinding:
                     return .call(name: name, args: resArgs)
@@ -2994,6 +2988,32 @@ public enum LilaModuleSystem {
 
             case .loweredClosure:
                 return expr
+
+            case .matchExpr(let subject, let arms):
+                let resSub = try resolveExpr(subject, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                let armStrictness = openScopeID.map { tree.openScopes[$0].strictness } ?? .easy
+                let resArms: [LilaMatchExprArm] = try arms.map { arm in
+                    var bound = Set<String>()
+                    let resPat = try resolvePattern(arm.pattern, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, boundNames: &bound)
+                    var armScopes = localScopes
+                    armScopes.append(LocalScope(valueLocals: bound))
+                    let resGuard = try arm.guardExpr.map {
+                        try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams)
+                    }
+                    let combined = arm.statements + (arm.valueExpr.map { [LilaStmt.expr($0)] } ?? [])
+                    let resolvedCombined = try resolveBlockStatements(combined, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams, strictness: armStrictness)
+                    let resStmts: [LilaStmt]
+                    let resVal: LilaExpr?
+                    if arm.valueExpr != nil, let last = resolvedCombined.last, case .expr(let e) = last {
+                        resStmts = Array(resolvedCombined.dropLast())
+                        resVal = e
+                    } else {
+                        resStmts = resolvedCombined
+                        resVal = nil
+                    }
+                    return LilaMatchExprArm(pattern: resPat, guardExpr: resGuard, statements: resStmts, valueExpr: resVal, visibleModuleNames: [])
+                }
+                return .matchExpr(subject: resSub, arms: resArms)
             }
         }
 
@@ -3007,6 +3027,8 @@ public enum LilaModuleSystem {
             switch pattern {
             case .wildcard:
                 return .wildcard
+            case .intLiteral, .boolLiteral, .stringLiteral:
+                return pattern
             case .identifier(let name):
                 if case .unionVariants = try? lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
                     // Unqualified zero-arity variant pattern; open usage recorded.
@@ -3070,14 +3092,14 @@ public enum LilaModuleSystem {
                 case .funcDecl(_, _, _, let name, _, _, _, _, _):
                     scopes[scopes.count - 1].valueLocals.insert(name)
                 case .structDecl(_, let name, _, _, _, _),
-                     .unionDecl(_, let name, _, _, _),
+                     .unionDecl(_, _, let name, _, _, _, _, _, _),
                      .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _),
                      .newtypeDecl(_, let name, _, _),
-                     .aliasTypeDecl(_, let name, _),
-                     .genericAliasDecl(_, let name, _, _),
                      .typespecDecl(_, let name, _, _, _, _):
                     scopes[scopes.count - 1].typeLocals.insert(name)
-                case .aliasDecl(_, let name, _):
+                case .aliasDecl(_, let name, _),
+                     .aliasTypeDecl(_, let name, _),
+                     .genericAliasDecl(_, let name, _, _):
                     scopes[scopes.count - 1].valueLocals.insert(name)
                     scopes[scopes.count - 1].typeLocals.insert(name)
                 default:
@@ -3180,12 +3202,6 @@ public enum LilaModuleSystem {
                         value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     ))
 
-                case .builtInCall(let name, let arg):
-                    out.append(.builtInCall(
-                        name: name,
-                        arg: try resolveExpr(arg, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
-                    ))
-
                 case .ifElse(let cond, let thenB, let elseB):
                     let resCond = try resolveExpr(cond, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     let resThen = try resolveBlockStatements(thenB, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
@@ -3230,8 +3246,11 @@ public enum LilaModuleSystem {
                         let resPat = try resolvePattern(arm.pattern, in: moduleID, openScopeID: openScopeID, localScopes: scopes, boundNames: &bound)
                         var armScopes = scopes
                         armScopes.append(LocalScope(valueLocals: bound))
+                        let resGuard = try arm.guardExpr.map {
+                            try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams)
+                        }
                         let resBody = try resolveBlockStatements(arm.body, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams, strictness: strictness)
-                        return LilaMatchArm(pattern: resPat, body: resBody, visibleModuleNames: [])
+                        return LilaMatchArm(pattern: resPat, guardExpr: resGuard, body: resBody, visibleModuleNames: [])
                     }
                     out.append(.matchStmt(subject: resSub, arms: resArms))
 
@@ -3299,7 +3318,8 @@ public enum LilaModuleSystem {
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local alias '\(name)'")
                     }
-                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, assocNames: [])
+                    scopes[scopes.count - 1].valueLocals.insert(name)
                     scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.aliasTypeDecl(visibility: .private, name: name, targetType: resTarget))
 
@@ -3311,7 +3331,8 @@ public enum LilaModuleSystem {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local alias '\(name)'")
                     }
                     let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: gaParams, assocNames: [])
+                    let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: gaParams, assocNames: [])
+                    scopes[scopes.count - 1].valueLocals.insert(name)
                     scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.genericAliasDecl(visibility: .private, name: name, typeParams: resTp, targetType: resTarget))
 
@@ -3335,25 +3356,30 @@ public enum LilaModuleSystem {
                     scopes[scopes.count - 1].typeLocals.insert(name)
                     out.append(.structDecl(visibility: .private, name: name, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
 
-                case .unionDecl(let vis, let name, let tp, let conf, let variants):
+                case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
                     if vis == .fileprivate {
                         throw LilaCompileError.fileprivateNotAllowed("local union '\(name)'")
                     }
                     guard vis == .private else {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local union '\(name)'")
                     }
-                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
-                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: uParams)
-                    let resVariants = try variants.map { v in
-                        LilaUnionVariant(
-                            name: v.name,
-                            fields: try v.fields.map {
-                                LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: uParams, assocNames: []))
-                            }
-                        )
-                    }
                     scopes[scopes.count - 1].typeLocals.insert(name)
-                    out.append(.unionDecl(visibility: .private, name: name, typeParams: resTp, conformances: resConf, variants: resVariants))
+                    out.append(try resolveUnionDeclBody(
+                        visibility: .private,
+                        annotations: ann,
+                        canonicalName: name,
+                        typeParams: tp,
+                        conformances: conf,
+                        variants: variants,
+                        associatedTypes: assoc,
+                        methods: methods,
+                        operators: ops,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        localScopes: scopes,
+                        outerTypeParams: activeTypeParams,
+                        strictness: strictness
+                    ))
 
                 case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     if vis == .fileprivate {
@@ -3477,6 +3503,49 @@ public enum LilaModuleSystem {
             }
         }
 
+        func resolveAliasTargetType(
+            _ type: LilaType,
+            in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
+            localScopes: [LocalScope],
+            activeTypeParams: Set<String>,
+            assocNames: Set<String>
+        ) throws -> LilaType {
+            if case .generic(let baseName, let args) = type {
+                let resolvedArgs = try args.map {
+                    try resolveGenericTypeArg($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                }
+                if baseName == "__Buffer" {
+                    return .generic(name: baseName, args: resolvedArgs)
+                }
+                if baseName.contains(".") {
+                    let parts = baseName.split(separator: ".").map(String.init)
+                    let resolvedBase = try resolveDottedExprCalleeName(
+                        parts,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        localScopes: localScopes,
+                        ignoreValueLocals: false,
+                        tree: tree,
+                        openTracker: openTracker
+                    )
+                    return .generic(name: resolvedBase, args: resolvedArgs)
+                }
+                if activeTypeParams.contains(baseName) || assocNames.contains(baseName) {
+                    return .generic(name: baseName, args: resolvedArgs)
+                }
+                switch try lookupUnqualified(baseName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: false, tree: tree, openTracker: openTracker) {
+                case .module:
+                    throw LilaCompileError.moduleUsedAsType(baseName)
+                case .declaration(let decl):
+                    return .generic(name: decl.canonicalName, args: resolvedArgs)
+                case .localBinding, .unionVariants, .none:
+                    return .generic(name: baseName, args: resolvedArgs)
+                }
+            }
+            return try resolveType(type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        }
+
         func resolvePermittedTypeName(_ name: String, in moduleID: ModuleID, openScopeID: OpenScopeID?, localScopes: [LocalScope]) throws -> String {
             if name.contains(".") {
                 return try resolveDottedTypeOrTypespecName(
@@ -3496,6 +3565,156 @@ public enum LilaModuleSystem {
             default:
                 return name
             }
+        }
+
+        func resolveTypeMembers(
+            canonicalName: String,
+            objComptimeNames: Set<String>,
+            objTypeParams: Set<String>,
+            associatedTypes: [LilaAssociatedTypeBinding],
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl],
+            in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
+            localScopes: [LocalScope],
+            baseScopes: [LocalScope],
+            outerAssocNames: Set<String> = [],
+            strictness: LilaStrictnessLevel
+        ) throws -> (Set<String>, [LilaAssociatedTypeBinding], [LilaObjectMethod], [LilaOperatorDecl]) {
+            let assocNames = Set(associatedTypes.map(\.name)).union(outerAssocNames)
+            let resAssoc = try associatedTypes.map {
+                LilaAssociatedTypeBinding(
+                    name: $0.name,
+                    type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: baseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                )
+            }
+            let resMethods = try methods.map { m -> LilaObjectMethod in
+                let resParams = try m.params.map {
+                    LilaParam(
+                        name: $0.name,
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: baseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                        isTakes: $0.isTakes,
+                        isComptime: $0.isComptime
+                    )
+                }
+                let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: baseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                if !m.whereDecls.isEmpty {
+                    let (resWhere, resBody) = try resolveWhereModule(
+                        whereDecls: m.whereDecls,
+                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).\(m.name)"),
+                        enclosingDisplayName: m.name,
+                        enclosingParamNames: Set(m.params.map(\.name)),
+                        enclosingComptimeNames: objComptimeNames,
+                        enclosingTypeParamNames: objTypeParams,
+                        enclosingAssocNames: assocNames,
+                        enclosingBody: m.body,
+                        outerScopes: localScopes,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        enclosingStrictness: strictness
+                    )
+                    return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: m.docComment)
+                }
+                var mScopes = baseScopes
+                mScopes.append(LocalScope(valueLocals: Set(m.params.map(\.name))))
+                let resBody = try resolveBlockStatements(m.body, in: moduleID, openScopeID: openScopeID, localScopes: mScopes, activeTypeParams: objTypeParams, strictness: strictness)
+                return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, docComment: m.docComment)
+            }
+            let resOps = try operators.map { op -> LilaOperatorDecl in
+                let resParams = try op.params.map {
+                    LilaParam(
+                        name: $0.name,
+                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: baseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
+                        isTakes: $0.isTakes,
+                        isComptime: $0.isComptime
+                    )
+                }
+                let resRet = try resolveType(op.returnType, in: moduleID, openScopeID: openScopeID, localScopes: baseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+                if !op.whereDecls.isEmpty {
+                    let (resWhere, resBody) = try resolveWhereModule(
+                        whereDecls: op.whereDecls,
+                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).op_\(op.op.mangledName)"),
+                        enclosingDisplayName: "operator \(op.op.rawValue)",
+                        enclosingParamNames: Set(op.params.map(\.name)),
+                        enclosingComptimeNames: objComptimeNames,
+                        enclosingTypeParamNames: objTypeParams,
+                        enclosingAssocNames: assocNames,
+                        enclosingBody: op.body,
+                        outerScopes: localScopes,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        enclosingStrictness: strictness
+                    )
+                    return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: op.docComment)
+                }
+                var opScopes = baseScopes
+                opScopes.append(LocalScope(valueLocals: Set(op.params.map(\.name))))
+                let resBody = try resolveBlockStatements(op.body, in: moduleID, openScopeID: openScopeID, localScopes: opScopes, activeTypeParams: objTypeParams, strictness: strictness)
+                return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, docComment: op.docComment)
+            }
+            return (assocNames, resAssoc, resMethods, resOps)
+        }
+
+        func resolveUnionDeclBody(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            canonicalName: String,
+            typeParams: [LilaTypeParam],
+            conformances: [LilaTypespecRef],
+            variants: [LilaUnionVariant],
+            associatedTypes: [LilaAssociatedTypeBinding],
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl],
+            in moduleID: ModuleID,
+            openScopeID: OpenScopeID?,
+            localScopes: [LocalScope],
+            outerTypeParams: Set<String>,
+            outerAssocNames: Set<String> = [],
+            strictness: LilaStrictnessLevel
+        ) throws -> LilaStmt {
+            let (resTp, uTypeParams) = try resolveTypeParams(typeParams, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, outerTypeParams: outerTypeParams)
+            let uComptimeNames = Set(resTp.filter(\.isComptime).map(\.name))
+            var uBaseScopes = localScopes
+            if !uComptimeNames.isEmpty {
+                uBaseScopes.append(LocalScope(valueLocals: uComptimeNames))
+            }
+            let (assocNames, resAssoc, resMethods, resOps) = try resolveTypeMembers(
+                canonicalName: canonicalName,
+                objComptimeNames: uComptimeNames,
+                objTypeParams: uTypeParams,
+                associatedTypes: associatedTypes,
+                methods: methods,
+                operators: operators,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                baseScopes: uBaseScopes,
+                outerAssocNames: outerAssocNames,
+                strictness: strictness
+            )
+            let resConf = try resolveConformances(conformances, in: moduleID, openScopeID: openScopeID, localScopes: uBaseScopes, activeTypeParams: uTypeParams)
+            let resVariants = try variants.map { v in
+                LilaUnionVariant(
+                    name: v.name,
+                    fields: try v.fields.map {
+                        LilaStructField(
+                            name: $0.name,
+                            type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: uBaseScopes, activeTypeParams: uTypeParams, assocNames: assocNames)
+                        )
+                    }
+                )
+            }
+            return .unionDecl(
+                visibility: visibility,
+                annotations: annotations,
+                name: canonicalName,
+                typeParams: resTp,
+                conformances: resConf,
+                variants: resVariants,
+                associatedTypes: resAssoc,
+                methods: resMethods,
+                operators: resOps
+            )
         }
 
         func resolveObjectDeclBody(
@@ -3523,14 +3742,20 @@ public enum LilaModuleSystem {
             if !objComptimeNames.isEmpty {
                 objBaseScopes.append(LocalScope(valueLocals: objComptimeNames))
             }
-            let assocNames = Set(associatedTypes.map(\.name))
+            let (assocNames, resAssoc, resMethods, resOps) = try resolveTypeMembers(
+                canonicalName: canonicalName,
+                objComptimeNames: objComptimeNames,
+                objTypeParams: objTypeParams,
+                associatedTypes: associatedTypes,
+                methods: methods,
+                operators: operators,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                baseScopes: objBaseScopes,
+                strictness: strictness
+            )
             let resConf = try resolveConformances(conformances, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams)
-            let resAssoc = try associatedTypes.map {
-                LilaAssociatedTypeBinding(
-                    name: $0.name,
-                    type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
-                )
-            }
             let resFields = try fields.map { f in
                 LilaObjectField(
                     visibility: f.visibility,
@@ -3594,70 +3819,6 @@ public enum LilaModuleSystem {
                 }
                 let resBody = try resolveBlockStatements(d.body, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, strictness: strictness)
                 return LilaObjectDeinit(annotations: d.annotations, body: resBody)
-            }
-            let resMethods = try methods.map { m -> LilaObjectMethod in
-                let resParams = try m.params.map {
-                    LilaParam(
-                        name: $0.name,
-                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
-                        isTakes: $0.isTakes,
-                        isComptime: $0.isComptime
-                    )
-                }
-                let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
-                if !m.whereDecls.isEmpty {
-                    let (resWhere, resBody) = try resolveWhereModule(
-                        whereDecls: m.whereDecls,
-                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).\(m.name)"),
-                        enclosingDisplayName: m.name,
-                        enclosingParamNames: Set(m.params.map(\.name)),
-                        enclosingComptimeNames: objComptimeNames,
-                        enclosingTypeParamNames: objTypeParams,
-                        enclosingAssocNames: assocNames,
-                        enclosingBody: m.body,
-                        outerScopes: localScopes,
-                        in: moduleID,
-                        openScopeID: openScopeID,
-                        enclosingStrictness: strictness
-                    )
-                    return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: m.docComment)
-                }
-                var mScopes = objBaseScopes
-                mScopes.append(LocalScope(valueLocals: Set(m.params.map(\.name))))
-                let resBody = try resolveBlockStatements(m.body, in: moduleID, openScopeID: openScopeID, localScopes: mScopes, activeTypeParams: objTypeParams, strictness: strictness)
-                return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, docComment: m.docComment)
-            }
-            let resOps = try operators.map { op -> LilaOperatorDecl in
-                let resParams = try op.params.map {
-                    LilaParam(
-                        name: $0.name,
-                        type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames),
-                        isTakes: $0.isTakes,
-                        isComptime: $0.isComptime
-                    )
-                }
-                let resRet = try resolveType(op.returnType, in: moduleID, openScopeID: openScopeID, localScopes: objBaseScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
-                if !op.whereDecls.isEmpty {
-                    let (resWhere, resBody) = try resolveWhereModule(
-                        whereDecls: op.whereDecls,
-                        wherePrefix: allocateWherePrefix(forEnclosing: "\(canonicalName).op_\(op.op.mangledName)"),
-                        enclosingDisplayName: "operator \(op.op.rawValue)",
-                        enclosingParamNames: Set(op.params.map(\.name)),
-                        enclosingComptimeNames: objComptimeNames,
-                        enclosingTypeParamNames: objTypeParams,
-                        enclosingAssocNames: assocNames,
-                        enclosingBody: op.body,
-                        outerScopes: localScopes,
-                        in: moduleID,
-                        openScopeID: openScopeID,
-                        enclosingStrictness: strictness
-                    )
-                    return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: op.docComment)
-                }
-                var opScopes = objBaseScopes
-                opScopes.append(LocalScope(valueLocals: Set(op.params.map(\.name))))
-                let resBody = try resolveBlockStatements(op.body, in: moduleID, openScopeID: openScopeID, localScopes: opScopes, activeTypeParams: objTypeParams, strictness: strictness)
-                return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, docComment: op.docComment)
             }
             return .objectDecl(
                 visibility: visibility,
@@ -3755,7 +3916,7 @@ public enum LilaModuleSystem {
                     try registerWhereDecl(name: name, kind: .letDecl)
                 case .structDecl(_, let name, _, _, _, _):
                     try registerWhereDecl(name: name, kind: .structDecl)
-                case .unionDecl(_, let name, _, _, let variants):
+                case .unionDecl(_, _, let name, _, _, let variants, _, _, _):
                     try registerWhereDecl(name: name, kind: .unionDecl, unionVariants: variants.map(\.name))
                 case .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _):
                     try registerWhereDecl(name: name, kind: .objectDecl)
@@ -3893,22 +4054,25 @@ public enum LilaModuleSystem {
                     }
                     whereOtherDecls.append(.structDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit))
 
-                case .unionDecl(_, let name, let tp, let conf, let variants):
+                case .unionDecl(_, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
                     let canon = whereEntries[name]!.canonicalName
-                    let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: uParams)
-                    let resVariants = try variants.map { v in
-                        LilaUnionVariant(
-                            name: v.name,
-                            fields: try v.fields.map {
-                                LilaStructField(
-                                    name: $0.name,
-                                    type: try resolveType($0.type, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: uParams, assocNames: enclosingAssocNames)
-                                )
-                            }
-                        )
-                    }
-                    whereOtherDecls.append(.unionDecl(visibility: .private, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants))
+                    whereOtherDecls.append(try resolveUnionDeclBody(
+                        visibility: .private,
+                        annotations: ann,
+                        canonicalName: canon,
+                        typeParams: tp,
+                        conformances: conf,
+                        variants: variants,
+                        associatedTypes: assoc,
+                        methods: methods,
+                        operators: ops,
+                        in: moduleID,
+                        openScopeID: openScopeID,
+                        localScopes: whereInnerScopes,
+                        outerTypeParams: enclosingTypeParamNames,
+                        outerAssocNames: enclosingAssocNames,
+                        strictness: enclosingStrictness
+                    ))
 
                 case .objectDecl(_, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     let canon = whereEntries[name]!.canonicalName
@@ -3946,13 +4110,13 @@ public enum LilaModuleSystem {
 
                 case .aliasTypeDecl(_, let name, let targetType):
                     let canon = whereEntries[name]!.canonicalName
-                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
+                    let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: enclosingTypeParamNames, assocNames: enclosingAssocNames)
                     whereOtherDecls.append(.aliasTypeDecl(visibility: .private, name: canon, targetType: resTarget))
 
                 case .genericAliasDecl(_, let name, let tp, let targetType):
                     let canon = whereEntries[name]!.canonicalName
                     let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
-                    let resTarget = try resolveType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: gaParams, assocNames: enclosingAssocNames)
+                    let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: gaParams, assocNames: enclosingAssocNames)
                     whereOtherDecls.append(.genericAliasDecl(visibility: .private, name: canon, typeParams: resTp, targetType: resTarget))
 
                 case .typespecDecl(_, let name, let isSealed, let tp, let permitted, let body):
@@ -4119,22 +4283,36 @@ public enum LilaModuleSystem {
                         }
                         otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .structDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)))
 
-                    case .unionDecl(let vis, let name, let tp, let conf, let variants):
+                    case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
                         declStrictness[canon] = stmtStrictness
                         try checkPublicDeclDoc(name, vis: vis, kind: "union", canon: canon)
-                        let (resTp, uParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
-                        let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: uParams)
-                        let resVariants = try variants.map { v in
-                            LilaUnionVariant(
-                                name: v.name,
-                                fields: try v.fields.map {
-                                    LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: uParams, assocNames: []))
-                                }
-                            )
+                        if !node.isEntry && vis == .public {
+                            for method in methods where method.visibility == .public {
+                                try checkMissingDoc(kind: "method", name: "\(canon).\(method.name)", hasDoc: isNonEmptyLilaDocComment(method.docComment), strictness: stmtStrictness)
+                            }
+                            for op in ops where op.visibility == .public {
+                                try checkMissingDoc(kind: "operator", name: "\(canon).operator \(op.op.rawValue)", hasDoc: isNonEmptyLilaDocComment(op.docComment), strictness: stmtStrictness)
+                            }
                         }
-                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .unionDecl(visibility: vis, name: canon, typeParams: resTp, conformances: resConf, variants: resVariants)))
+                        let resolvedUnion = try resolveUnionDeclBody(
+                            visibility: vis,
+                            annotations: ann,
+                            canonicalName: canon,
+                            typeParams: tp,
+                            conformances: conf,
+                            variants: variants,
+                            associatedTypes: assoc,
+                            methods: methods,
+                            operators: ops,
+                            in: moduleID,
+                            openScopeID: stmtOpenScopeID,
+                            localScopes: [],
+                            outerTypeParams: [],
+                            strictness: stmtStrictness
+                        )
+                        otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, resolvedUnion))
 
                     case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
@@ -4188,7 +4366,7 @@ public enum LilaModuleSystem {
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
                         declStrictness[canon] = stmtStrictness
                         try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
-                        let resTarget = try resolveType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
+                        let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
                         otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .aliasTypeDecl(visibility: vis, name: canon, targetType: resTarget)))
 
                     case .genericAliasDecl(let vis, let name, let tp, let targetType):
@@ -4197,7 +4375,7 @@ public enum LilaModuleSystem {
                         declStrictness[canon] = stmtStrictness
                         try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
                         let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
-                        let resTarget = try resolveType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
+                        let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
                         otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .genericAliasDecl(visibility: vis, name: canon, typeParams: resTp, targetType: resTarget)))
 
                     case .typespecDecl(let vis, let name, let isSealed, let tp, let permitted, let body):
@@ -4608,6 +4786,14 @@ public enum LilaModuleSystem {
             for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
             collectCanonicalRefs(in: ret, into: &refs)
             for s in body { collectCanonicalRefs(in: s, into: &refs) }
+        case .matchExpr(let sub, let arms):
+            collectCanonicalRefs(in: sub, into: &refs)
+            for arm in arms {
+                collectCanonicalRefs(in: arm.pattern, into: &refs)
+                if let g = arm.guardExpr { collectCanonicalRefs(in: g, into: &refs) }
+                for s in arm.statements { collectCanonicalRefs(in: s, into: &refs) }
+                if let v = arm.valueExpr { collectCanonicalRefs(in: v, into: &refs) }
+            }
         default:
             break
         }
@@ -4627,8 +4813,6 @@ public enum LilaModuleSystem {
             collectCanonicalRefs(in: t, into: &refs)
             collectCanonicalRefs(in: i, into: &refs)
             collectCanonicalRefs(in: v, into: &refs)
-        case .builtInCall(_, let arg):
-            collectCanonicalRefs(in: arg, into: &refs)
         case .ifElse(let c, let t, let e):
             collectCanonicalRefs(in: c, into: &refs)
             for s in t { collectCanonicalRefs(in: s, into: &refs) }
@@ -4649,6 +4833,7 @@ public enum LilaModuleSystem {
             collectCanonicalRefs(in: sub, into: &refs)
             for arm in arms {
                 collectCanonicalRefs(in: arm.pattern, into: &refs)
+                if let g = arm.guardExpr { collectCanonicalRefs(in: g, into: &refs) }
                 for s in arm.body { collectCanonicalRefs(in: s, into: &refs) }
             }
         case .funcDecl(_, _, _, _, let tp, let params, let ret, let body, let whereDecls):
@@ -4671,7 +4856,7 @@ public enum LilaModuleSystem {
             }
             for f in fields { collectCanonicalRefs(in: f.type, into: &refs) }
             if let deinitBody { for s in deinitBody { collectCanonicalRefs(in: s, into: &refs) } }
-        case .unionDecl(_, _, let tp, let conf, let variants):
+        case .unionDecl(_, _, _, let tp, let conf, let variants, let assoc, let methods, let ops):
             for p in tp {
                 if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
                 if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
@@ -4682,6 +4867,19 @@ public enum LilaModuleSystem {
             }
             for v in variants {
                 for f in v.fields { collectCanonicalRefs(in: f.type, into: &refs) }
+            }
+            for a in assoc { collectCanonicalRefs(in: a.type, into: &refs) }
+            for m in methods {
+                for p in m.params { collectCanonicalRefs(in: p.type, into: &refs) }
+                collectCanonicalRefs(in: m.returnType, into: &refs)
+                for s in m.body { collectCanonicalRefs(in: s, into: &refs) }
+                for s in m.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+            }
+            for o in ops {
+                for p in o.params { collectCanonicalRefs(in: p.type, into: &refs) }
+                collectCanonicalRefs(in: o.returnType, into: &refs)
+                for s in o.body { collectCanonicalRefs(in: s, into: &refs) }
+                for s in o.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
             }
         case .objectDecl(_, _, _, _, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
             for p in tp {
@@ -4775,8 +4973,6 @@ public enum LilaModuleSystem {
                 collectExprReferences(t, into: &refs)
                 collectExprReferences(i, into: &refs)
                 collectExprReferences(v, into: &refs)
-            case .builtInCall(_, let arg):
-                collectExprReferences(arg, into: &refs)
             case .ifElse(let cond, let thenB, let elseB):
                 collectExprReferences(cond, into: &refs)
                 collectExprReferences(in: thenB, into: &refs)
@@ -4795,7 +4991,10 @@ public enum LilaModuleSystem {
                 if let expr { collectExprReferences(expr, into: &refs) }
             case .matchStmt(let sub, let arms):
                 collectExprReferences(sub, into: &refs)
-                for arm in arms { collectExprReferences(in: arm.body, into: &refs) }
+                for arm in arms {
+                    if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
+                    collectExprReferences(in: arm.body, into: &refs)
+                }
             case .funcDecl(_, _, _, _, _, _, _, let body, let whereDecls):
                 collectExprReferences(in: body, into: &refs)
                 collectExprReferences(in: whereDecls, into: &refs)
@@ -4868,6 +5067,13 @@ public enum LilaModuleSystem {
         case .loweredClosure(_, _, let captures, _, _, let body):
             for c in captures { collectExprReferences(c.initExpr, into: &refs) }
             collectExprReferences(in: body, into: &refs)
+        case .matchExpr(let sub, let arms):
+            collectExprReferences(sub, into: &refs)
+            for arm in arms {
+                if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
+                collectExprReferences(in: arm.statements, into: &refs)
+                if let v = arm.valueExpr { collectExprReferences(v, into: &refs) }
+            }
         default:
             break
         }

@@ -59,7 +59,7 @@ final class LilaRuntimeTests: XCTestCase {
 
     func testTopLevelExecutableStatementsRejected() async throws {
         let badSources: [(String, LilaCompileError)] = [
-            ("println(\"bad\")\nfn main() {}", .invalidTopLevelStatement("call to 'println'")),
+            ("println(\"bad\")\nfn main() {}", .invalidTopLevelStatement("expression statement")),
             ("if true {}\nfn main() {}", .invalidTopLevelStatement("if")),
             ("while true {}\nfn main() {}", .invalidTopLevelStatement("while")),
             ("for i in 1..2 {}\nfn main() {}", .invalidTopLevelStatement("for")),
@@ -1151,8 +1151,9 @@ final class LilaRuntimeTests: XCTestCase {
             public let fixedPerson: Person
         }
         fn tryMutateArg(p: Person) {
-            // Parameter is a local mutable copy; caller should remain unaffected
-            p.setAge(99)
+            // Parameter is read-only by default; explicit local `var` copy leaves caller unaffected
+            var copy := p
+            copy.setAge(99)
         }
         fn main() {
             var p1: Person := Person(20)
@@ -1317,7 +1318,7 @@ final class LilaRuntimeTests: XCTestCase {
         }
         """
         await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: missingReturn)) { err in
-            XCTAssertEqual(err as? LilaRuntimeError, .typeMismatch(expected: "Int64", actual: "Void"))
+            XCTAssertEqual(err as? LilaCompileError, .missingReturn(function: "f", expectedReturnType: "Int64"))
         }
 
         let globalInitFailure = """

@@ -808,9 +808,10 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         fn stepTwice<T: Incrementable>(target: T) -> Int {
-            target.increment()
-            target.increment()
-            return target.getValue()
+            var local := target
+            local.increment()
+            local.increment()
+            return local.getValue()
         }
 
         fn main() {

@@ -15,6 +15,7 @@ public enum LilaStdlibNames {
     public static let threadsPrefix = "std.threads."
     public static let threadsLaunch = "std.threads.launch"
     public static let threadsJoin = "std.threads.join"
+    public static let assertPanic = "std.assert.panic"
 }
 
 /// Built-in compile-time side-effect categories in hierarchical order.
@@ -142,6 +143,15 @@ public enum LilaReflectType: Equatable, Hashable, Sendable {
 }
 
 /// Access multiplicity, mutability, and lifetime category of a LILA pointer type.
+/// Semantic borrow kind shared by temporary `local [mut] ptr` parameters today and
+/// future explicit `borrow` / `mut borrow` syntax (including tied return borrows).
+public enum LilaBorrowKind: Equatable, Hashable, Sendable {
+    /// Non-owning read-only borrow (multiple simultaneous readers permitted).
+    case shared
+    /// Non-owning exclusive mutable borrow (single active writer).
+    case exclusive
+}
+
 public enum LilaPointerKind: Equatable, Hashable, Sendable {
     case single(isMutable: Bool)
     case multiple(isMutable: Bool)
@@ -150,6 +160,15 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
     public var isLocal: Bool {
         if case .local = self { return true }
         return false
+    }
+
+    /// Maps temporary `local` pointer kinds onto the unified borrow model (`nil` for persistent pointers).
+    public var borrowKind: LilaBorrowKind? {
+        switch self {
+        case .local(_, false): return .shared
+        case .local(_, true): return .exclusive
+        case .single, .multiple: return nil
+        }
     }
 
     public var isPersistent: Bool { !isLocal }
@@ -717,22 +736,61 @@ public indirect enum LilaPattern: Equatable, Sendable {
     case wildcard
     case identifier(String)
     case binding(String)
+    case intLiteral(Int64)
+    case boolLiteral(Bool)
+    case stringLiteral(String)
     case variant(typeName: String?, name: String, subpatterns: [LilaPattern])
 }
 
 public struct LilaMatchArm: Equatable, Sendable {
     public let pattern: LilaPattern
+    public let guardExpr: LilaExpr?
     public let body: [LilaStmt]
     public let visibleModuleNames: Set<String>
 
-    public init(pattern: LilaPattern, body: [LilaStmt], visibleModuleNames: Set<String> = []) {
+    public init(
+        pattern: LilaPattern,
+        guardExpr: LilaExpr? = nil,
+        body: [LilaStmt],
+        visibleModuleNames: Set<String> = []
+    ) {
         self.pattern = pattern
+        self.guardExpr = guardExpr
         self.body = body
         self.visibleModuleNames = visibleModuleNames
     }
 
     public static func == (lhs: LilaMatchArm, rhs: LilaMatchArm) -> Bool {
-        lhs.pattern == rhs.pattern && lhs.body == rhs.body
+        lhs.pattern == rhs.pattern && lhs.guardExpr == rhs.guardExpr && lhs.body == rhs.body
+    }
+}
+
+public struct LilaMatchExprArm: Equatable, Sendable {
+    public let pattern: LilaPattern
+    public let guardExpr: LilaExpr?
+    public let statements: [LilaStmt]
+    public let valueExpr: LilaExpr?
+    public let visibleModuleNames: Set<String>
+
+    public init(
+        pattern: LilaPattern,
+        guardExpr: LilaExpr? = nil,
+        statements: [LilaStmt] = [],
+        valueExpr: LilaExpr?,
+        visibleModuleNames: Set<String> = []
+    ) {
+        self.pattern = pattern
+        self.guardExpr = guardExpr
+        self.statements = statements
+        self.valueExpr = valueExpr
+        self.visibleModuleNames = visibleModuleNames
+    }
+
+    public static func == (lhs: LilaMatchExprArm, rhs: LilaMatchExprArm) -> Bool {
+        lhs.pattern == rhs.pattern
+            && lhs.guardExpr == rhs.guardExpr
+            && lhs.statements == rhs.statements
+            && lhs.valueExpr == rhs.valueExpr
     }
 }
 
@@ -1109,6 +1167,8 @@ public indirect enum LilaExpr: Equatable, Sendable {
         returnType: LilaType,
         body: [LilaStmt]
     )
+    /// `match subject { Pattern [if guard] => expr | { ... } ... }` expression.
+    case matchExpr(subject: LilaExpr, arms: [LilaMatchExprArm])
 }
 
 /// A named LILA source file passed to the compiler or interpreter.
@@ -1164,7 +1224,6 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case assignment(name: String, value: LilaExpr)
     case memberAssignment(target: LilaExpr, member: String, value: LilaExpr)
     case subscriptAssignment(target: LilaExpr, index: LilaExpr, value: LilaExpr)
-    case builtInCall(name: String, arg: LilaExpr)
     case ifElse(cond: LilaExpr, thenBranch: [LilaStmt], elseBranch: [LilaStmt]?)
     case whileLoop(cond: LilaExpr, body: [LilaStmt])
     case forLoop(varName: String, start: LilaExpr, end: LilaExpr, body: [LilaStmt])
@@ -1193,10 +1252,14 @@ public indirect enum LilaStmt: Equatable, Sendable {
     )
     case unionDecl(
         visibility: LilaVisibility,
+        annotations: LilaAnnotations,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
-        variants: [LilaUnionVariant]
+        variants: [LilaUnionVariant],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
     )
     case matchStmt(subject: LilaExpr, arms: [LilaMatchArm])
     case objectDecl(
@@ -1460,6 +1523,26 @@ extension LilaStmt {
         underlyingType: LilaType
     ) -> LilaStmt {
         .newtypeDecl(visibility: .private, name: name, underlyingType: underlyingType, conformances: [])
+    }
+
+    public static func unionDecl(
+        visibility: LilaVisibility,
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        variants: [LilaUnionVariant]
+    ) -> LilaStmt {
+        .unionDecl(
+            visibility: visibility,
+            annotations: .empty,
+            name: name,
+            typeParams: typeParams,
+            conformances: conformances,
+            variants: variants,
+            associatedTypes: [],
+            methods: [],
+            operators: []
+        )
     }
 
     public static func unionDecl(

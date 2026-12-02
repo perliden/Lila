@@ -1194,7 +1194,7 @@ final class LilaPointerTests: XCTestCase {
         let stringBehindMultiple = """
         fn main() {
             var s: multiple mut ptr String := "hi"
-            println(s)
+            println(mut s)
         }
         """
         try await assertEqualAsync(try await run(stringBehindMultiple), "hi\n")

@@ -737,6 +737,11 @@ final class LilaStrictnessTests: XCTestCase {
         let stdPath = stdPreludeDir.appendingPathComponent("prelude.lila")
         let stdSource = """
         module std.prelude
+        /// Prints a value followed by a newline.
+        @sideEffects(IO.Console)
+        public fn println<T>(value: T) -> Void {
+            __ioWriteLine(__formatValue<T>(value))
+        }
         public fn stdHelper(unusedStdParam: Int) -> Int = 11
         """
         try stdSource.write(to: stdPath, atomically: true, encoding: .utf8)

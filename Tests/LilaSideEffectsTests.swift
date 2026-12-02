@@ -263,7 +263,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // @pure cannot mutate parameter
+        // Ordinary parameters are immutable by default (even before @pure checks)
         await assertCompileError("""
         @pure
         fn p(x: Int) -> Int {
@@ -272,17 +272,14 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .pureViolation = err else {
-                XCTFail("expected pureViolation, got \(err)")
-                return
-            }
+            XCTAssertEqual(err, .cannotAssignToImmutableVariable("x"))
         }
 
-        // @pure cannot mutate struct parameter fields
+        // @pure cannot mutate through a mutable pointer parameter
         await assertCompileError("""
         struct Pt { x: Int }
         @pure
-        fn p(pt: Pt) -> Int {
+        fn p(pt: local mut ptr Pt) -> Int {
             pt.x := 2
             return pt.x
         }

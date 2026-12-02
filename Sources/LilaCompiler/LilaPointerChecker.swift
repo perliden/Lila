@@ -81,6 +81,75 @@ extension LilaTypeChecker {
         case localMultiplePtr
     }
 
+    /// Unified semantic borrow/ownership capability for parameters and receivers.
+    /// Aligns today's `local [mut|multiple] ptr` modes with Option B automatic read-only
+    /// borrows so `local ptr` can later be replaced by explicit `borrow` / `mut borrow`
+    /// (and tied return borrows) without redesigning exclusivity, escape, or ownership rules.
+    enum BorrowCapability: Equatable, Hashable, Sendable {
+        /// Small scalar or handle copied directly by value (no live borrow).
+        case valueCopy
+        /// Temporary, non-owning read-only borrow (Option B aggregates/strings, `local ptr`, `local multiple ptr`).
+        case sharedBorrow(isExplicitLocal: Bool)
+        /// Temporary, non-owning exclusive mutable borrow (`local mut ptr`, `mutating self`, future `mut borrow`).
+        case exclusiveBorrow
+        /// Persistent ownership transfer (`takes single [mut] ptr`, future `takes` values/closures).
+        case ownedTransfer(isMutable: Bool)
+        /// Persistent shared handle (`multiple [mut] ptr`).
+        case persistentShared(isMutable: Bool)
+
+        var isBorrow: Bool {
+            switch self {
+            case .sharedBorrow, .exclusiveBorrow: return true
+            default: return false
+            }
+        }
+
+        var isSharedBorrow: Bool {
+            if case .sharedBorrow = self { return true }
+            return false
+        }
+
+        var isExclusive: Bool {
+            switch self {
+            case .exclusiveBorrow, .ownedTransfer, .persistentShared(isMutable: true):
+                return true
+            default:
+                return false
+            }
+        }
+
+        var isNonEscapingLocal: Bool {
+            switch self {
+            case .sharedBorrow(isExplicitLocal: true), .exclusiveBorrow:
+                return true
+            default:
+                return false
+            }
+        }
+
+        var isMutableAccess: Bool {
+            switch self {
+            case .exclusiveBorrow, .ownedTransfer(isMutable: true), .persistentShared(isMutable: true):
+                return true
+            default:
+                return false
+            }
+        }
+
+        var transfersOwnershipToCallee: Bool {
+            if case .ownedTransfer = self { return true }
+            return false
+        }
+    }
+
+    struct CallAccessRecord {
+        let capability: BorrowCapability
+        let path: AccessPath?
+        let isExclusive: Bool
+        let isTemp: Bool
+        let takesVar: VarKey?
+    }
+
     enum ParamAccessMode {
         case localPtr
         case localMutPtr
@@ -89,7 +158,21 @@ extension LilaTypeChecker {
         case multipleMutPtr
         case takesSinglePtr
         case takesSingleMutPtr
+        case borrowed
         case byValue
+
+        var borrowCapability: BorrowCapability {
+            switch self {
+            case .localPtr, .localMultiplePtr: return .sharedBorrow(isExplicitLocal: true)
+            case .localMutPtr: return .exclusiveBorrow
+            case .multiplePtr: return .persistentShared(isMutable: false)
+            case .multipleMutPtr: return .persistentShared(isMutable: true)
+            case .takesSinglePtr: return .ownedTransfer(isMutable: false)
+            case .takesSingleMutPtr: return .ownedTransfer(isMutable: true)
+            case .borrowed: return .sharedBorrow(isExplicitLocal: false)
+            case .byValue: return .valueCopy
+            }
+        }
 
         var expectedMarker: LilaArgMarker {
             switch self {
@@ -99,21 +182,9 @@ extension LilaTypeChecker {
             }
         }
 
-        var isExclusive: Bool {
-            switch self {
-            case .localMutPtr, .multipleMutPtr, .takesSinglePtr, .takesSingleMutPtr:
-                return true
-            default:
-                return false
-            }
-        }
+        var isExclusive: Bool { borrowCapability.isExclusive }
 
-        var isLocal: Bool {
-            switch self {
-            case .localPtr, .localMutPtr, .localMultiplePtr: return true
-            default: return false
-            }
-        }
+        var isLocal: Bool { borrowCapability.isNonEscapingLocal }
 
         var baseType: (LilaType) -> LilaType {
             switch self {
@@ -124,7 +195,7 @@ extension LilaTypeChecker {
             case .multipleMutPtr: return { .pointer(.multiple(isMutable: true), $0) }
             case .takesSinglePtr: return { .pointer(.single(isMutable: false), $0) }
             case .takesSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
-            case .byValue: return { $0 }
+            case .borrowed, .byValue: return { $0 }
             }
         }
     }
@@ -720,9 +791,62 @@ extension LilaTypeChecker {
         !isNonCopyable(type, ctx: ctx) && isPointerFree(type, ctx: ctx)
     }
 
-    // MARK: - Conversion Matrix (Section 7)
+    // MARK: - Conversion Matrix (Section 7) & Automatic Read-Only Borrowing (Option B)
 
-    static func paramAccessMode(for param: LilaParam) -> ParamAccessMode {
+    /// Returns `true` when an ordinary (non-pointer) parameter of `type` is passed as an
+    /// automatic read-only borrow rather than a small register/scalar value copy.
+    static func isBorrowedValueType(_ type: LilaType, ctx: CheckContext) -> Bool {
+        var visited = Set<LilaType>()
+        return isBorrowedValueType(type, ctx: ctx, visited: &visited)
+    }
+
+    private static func isBorrowedValueType(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .bool, .void,
+             .function, .reflectDescriptor, .constant, .inferred,
+             .pointer, .invocation, .threadHandle:
+            return false
+        case .string, .buffer:
+            return true
+        case .selfType, .associated:
+            return true
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil {
+                return true
+            }
+            guard visited.insert(type).inserted else { return false }
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return isBorrowedValueType(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return isBorrowedValueType(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                return !obj.isSynchronized
+            }
+            if ctx.env.instantiatedStructs[name] != nil || ctx.env.lookupStruct(name) != nil {
+                return true
+            }
+            if ctx.env.instantiatedUnions[name] != nil || ctx.env.lookupUnion(name) != nil {
+                return true
+            }
+            return false
+        case .generic(let baseName, _):
+            guard visited.insert(type).inserted else { return false }
+            let mangled = mangleType(type)
+            if let obj = ctx.env.instantiatedObjects[mangled] ?? ctx.env.lookupObject(baseName) {
+                return !obj.isSynchronized
+            }
+            return true
+        }
+    }
+
+    static func paramAccessMode(for param: LilaParam, ctx: CheckContext) -> ParamAccessMode {
         if param.isTakes {
             if case .pointer(.single(let isMut), _) = param.type {
                 return isMut ? .takesSingleMutPtr : .takesSinglePtr
@@ -740,7 +864,7 @@ extension LilaTypeChecker {
             case .single(true): return .takesSingleMutPtr
             }
         }
-        return .byValue
+        return isBorrowedValueType(param.type, ctx: ctx) ? .borrowed : .byValue
     }
 
     /// Explicit conversion matrix from Implementer's Addendum §7.
@@ -759,7 +883,7 @@ extension LilaTypeChecker {
         case (.ordinaryVar, .multipleMutPtr): return .LP014
         case (.ordinaryVar, .takesSinglePtr): return .LP010
         case (.ordinaryVar, .takesSingleMutPtr): return .LP010
-        case (.ordinaryVar, .byValue): return isNonCopyableValue ? .LP011 : nil
+        case (.ordinaryVar, .borrowed), (.ordinaryVar, .byValue): return isNonCopyableValue ? .LP011 : nil
 
         // Row: ordinary let
         case (.ordinaryLet, .localPtr): return nil
@@ -769,7 +893,7 @@ extension LilaTypeChecker {
         case (.ordinaryLet, .multipleMutPtr): return .LP014
         case (.ordinaryLet, .takesSinglePtr): return .LP010
         case (.ordinaryLet, .takesSingleMutPtr): return .LP010
-        case (.ordinaryLet, .byValue): return isNonCopyableValue ? .LP011 : nil
+        case (.ordinaryLet, .borrowed), (.ordinaryLet, .byValue): return isNonCopyableValue ? .LP011 : nil
 
         // Row: temporary (newly constructed / rvalue)
         case (.temporary, .localPtr): return nil
@@ -779,7 +903,7 @@ extension LilaTypeChecker {
         case (.temporary, .multipleMutPtr): return .LP009
         case (.temporary, .takesSinglePtr): return .LP010
         case (.temporary, .takesSingleMutPtr): return .LP010
-        case (.temporary, .byValue): return nil
+        case (.temporary, .borrowed), (.temporary, .byValue): return nil
 
         // Row: single ptr
         case (.singlePtr, .localPtr): return nil
@@ -789,7 +913,7 @@ extension LilaTypeChecker {
         case (.singlePtr, .multipleMutPtr): return .LP009
         case (.singlePtr, .takesSinglePtr): return nil
         case (.singlePtr, .takesSingleMutPtr): return .LP004
-        case (.singlePtr, .byValue): return .LP009
+        case (.singlePtr, .borrowed), (.singlePtr, .byValue): return .LP009
 
         // Row: single mut ptr
         case (.singleMutPtr, .localPtr): return nil
@@ -799,7 +923,7 @@ extension LilaTypeChecker {
         case (.singleMutPtr, .multipleMutPtr): return .LP009
         case (.singleMutPtr, .takesSinglePtr): return nil
         case (.singleMutPtr, .takesSingleMutPtr): return nil
-        case (.singleMutPtr, .byValue): return .LP009
+        case (.singleMutPtr, .borrowed), (.singleMutPtr, .byValue): return .LP009
 
         // Row: multiple ptr
         case (.multiplePtr, .localPtr): return nil
@@ -809,7 +933,7 @@ extension LilaTypeChecker {
         case (.multiplePtr, .multipleMutPtr): return .LP004
         case (.multiplePtr, .takesSinglePtr): return .LP010
         case (.multiplePtr, .takesSingleMutPtr): return .LP010
-        case (.multiplePtr, .byValue): return .LP009
+        case (.multiplePtr, .borrowed), (.multiplePtr, .byValue): return .LP009
 
         // Row: multiple mut ptr
         case (.multipleMutPtr, .localPtr): return nil
@@ -819,7 +943,7 @@ extension LilaTypeChecker {
         case (.multipleMutPtr, .multipleMutPtr): return nil
         case (.multipleMutPtr, .takesSinglePtr): return .LP010
         case (.multipleMutPtr, .takesSingleMutPtr): return .LP010
-        case (.multipleMutPtr, .byValue): return .LP009
+        case (.multipleMutPtr, .borrowed), (.multipleMutPtr, .byValue): return .LP009
 
         // Row: local ptr
         case (.localPtr, .localPtr): return nil
@@ -829,7 +953,7 @@ extension LilaTypeChecker {
         case (.localPtr, .multipleMutPtr): return .LP005
         case (.localPtr, .takesSinglePtr): return .LP005
         case (.localPtr, .takesSingleMutPtr): return .LP005
-        case (.localPtr, .byValue): return .LP009
+        case (.localPtr, .borrowed), (.localPtr, .byValue): return .LP009
 
         // Row: local mut ptr
         case (.localMutPtr, .localPtr): return nil
@@ -839,7 +963,7 @@ extension LilaTypeChecker {
         case (.localMutPtr, .multipleMutPtr): return .LP005
         case (.localMutPtr, .takesSinglePtr): return .LP005
         case (.localMutPtr, .takesSingleMutPtr): return .LP005
-        case (.localMutPtr, .byValue): return .LP009
+        case (.localMutPtr, .borrowed), (.localMutPtr, .byValue): return .LP009
 
         // Row: local multiple ptr
         case (.localMultiplePtr, .localPtr): return nil
@@ -849,7 +973,7 @@ extension LilaTypeChecker {
         case (.localMultiplePtr, .multipleMutPtr): return .LP005
         case (.localMultiplePtr, .takesSinglePtr): return .LP005
         case (.localMultiplePtr, .takesSingleMutPtr): return .LP005
-        case (.localMultiplePtr, .byValue): return .LP009
+        case (.localMultiplePtr, .borrowed), (.localMultiplePtr, .byValue): return .LP009
         }
     }
 
@@ -1022,6 +1146,7 @@ extension LilaTypeChecker {
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
         receiverPath: AccessPath? = nil,
         receiverIsExclusive: Bool = false,
+        calleeEffects: LilaEffectSet = .none,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> [LilaCallArg] {
@@ -1030,7 +1155,7 @@ extension LilaTypeChecker {
         }
 
         var loweredArgs: [LilaCallArg] = []
-        var argInfos: [(mode: ParamAccessMode, path: AccessPath?, marker: LilaArgMarker, takesVar: VarKey?, isExclusive: Bool)] = []
+        var argAccesses: [CallAccessRecord] = []
 
         for (i, param) in params.enumerated() {
             let arg = args[i]
@@ -1038,7 +1163,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: param.name, actual: label)
             }
 
-            let targetMode = paramAccessMode(for: param)
+            let targetMode = paramAccessMode(for: param, ctx: ctx)
             let isTemp = !isAddressablePath(arg.expr, ctx: ctx)
             let isLocalSelfRef: Bool
             if case .selfRef = arg.expr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
@@ -1417,7 +1542,8 @@ extension LilaTypeChecker {
                     outExpr = checkedExpr
                 }
 
-            case .localPtr, .localMultiplePtr, .byValue:
+            case .localPtr, .localMultiplePtr, .borrowed, .byValue:
+                let isNonPointerMode = (targetMode == .byValue || targetMode == .borrowed)
                 if arg.marker != .none {
                     let actDesc = (arg.marker == .mut) ? "'mut'" : "'takes'"
                     throw LilaCompileError.pointerError(
@@ -1425,7 +1551,7 @@ extension LilaTypeChecker {
                         message: "call-site marker mismatch for parameter '\(param.name)': expected no marker, found \(actDesc)"
                     )
                 }
-                if targetMode == .byValue && isLocalSelfRef {
+                if isNonPointerMode && isLocalSelfRef {
                     throw LilaCompileError.pointerError(
                         code: .LP005,
                         message: "'self' has local access only and cannot escape to parameter '\(param.name)'"
@@ -1452,7 +1578,7 @@ extension LilaTypeChecker {
                     }
                     let nonCopyable = isNonCopyable(valType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
-                        if diag == .LP009, targetMode == .byValue,
+                        if diag == .LP009, isNonPointerMode,
                            case .pointer(let lk, .function) = valType, lk.isLocal {
                             throw LilaCompileError.pointerError(
                                 code: .LP005,
@@ -1471,7 +1597,7 @@ extension LilaTypeChecker {
                     let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
                     let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
-                        if diag == .LP009, targetMode == .byValue,
+                        if diag == .LP009, isNonPointerMode,
                            case .pointer(let lk, .function) = valType, lk.isLocal {
                             throw LilaCompileError.pointerError(
                                 code: .LP005,
@@ -1492,8 +1618,8 @@ extension LilaTypeChecker {
             }
 
             let path = resolveAccessPath(for: arg.expr, ctx: ctx)
-            if (targetMode == .localMutPtr || targetMode == .multipleMutPtr || targetMode == .takesSingleMutPtr || arg.marker == .mut),
-               !valType.isPointer {
+            let cap = targetMode.borrowCapability
+            if (cap.isMutableAccess || arg.marker == .mut), !valType.isPointer {
                 LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
             }
             ctx.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.env)
@@ -1504,29 +1630,82 @@ extension LilaTypeChecker {
                 }
                 return true
             }()
-            let argIsExclusive = targetMode.isExclusive || isStatefulSingleClosureBorrow
-            if targetMode.isExclusive, case .variable(let vn) = arg.expr {
+            let argIsExclusive = cap.isExclusive || isStatefulSingleClosureBorrow
+            if cap.isExclusive, case .variable(let vn) = arg.expr {
                 try noteCapturedPointerMutation(name: vn, ctx: &ctx)
             }
-            if argIsExclusive, let argPath = path,
+            argAccesses.append(CallAccessRecord(
+                capability: cap,
+                path: path,
+                isExclusive: argIsExclusive,
+                isTemp: isTemp,
+                takesVar: takesVarKey
+            ))
+
+            let outLabel = stripMismatchedLabels ? nil : arg.label
+            loweredArgs.append(LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr))
+        }
+
+        try checkCallSiteBorrowExclusivity(
+            receiverPath: receiverPath,
+            receiverCapability: receiverIsExclusive ? .exclusiveBorrow : .sharedBorrow(isExplicitLocal: false),
+            args: argAccesses,
+            calleeEffects: calleeEffects,
+            ctx: ctx
+        )
+
+        // Apply moves for `takes` arguments now that exclusivity and conversions have succeeded.
+        for access in argAccesses {
+            if let key = access.takesVar {
+                ctx.movedVariables.insert(key)
+            }
+        }
+
+        return loweredArgs
+    }
+
+    /// Unified call-site borrow & exclusivity checker (`LP007`).
+    /// Enforces all four overlap rules through `BorrowCapability` so `local [mut] ptr`,
+    /// Option B automatic borrows, `mutating self`, and future `borrow` / `mut borrow`
+    /// parameters share a single exclusivity implementation:
+    ///   1. `for..in` iterated-path exclusivity
+    ///   2. Mutable-global vs `@sideEffects(State)` shared-borrow aliasing guard
+    ///   3. Argument-vs-argument overlapping path exclusivity
+    ///   4. Receiver-vs-argument overlapping path exclusivity
+    static func checkCallSiteBorrowExclusivity(
+        receiverPath: AccessPath?,
+        receiverCapability: BorrowCapability,
+        args: [CallAccessRecord],
+        calleeEffects: LilaEffectSet,
+        ctx: CheckContext
+    ) throws {
+        // 1. Iterated-path exclusivity & 2. Mutable-global aliasing guard
+        for access in args {
+            guard let argPath = access.path else { continue }
+            if access.isExclusive,
                ctx.iteratedPaths.contains(where: { $0.overlaps(argPath) }) {
                 throw LilaCompileError.pointerError(
                     code: .LP007,
                     message: "cannot mutate or transfer '\(argPath.rootName)' while it is being iterated in a 'for..in' loop"
                 )
             }
-            argInfos.append((mode: targetMode, path: path, marker: arg.marker, takesVar: takesVarKey, isExclusive: argIsExclusive))
-
-            let outLabel = stripMismatchedLabels ? nil : arg.label
-            loweredArgs.append(LilaCallArg(label: outLabel, marker: arg.marker, expr: outExpr))
+            if access.capability.isSharedBorrow, !access.isTemp, calleeEffects.permits(.state),
+               argPath.rootScopeDepth == 0,
+               let globalBinding = ctx.env.scopes.first?.variables[argPath.rootName],
+               globalBinding.isMutable {
+                throw LilaCompileError.pointerError(
+                    code: .LP007,
+                    message: "cannot pass mutable global '\(argPath.rootName)' to a read-only borrowed parameter of a function with '@sideEffects(State)'; copy it into a local variable first"
+                )
+            }
         }
 
-        // Rule A: Within a single call, overlapping paths are rejected if either use is exclusive (mut or takes).
-        for i in 0..<argInfos.count {
-            guard let pathI = argInfos[i].path else { continue }
-            for j in (i + 1)..<argInfos.count {
-                guard let pathJ = argInfos[j].path else { continue }
-                if pathI.overlaps(pathJ) && (argInfos[i].isExclusive || argInfos[j].isExclusive) {
+        // 3. Rule A (argument vs argument): overlapping paths conflict if either access is exclusive.
+        for i in 0..<args.count {
+            guard let pathI = args[i].path else { continue }
+            for j in (i + 1)..<args.count {
+                guard let pathJ = args[j].path else { continue }
+                if pathI.overlaps(pathJ) && (args[i].isExclusive || args[j].isExclusive) {
                     throw LilaCompileError.pointerError(
                         code: .LP007,
                         message: "conflicting access to overlapping path '\(pathI.rootName)' in function call"
@@ -1535,12 +1714,15 @@ extension LilaTypeChecker {
             }
         }
 
-        // Receiver-aware Rule A (`LP007`): mutating method receiver overlaps `self`-rooted pointer arguments,
-        // and non-mutating method receiver conflicts with exclusive (`mut`/`takes`) `self`-rooted arguments.
+        // 4. Rule A (receiver vs argument): mutating receiver conflicts with overlapping
+        // pointer or addressable borrowed arguments; read-only receiver conflicts with exclusive arguments.
         if let recvPath = receiverPath {
-            for info in argInfos where info.mode != .byValue {
-                guard let argPath = info.path else { continue }
-                if recvPath.overlaps(argPath) && (receiverIsExclusive || info.mode.isExclusive) {
+            let receiverIsExclusive = receiverCapability.isExclusive
+            for access in args {
+                if case .valueCopy = access.capability { continue }
+                if case .sharedBorrow(isExplicitLocal: false) = access.capability, access.isTemp { continue }
+                guard let argPath = access.path else { continue }
+                if recvPath.overlaps(argPath) && (receiverIsExclusive || access.capability.isExclusive) {
                     throw LilaCompileError.pointerError(
                         code: .LP007,
                         message: "conflicting access to overlapping path '\(recvPath.rootName)' between method receiver and argument"
@@ -1548,15 +1730,6 @@ extension LilaTypeChecker {
                 }
             }
         }
-
-        // Apply moves for `takes` arguments now that Rule A and conversions have succeeded.
-        for info in argInfos {
-            if let key = info.takesVar {
-                ctx.movedVariables.insert(key)
-            }
-        }
-
-        return loweredArgs
     }
 
     private static func pointerConversionMessage(
@@ -1838,8 +2011,11 @@ extension LilaTypeChecker {
     // MARK: - Control Flow Helpers
 
     static func branchAlwaysExits(_ stmts: [LilaStmt]) -> Bool {
-        guard let last = stmts.last else { return false }
-        switch last {
+        stmts.contains { stmtAlwaysExits($0) }
+    }
+
+    private static func stmtAlwaysExits(_ stmt: LilaStmt) -> Bool {
+        switch stmt {
         case .returnStmt, .breakStmt, .continueStmt:
             return true
         case .ifElse(_, let thenB, let elseB):
@@ -1847,6 +2023,21 @@ extension LilaTypeChecker {
             return branchAlwaysExits(thenB) && branchAlwaysExits(elseB)
         case .matchStmt(_, let arms):
             return !arms.isEmpty && arms.allSatisfy { branchAlwaysExits($0.body) }
+        case .comptimeBlock(let body):
+            return branchAlwaysExits(body)
+        case .stmtWithWhere(let inner, _):
+            return stmtAlwaysExits(inner)
+        case .expr(let expr):
+            switch expr {
+            case .compileError:
+                return true
+            case .intrinsicCall(let name, _, _) where name == "__trap":
+                return true
+            case .call(let name, _) where name == LilaStdlibNames.assertPanic:
+                return true
+            default:
+                return false
+            }
         default:
             return false
         }

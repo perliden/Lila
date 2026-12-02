@@ -224,17 +224,20 @@ public struct IRUnionLayout: Equatable, Sendable {
     public let name: String
     public var variants: [IRUnionVariantLayout]
     public var needsDrop: Bool
+    public var methods: [String: IRMethodEntry]
 
     public init(
         id: IRTypeID,
         name: String,
         variants: [IRUnionVariantLayout],
-        needsDrop: Bool = false
+        needsDrop: Bool = false,
+        methods: [String: IRMethodEntry] = [:]
     ) {
         self.id = id
         self.name = name
         self.variants = variants
         self.needsDrop = needsDrop
+        self.methods = methods
     }
 
     public func variantIndex(named name: String) -> Int? {
@@ -408,17 +411,52 @@ public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
 
 // MARK: - Function & CFG Representation
 
+/// Unified ownership & borrowing convention for lowered IR parameters and `self` receivers.
+/// Maps today's `local [mut|multiple] ptr`, `mutating self`, and Option B automatic borrows
+/// onto one ABI so `local ptr` can later be replaced by explicit `borrow` / `mut borrow`
+/// syntax without changing IR/VM ownership or C/LLVM calling conventions.
+public enum IRParamPassMode: Equatable, Hashable, Sendable {
+    /// Small scalar or handle copied directly by value (`Int`, `Float`, `Bool`, `Void`, `synchronized object`).
+    case byValue
+    /// Non-owning read-only borrow (Option B aggregates/strings, `local [multiple] ptr`, read-only `self`).
+    case borrowReadOnly
+    /// Non-owning exclusive mutable borrow (`local mut ptr`, `mutating`/`init`/`deinit` `self`, future `mut borrow`).
+    case borrowMutable
+    /// Ownership transferred into the callee (`takes single [mut] ptr`; callee runs `deinit`/drop).
+    case ownedTransfer
+    /// Persistent shared pointer handle (`multiple [mut] ptr`).
+    case sharedPointer
+
+    /// Whether the callee takes ownership and is responsible for dropping this parameter on exit.
+    public var calleeOwnsParameter: Bool {
+        self == .ownedTransfer
+    }
+
+    /// Whether this parameter is a temporary, non-owning borrow (read-only or mutable).
+    public var isBorrow: Bool {
+        self == .borrowReadOnly || self == .borrowMutable
+    }
+}
+
 public struct IRParam: Equatable, Sendable {
     public let name: String
     public let lilaType: LilaType
     public let irType: IRType
     public let isTakes: Bool
+    public let passMode: IRParamPassMode
 
-    public init(name: String, lilaType: LilaType, irType: IRType, isTakes: Bool = false) {
+    public init(
+        name: String,
+        lilaType: LilaType,
+        irType: IRType,
+        isTakes: Bool = false,
+        passMode: IRParamPassMode = .byValue
+    ) {
         self.name = name
         self.lilaType = lilaType
         self.irType = irType
         self.isTakes = isTakes
+        self.passMode = passMode
     }
 }
 
@@ -499,7 +537,6 @@ public enum IRInst: Equatable, Sendable {
     // Calls, IO, Monitors & Intrinsics
     case callDirect(dst: IRReg, funcID: IRFuncID, args: [IRReg])
     case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
-    case printValue(src: IRReg, newline: Bool)
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
@@ -634,8 +671,10 @@ public struct IRModule: Equatable, Sendable {
         case .pointer(let kind, _):
             if case .single = kind { return true }
             return false
-        case .invocation, .threadHandle, .buffer:
+        case .invocation, .threadHandle:
             return true
+        case .buffer(let elem):
+            return typeNeedsDrop(elem)
         case .custom(let name):
             if let sid = structIDByName[name] { return structs[sid].needsDrop }
             if let oid = objectIDByName[name] { return objects[oid].needsDrop }
@@ -650,6 +689,52 @@ public struct IRModule: Equatable, Sendable {
         case .selfType, .associated:
             return false
         }
+    }
+
+    public func isBorrowedValueType(_ lilaType: LilaType) -> Bool {
+        switch lilaType {
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .bool, .void,
+             .function, .reflectDescriptor, .constant, .inferred,
+             .pointer, .invocation, .threadHandle:
+            return false
+        case .string, .buffer:
+            return true
+        case .custom(let name):
+            if let oid = objectIDByName[name] {
+                return !objects[oid].isSynchronized
+            }
+            if structIDByName[name] != nil || unionIDByName[name] != nil {
+                return true
+            }
+            return false
+        case .generic:
+            let mangled = LilaTypeChecker.mangleType(lilaType)
+            if let oid = objectIDByName[mangled] {
+                return !objects[oid].isSynchronized
+            }
+            if structIDByName[mangled] != nil || unionIDByName[mangled] != nil {
+                return true
+            }
+            return true
+        case .selfType, .associated:
+            return true
+        }
+    }
+
+    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
+        if case .pointer(let kind, _) = param.type {
+            switch kind {
+            case .local(_, false): return .borrowReadOnly
+            case .local(_, true): return .borrowMutable
+            case .single: return .ownedTransfer
+            case .multiple: return .sharedPointer
+            }
+        }
+        if param.isTakes {
+            return .ownedTransfer
+        }
+        return isBorrowedValueType(param.type) ? .borrowReadOnly : .byValue
     }
 
     public func lowerType(_ lilaType: LilaType) -> IRType {
@@ -756,7 +841,16 @@ extension IRModule {
 
         for fn in functions {
             lines.append("")
-            let paramStr = fn.params.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
+            let paramStr = fn.params.map {
+                let modePrefix: String
+                switch $0.passMode {
+                case .borrowReadOnly: modePrefix = "borrow "
+                case .borrowMutable: modePrefix = "mut borrow "
+                case .ownedTransfer: modePrefix = "takes "
+                case .byValue, .sharedPointer: modePrefix = ""
+                }
+                return "\(modePrefix)\($0.name): \($0.irType.displayName)"
+            }.joined(separator: ", ")
             let capStr = fn.captureCount > 0 ? " captures=\(fn.captureCount)" : ""
             let mainStr = (mainFuncID == fn.id) ? " [entry]" : ""
             lines.append("func#\(fn.id) \(fn.name)(\(paramStr)) -> \(fn.returnIRType.displayName)\(capStr)\(mainStr) {")
@@ -876,8 +970,6 @@ extension IRInst {
             return "%r\(dst) = call @\(fnName) (#\(funcID))(\(regs(args)))"
         case .callIndirect(let dst, let callee, let args):
             return "%r\(dst) = call_indirect %r\(callee)(\(regs(args)))"
-        case .printValue(let src, let newline):
-            return "\(newline ? "println" : "print") %r\(src)"
         case .lockMonitor(let syncObj):
             return "lock_monitor %r\(syncObj)"
         case .unlockMonitor(let syncObj):
