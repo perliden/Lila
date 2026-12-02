@@ -103,7 +103,7 @@ fn bumpMany(counter: Counter, times: Int) {
 }
 
 comptime {
-    if !reflect.isSynchronized(Counter) || !reflect.isObject(Counter) {
+    if not reflect.isSynchronized(Counter) or not reflect.isObject(Counter) {
         compileError("Counter should be a synchronized object")
     }
     if reflect.isSynchronized(BoundedQueue<Int>) == false {

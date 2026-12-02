@@ -926,16 +926,16 @@ final class LilaIsolationTests: XCTestCase {
                 compileError("struct field should not be isolated")
             }
             let of := reflect.fields(Sample)
-            if !of.get(0).isIsolated() || of.get(0).isPublic() {
+            if not of.get(0).isIsolated() or of.get(0).isPublic() {
                 compileError("implicitIso flags mismatch")
             }
-            if !of.get(1).isIsolated() || of.get(1).isPublic() {
+            if not of.get(1).isIsolated() or of.get(1).isPublic() {
                 compileError("explicitIso flags mismatch")
             }
-            if of.get(2).isIsolated() || of.get(2).isPublic() {
+            if of.get(2).isIsolated() or of.get(2).isPublic() {
                 compileError("priv flags mismatch")
             }
-            if of.get(3).isIsolated() || !of.get(3).isPublic() {
+            if of.get(3).isIsolated() or not of.get(3).isPublic() {
                 compileError("pub flags mismatch")
             }
         }

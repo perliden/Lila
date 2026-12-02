@@ -10,7 +10,7 @@ public fn isSome<T>(opt: Optional<T>) -> Bool {
 
 @pure
 public fn isNone<T>(opt: Optional<T>) -> Bool {
-    return !isSome<T>(opt)
+    return not isSome<T>(opt)
 }
 
 @pure

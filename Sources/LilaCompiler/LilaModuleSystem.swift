@@ -2387,7 +2387,7 @@ public enum LilaModuleSystem {
             assocNames: Set<String>
         ) throws -> LilaType {
             switch type {
-            case .int16, .int32, .int64, .uint16, .uint32, .uint64,
+            case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor, .inferred:
                 return type
 
@@ -2674,8 +2674,8 @@ public enum LilaModuleSystem {
             activeTypeParams: Set<String>
         ) throws -> LilaExpr {
             switch expr {
-            case .intLiteral, .floatLiteral, .int16, .int32, .int64,
-                 .uint16, .uint32, .uint64, .float32, .float64, .string, .boolean, .selfRef,
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64, .string, .boolean, .selfRef,
                  .functionRef, .constructUnion, .constructObjectDirect, .variantCandidates:
                 return expr
 

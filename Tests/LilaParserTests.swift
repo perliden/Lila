@@ -408,7 +408,7 @@ final class LilaParserTests: XCTestCase {
     // MARK: Logical Operators
 
     func testLogicalAndAndOrParsing() throws {
-        let source = "let b: Bool := true && false || !true"
+        let source = "let b: Bool := true and false or not true"
         XCTAssertEqual(try parseLila(source: source), [
             .letDecl(
                 name: "b",
@@ -851,7 +851,7 @@ final class LilaParserTests: XCTestCase {
         alias IntPair = Pair<Int, String>
         fn id<T: Number & Comparable>(x: Box<Pair<T, String>>, y: T.Element) -> T {
             let b := id<Int32>(x, 1)
-            let ok := a < b && c > d
+            let ok := a < b and c > d
             let type: Int := 42
             return y
         }

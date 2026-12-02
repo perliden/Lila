@@ -69,6 +69,8 @@ enum LilaLexicon {
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
         "union", "match", "compileError", "module", "open", "invocation", "try", "where",
         "synchronized",
+        "div", "mod", "and", "or", "xor", "not",
+        "bitAnd", "bitOr", "bitXor", "bitNot", "shl", "shr",
     ]
     static let builtIns: Set<String> = ["print", "println"]
 
@@ -91,6 +93,20 @@ enum LilaLexicon {
     static func isDigit(_ c: Character) -> Bool {
         guard let a = c.asciiValue else { return false }
         return a >= 48 && a <= 57
+    }
+
+    static func isBinaryDigit(_ c: Character) -> Bool {
+        c == "0" || c == "1"
+    }
+
+    static func isOctalDigit(_ c: Character) -> Bool {
+        guard let a = c.asciiValue else { return false }
+        return a >= 48 && a <= 55
+    }
+
+    static func isHexDigit(_ c: Character) -> Bool {
+        guard let a = c.asciiValue else { return false }
+        return (a >= 48 && a <= 57) || (a >= 65 && a <= 70) || (a >= 97 && a <= 102)
     }
 
     static func isASCIIIdentifierStart(_ b: UInt8) -> Bool {
@@ -544,10 +560,12 @@ private func parseRequiredOperatorReturnType(
 struct OperatorEntry: Sendable {
     let symbol: String
     let op: LilaBinaryOp
+    let isKeyword: Bool
 
     init(_ symbol: String, _ op: LilaBinaryOp) {
         self.symbol = symbol
         self.op = op
+        self.isKeyword = symbol.first.map(LilaLexicon.isIdentifierStart) ?? false
     }
 }
 
@@ -556,11 +574,26 @@ enum LilaOperators {
     static let multiplicative: [OperatorEntry] = [
         OperatorEntry("*", .multiply),
         OperatorEntry("/", .divide),
+        OperatorEntry("div", .intDivide),
+        OperatorEntry("mod", .intModulo),
     ]
     static let additive: [OperatorEntry] = [
         OperatorEntry("++", .concat),
         OperatorEntry("+", .add),
         OperatorEntry("-", .subtract),
+    ]
+    static let shift: [OperatorEntry] = [
+        OperatorEntry("shl", .shl),
+        OperatorEntry("shr", .shr),
+    ]
+    static let bitAnd: [OperatorEntry] = [
+        OperatorEntry("bitAnd", .bitAnd),
+    ]
+    static let bitXor: [OperatorEntry] = [
+        OperatorEntry("bitXor", .bitXor),
+    ]
+    static let bitOr: [OperatorEntry] = [
+        OperatorEntry("bitOr", .bitOr),
     ]
     static let comparison: [OperatorEntry] = [
         OperatorEntry("==", .equal),
@@ -571,10 +604,13 @@ enum LilaOperators {
         OperatorEntry(">", .greaterThan),
     ]
     static let logicalAnd: [OperatorEntry] = [
-        OperatorEntry("&&", .logicalAnd),
+        OperatorEntry("and", .logicalAnd),
+    ]
+    static let logicalXor: [OperatorEntry] = [
+        OperatorEntry("xor", .logicalXor),
     ]
     static let logicalOr: [OperatorEntry] = [
-        OperatorEntry("||", .logicalOr),
+        OperatorEntry("or", .logicalOr),
     ]
 }
 
@@ -807,18 +843,13 @@ struct TypeArgParser: Parser {
         }
         if let first = input.first, first.isASCII, first.isNumber || first == "-" {
             var probe = input
-            var text = ""
-            if probe.first == "-" {
-                text = "-"
-                probe = probe.dropFirst()
-                try Spaces(includesLineBreaks: false).parse(&probe)
+            if let expr = try? NumericLiteral().parse(&probe),
+               case .intLiteral(let raw) = expr,
+               let value = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) {
+                input = probe
+                return .constant(.int(value))
             }
-            let digits = probe.prefix(while: { $0.isASCII && $0.isNumber })
-            guard !digits.isEmpty, let value = Int64(text + digits) else {
-                throw LilaSyntaxError("expected a type or integer constant in generic argument list", at: input)
-            }
-            input = probe[digits.endIndex...]
-            return .constant(.int(value))
+            throw LilaSyntaxError("expected a type or integer constant in generic argument list", at: input)
         }
         let word = input.prefix(while: LilaLexicon.isIdentifierContinue)
         if word == "true" || word == "false" {
@@ -1274,27 +1305,61 @@ struct OperatorSymbolParser: Parser {
         .divide,
         .lessThan,
         .greaterThan,
+        .intDivide,
+        .intModulo,
+        .bitAnd,
+        .bitXor,
+        .bitOr,
+        .bitNot,
+        .shl,
+        .shr,
         .not,
     ]
 
     func parse(_ input: inout Substring) throws -> LilaOperatorSymbol {
         try Spaces().parse(&input)
+        if input.hasPrefix("!") && !input.hasPrefix("!=") {
+            throw LilaSyntaxError("operator '!' is not supported in LILA; use 'operator not'", at: input)
+        }
         for sym in Self.symbols where input.hasPrefix(sym.rawValue) {
             if sym == .divide && (input.hasPrefix("//") || input.hasPrefix("/*")) {
                 continue
             }
-            input = input.dropFirst(sym.rawValue.count)
+            let after = input.dropFirst(sym.rawValue.count)
+            if sym.rawValue.first.map(LilaLexicon.isIdentifierStart) == true {
+                if let next = after.first, LilaLexicon.isIdentifierContinue(next) {
+                    continue
+                }
+            }
+            input = after
             return sym
         }
         throw LilaSyntaxError(
-            "expected operator symbol ('+', '-', '*', '/', '++', '==', '!=', '<', '<=', '>', '>=', '!')",
+            "expected operator symbol ('+', '-', '*', '/', 'div', 'mod', '++', '==', '!=', '<', '<=', '>', '>=', 'not', 'bitAnd', 'bitOr', 'bitXor', 'bitNot', 'shl', 'shr')",
             at: input
         )
     }
 }
 
-/// Decimal integer or floating-point literal (range checking happens during type checking).
+/// Decimal, binary (`0b`), octal (`0o`), hexadecimal (`0x`) integer or floating-point literal
+/// with optional interior underscore separators (range checking happens during type checking).
 struct NumericLiteral: Parser {
+    private static func scanDigits(
+        in rest: Substring,
+        isValidDigit: (Character) -> Bool,
+        invalidMessage: String,
+        startInput: Substring
+    ) throws -> (digits: Substring, after: Substring) {
+        guard let first = rest.first, isValidDigit(first) else {
+            throw LilaSyntaxError(invalidMessage, at: startInput)
+        }
+        let scanned = rest.prefix(while: { isValidDigit($0) || $0 == "_" })
+        if scanned.last == "_" {
+            throw LilaSyntaxError(invalidMessage, at: startInput)
+        }
+        return (scanned, rest[scanned.endIndex...])
+    }
+
     func parse(_ input: inout Substring) throws -> LilaExpr {
         let startInput = input
         var rest = input
@@ -1303,18 +1368,77 @@ struct NumericLiteral: Parser {
             isNegative = true
             rest = rest.dropFirst()
         }
-        let intDigits = rest.prefix(while: LilaLexicon.isDigit)
-        guard !intDigits.isEmpty else {
+        let sign = isNegative ? "-" : ""
+
+        if rest.hasPrefix("0b") || rest.hasPrefix("0B") {
+            let prefix = rest.prefix(2)
+            let afterPrefix = rest.dropFirst(2)
+            let (digits, afterInt) = try Self.scanDigits(
+                in: afterPrefix,
+                isValidDigit: LilaLexicon.isBinaryDigit,
+                invalidMessage: "invalid binary integer literal",
+                startInput: startInput
+            )
+            if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
+                throw LilaSyntaxError("invalid binary integer literal", at: startInput)
+            }
+            input = afterInt
+            return .intLiteral(sign + String(prefix) + String(digits))
+        }
+
+        if rest.hasPrefix("0o") || rest.hasPrefix("0O") {
+            let prefix = rest.prefix(2)
+            let afterPrefix = rest.dropFirst(2)
+            let (digits, afterInt) = try Self.scanDigits(
+                in: afterPrefix,
+                isValidDigit: LilaLexicon.isOctalDigit,
+                invalidMessage: "invalid octal integer literal",
+                startInput: startInput
+            )
+            if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
+                throw LilaSyntaxError("invalid octal integer literal", at: startInput)
+            }
+            input = afterInt
+            return .intLiteral(sign + String(prefix) + String(digits))
+        }
+
+        if rest.hasPrefix("0x") || rest.hasPrefix("0X") {
+            let prefix = rest.prefix(2)
+            let afterPrefix = rest.dropFirst(2)
+            let (digits, afterInt) = try Self.scanDigits(
+                in: afterPrefix,
+                isValidDigit: LilaLexicon.isHexDigit,
+                invalidMessage: "invalid hexadecimal integer literal",
+                startInput: startInput
+            )
+            if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
+                throw LilaSyntaxError("invalid hexadecimal integer literal", at: startInput)
+            }
+            input = afterInt
+            return .intLiteral(sign + String(prefix) + String(digits))
+        }
+
+        guard let firstDigit = rest.first, LilaLexicon.isDigit(firstDigit) else {
             throw LilaSyntaxError("expected numeric literal", at: startInput)
         }
-        let afterInt = rest[intDigits.endIndex...]
+        let (intDigits, afterInt) = try Self.scanDigits(
+            in: rest,
+            isValidDigit: LilaLexicon.isDigit,
+            invalidMessage: "invalid integer literal",
+            startInput: startInput
+        )
 
         // Check for floating-point fractional part, avoiding `..` range operator (`1..5`).
         if afterInt.first == "." && !afterInt.hasPrefix("..") {
             let afterDot = afterInt.dropFirst()
             if let nextAfterDot = afterDot.first, LilaLexicon.isDigit(nextAfterDot) {
-                let fracDigits = afterDot.prefix(while: LilaLexicon.isDigit)
-                var cursor = afterDot[fracDigits.endIndex...]
+                let (fracDigits, afterFrac) = try Self.scanDigits(
+                    in: afterDot,
+                    isValidDigit: LilaLexicon.isDigit,
+                    invalidMessage: "invalid floating-point literal",
+                    startInput: startInput
+                )
+                var cursor = afterFrac
 
                 var exponentPart = ""
                 if let expChar = cursor.first, expChar == "e" || expChar == "E" {
@@ -1324,12 +1448,14 @@ struct NumericLiteral: Parser {
                         expSign = String(signChar)
                         expCursor = expCursor.dropFirst()
                     }
-                    let expDigits = expCursor.prefix(while: LilaLexicon.isDigit)
-                    guard !expDigits.isEmpty else {
-                        throw LilaSyntaxError("invalid floating-point literal", at: startInput)
-                    }
+                    let (expDigits, afterExp) = try Self.scanDigits(
+                        in: expCursor,
+                        isValidDigit: LilaLexicon.isDigit,
+                        invalidMessage: "invalid floating-point literal",
+                        startInput: startInput
+                    )
                     exponentPart = "\(expChar)\(expSign)\(expDigits)"
-                    cursor = expCursor[expDigits.endIndex...]
+                    cursor = afterExp
                 }
 
                 if let trailing = cursor.first, LilaLexicon.isIdentifierContinue(trailing) {
@@ -1337,7 +1463,6 @@ struct NumericLiteral: Parser {
                 }
 
                 input = cursor
-                let sign = isNegative ? "-" : ""
                 return .floatLiteral("\(sign)\(intDigits).\(fracDigits)\(exponentPart)")
             }
         }
@@ -1346,7 +1471,7 @@ struct NumericLiteral: Parser {
             throw LilaSyntaxError("invalid integer literal", at: startInput)
         }
         input = afterInt
-        return .intLiteral((isNegative ? "-" : "") + String(intDigits))
+        return .intLiteral(sign + String(intDigits))
     }
 }
 
@@ -2062,7 +2187,7 @@ struct CallArgsParser: Parser {
                 if LilaLexicon.skipSpacesNonThrowing(&afterMarker),
                    afterMarker.startIndex > beforeSpace,
                    let nextChar = afterMarker.first,
-                   LilaLexicon.isIdentifierStart(nextChar) || LilaLexicon.isDigit(nextChar) || nextChar == "\"" || nextChar == "(" || nextChar == "[" || nextChar == "!" || nextChar == "@" {
+                   LilaLexicon.isIdentifierStart(nextChar) || LilaLexicon.isDigit(nextChar) || nextChar == "\"" || nextChar == "(" || nextChar == "[" || nextChar == "@" {
                     marker = (wordSlice == "mut") ? .mut : .takes
                     input = afterMarker
                 }
@@ -2310,7 +2435,7 @@ struct PostfixParser: Parser {
     }
 }
 
-/// Unary operators: `!` and `-`.
+/// Unary operators: `not`, `bitNot`, `-`, `comptime`, `try`, `invocation`, and `takes`.
 struct UnaryParser: Parser {
     var multiline = false
 
@@ -2318,10 +2443,10 @@ struct UnaryParser: Parser {
         var probe = input
         try Spaces(includesLineBreaks: multiline).parse(&probe)
         if probe.first == "!" {
-            probe = probe.dropFirst()
-            let operand = try UnaryParser(multiline: multiline).parse(&probe)
-            input = probe
-            return .unary(op: .not, expr: operand)
+            throw LilaSyntaxError(
+                "the '!' operator is not supported in LILA; use 'not' for Boolean negation or 'bitNot' for bitwise NOT",
+                at: probe
+            )
         }
         if probe.first == "-" {
             let afterMinus = probe.dropFirst()
@@ -2333,39 +2458,53 @@ struct UnaryParser: Parser {
             input = probe
             return .unary(op: .negate, expr: operand)
         }
-        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "comptime" {
-            var comptimeCursor = afterWord
-            let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
-            input = comptimeCursor
-            return .comptimeExpr(operand)
-        }
-        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "try" {
-            var tryCursor = afterWord
-            let operand = try UnaryParser(multiline: multiline).parse(&tryCursor)
-            input = tryCursor
-            return .tryExpr(operand, targetResultType: nil)
-        }
-        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "invocation" {
-            var invCursor = afterWord
-            let beforeSpace = invCursor.startIndex
-            guard LilaLexicon.skipSpacesNonThrowing(&invCursor),
-                  invCursor.startIndex > beforeSpace else {
-                throw LilaSyntaxError("expected function call after 'invocation'", at: probe)
+        if let (word, afterWord) = LilaLexicon.peekWord(probe) {
+            if word == "not" {
+                var notCursor = afterWord
+                let operand = try UnaryParser(multiline: multiline).parse(&notCursor)
+                input = notCursor
+                return .unary(op: .not, expr: operand)
             }
-            let operand = try UnaryParser(multiline: multiline).parse(&invCursor)
-            input = invCursor
-            return .invocation(operand)
-        }
-        if let (word, afterWord) = LilaLexicon.peekWord(probe), word == "takes" {
-            var takesCursor = afterWord
-            let beforeSpace = takesCursor.startIndex
-            if LilaLexicon.skipSpacesNonThrowing(&takesCursor),
-               takesCursor.startIndex > beforeSpace,
-               let nextCh = takesCursor.first,
-               LilaLexicon.isIdentifierStart(nextCh) || LilaLexicon.isDigit(nextCh) || nextCh == "\"" || nextCh == "(" || nextCh == "[" || nextCh == "!" || nextCh == "@" {
-                let operand = try UnaryParser(multiline: multiline).parse(&takesCursor)
-                input = takesCursor
-                return .takes(operand)
+            if word == "bitNot" {
+                var bitNotCursor = afterWord
+                let operand = try UnaryParser(multiline: multiline).parse(&bitNotCursor)
+                input = bitNotCursor
+                return .unary(op: .bitNot, expr: operand)
+            }
+            if word == "comptime" {
+                var comptimeCursor = afterWord
+                let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
+                input = comptimeCursor
+                return .comptimeExpr(operand)
+            }
+            if word == "try" {
+                var tryCursor = afterWord
+                let operand = try UnaryParser(multiline: multiline).parse(&tryCursor)
+                input = tryCursor
+                return .tryExpr(operand, targetResultType: nil)
+            }
+            if word == "invocation" {
+                var invCursor = afterWord
+                let beforeSpace = invCursor.startIndex
+                guard LilaLexicon.skipSpacesNonThrowing(&invCursor),
+                      invCursor.startIndex > beforeSpace else {
+                    throw LilaSyntaxError("expected function call after 'invocation'", at: probe)
+                }
+                let operand = try UnaryParser(multiline: multiline).parse(&invCursor)
+                input = invCursor
+                return .invocation(operand)
+            }
+            if word == "takes" {
+                var takesCursor = afterWord
+                let beforeSpace = takesCursor.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&takesCursor),
+                   takesCursor.startIndex > beforeSpace,
+                   let nextCh = takesCursor.first,
+                   LilaLexicon.isIdentifierStart(nextCh) || LilaLexicon.isDigit(nextCh) || nextCh == "\"" || nextCh == "(" || nextCh == "[" || nextCh == "@" {
+                    let operand = try UnaryParser(multiline: multiline).parse(&takesCursor)
+                    input = takesCursor
+                    return .takes(operand)
+                }
             }
         }
         return try PostfixParser(multiline: multiline).parse(&input)
@@ -2384,9 +2523,18 @@ where Operand.Input == Substring, Operand.Output == LilaExpr {
         while true {
             var lookahead = input
             try Spaces(includesLineBreaks: multiline).parse(&lookahead)
-            guard let match = operators.first(where: {
-                lookahead.hasPrefix($0.symbol) &&
-                !($0.symbol == "/" && (lookahead.hasPrefix("//") || lookahead.hasPrefix("/*")))
+            guard let match = operators.first(where: { entry in
+                guard lookahead.hasPrefix(entry.symbol) else { return false }
+                if entry.symbol == "/" && (lookahead.hasPrefix("//") || lookahead.hasPrefix("/*")) {
+                    return false
+                }
+                if entry.isKeyword {
+                    let after = lookahead.dropFirst(entry.symbol.count)
+                    if let next = after.first, LilaLexicon.isIdentifierContinue(next) {
+                        return false
+                    }
+                }
+                return true
             }) else {
                 return lhs
             }
@@ -2413,8 +2561,28 @@ struct ComparisonParser: Parser {
             operators: LilaOperators.additive,
             multiline: multiline
         )
+        let shift = LeftAssociative(
+            operand: additive,
+            operators: LilaOperators.shift,
+            multiline: multiline
+        )
+        let bitAnd = LeftAssociative(
+            operand: shift,
+            operators: LilaOperators.bitAnd,
+            multiline: multiline
+        )
+        let bitXor = LeftAssociative(
+            operand: bitAnd,
+            operators: LilaOperators.bitXor,
+            multiline: multiline
+        )
+        let bitOr = LeftAssociative(
+            operand: bitXor,
+            operators: LilaOperators.bitOr,
+            multiline: multiline
+        )
 
-        let lhs = try additive.parse(&input)
+        let lhs = try bitOr.parse(&input)
 
         var lookahead = input
         try Spaces(includesLineBreaks: multiline).parse(&lookahead)
@@ -2422,7 +2590,7 @@ struct ComparisonParser: Parser {
             return lhs
         }
         lookahead = lookahead.dropFirst(match.symbol.count)
-        let rhs = try additive.parse(&lookahead)
+        let rhs = try bitOr.parse(&lookahead)
 
         var afterRhs = lookahead
         try Spaces(includesLineBreaks: multiline).parse(&afterRhs)
@@ -2450,12 +2618,32 @@ public struct ExpressionParser: Parser {
             operators: LilaOperators.logicalAnd,
             multiline: multiline
         )
-        let logicalOr = LeftAssociative(
+        let logicalXor = LeftAssociative(
             operand: logicalAnd,
+            operators: LilaOperators.logicalXor,
+            multiline: multiline
+        )
+        let logicalOr = LeftAssociative(
+            operand: logicalXor,
             operators: LilaOperators.logicalOr,
             multiline: multiline
         )
-        return try logicalOr.parse(&input)
+        let expr = try logicalOr.parse(&input)
+        var afterProbe = input
+        try Spaces(includesLineBreaks: multiline).parse(&afterProbe)
+        if afterProbe.hasPrefix("&&") {
+            throw LilaSyntaxError(
+                "the '&&' operator is not supported in LILA; use 'and' for Boolean AND or 'bitAnd' for bitwise AND",
+                at: afterProbe
+            )
+        }
+        if afterProbe.hasPrefix("||") {
+            throw LilaSyntaxError(
+                "the '||' operator is not supported in LILA; use 'or' for Boolean OR or 'bitOr' for bitwise OR",
+                at: afterProbe
+            )
+        }
+        return expr
     }
 }
 

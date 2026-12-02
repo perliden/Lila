@@ -42,6 +42,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case unknownObjectField(objectName: String, fieldName: String)
     case typeMismatch(expected: String, actual: String)
     case mixedTypeArithmetic(op: String, lhs: String, rhs: String)
+    case invalidOperatorOperands(String)
     case integerLiteralOutOfRange(literal: String, type: String)
     case invalidFloatLiteral(String)
     case invalidConversion(from: String, to: String)
@@ -215,6 +216,8 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
             return "compile error: type mismatch: expected '\(expected)', found '\(actual)'"
         case .mixedTypeArithmetic(let op, let lhs, let rhs):
             return "compile error: mixed-type arithmetic with '\(op)' is not allowed between '\(lhs)' and '\(rhs)'; use an explicit conversion"
+        case .invalidOperatorOperands(let msg):
+            return "compile error: \(msg)"
         case .integerLiteralOutOfRange(let literal, let type):
             return "compile error: integer literal '\(literal)' is out of range for type '\(type)'"
         case .invalidFloatLiteral(let literal):
@@ -1237,7 +1240,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         allowInternalBuffer: Bool = false
     ) throws -> LilaType {
         switch type {
-        case .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .string, .bool, .void, .selfType:
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64, .string, .bool, .void, .selfType:
             return type
         case .constant:
             return type
@@ -2069,7 +2072,7 @@ public enum LilaTypeChecker {
 
         func checkType(_ type: LilaType, inDecl declName: String, required: EffectiveVisibility) throws {
             switch type {
-            case .int16, .int32, .int64, .uint16, .uint32, .uint64,
+            case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor, .inferred:
                 return
             case .buffer(let elem):
@@ -2608,7 +2611,7 @@ public enum LilaTypeChecker {
             allowUnappliedGeneric: Bool = false
         ) throws -> LilaType {
             switch type {
-            case .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .string, .bool, .void:
+            case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64, .string, .bool, .void:
                 return type
 
             case .selfType:
@@ -6306,6 +6309,14 @@ public enum LilaTypeChecker {
         return false
     }
 
+    private static func isFloatOrAbstractFloat(_ type: LilaType, ctx: CheckContext) -> Bool {
+        if type.isFloat { return true }
+        if isAbstractType(type, ctx: ctx) {
+            return capabilities(for: type, ctx: ctx).isFloat
+        }
+        return false
+    }
+
     private static func isSignedNumericOrAbstract(_ type: LilaType, ctx: CheckContext) -> Bool {
         if type.isSignedInteger || type.isFloat { return true }
         if isAbstractType(type, ctx: ctx) {
@@ -6319,11 +6330,12 @@ public enum LilaTypeChecker {
         switch expr {
         case .intLiteral, .floatLiteral:
             return true
-        case .unary(.negate, let inner):
+        case .unary(let op, let inner) where op == .negate || op == .bitNot:
             return isUntypedNumericExpr(inner)
         case .binary(let op, let lhs, let rhs):
             switch op {
-            case .add, .subtract, .multiply, .divide:
+            case .add, .subtract, .multiply, .divide, .intDivide, .intModulo,
+                 .bitAnd, .bitOr, .bitXor, .shl, .shr:
                 return isUntypedNumericExpr(lhs) && isUntypedNumericExpr(rhs)
             default:
                 return false
@@ -6399,10 +6411,11 @@ public enum LilaTypeChecker {
                 let caps = capabilities(for: exp, ctx: ctx)
                 if caps.isInteger {
                     if caps.isUnsignedInteger {
-                        guard UInt64(raw) != nil else {
+                        guard LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) != nil else {
                             throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: exp.descriptionName)
                         }
-                    } else if Int64(raw) == nil && UInt64(raw) == nil {
+                    } else if LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) == nil &&
+                              LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) == nil {
                         throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: exp.descriptionName)
                     }
                     return (.intLiteral(raw), exp, nil)
@@ -6410,38 +6423,48 @@ public enum LilaTypeChecker {
             }
             let targetType = (expectedType?.isInteger == true) ? expectedType! : .int64
             switch targetType {
+            case .int8:
+                guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int8.self) else {
+                    throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
+                }
+                return (.int8(v), .int8, nil)
             case .int16:
-                guard let v = Int16(raw) else {
+                guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int16.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
                 return (.int16(v), .int16, nil)
             case .int32:
-                guard let v = Int32(raw) else {
+                guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int32.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
                 return (.int32(v), .int32, nil)
             case .int64:
-                guard let v = Int64(raw) else {
+                guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
                 return (.int64(v), .int64, nil)
+            case .uint8:
+                guard let v = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt8.self) else {
+                    throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
+                }
+                return (.uint8(v), .uint8, nil)
             case .uint16:
-                guard let v = UInt16(raw) else {
+                guard let v = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt16.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
                 return (.uint16(v), .uint16, nil)
             case .uint32:
-                guard let v = UInt32(raw) else {
+                guard let v = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt32.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
                 return (.uint32(v), .uint32, nil)
             case .uint64:
-                guard let v = UInt64(raw) else {
+                guard let v = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: targetType.descriptionName)
                 }
                 return (.uint64(v), .uint64, nil)
             default:
-                guard let v = Int64(raw) else {
+                guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {
                     throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: "Int64")
                 }
                 return (.int64(v), .int64, nil)
@@ -6451,27 +6474,29 @@ public enum LilaTypeChecker {
             if let exp = expectedType, isAbstractType(exp, ctx: ctx) {
                 let caps = capabilities(for: exp, ctx: ctx)
                 if caps.isFloat {
-                    guard let d = Double(raw), d.isFinite else {
+                    guard let d = LilaNumericLiteralParser.parseDouble(raw), d.isFinite else {
                         throw LilaCompileError.invalidFloatLiteral(raw)
                     }
                     return (.floatLiteral(raw), exp, nil)
                 }
             }
             if expectedType == .float32 {
-                guard let f = Float(raw), f.isFinite else {
+                guard let f = LilaNumericLiteralParser.parseFloat(raw), f.isFinite else {
                     throw LilaCompileError.invalidFloatLiteral(raw)
                 }
                 return (.float32(f), .float32, nil)
             } else {
-                guard let d = Double(raw), d.isFinite else {
+                guard let d = LilaNumericLiteralParser.parseDouble(raw), d.isFinite else {
                     throw LilaCompileError.invalidFloatLiteral(raw)
                 }
                 return (.float64(d), .float64, nil)
             }
 
+        case .int8(let v): return (.int8(v), .int8, nil)
         case .int16(let v): return (.int16(v), .int16, nil)
         case .int32(let v): return (.int32(v), .int32, nil)
         case .int64(let v): return (.int64(v), .int64, nil)
+        case .uint8(let v): return (.uint8(v), .uint8, nil)
         case .uint16(let v): return (.uint16(v), .uint16, nil)
         case .uint32(let v): return (.uint32(v), .uint32, nil)
         case .uint64(let v): return (.uint64(v), .uint64, nil)
@@ -6661,10 +6686,39 @@ public enum LilaTypeChecker {
                 ) {
                     return (custom.0, custom.1, nil)
                 }
+                if isIntegerOrAbstractInteger(operandType, ctx: ctx) {
+                    throw LilaCompileError.invalidOperatorOperands(
+                        "The 'not' operator requires a 'Bool' operand (found '\(operandType.descriptionName)'). For bitwise NOT on integers, use 'bitNot'."
+                    )
+                }
                 guard operandType == .bool || (isAbstractType(operandType, ctx: ctx) && capabilities(for: operandType, ctx: ctx).isBool) else {
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: operandType.descriptionName)
                 }
                 return (.unary(op: .not, expr: loweredOperand), operandType, nil)
+
+            case .bitNot:
+                let (loweredOperand, operandType, operandIso) = try checkExprFull(operandExpr, expectedType: expectedType, ctx: &ctx)
+                if let custom = try resolveCustomUnaryOperator(
+                    op: .bitNot,
+                    rawOperand: operandExpr,
+                    operandExpr: loweredOperand,
+                    operandType: operandType,
+                    operandIsolation: operandIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
+                }
+                if operandType == .bool || (isAbstractType(operandType, ctx: ctx) && capabilities(for: operandType, ctx: ctx).isBool) {
+                    throw LilaCompileError.invalidOperatorOperands(
+                        "The 'bitNot' operator requires an integer operand (found '\(operandType.descriptionName)'). For Boolean negation, use 'not'."
+                    )
+                }
+                guard isIntegerOrAbstractInteger(operandType, ctx: ctx) else {
+                    throw LilaCompileError.invalidOperatorOperands(
+                        "The 'bitNot' operator requires an integer operand (found '\(operandType.descriptionName)')."
+                    )
+                }
+                return (.unary(op: .bitNot, expr: loweredOperand), operandType, nil)
 
             case .negate:
                 if case .intLiteral(let raw) = operandExpr, !raw.hasPrefix("-") {
@@ -6694,7 +6748,7 @@ public enum LilaTypeChecker {
 
         case .binary(let op, let lhsExpr, let rhsExpr):
             switch op {
-            case .add, .subtract, .multiply, .divide:
+            case .add, .subtract, .multiply:
                 let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: expectedType, ctx: &ctx)
                 if let custom = try resolveCustomBinaryOperator(
                     op: LilaOperatorSymbol(binaryOp: op),
@@ -6710,6 +6764,152 @@ public enum LilaTypeChecker {
                     } else {
                         throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
                     }
+                }
+                guard lType == rType else {
+                    throw LilaCompileError.mixedTypeArithmetic(
+                        op: op.symbol,
+                        lhs: lType.descriptionName,
+                        rhs: rType.descriptionName
+                    )
+                }
+                return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType, nil)
+
+            case .divide:
+                let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: expectedType, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: .divide,
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
+                }
+                let lIsFloat = isFloatOrAbstractFloat(lType, ctx: ctx)
+                let rIsFloat = isFloatOrAbstractFloat(rType, ctx: ctx)
+                if lIsFloat && rIsFloat {
+                    guard lType == rType else {
+                        throw LilaCompileError.mixedTypeArithmetic(
+                            op: "/",
+                            lhs: lType.descriptionName,
+                            rhs: rType.descriptionName
+                        )
+                    }
+                    return (.binary(op: .divide, lhs: lExpr, rhs: rExpr), lType, nil)
+                }
+                let lIsInt = isIntegerOrAbstractInteger(lType, ctx: ctx)
+                let rIsInt = isIntegerOrAbstractInteger(rType, ctx: ctx)
+                if lIsInt && rIsInt {
+                    throw LilaCompileError.invalidOperatorOperands(
+                        """
+                        The '/' operator requires floating-point operands.
+
+                        Both operands are integers ('\(lType.descriptionName)' and '\(rType.descriptionName)').
+
+                        For integer division, use 'div'.
+                        For integer remainder, use 'mod'.
+                        """
+                    )
+                }
+                if (lIsInt && rIsFloat) || (lIsFloat && rIsInt) {
+                    let floatTarget = lIsFloat ? lType.descriptionName : rType.descriptionName
+                    throw LilaCompileError.invalidOperatorOperands(
+                        """
+                        The '/' operator requires floating-point operands.
+
+                        Left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)'.
+                        LILA does not implicitly convert integers to floating-point; use '\(floatTarget)(...)' to convert explicitly, or use 'div' for integer division.
+                        """
+                    )
+                }
+                if lType == rType && isAbstractType(lType, ctx: ctx) {
+                    throw LilaCompileError.invalidOperatorOperands(
+                        """
+                        The '/' operator requires floating-point operands (type '\(lType.descriptionName)' is not constrained to 'FloatingPoint').
+
+                        Constrain the type parameter with 'FloatingPoint' for '/', or 'Integer' for 'div' and 'mod'.
+                        """
+                    )
+                }
+                throw LilaCompileError.invalidOperatorOperands(
+                    """
+                    The '/' operator requires floating-point operands.
+
+                    Left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)'.
+                    """
+                )
+
+            case .intDivide, .intModulo:
+                let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: expectedType, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: LilaOperatorSymbol(binaryOp: op),
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
+                }
+                let lIsInt = isIntegerOrAbstractInteger(lType, ctx: ctx)
+                let rIsInt = isIntegerOrAbstractInteger(rType, ctx: ctx)
+                guard lIsInt && rIsInt else {
+                    let lIsFloat = isFloatOrAbstractFloat(lType, ctx: ctx)
+                    let rIsFloat = isFloatOrAbstractFloat(rType, ctx: ctx)
+                    if op == .intDivide && lIsFloat && rIsFloat {
+                        throw LilaCompileError.invalidOperatorOperands(
+                            "The 'div' operator requires integer operands (both operands are floating-point: '\(lType.descriptionName)' and '\(rType.descriptionName)'). For floating-point division, use '/'."
+                        )
+                    }
+                    if lType == rType && isAbstractType(lType, ctx: ctx) {
+                        throw LilaCompileError.invalidOperatorOperands(
+                            "The '\(op.symbol)' operator requires integer operands (type '\(lType.descriptionName)' is not constrained to 'Integer')."
+                        )
+                    }
+                    let hint = (op == .intDivide && (lIsFloat || rIsFloat)) ? " For floating-point division, use '/'." : ""
+                    throw LilaCompileError.invalidOperatorOperands(
+                        "The '\(op.symbol)' operator requires integer operands (left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)').\(hint)"
+                    )
+                }
+                guard lType == rType else {
+                    throw LilaCompileError.mixedTypeArithmetic(
+                        op: op.symbol,
+                        lhs: lType.descriptionName,
+                        rhs: rType.descriptionName
+                    )
+                }
+                return (.binary(op: op, lhs: lExpr, rhs: rExpr), lType, nil)
+
+            case .bitAnd, .bitOr, .bitXor, .shl, .shr:
+                let (lExpr, lType, lIso, rExpr, rType, rIso) = try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: expectedType, ctx: &ctx)
+                if let custom = try resolveCustomBinaryOperator(
+                    op: LilaOperatorSymbol(binaryOp: op),
+                    rawLhs: lhsExpr, lhs: lExpr, lhsType: lType, lhsIsolation: lIso,
+                    rawRhs: rhsExpr, rhs: rExpr, rhsType: rType, rhsIsolation: rIso,
+                    ctx: &ctx
+                ) {
+                    return (custom.0, custom.1, nil)
+                }
+                let lIsInt = isIntegerOrAbstractInteger(lType, ctx: ctx)
+                let rIsInt = isIntegerOrAbstractInteger(rType, ctx: ctx)
+                guard lIsInt && rIsInt else {
+                    if lType == .bool || rType == .bool {
+                        let boolAlt: String
+                        switch op {
+                        case .bitAnd: boolAlt = " For Boolean logic, use 'and'."
+                        case .bitOr: boolAlt = " For Boolean logic, use 'or'."
+                        case .bitXor: boolAlt = " For Boolean logic, use 'xor'."
+                        default: boolAlt = ""
+                        }
+                        throw LilaCompileError.invalidOperatorOperands(
+                            "The '\(op.symbol)' operator requires integer operands (left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)').\(boolAlt)"
+                        )
+                    }
+                    if lType == rType && isAbstractType(lType, ctx: ctx) {
+                        throw LilaCompileError.invalidOperatorOperands(
+                            "The '\(op.symbol)' operator requires integer operands (type '\(lType.descriptionName)' is not constrained to 'Integer')."
+                        )
+                    }
+                    throw LilaCompileError.invalidOperatorOperands(
+                        "The '\(op.symbol)' operator requires integer operands (left operand is '\(lType.descriptionName)', right operand is '\(rType.descriptionName)')."
+                    )
                 }
                 guard lType == rType else {
                     throw LilaCompileError.mixedTypeArithmetic(
@@ -6784,13 +6984,23 @@ public enum LilaTypeChecker {
                 }
                 return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
 
-            case .logicalAnd, .logicalOr:
+            case .logicalAnd, .logicalOr, .logicalXor:
                 let (lExpr, lType) = try checkExpr(lhsExpr, expectedType: .bool, ctx: &ctx)
-                guard lType == .bool else {
+                if !(lType == .bool || (isAbstractType(lType, ctx: ctx) && capabilities(for: lType, ctx: ctx).isBool)) {
+                    if isIntegerOrAbstractInteger(lType, ctx: ctx) {
+                        throw LilaCompileError.invalidOperatorOperands(
+                            "The '\(op.symbol)' operator requires 'Bool' operands (found '\(lType.descriptionName)'). For bitwise operations on integers, use 'bitAnd', 'bitOr', or 'bitXor'."
+                        )
+                    }
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: lType.descriptionName)
                 }
                 let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: .bool, ctx: &ctx)
-                guard rType == .bool else {
+                if !(rType == .bool || (isAbstractType(rType, ctx: ctx) && capabilities(for: rType, ctx: ctx).isBool)) {
+                    if isIntegerOrAbstractInteger(rType, ctx: ctx) {
+                        throw LilaCompileError.invalidOperatorOperands(
+                            "The '\(op.symbol)' operator requires 'Bool' operands (found '\(rType.descriptionName)'). For bitwise operations on integers, use 'bitAnd', 'bitOr', or 'bitXor'."
+                        )
+                    }
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: rType.descriptionName)
                 }
                 return (.binary(op: op, lhs: lExpr, rhs: rExpr), .bool, nil)
@@ -9007,9 +9217,11 @@ public enum LilaTypeChecker {
 
     static func integerConstant(_ v: Int64, fitsIn type: LilaType) -> Bool {
         switch type {
+        case .int8: return v >= Int64(Int8.min) && v <= Int64(Int8.max)
         case .int16: return v >= Int64(Int16.min) && v <= Int64(Int16.max)
         case .int32: return v >= Int64(Int32.min) && v <= Int64(Int32.max)
         case .int64: return true
+        case .uint8: return v >= 0 && v <= Int64(UInt8.max)
         case .uint16: return v >= 0 && v <= Int64(UInt16.max)
         case .uint32: return v >= 0 && v <= Int64(UInt32.max)
         case .uint64: return v >= 0
@@ -11128,10 +11340,10 @@ public enum LilaTypeChecker {
             let argType: LilaType
 
             if case .intLiteral(let raw) = argExpr {
-                if let v64 = Int64(raw) {
+                if let v64 = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) {
                     checkedArg = .int64(v64)
                     argType = .int64
-                } else if let u64 = UInt64(raw) {
+                } else if let u64 = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) {
                     checkedArg = .uint64(u64)
                     argType = .uint64
                 } else {

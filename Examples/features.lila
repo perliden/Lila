@@ -37,7 +37,7 @@ fn main() -> Int32 {
     println(counter)
 
     // Feature 4: Logical Operators
-    let isOk: Bool := (counter == 10) && !(counter < 5) || false
+    let isOk: Bool := (counter == 10) and not (counter < 5) or false
     if isOk {
         println("Logical operators work!")
     }

@@ -7,7 +7,7 @@ public fn panic(message: String) -> Void {
 
 @pure
 public fn assert(condition: Bool, message: String) -> Void {
-    if !condition {
+    if not condition {
         __trap("assertion failed: " ++ message)
     }
 }
@@ -20,7 +20,7 @@ public fn assertEq<T: Equatable>(actual: T, expected: T) -> Void {
 }
 
 public comptime fn staticAssert(condition: Bool, message: String) -> Void {
-    if !condition {
+    if not condition {
         compileError(message)
     }
 }

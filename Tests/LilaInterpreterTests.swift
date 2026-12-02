@@ -113,7 +113,7 @@ final class LilaInterpreterTests: XCTestCase {
             let a: Int32 := 10 + 2 * 5
             let b: Int32 := (10 + 2) * 5
             let c: Int32 := 20 - 5 - 3
-            let d: Int32 := 24 / 4 / 2
+            let d: Int32 := 24 div 4 div 2
             println(a)
             println(b)
             println(c)
@@ -126,7 +126,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testDivisionByZero() async throws {
         let source = """
         fn main() {
-            let x: Int32 := 10 / 0
+            let x: Int32 := 10 div 0
         }
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
@@ -174,7 +174,7 @@ final class LilaInterpreterTests: XCTestCase {
         let minInt = Int32.min
         let source = """
         fn main() {
-            let x: Int32 := \(minInt) / -1
+            let x: Int32 := \(minInt) div -1
         }
         """
         await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
@@ -540,12 +540,12 @@ final class LilaInterpreterTests: XCTestCase {
     func testLogicalOperators() async throws {
         let source = """
         fn main() {
-            println(true && true)
-            println(true && false)
-            println(false || true)
-            println(false || false)
-            println(!true)
-            println(!false)
+            println(true and true)
+            println(true and false)
+            println(false or true)
+            println(false or false)
+            println(not true)
+            println(not false)
         }
         """
         let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
@@ -555,7 +555,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testLogicalAndShortCircuit() async throws {
         let source = """
         fn main() {
-            let res: Bool := false && (10 / 0 == 0)
+            let res: Bool := false and (10 div 0 == 0)
             println(res)
         }
         """
@@ -566,7 +566,7 @@ final class LilaInterpreterTests: XCTestCase {
     func testLogicalOrShortCircuit() async throws {
         let source = """
         fn main() {
-            let res: Bool := true || (10 / 0 == 0)
+            let res: Bool := true or (10 div 0 == 0)
             println(res)
         }
         """
@@ -1324,7 +1324,7 @@ final class LilaInterpreterTests: XCTestCase {
         @sideEffects(IO.Console)
         fn boom() -> Int {
             println("before boom")
-            return 1 / 0
+            return 1 div 0
         }
         let g := boom()
         fn main() {

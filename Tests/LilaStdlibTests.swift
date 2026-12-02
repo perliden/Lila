@@ -500,11 +500,11 @@ final class LilaStdlibTests: XCTestCase {
         comptime {
             var xs := [10, 20, 30]
             let rem := xs.remove(at: 1)
-            if rem != 20 || xs != [10, 30] {
+            if rem != 20 or xs != [10, 30] {
                 compileError("comptime array remove/eq failed")
             }
             let fields := reflect.fields(User)
-            if fields[2].name() != "active" || fields[2].typeName() != "Bool" {
+            if fields[2].name() != "active" or fields[2].typeName() != "Bool" {
                 compileError("comptime reflect fields indexing failed")
             }
         }
@@ -606,7 +606,7 @@ final class LilaStdlibTests: XCTestCase {
             for f in reflect.fields(Info) {
                 fieldNames := fieldNames ++ f.name()
             }
-            if fieldNames != "ab" || reflect.fields(Info)[1].typeName() != "String" {
+            if fieldNames != "ab" or reflect.fields(Info)[1].typeName() != "String" {
                 compileError("implicit reflect.fields failed")
             }
             if reflect.variants(Opt)[1].name() != "Some" {
@@ -615,7 +615,7 @@ final class LilaStdlibTests: XCTestCase {
             if reflect.params(log)[0].name() != "msg" {
                 compileError("implicit reflect.params failed")
             }
-            if reflect.annotations(log)[0] != "sideEffects" || !reflect.hasSideEffect(log, "IO.Console") {
+            if reflect.annotations(log)[0] != "sideEffects" or not reflect.hasSideEffect(log, "IO.Console") {
                 compileError("implicit reflect annotations/effects failed")
             }
         }

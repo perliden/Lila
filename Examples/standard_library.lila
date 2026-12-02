@@ -17,7 +17,7 @@ open std.fs as fs
 
 @pure
 fn isEven(x: Int) -> Bool {
-    return x - (x / 2) * 2 == 0
+    return x mod 2 == 0
 }
 
 @pure
@@ -32,14 +32,14 @@ fn main() {
     var scores := Map<String, Int>()
     let prevAlice := scores.set("alice", 95)
     let prevBob := scores.set("bob", 88)
-    assert(prevAlice == None && prevBob == None, "fresh map inserts")
+    assert(prevAlice == None and prevBob == None, "fresh map inserts")
     assert(scores.get("alice") == Some(95), "alice score")
 
     var tags := Set<String>()
     let ins1 := tags.insert("lila")
     let ins2 := tags.insert("stdlib")
     let ins3 := tags.insert("lila")
-    assert(ins1 && ins2 && !ins3, "set inserts")
+    assert(ins1 and ins2 and not ins3, "set inserts")
     assertEq(tags.count(), 2)
 
     var dq := Deque<Int>()
@@ -84,7 +84,7 @@ fn main() {
 
     var rng := Rng(UInt64(12345))
     let roll := rng.nextInt(1, 6)
-    assert(roll >= 1 && roll <= 6, "rng roll in [1, 6]")
+    assert(roll >= 1 and roll <= 6, "rng roll in [1, 6]")
 
     let demoDir := "/tmp/lila_stdlib_example_dir"
     let demoFile := path.join(demoDir, "hello.txt")
@@ -102,5 +102,5 @@ fn main() {
     }
     let rmFileRes := fs.removeFile(demoFile)
     let rmDirRes := fs.removeDir(demoDir)
-    assert(rmFileRes == Ok() && rmDirRes == Ok(), "cleanup demo files")
+    assert(rmFileRes == Ok() and rmDirRes == Ok(), "cleanup demo files")
 }

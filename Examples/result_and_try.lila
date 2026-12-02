@@ -46,7 +46,7 @@ fn computeScore(repo: Repo, id: Int) -> Result<Int, AppError> {
 
 @sideEffects(IO.Console)
 fn validate(flag: Bool) -> Result<Void, String> {
-    if !flag {
+    if not flag {
         return Err("validation failed")
     }
     println("validated")
@@ -80,10 +80,10 @@ fn nestedRes(failInner: Bool) -> Result<Result<Int, String>, String> {
 fn evalExpressions(fail: Bool) -> Result<Int, String> {
     let sum := try okInt(10) + try okInt(20)
     let neg := -try okInt(5)
-    let flag := !try okBool(false)
+    let flag := not try okBool(false)
     let px := (try pairRes()).a
     let deep := try try nestedRes(false)
-    if fail && flag {
+    if fail and flag {
         let _unused := try errInt()
     }
     return Ok(sum + neg + px + deep)
@@ -92,7 +92,7 @@ fn evalExpressions(fail: Bool) -> Result<Int, String> {
 @pure
 fn pureHalf(n: Int) -> Result<Int, String> {
     if n < 0 { return Err("negative") }
-    return Ok(n / 2)
+    return Ok(n div 2)
 }
 
 @pure
@@ -103,7 +103,7 @@ fn pureDoubleHalf(n: Int) -> Result<Int, String> {
 
 comptime fn ctStep(x: Int) -> Result<Int, String> {
     if x == 0 { return Err("zero") }
-    return Ok(100 / x)
+    return Ok(100 div x)
 }
 
 comptime fn ctCompute(x: Int) -> Result<Int, String> {

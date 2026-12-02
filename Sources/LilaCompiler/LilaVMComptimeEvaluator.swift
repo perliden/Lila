@@ -921,9 +921,11 @@ public enum LilaVMComptimeEvaluator {
         typeEnv: LilaTypeEnv
     ) throws -> LilaExpr {
         switch value {
+        case .int8(let v): return .int8(v)
         case .int16(let v): return .int16(v)
         case .int32(let v): return .int32(v)
         case .int64(let v): return .int64(v)
+        case .uint8(let v): return .uint8(v)
         case .uint16(let v): return .uint16(v)
         case .uint32(let v): return .uint32(v)
         case .uint64(let v): return .uint64(v)

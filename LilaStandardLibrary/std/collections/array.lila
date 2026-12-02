@@ -37,7 +37,7 @@ public object Array<T> implements IndexedCollection {
 
     @pure
     public fn get(index: Int) -> T {
-        if index < 0 || index >= self.len {
+        if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
         }
         return __bufGet<T>(self.storage, index)
@@ -45,7 +45,7 @@ public object Array<T> implements IndexedCollection {
 
     @pure
     public fn tryGet(index: Int) -> Optional<T> {
-        if index < 0 || index >= self.len {
+        if index < 0 or index >= self.len {
             return None
         }
         return Some(__bufGet<T>(self.storage, index))
@@ -68,7 +68,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     public mutating fn set(index: Int, value: T) {
-        if index < 0 || index >= self.len {
+        if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
         }
         self.storage := __bufSet<T>(self.storage, index, value)
@@ -116,7 +116,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     public mutating fn insert(at: Int, value: T) {
-        if at < 0 || at > self.len {
+        if at < 0 or at > self.len {
             __trap("Array insert index out of bounds")
         }
         if self.len >= self.cap {
@@ -133,7 +133,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     public mutating fn remove(at: Int) -> T {
-        if at < 0 || at >= self.len {
+        if at < 0 or at >= self.len {
             __trap("Array remove index out of bounds")
         }
         let removed := __bufGet<T>(self.storage, at)
@@ -149,7 +149,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     public mutating fn swap(i: Int, j: Int) {
-        if i < 0 || i >= self.len || j < 0 || j >= self.len {
+        if i < 0 or i >= self.len or j < 0 or j >= self.len {
             __trap("Array swap index out of bounds")
         }
         if i == j {
@@ -172,7 +172,7 @@ public object Array<T> implements IndexedCollection {
     }
 
     public fn slice(start: Int, end: Int) -> Array<T> {
-        if start < 0 || end < start || end > self.len {
+        if start < 0 or end < start or end > self.len {
             __trap("Array slice range out of bounds")
         }
         var out := Array<T>()

@@ -81,8 +81,8 @@ final class LilaStandardLibraryTests: XCTestCase {
 
         @pure
         fn halfIfEven(x: Int) -> Optional<Int> {
-            if x - (x / 2) * 2 == 0 {
-                return Some(x / 2)
+            if x mod 2 == 0 {
+                return Some(x div 2)
             }
             return None
         }
@@ -105,7 +105,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             // Optional combinators
             let s: Optional<Int> := Some(4)
             let n: Optional<Int> := None
-            assert(opt.isSome(s) && opt.isNone(n), "isSome/isNone")
+            assert(opt.isSome(s) and opt.isNone(n), "isSome/isNone")
             assertEq(opt.unwrapOr(n, 99), 99)
             assertEq(opt.unwrapOrElse(n, fallbackTen), 10)
             assertEq(opt.expect(s, "must exist"), 4)
@@ -117,7 +117,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             // Result combinators
             let okV: Result<Int, String> := Ok(8)
             let errV: Result<Int, String> := Err("bad")
-            assert(res.isOk(okV) && res.isErr(errV), "isOk/isErr")
+            assert(res.isOk(okV) and res.isErr(errV), "isOk/isErr")
             assertEq(res.unwrapOr(errV, 42), 42)
             assertEq(res.unwrapOrElse(errV, errLen), 3)
             assertEq(res.expect(okV, "must succeed"), 8)
@@ -172,7 +172,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         fn genericCount<C: IndexedCollection>(c: C) -> Int = c.count()
 
         @pure
-        fn isOdd(x: Int) -> Bool = x - (x / 2) * 2 != 0
+        fn isOdd(x: Int) -> Bool = x mod 2 != 0
 
         @pure
         fn timesThree(x: Int) -> Int = x * 3
@@ -241,7 +241,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             // Set operations
             var s1 := Set<Int>()
             assert(s1.insert(1), "insert 1")
-            assert(!s1.insert(1), "dup insert 1")
+            assert(not s1.insert(1), "dup insert 1")
             assert(s1.insert(2), "insert 2")
             assert(s1.insert(3), "insert 3")
             var s2 := Set<Int>()
@@ -279,7 +279,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             let odds := filter(nums, isOdd)
             assert(map(odds, timesThree) == [3, 9, 15], "map")
             assertEq(fold(odds, 0, sumAcc), 9)
-            assert(any(nums, isOdd) && !all(nums, isOdd), "any/all")
+            assert(any(nums, isOdd) and not all(nums, isOdd), "any/all")
             assert(find(nums, isOdd) == Some(1), "find")
             assertEq(countWhere(nums, isOdd), 3)
             let unsorted := [5, 1, 4, 2, 3]
@@ -351,12 +351,12 @@ final class LilaStandardLibraryTests: XCTestCase {
             assert(conv.parseUInt64("42") == Ok(UInt64(42)), "parseUInt64")
             assert(conv.parseBool("false") == Ok(false), "parseBool")
             match conv.parseFloat("3.5") {
-                Ok(v) => { assert(v > 3.49 && v < 3.51, "parseFloat") }
+                Ok(v) => { assert(v > 3.49 and v < 3.51, "parseFloat") }
                 Err(_) => { panic("parseFloat failed") }
             }
 
             // Math
-            assert(math.PI > 3.14 && math.TAU > 6.28 && math.E > 2.71, "constants")
+            assert(math.PI > 3.14 and math.TAU > 6.28 and math.E > 2.71, "constants")
             assertEq(math.abs(Int32(-42)), Int32(42))
             assertEq(math.sign(-99), -1)
             assertEq(math.sign(0), 0)
@@ -367,11 +367,11 @@ final class LilaStandardLibraryTests: XCTestCase {
             assert(math.absFloat(math.sqrt(16.0) - 4.0) < 0.0001, "sqrt")
             assert(math.absFloat(math.cbrt(27.0) - 3.0) < 0.0001, "cbrt")
             assert(math.absFloat(math.hypot(3.0, 4.0) - 5.0) < 0.0001, "hypot")
-            assert(math.isFinite(1.0) && !math.isNaN(1.0) && !math.isInfinite(1.0), "float predicates")
+            assert(math.isFinite(1.0) and not math.isNaN(1.0) and not math.isInfinite(1.0), "float predicates")
 
             // Path
             assert(path.isAbsolute("/a/b"), "abs")
-            assert(!path.isAbsolute("a/b"), "rel")
+            assert(not path.isAbsolute("a/b"), "rel")
             assertEq(path.join("/usr", "bin"), "/usr/bin")
             assertEq(path.dirname("/a/b/c.txt"), "/a/b")
             assertEq(path.basename("/a/b/c.txt"), "c.txt")
@@ -412,21 +412,21 @@ final class LilaStandardLibraryTests: XCTestCase {
             assertEq(r1.nextUInt64(), r2.nextUInt64())
             assertEq(r1.nextInt(-5, 5), r2.nextInt(-5, 5))
             let x := r1.nextInt(-5, 5)
-            assert(x >= -5 && x <= 5, "range bounds")
+            assert(x >= -5 and x <= 5, "range bounds")
             let f := r1.nextFloat()
-            assert(f >= 0.0 && f < 1.0, "unit float bounds")
+            assert(f >= 0.0 and f < 1.0, "unit float bounds")
             let b1 := r1.nextBool()
-            assert(b1 || !b1, "bool")
+            assert(b1 or not b1, "bool")
 
             // Effectful system random
             let s0 := seed()
             assert(s0 >= UInt64(0), "seed valid")
             let sr := nextInt(10, 20)
-            assert(sr >= 10 && sr <= 20, "sys nextInt")
+            assert(sr >= 10 and sr <= 20, "sys nextInt")
             let sf := nextFloat()
-            assert(sf >= 0.0 && sf < 1.0, "sys nextFloat")
+            assert(sf >= 0.0 and sf < 1.0, "sys nextFloat")
             let sb := nextBool()
-            assert(sb || !sb, "sys bool")
+            assert(sb or not sb, "sys bool")
             println("time-random ok")
         }
         """
@@ -457,12 +457,12 @@ final class LilaStandardLibraryTests: XCTestCase {
             let argv := args()
             assert(argv == ["--flag", "input.txt"], "args")
             match get("PATH") {
-                Some(v) => { assert(!std.string.isEmpty(v), "PATH non-empty") }
+                Some(v) => { assert(not std.string.isEmpty(v), "PATH non-empty") }
                 None => { panic("expected PATH env var") }
             }
             assert(get("LILA_DEFINITELY_MISSING_ENV_VAR_XYZ") == None, "missing env var")
             match currentDir() {
-                Ok(dir) => { assert(!std.string.isEmpty(dir), "cwd non-empty") }
+                Ok(dir) => { assert(not std.string.isEmpty(dir), "cwd non-empty") }
                 Err(_) => { panic("currentDir failed") }
             }
         }
@@ -495,18 +495,18 @@ final class LilaStandardLibraryTests: XCTestCase {
             let filePath := path.join(nested, "data.txt")
             let missingPath := path.join(nested, "does_not_exist.txt")
 
-            assert(!exists(root), "root does not exist initially")
+            assert(not exists(root), "root does not exist initially")
             match createDir(nested) {
                 Ok => {}
                 Err(_) => { panic("createDir failed") }
             }
-            assert(exists(nested) && isDir(nested) && !isFile(nested), "dir predicates")
+            assert(exists(nested) and isDir(nested) and not isFile(nested), "dir predicates")
 
             match writeText(filePath, "line1\\n") {
                 Ok => {}
                 Err(_) => { panic("writeText failed") }
             }
-            assert(exists(filePath) && isFile(filePath) && !isDir(filePath), "file predicates")
+            assert(exists(filePath) and isFile(filePath) and not isDir(filePath), "file predicates")
 
             match appendText(filePath, "line2") {
                 Ok => {}
@@ -537,7 +537,7 @@ final class LilaStandardLibraryTests: XCTestCase {
                 Ok => {}
                 Err(_) => { panic("removeDir failed") }
             }
-            assert(!exists(filePath) && !exists(nested), "removed cleanly")
+            assert(not exists(filePath) and not exists(nested), "removed cleanly")
             println("fs ok")
         }
         """
@@ -565,10 +565,10 @@ final class LilaStandardLibraryTests: XCTestCase {
             var m := Map<String, Int>()
             let mPrevA := m.set("a", 10)
             let mPrevB := m.set("b", 20)
-            assert(mPrevA == None && mPrevB == None, "map init")
+            assert(mPrevA == None and mPrevB == None, "map init")
             var s := Set<Int>()
             assert(s.insert(5), "set insert")
-            assert(!s.insert(5), "set dup")
+            assert(not s.insert(5), "set dup")
             var dq := Deque<Int>()
             dq.pushBack(1)
             dq.pushFront(2)
@@ -591,7 +591,7 @@ final class LilaStandardLibraryTests: XCTestCase {
                 Ok(pv) => { pVal := pv }
                 Err(_) => {}
             }
-            assert(r >= 1 && r <= 10, "comptime rng")
+            assert(r >= 1 and r <= 10, "comptime rng")
             return str.toUpper(p) ++ ":" ++ conv.intToString(total + pVal)
         }
 

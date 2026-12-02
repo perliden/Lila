@@ -36,17 +36,17 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         comptime {
-            if !reflect.isUnion(Optional<Int>) || reflect.kind(Optional<Int>) != "union" {
+            if not reflect.isUnion(Optional<Int>) or reflect.kind(Optional<Int>) != "union" {
                 compileError("expected Optional<Int> to be a union")
             }
             let variants := reflect.variants(Optional<Int>)
             if variants.count() != 2 {
                 compileError("expected 2 variants on Optional")
             }
-            if variants[0].name() != "Some" || variants[1].name() != "None" {
+            if variants[0].name() != "Some" or variants[1].name() != "None" {
                 compileError("unexpected variant names on Optional")
             }
-            if variants[0].fieldCount() != 1 || variants[0].fieldName(0) != "value" || variants[0].fieldType(0) != "Int64" {
+            if variants[0].fieldCount() != 1 or variants[0].fieldName(0) != "value" or variants[0].fieldType(0) != "Int64" {
                 compileError("unexpected Some variant field metadata")
             }
             if variants[1].fieldCount() != 0 {
@@ -437,7 +437,7 @@ final class LilaOptionalTests: XCTestCase {
             if b == 0 {
                 return None
             }
-            return Some(a / b)
+            return Some(a div b)
         }
 
         comptime fn ctLookup(flag: Bool) -> Optional<Int> {
@@ -491,7 +491,7 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         fn makeResource(create: Bool) -> Optional<single ptr Resource> {
-            if !create {
+            if not create {
                 return None
             }
             return Some(Resource(id: 10))

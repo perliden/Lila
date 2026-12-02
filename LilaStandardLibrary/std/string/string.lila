@@ -20,7 +20,7 @@ public fn isEmpty(s: String) -> Bool {
 @pure
 public fn charAt(s: String, index: Int) -> Optional<String> {
     let len := __strLen(s)
-    if index < 0 || index >= len {
+    if index < 0 or index >= len {
         return None
     }
     return Some(__strCharAt(s, index))
@@ -29,7 +29,7 @@ public fn charAt(s: String, index: Int) -> Optional<String> {
 @pure
 public fn slice(s: String, start: Int, end: Int) -> Optional<String> {
     let len := __strLen(s)
-    if start < 0 || end < start || end > len {
+    if start < 0 or end < start or end > len {
         return None
     }
     return Some(__strSlice(s, start, end))
@@ -140,7 +140,7 @@ public fn repeat(s: String, count: Int) -> String {
     if count < 0 {
         __trap("std.string.repeat count cannot be negative")
     }
-    if count == 0 || __strByteLen(s) == 0 {
+    if count == 0 or __strByteLen(s) == 0 {
         return ""
     }
     var sb := StringBuilder()
@@ -192,7 +192,7 @@ public fn lines(s: String) -> Array<String> {
     }
     let raw := split(s, "\n")
     var limit := raw.count()
-    if limit > 0 && __strByteLen(raw.get(limit - 1)) == 0 {
+    if limit > 0 and __strByteLen(raw.get(limit - 1)) == 0 {
         limit := limit - 1
     }
     var out := arrayWithCapacity<String>(limit)

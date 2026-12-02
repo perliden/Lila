@@ -185,40 +185,40 @@ final class LilaComptimeTests: XCTestCase {
         newtype Meter = Float64
 
         comptime {
-            if reflect.name(Point) != "Point" || !reflect.isStruct(Point) || reflect.isObject(Point) {
+            if reflect.name(Point) != "Point" or not reflect.isStruct(Point) or reflect.isObject(Point) {
                 compileError("Point reflection failed")
             }
-            if reflect.name(Int) != "Int64" || reflect.kind(Int) != "primitive" {
+            if reflect.name(Int) != "Int64" or reflect.kind(Int) != "primitive" {
                 compileError("Int reflection failed")
             }
-            if reflect.kind(Account) != "object" || !reflect.isObject(Account) {
+            if reflect.kind(Account) != "object" or not reflect.isObject(Account) {
                 compileError("Account kind failed")
             }
-            if reflect.kind(Expr) != "union" || !reflect.isUnion(Expr) {
+            if reflect.kind(Expr) != "union" or not reflect.isUnion(Expr) {
                 compileError("Expr kind failed")
             }
-            if reflect.kind(Meter) != "newtype" || !reflect.isNewtype(Meter) {
+            if reflect.kind(Meter) != "newtype" or not reflect.isNewtype(Meter) {
                 compileError("Meter kind failed")
             }
 
             let pf := reflect.fields(Point)
-            if pf.count() != 2 || pf.get(0).name() != "x" || pf.get(1).typeName() != "Float64" {
+            if pf.count() != 2 or pf.get(0).name() != "x" or pf.get(1).typeName() != "Float64" {
                 compileError("Point fields failed")
             }
 
             let af := reflect.fields(Account)
-            if af.count() != 2 || !af.get(0).isPublic() || af.get(0).isMutable() || af.get(0).isIsolated() {
+            if af.count() != 2 or not af.get(0).isPublic() or af.get(0).isMutable() or af.get(0).isIsolated() {
                 compileError("Account field 0 flags failed")
             }
-            if af.get(1).isPublic() || !af.get(1).isMutable() || af.get(1).isIsolated() {
+            if af.get(1).isPublic() or not af.get(1).isMutable() or af.get(1).isIsolated() {
                 compileError("Account field 1 flags failed")
             }
 
             let ev := reflect.variants(Expr)
-            if ev.count() != 3 || ev.get(0).name() != "Num" || ev.get(1).fieldCount() != 2 {
+            if ev.count() != 3 or ev.get(0).name() != "Num" or ev.get(1).fieldCount() != 2 {
                 compileError("Expr variants count failed")
             }
-            if ev.get(1).fieldName(1) != "right" || ev.get(1).fieldType(1) != "String" {
+            if ev.get(1).fieldName(1) != "right" or ev.get(1).fieldType(1) != "String" {
                 compileError("Expr variant field failed")
             }
         }
@@ -262,28 +262,28 @@ final class LilaComptimeTests: XCTestCase {
 
         comptime {
             let ps := reflect.params(calc)
-            if ps.count() != 2 || ps.get(0).name() != "a" || ps.get(0).typeName() != "Int64" {
+            if ps.count() != 2 or ps.get(0).name() != "a" or ps.get(0).typeName() != "Int64" {
                 compileError("params 0 mismatch")
             }
-            if ps.get(1).name() != "label" || ps.get(1).typeName() != "String" {
+            if ps.get(1).name() != "label" or ps.get(1).typeName() != "String" {
                 compileError("params 1 mismatch")
             }
             if reflect.returnType(calc).name() != "Bool" {
                 compileError("returnType mismatch")
             }
-            if !reflect.isPure(calc) || !reflect.hasAnnotation(calc, "pure") {
+            if not reflect.isPure(calc) or not reflect.hasAnnotation(calc, "pure") {
                 compileError("calc purity annotation failed")
             }
-            if !reflect.sideEffects(calc).isEmpty() {
+            if not reflect.sideEffects(calc).isEmpty() {
                 compileError("calc sideEffects should be empty")
             }
 
             let logAnns := reflect.annotations(writeLog)
-            if logAnns.count() != 1 || logAnns[0] != "sideEffects" {
+            if logAnns.count() != 1 or logAnns[0] != "sideEffects" {
                 compileError("writeLog annotations failed")
             }
             let logEff := reflect.sideEffects(writeLog)
-            if logEff.count() != 2 || !reflect.hasSideEffect(writeLog, "IO.Console") || !reflect.hasSideEffect(writeLog, "State") {
+            if logEff.count() != 2 or not reflect.hasSideEffect(writeLog, "IO.Console") or not reflect.hasSideEffect(writeLog, "State") {
                 compileError("writeLog effects failed")
             }
             if reflect.getFuncSideEffects(writeLog).count() != 2 {
@@ -291,7 +291,7 @@ final class LilaComptimeTests: XCTestCase {
             }
 
             let objEff := reflect.getObjSideEffects(Worker)
-            if objEff.count() != 1 || objEff[0] != "IO" || !reflect.hasSideEffect(Worker, "IO") || !reflect.hasSideEffect(Worker, "IO.Console") {
+            if objEff.count() != 1 or objEff[0] != "IO" or not reflect.hasSideEffect(Worker, "IO") or not reflect.hasSideEffect(Worker, "IO.Console") {
                 compileError("getObjSideEffects hierarchy check failed")
             }
         }

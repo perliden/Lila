@@ -15,7 +15,7 @@ public object Duration implements Comparable, Equatable {
 
     @pure
     public fn asMilliseconds() -> Int64 {
-        return self.nanos / 1000000
+        return self.nanos div 1000000
     }
 
     @pure
@@ -104,7 +104,7 @@ public fn monotonicNow() -> Instant {
 
 @sideEffects(Time)
 public fn unixTimestampMs() -> Int64 {
-    return __timeNowUnixNanos() / 1000000
+    return __timeNowUnixNanos() div 1000000
 }
 
 @sideEffects(Time)

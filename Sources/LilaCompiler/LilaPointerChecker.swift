@@ -301,7 +301,7 @@ extension LilaTypeChecker {
         visited: inout Set<LilaType>
     ) -> String? {
         switch type {
-        case .string, .int16, .int32, .int64, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .constant, .reflectDescriptor:
+        case .string, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .constant, .reflectDescriptor:
             return nil
         case .invocation:
             return "contains non-copyable 'Invocation' type"

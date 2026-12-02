@@ -186,7 +186,7 @@ final class LilaClosureTests: XCTestCase {
         fn useLocal(lp: local ptr Stats, lm: local multiple ptr Stats, xs: Array<Int>) -> Int {
             // Omitted param type, return type, and effect inferred from `std.collections`
             let mapped := map(xs, fn [lp] (x) = x + lp.bonus)
-            let evens := filter(mapped, fn (x) = (x / 2) * 2 == x)
+            let evens := filter(mapped, fn (x) = (x div 2) * 2 == x)
             let total := fold(evens, 0, fn [lm] (acc, x) = acc + x + lm.bonus)
             return total
         }

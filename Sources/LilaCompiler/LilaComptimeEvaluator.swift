@@ -780,9 +780,11 @@ enum LilaComptimeEvaluator {
 
     private static func runtimeValueToExpr(_ value: LilaValue, state: EvaluatorState) throws -> LilaExpr {
         switch value {
+        case .int8(let v): return .int8(v)
         case .int16(let v): return .int16(v)
         case .int32(let v): return .int32(v)
         case .int64(let v): return .int64(v)
+        case .uint8(let v): return .uint8(v)
         case .uint16(let v): return .uint16(v)
         case .uint32(let v): return .uint32(v)
         case .uint64(let v): return .uint64(v)
@@ -966,12 +968,16 @@ enum LilaComptimeEvaluator {
                 throw LilaCompileError.comptimeError("invalid loop bounds at compile time")
             }
             switch (startVal, endVal) {
+            case (.int8(let s), .int8(let e)):
+                return try executeForLoop(varName: varName, start: s, end: e, type: .int8, wrap: { .int8($0) }, body: body, in: env, state: state)
             case (.int16(let s), .int16(let e)):
                 return try executeForLoop(varName: varName, start: s, end: e, type: .int16, wrap: { .int16($0) }, body: body, in: env, state: state)
             case (.int32(let s), .int32(let e)):
                 return try executeForLoop(varName: varName, start: s, end: e, type: .int32, wrap: { .int32($0) }, body: body, in: env, state: state)
             case (.int64(let s), .int64(let e)):
                 return try executeForLoop(varName: varName, start: s, end: e, type: .int64, wrap: { .int64($0) }, body: body, in: env, state: state)
+            case (.uint8(let s), .uint8(let e)):
+                return try executeForLoop(varName: varName, start: s, end: e, type: .uint8, wrap: { .uint8($0) }, body: body, in: env, state: state)
             case (.uint16(let s), .uint16(let e)):
                 return try executeForLoop(varName: varName, start: s, end: e, type: .uint16, wrap: { .uint16($0) }, body: body, in: env, state: state)
             case (.uint32(let s), .uint32(let e)):
@@ -1087,14 +1093,20 @@ enum LilaComptimeEvaluator {
 
         switch expr {
         case .intLiteral(let raw):
-            guard let v = Int64(raw) else { throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: "Int64") }
+            guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {
+                throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: "Int64")
+            }
             return .runtime(.int64(v))
         case .floatLiteral(let raw):
-            guard let d = Double(raw), d.isFinite else { throw LilaCompileError.invalidFloatLiteral(raw) }
+            guard let d = LilaNumericLiteralParser.parseDouble(raw), d.isFinite else {
+                throw LilaCompileError.invalidFloatLiteral(raw)
+            }
             return .runtime(.float64(d))
+        case .int8(let v): return .runtime(.int8(v))
         case .int16(let v): return .runtime(.int16(v))
         case .int32(let v): return .runtime(.int32(v))
         case .int64(let v): return .runtime(.int64(v))
+        case .uint8(let v): return .runtime(.uint8(v))
         case .uint16(let v): return .runtime(.uint16(v))
         case .uint32(let v): return .runtime(.uint32(v))
         case .uint64(let v): return .runtime(.uint64(v))
@@ -1169,8 +1181,25 @@ enum LilaComptimeEvaluator {
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: val.typeName)
                 }
                 return .runtime(.boolean(!b))
+            case .bitNot:
+                switch val {
+                case .int8(let n): return .runtime(.int8(~n))
+                case .int16(let n): return .runtime(.int16(~n))
+                case .int32(let n): return .runtime(.int32(~n))
+                case .int64(let n): return .runtime(.int64(~n))
+                case .uint8(let n): return .runtime(.uint8(~n))
+                case .uint16(let n): return .runtime(.uint16(~n))
+                case .uint32(let n): return .runtime(.uint32(~n))
+                case .uint64(let n): return .runtime(.uint64(~n))
+                default:
+                    throw LilaCompileError.typeMismatch(expected: "integer", actual: val.typeName)
+                }
             case .negate:
                 switch val {
+                case .int8(let n):
+                    let (res, ov) = (0 as Int8).subtractingReportingOverflow(n)
+                    if ov { throw LilaCompileError.comptimeError("integer overflow during compile-time evaluation") }
+                    return .runtime(.int8(res))
                 case .int16(let n):
                     let (res, ov) = (0 as Int16).subtractingReportingOverflow(n)
                     if ov { throw LilaCompileError.comptimeError("integer overflow during compile-time evaluation") }
@@ -1193,21 +1222,21 @@ enum LilaComptimeEvaluator {
         case .binary(let op, let lhsExpr, let rhsExpr):
             if op == .logicalAnd {
                 guard case .runtime(.boolean(let l)) = try evaluate(expr: lhsExpr, in: env, state: state) else {
-                    throw LilaCompileError.comptimeError("expected Bool in logical &&")
+                    throw LilaCompileError.comptimeError("expected Bool in logical 'and'")
                 }
                 if !l { return .runtime(.boolean(false)) }
                 guard case .runtime(.boolean(let r)) = try evaluate(expr: rhsExpr, in: env, state: state) else {
-                    throw LilaCompileError.comptimeError("expected Bool in logical &&")
+                    throw LilaCompileError.comptimeError("expected Bool in logical 'and'")
                 }
                 return .runtime(.boolean(r))
             }
             if op == .logicalOr {
                 guard case .runtime(.boolean(let l)) = try evaluate(expr: lhsExpr, in: env, state: state) else {
-                    throw LilaCompileError.comptimeError("expected Bool in logical ||")
+                    throw LilaCompileError.comptimeError("expected Bool in logical 'or'")
                 }
                 if l { return .runtime(.boolean(true)) }
                 guard case .runtime(.boolean(let r)) = try evaluate(expr: rhsExpr, in: env, state: state) else {
-                    throw LilaCompileError.comptimeError("expected Bool in logical ||")
+                    throw LilaCompileError.comptimeError("expected Bool in logical 'or'")
                 }
                 return .runtime(.boolean(r))
             }
@@ -2358,7 +2387,7 @@ enum LilaComptimeEvaluator {
         }
     }
 
-    private static func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+    private static func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T, typeName: String) throws -> T {
         switch op {
         case .add:
             let (res, ov) = l.addingReportingOverflow(r)
@@ -2372,11 +2401,32 @@ enum LilaComptimeEvaluator {
             let (res, ov) = l.multipliedReportingOverflow(by: r)
             if ov { throw LilaCompileError.comptimeError("integer overflow during compile-time evaluation") }
             return res
-        case .divide:
+        case .intDivide:
             if r == 0 { throw LilaCompileError.comptimeError("division by zero during compile-time evaluation") }
             let (res, ov) = l.dividedReportingOverflow(by: r)
             if ov { throw LilaCompileError.comptimeError("integer overflow during compile-time evaluation") }
             return res
+        case .intModulo:
+            if r == 0 { throw LilaCompileError.comptimeError("division by zero during compile-time evaluation") }
+            let (res, ov) = l.remainderReportingOverflow(dividingBy: r)
+            if ov { throw LilaCompileError.comptimeError("integer overflow during compile-time evaluation") }
+            return res
+        case .bitAnd:
+            return l & r
+        case .bitOr:
+            return l | r
+        case .bitXor:
+            return l ^ r
+        case .shl:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else {
+                throw LilaCompileError.comptimeError("shift amount '\(r)' is out of range for '\(typeName)' (valid range: 0..<\(T.bitWidth))")
+            }
+            return LilaIntegerOps.logicalLeftShift(l, by: shift)
+        case .shr:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else {
+                throw LilaCompileError.comptimeError("shift amount '\(r)' is out of range for '\(typeName)' (valid range: 0..<\(T.bitWidth))")
+            }
+            return LilaIntegerOps.logicalRightShift(l, by: shift)
         default:
             throw LilaCompileError.comptimeError("unexpected integer op \(op)")
         }
@@ -2397,19 +2447,46 @@ enum LilaComptimeEvaluator {
 
     private static func evaluateBinary(op: LilaBinaryOp, lhs: LilaValue, rhs: LilaValue) throws -> LilaValue {
         switch op {
-        case .add, .subtract, .multiply, .divide:
+        case .add, .subtract, .multiply:
             switch (lhs, rhs) {
-            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r))
-            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r))
-            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r))
-            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r))
-            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r))
-            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r))
+            case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+            case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
             case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
             case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
             default:
                 throw LilaCompileError.typeMismatch(expected: lhs.typeName, actual: rhs.typeName)
             }
+        case .divide:
+            switch (lhs, rhs) {
+            case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
+            case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
+            default:
+                throw LilaCompileError.typeMismatch(expected: "FloatingPoint", actual: lhs.typeName)
+            }
+        case .intDivide, .intModulo, .bitAnd, .bitOr, .bitXor, .shl, .shr:
+            switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+            case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
+            default:
+                throw LilaCompileError.typeMismatch(expected: "integer", actual: lhs.typeName)
+            }
+        case .logicalXor:
+            guard case .boolean(let l) = lhs, case .boolean(let r) = rhs else {
+                throw LilaCompileError.typeMismatch(expected: "Bool", actual: lhs.typeName)
+            }
+            return .boolean(l != r)
         case .concat:
             guard case .string(let l) = lhs, case .string(let r) = rhs else {
                 throw LilaCompileError.typeMismatch(expected: "String", actual: lhs.typeName)
@@ -2430,9 +2507,11 @@ enum LilaComptimeEvaluator {
                 }
             }
             switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .boolean(cmp(l, r))
             case (.int16(let l), .int16(let r)): return .boolean(cmp(l, r))
             case (.int32(let l), .int32(let r)): return .boolean(cmp(l, r))
             case (.int64(let l), .int64(let r)): return .boolean(cmp(l, r))
+            case (.uint8(let l), .uint8(let r)): return .boolean(cmp(l, r))
             case (.uint16(let l), .uint16(let r)): return .boolean(cmp(l, r))
             case (.uint32(let l), .uint32(let r)): return .boolean(cmp(l, r))
             case (.uint64(let l), .uint64(let r)): return .boolean(cmp(l, r))
@@ -2447,7 +2526,6 @@ enum LilaComptimeEvaluator {
     }
 
     private static func convertNumeric(_ value: LilaValue, to target: LilaType) throws -> LilaValue {
-        func checkSigned<T: FixedWidthInteger & SignedInteger>(_ v: T, typeName: String) throws -> T { v }
         func convertToSigned<T: FixedWidthInteger & SignedInteger>(_: T.Type, doubleVal: Double?, int64Val: Int64?, uint64Val: UInt64?) throws -> T {
             if let iv = int64Val {
                 guard let converted = T(exactly: iv) else {
@@ -2462,10 +2540,20 @@ enum LilaComptimeEvaluator {
                 return converted
             }
             if let dv = doubleVal {
-                guard dv.isFinite, dv >= Double(T.min), dv <= Double(T.max) else {
+                guard dv.isFinite else {
                     throw LilaCompileError.comptimeError("conversion overflow to '\(target.descriptionName)'")
                 }
-                return T(dv)
+                let truncated = dv.rounded(.towardZero)
+                if T.self == Int64.self {
+                    guard truncated >= -9223372036854775808.0 && truncated < 9223372036854775808.0 else {
+                        throw LilaCompileError.comptimeError("conversion overflow to '\(target.descriptionName)'")
+                    }
+                } else {
+                    guard truncated >= Double(T.min) && truncated <= Double(T.max) else {
+                        throw LilaCompileError.comptimeError("conversion overflow to '\(target.descriptionName)'")
+                    }
+                }
+                return T(truncated)
             }
             throw LilaCompileError.comptimeError("invalid numeric conversion")
         }
@@ -2483,10 +2571,20 @@ enum LilaComptimeEvaluator {
                 return converted
             }
             if let dv = doubleVal {
-                guard dv.isFinite, dv >= 0, dv <= Double(T.max) else {
+                guard dv.isFinite, dv >= 0.0 else {
                     throw LilaCompileError.comptimeError("conversion overflow to '\(target.descriptionName)'")
                 }
-                return T(dv)
+                let truncated = dv.rounded(.towardZero)
+                if T.self == UInt64.self {
+                    guard truncated < 18446744073709551616.0 else {
+                        throw LilaCompileError.comptimeError("conversion overflow to '\(target.descriptionName)'")
+                    }
+                } else {
+                    guard truncated <= Double(T.max) else {
+                        throw LilaCompileError.comptimeError("conversion overflow to '\(target.descriptionName)'")
+                    }
+                }
+                return T(truncated)
             }
             throw LilaCompileError.comptimeError("invalid numeric conversion")
         }
@@ -2495,9 +2593,11 @@ enum LilaComptimeEvaluator {
         let u64: UInt64?
         let dbl: Double?
         switch value {
+        case .int8(let v): (i64, u64, dbl) = (Int64(v), nil, nil)
         case .int16(let v): (i64, u64, dbl) = (Int64(v), nil, nil)
         case .int32(let v): (i64, u64, dbl) = (Int64(v), nil, nil)
         case .int64(let v): (i64, u64, dbl) = (v, nil, nil)
+        case .uint8(let v): (i64, u64, dbl) = (nil, UInt64(v), nil)
         case .uint16(let v): (i64, u64, dbl) = (nil, UInt64(v), nil)
         case .uint32(let v): (i64, u64, dbl) = (nil, UInt64(v), nil)
         case .uint64(let v): (i64, u64, dbl) = (nil, v, nil)
@@ -2508,9 +2608,11 @@ enum LilaComptimeEvaluator {
         }
 
         switch target {
+        case .int8: return .int8(try convertToSigned(Int8.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
         case .int16: return .int16(try convertToSigned(Int16.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
         case .int32: return .int32(try convertToSigned(Int32.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
         case .int64: return .int64(try convertToSigned(Int64.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
+        case .uint8: return .uint8(try convertToUnsigned(UInt8.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
         case .uint16: return .uint16(try convertToUnsigned(UInt16.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
         case .uint32: return .uint32(try convertToUnsigned(UInt32.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))
         case .uint64: return .uint64(try convertToUnsigned(UInt64.self, doubleVal: dbl, int64Val: i64, uint64Val: u64))

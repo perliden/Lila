@@ -249,9 +249,11 @@ public final class LilaThreadHandleBox: @unchecked Sendable {
 
 /// Runtime value representation for LILA.
 public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
+    case int8(Int8)
     case int16(Int16)
     case int32(Int32)
     case int64(Int64)
+    case uint8(UInt8)
     case uint16(UInt16)
     case uint32(UInt32)
     case uint64(UInt64)
@@ -276,9 +278,11 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
 
     public static func == (lhs: LilaValue, rhs: LilaValue) -> Bool {
         switch (lhs, rhs) {
+        case (.int8(let a), .int8(let b)): return a == b
         case (.int16(let a), .int16(let b)): return a == b
         case (.int32(let a), .int32(let b)): return a == b
         case (.int64(let a), .int64(let b)): return a == b
+        case (.uint8(let a), .uint8(let b)): return a == b
         case (.uint16(let a), .uint16(let b)): return a == b
         case (.uint32(let a), .uint32(let b)): return a == b
         case (.uint64(let a), .uint64(let b)): return a == b
@@ -326,9 +330,11 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
+        case .int8(let v): return String(v)
         case .int16(let v): return String(v)
         case .int32(let v): return String(v)
         case .int64(let v): return String(v)
+        case .uint8(let v): return String(v)
         case .uint16(let v): return String(v)
         case .uint32(let v): return String(v)
         case .uint64(let v): return String(v)
@@ -384,9 +390,11 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
 
     public var typeName: String {
         switch self {
+        case .int8: return "Int8"
         case .int16: return "Int16"
         case .int32: return "Int32"
         case .int64: return "Int64"
+        case .uint8: return "UInt8"
         case .uint16: return "UInt16"
         case .uint32: return "UInt32"
         case .uint64: return "UInt64"
@@ -406,9 +414,11 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
 
     public var lilaType: LilaType {
         switch self {
+        case .int8: return .int8
         case .int16: return .int16
         case .int32: return .int32
         case .int64: return .int64
+        case .uint8: return .uint8
         case .uint16: return .uint16
         case .uint32: return .uint32
         case .uint64: return .uint64
@@ -433,9 +443,11 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             return 0
         }
         switch (lhs, rhs) {
+        case (.int8(let a), .int8(let b)): return cmp(a, b)
         case (.int16(let a), .int16(let b)): return cmp(a, b)
         case (.int32(let a), .int32(let b)): return cmp(a, b)
         case (.int64(let a), .int64(let b)): return cmp(a, b)
+        case (.uint8(let a), .uint8(let b)): return cmp(a, b)
         case (.uint16(let a), .uint16(let b)): return cmp(a, b)
         case (.uint32(let a), .uint32(let b)): return cmp(a, b)
         case (.uint64(let a), .uint64(let b)): return cmp(a, b)
@@ -474,6 +486,9 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             }
         }
         switch value {
+        case .int8(let v):
+            mixByte(11)
+            mixInt(v)
         case .int16(let v):
             mixByte(1)
             mixInt(v)
@@ -482,6 +497,9 @@ public enum LilaValue: Equatable, Sendable, CustomStringConvertible {
             mixInt(v)
         case .int64(let v):
             mixByte(3)
+            mixInt(v)
+        case .uint8(let v):
+            mixByte(12)
             mixInt(v)
         case .uint16(let v):
             mixByte(4)
@@ -544,6 +562,7 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
     case typeMismatch(expected: String, actual: String)
     case divisionByZero
     case integerOverflow
+    case invalidShiftAmount(amount: String, type: String, bitWidth: Int)
     case conversionOverflow(from: String, to: String)
     case invalidControlFlow(String)
     case returnOutsideFunction
@@ -588,6 +607,8 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
             return "runtime error: division by zero"
         case .integerOverflow:
             return "runtime error: integer arithmetic overflow"
+        case .invalidShiftAmount(let amount, let type, let bitWidth):
+            return "runtime error: shift amount '\(amount)' is out of range for '\(type)' (valid range: 0..<\(bitWidth))"
         case .conversionOverflow(let from, let to):
             return "runtime error: numeric conversion from '\(from)' to '\(to)' overflowed"
         case .invalidControlFlow(let msg):
@@ -646,9 +667,11 @@ extension LilaType {
 
     public func matches(value: LilaValue) -> Bool {
         switch (self, value) {
-        case (.int16, .int16),
+        case (.int8, .int8),
+             (.int16, .int16),
              (.int32, .int32),
              (.int64, .int64),
+             (.uint8, .uint8),
              (.uint16, .uint16),
              (.uint32, .uint32),
              (.uint64, .uint64),
@@ -1415,20 +1438,22 @@ public final class LilaInterpreter: Sendable {
     public func evaluate(expr: LilaExpr, in env: LilaEnvironment) async throws -> LilaValue {
         switch expr {
         case .intLiteral(let raw):
-            guard let v = Int64(raw) else {
+            guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {
                 throw LilaRuntimeError.integerOverflow
             }
             return .int64(v)
 
         case .floatLiteral(let raw):
-            guard let d = Double(raw), d.isFinite else {
+            guard let d = LilaNumericLiteralParser.parseDouble(raw), d.isFinite else {
                 throw LilaRuntimeError.typeMismatch(expected: "Float64", actual: raw)
             }
             return .float64(d)
 
+        case .int8(let v): return .int8(v)
         case .int16(let v): return .int16(v)
         case .int32(let v): return .int32(v)
         case .int64(let v): return .int64(v)
+        case .uint8(let v): return .uint8(v)
         case .uint16(let v): return .uint16(v)
         case .uint32(let v): return .uint32(v)
         case .uint64(let v): return .uint64(v)
@@ -1465,8 +1490,25 @@ public final class LilaInterpreter: Sendable {
                     throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: val.typeName)
                 }
                 return .boolean(!b)
+            case .bitNot:
+                switch val {
+                case .int8(let n): return .int8(~n)
+                case .int16(let n): return .int16(~n)
+                case .int32(let n): return .int32(~n)
+                case .int64(let n): return .int64(~n)
+                case .uint8(let n): return .uint8(~n)
+                case .uint16(let n): return .uint16(~n)
+                case .uint32(let n): return .uint32(~n)
+                case .uint64(let n): return .uint64(~n)
+                default:
+                    throw LilaRuntimeError.typeMismatch(expected: "integer", actual: val.typeName)
+                }
             case .negate:
                 switch val {
+                case .int8(let n):
+                    let (res, overflow) = (0 as Int8).subtractingReportingOverflow(n)
+                    guard !overflow else { throw LilaRuntimeError.integerOverflow }
+                    return .int8(res)
                 case .int16(let n):
                     let (res, overflow) = (0 as Int16).subtractingReportingOverflow(n)
                     guard !overflow else { throw LilaRuntimeError.integerOverflow }
@@ -2968,12 +3010,16 @@ public final class LilaInterpreter: Sendable {
             let temps = env.popTempFrame()
             try await flushTempFrame(temps, in: env)
             switch (startVal, endVal) {
+            case (.int8(let s), .int8(let e)):
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .int8, wrap: { .int8($0) }, body: body, in: env)
             case (.int16(let s), .int16(let e)):
                 return try await executeForLoop(varName: varName, start: s, end: e, type: .int16, wrap: { .int16($0) }, body: body, in: env)
             case (.int32(let s), .int32(let e)):
                 return try await executeForLoop(varName: varName, start: s, end: e, type: .int32, wrap: { .int32($0) }, body: body, in: env)
             case (.int64(let s), .int64(let e)):
                 return try await executeForLoop(varName: varName, start: s, end: e, type: .int64, wrap: { .int64($0) }, body: body, in: env)
+            case (.uint8(let s), .uint8(let e)):
+                return try await executeForLoop(varName: varName, start: s, end: e, type: .uint8, wrap: { .uint8($0) }, body: body, in: env)
             case (.uint16(let s), .uint16(let e)):
                 return try await executeForLoop(varName: varName, start: s, end: e, type: .uint16, wrap: { .uint16($0) }, body: body, in: env)
             case (.uint32(let s), .uint32(let e)):
@@ -3788,6 +3834,11 @@ public final class LilaInterpreter: Sendable {
         }
         let truncated = d.rounded(.towardZero)
         switch target {
+        case .int8:
+            guard truncated >= -128.0 && truncated <= 127.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "Int8")
+            }
+            return .int8(Int8(truncated))
         case .int16:
             guard truncated >= -32768.0 && truncated <= 32767.0 else {
                 throw LilaRuntimeError.conversionOverflow(from: from, to: "Int16")
@@ -3803,6 +3854,11 @@ public final class LilaInterpreter: Sendable {
                 throw LilaRuntimeError.conversionOverflow(from: from, to: "Int64")
             }
             return .int64(Int64(truncated))
+        case .uint8:
+            guard d >= 0.0 && truncated <= 255.0 else {
+                throw LilaRuntimeError.conversionOverflow(from: from, to: "UInt8")
+            }
+            return .uint8(UInt8(truncated))
         case .uint16:
             guard d >= 0.0 && truncated <= 65535.0 else {
                 throw LilaRuntimeError.conversionOverflow(from: from, to: "UInt16")
@@ -3825,9 +3881,11 @@ public final class LilaInterpreter: Sendable {
 
     private func convertFromInteger<S: BinaryInteger>(_ src: S, fromName: String, to target: LilaType) throws -> LilaValue {
         switch target {
+        case .int8: return .int8(try convertInt(src, from: fromName, to: Int8.self, toName: "Int8"))
         case .int16: return .int16(try convertInt(src, from: fromName, to: Int16.self, toName: "Int16"))
         case .int32: return .int32(try convertInt(src, from: fromName, to: Int32.self, toName: "Int32"))
         case .int64: return .int64(try convertInt(src, from: fromName, to: Int64.self, toName: "Int64"))
+        case .uint8: return .uint8(try convertInt(src, from: fromName, to: UInt8.self, toName: "UInt8"))
         case .uint16: return .uint16(try convertInt(src, from: fromName, to: UInt16.self, toName: "UInt16"))
         case .uint32: return .uint32(try convertInt(src, from: fromName, to: UInt32.self, toName: "UInt32"))
         case .uint64: return .uint64(try convertInt(src, from: fromName, to: UInt64.self, toName: "UInt64"))
@@ -3843,9 +3901,11 @@ public final class LilaInterpreter: Sendable {
             return value
         }
         switch value {
+        case .int8(let v): return try convertFromInteger(v, fromName: "Int8", to: target)
         case .int16(let v): return try convertFromInteger(v, fromName: "Int16", to: target)
         case .int32(let v): return try convertFromInteger(v, fromName: "Int32", to: target)
         case .int64(let v): return try convertFromInteger(v, fromName: "Int64", to: target)
+        case .uint8(let v): return try convertFromInteger(v, fromName: "UInt8", to: target)
         case .uint16(let v): return try convertFromInteger(v, fromName: "UInt16", to: target)
         case .uint32(let v): return try convertFromInteger(v, fromName: "UInt32", to: target)
         case .uint64(let v): return try convertFromInteger(v, fromName: "UInt64", to: target)
@@ -3868,7 +3928,7 @@ public final class LilaInterpreter: Sendable {
         }
     }
 
-    private func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+    private func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T, typeName: String) throws -> T {
         switch op {
         case .add:
             let (res, overflow) = l.addingReportingOverflow(r)
@@ -3882,11 +3942,32 @@ public final class LilaInterpreter: Sendable {
             let (res, overflow) = l.multipliedReportingOverflow(by: r)
             guard !overflow else { throw LilaRuntimeError.integerOverflow }
             return res
-        case .divide:
+        case .intDivide:
             guard r != 0 else { throw LilaRuntimeError.divisionByZero }
             let (res, overflow) = l.dividedReportingOverflow(by: r)
             guard !overflow else { throw LilaRuntimeError.integerOverflow }
             return res
+        case .intModulo:
+            guard r != 0 else { throw LilaRuntimeError.divisionByZero }
+            let (res, overflow) = l.remainderReportingOverflow(dividingBy: r)
+            guard !overflow else { throw LilaRuntimeError.integerOverflow }
+            return res
+        case .bitAnd:
+            return l & r
+        case .bitOr:
+            return l | r
+        case .bitXor:
+            return l ^ r
+        case .shl:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else {
+                throw LilaRuntimeError.invalidShiftAmount(amount: String(r), type: typeName, bitWidth: T.bitWidth)
+            }
+            return LilaIntegerOps.logicalLeftShift(l, by: shift)
+        case .shr:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else {
+                throw LilaRuntimeError.invalidShiftAmount(amount: String(r), type: typeName, bitWidth: T.bitWidth)
+            }
+            return LilaIntegerOps.logicalRightShift(l, by: shift)
         default:
             fatalError("unexpected arithmetic op \(op)")
         }
@@ -3917,14 +3998,16 @@ public final class LilaInterpreter: Sendable {
 
     private func evaluateBinary(op: LilaBinaryOp, lhs: LilaValue, rhs: LilaValue) throws -> LilaValue {
         switch op {
-        case .add, .subtract, .multiply, .divide:
+        case .add, .subtract, .multiply:
             switch (lhs, rhs) {
-            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r))
-            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r))
-            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r))
-            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r))
-            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r))
-            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r))
+            case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+            case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
             case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
             case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
             default:
@@ -3933,6 +4016,40 @@ public final class LilaInterpreter: Sendable {
                     actual: lhs.lilaType.isNumeric ? rhs.typeName : lhs.typeName
                 )
             }
+
+        case .divide:
+            switch (lhs, rhs) {
+            case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
+            case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(
+                    expected: lhs.lilaType.isFloat ? lhs.typeName : "FloatingPoint",
+                    actual: lhs.lilaType.isFloat ? rhs.typeName : lhs.typeName
+                )
+            }
+
+        case .intDivide, .intModulo, .bitAnd, .bitOr, .bitXor, .shl, .shr:
+            switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+            case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
+            default:
+                throw LilaRuntimeError.typeMismatch(
+                    expected: lhs.lilaType.isInteger ? lhs.typeName : "integer",
+                    actual: lhs.lilaType.isInteger ? rhs.typeName : lhs.typeName
+                )
+            }
+
+        case .logicalXor:
+            guard case .boolean(let l) = lhs, case .boolean(let r) = rhs else {
+                throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: lhs.typeName)
+            }
+            return .boolean(l != r)
 
         case .concat:
             guard case .string(let l) = lhs, case .string(let r) = rhs else {
@@ -3954,9 +4071,11 @@ public final class LilaInterpreter: Sendable {
 
         case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
             switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .boolean(compareNumericValues(op, l, r))
             case (.int16(let l), .int16(let r)): return .boolean(compareNumericValues(op, l, r))
             case (.int32(let l), .int32(let r)): return .boolean(compareNumericValues(op, l, r))
             case (.int64(let l), .int64(let r)): return .boolean(compareNumericValues(op, l, r))
+            case (.uint8(let l), .uint8(let r)): return .boolean(compareNumericValues(op, l, r))
             case (.uint16(let l), .uint16(let r)): return .boolean(compareNumericValues(op, l, r))
             case (.uint32(let l), .uint32(let r)): return .boolean(compareNumericValues(op, l, r))
             case (.uint64(let l), .uint64(let r)): return .boolean(compareNumericValues(op, l, r))

@@ -853,7 +853,7 @@ final class LilaStep5Tests: XCTestCase {
         }
 
         fn checkEq<T: Equatable>(a: T, b: T) -> Bool {
-            return a == b && !(a != b)
+            return a == b and not (a != b)
         }
 
         fn checkHash<T: Hashable>(a: T, b: T) -> Bool {

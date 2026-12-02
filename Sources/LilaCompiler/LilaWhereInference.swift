@@ -820,9 +820,11 @@ extension LilaTypeChecker {
             }
             return .untypedFloatLiteral
 
+        case .int8: return .concrete(.int8)
         case .int16: return .concrete(.int16)
         case .int32: return .concrete(.int32)
         case .int64: return .concrete(.int64)
+        case .uint8: return .concrete(.uint8)
         case .uint16: return .concrete(.uint16)
         case .uint32: return .concrete(.uint32)
         case .uint64: return .concrete(.uint64)
@@ -1187,18 +1189,19 @@ extension LilaTypeChecker {
             case .not:
                 _ = try inferWalkExpr(inner, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 return .concrete(.bool)
-            case .negate:
+            case .negate, .bitNot:
                 return try inferWalkExpr(inner, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             }
 
         case .binary(let op, let lhs, let rhs):
             switch op {
-            case .logicalAnd, .logicalOr:
+            case .logicalAnd, .logicalOr, .logicalXor:
                 _ = try inferWalkExpr(lhs, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 _ = try inferWalkExpr(rhs, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 return .concrete(.bool)
 
-            case .add, .subtract, .multiply, .divide, .concat,
+            case .add, .subtract, .multiply, .divide, .intDivide, .intModulo,
+                 .bitAnd, .bitOr, .bitXor, .shl, .shr, .concat,
                  .equal, .notEqual, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
                 let isComparison = (op == .equal || op == .notEqual || op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual)
                 let initialOpExpected: WhereSlotState = isComparison ? .unknown : (op == .concat ? .concrete(.string) : expected)
@@ -1276,9 +1279,11 @@ extension LilaTypeChecker {
 
     private static func builtInConversionTarget(_ name: String) -> LilaType? {
         switch name {
+        case "Int8": return .int8
         case "Int16": return .int16
         case "Int32": return .int32
         case "Int64", "Int": return .int64
+        case "UInt8": return .uint8
         case "UInt16": return .uint16
         case "UInt32": return .uint32
         case "UInt64": return .uint64
@@ -1656,8 +1661,8 @@ extension LilaTypeChecker {
 
     private static func rewriteWherePrefix(in expr: LilaExpr, from oldPrefix: String, to newPrefix: String) -> LilaExpr {
         switch expr {
-        case .intLiteral, .floatLiteral, .int16, .int32, .int64,
-             .uint16, .uint32, .uint64, .float32, .float64,
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .boolean, .selfRef:
             return expr
         case .numericConvert(let t, let e):
@@ -1789,7 +1794,7 @@ extension LilaTypeChecker {
 private extension LilaOperatorSymbol {
     init?(binaryOpOrNil op: LilaBinaryOp) {
         switch op {
-        case .logicalAnd, .logicalOr:
+        case .logicalAnd, .logicalOr, .logicalXor:
             return nil
         default:
             self = LilaOperatorSymbol(binaryOp: op)

@@ -790,13 +790,13 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         comptime {
-            if !reflect.isSynchronized(AtomicCounter) || !reflect.isObject(AtomicCounter) {
+            if not reflect.isSynchronized(AtomicCounter) or not reflect.isObject(AtomicCounter) {
                 compileError("AtomicCounter should be synchronized object")
             }
-            if !reflect.isSynchronized(BoundedQueue<Int>) {
+            if not reflect.isSynchronized(BoundedQueue<Int>) {
                 compileError("BoundedQueue<Int> should be synchronized")
             }
-            if reflect.isSynchronized(PlainObj) || reflect.isSynchronized(Int) {
+            if reflect.isSynchronized(PlainObj) or reflect.isSynchronized(Int) {
                 compileError("PlainObj and Int must not be synchronized")
             }
             if reflect.kind(AtomicCounter) != "object" {

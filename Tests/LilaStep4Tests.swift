@@ -240,7 +240,7 @@ final class LilaStep4Tests: XCTestCase {
             let fromU64: Float := Float(UInt64(42))
 
             println(b)
-            println(d > 3.13 && d < 3.15)
+            println(d > 3.13 and d < 3.15)
             println(e)
             println(back)
             println(truncInt)
@@ -351,10 +351,10 @@ final class LilaStep4Tests: XCTestCase {
             "let a: Int16 := 32767\nlet b := a + 1",
             "let a: Int16 := -32768\nlet b := a - 1",
             "let a: Int16 := 20000\nlet b := a * 2",
-            "let a: Int16 := -32768\nlet b := a / -1",
+            "let a: Int16 := -32768\nlet b := a div -1",
             "let a: Int32 := 2147483647\nlet b := a + 1",
             "let a: Int64 := 9223372036854775807\nlet b := a + 1",
-            "let a: Int64 := -9223372036854775808\nlet b := a / -1",
+            "let a: Int64 := -9223372036854775808\nlet b := a div -1",
             "let a: UInt16 := 65535\nlet b := a + 1",
             "let a: UInt16 := 3\nlet b := a - 5",
             "let a: UInt32 := 4294967295\nlet b := a + 1",
@@ -374,9 +374,9 @@ final class LilaStep4Tests: XCTestCase {
 
     func testDivisionByZeroForIntegersAndFloats() async throws {
         let cases = [
-            "let x: Int16 := 10 / 0",
-            "let x: UInt32 := 10 / 0",
-            "let x := 10 / 0",
+            "let x: Int16 := 10 div 0",
+            "let x: UInt32 := 10 div 0",
+            "let x := 10 div 0",
             "let x := 1.0 / 0.0",
             "let x := 0.0 / 0.0",
             "let x := 1.0 / -0.0",
@@ -393,11 +393,11 @@ final class LilaStep4Tests: XCTestCase {
     func testIntegerDivisionTruncatesTowardZero() async throws {
         let source = """
         fn main() {
-            println(7 / 2)
-            println(-7 / 2)
+            println(7 div 2)
+            println(-7 div 2)
             let neg: Int := -2
-            println(7 / neg)
-            println(-7 / neg)
+            println(7 div neg)
+            println(-7 div neg)
         }
         """
         let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
@@ -1004,7 +1004,7 @@ final class LilaStep4Tests: XCTestCase {
 
         // Runtime error mid-line rolls back variable bindings and mutations
         await assertThrowsAsync(try await LilaInterpreter.runInteractiveAndCaptureOutput(
-            source: "x := 2; let temp := 10; let crash := 1 / 0",
+            source: "x := 2; let temp := 10; let crash := 1 div 0",
             environment: env
         )) { err in
             XCTAssertEqual(err as? LilaRuntimeError, .divisionByZero)

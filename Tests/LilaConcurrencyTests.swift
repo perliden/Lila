@@ -315,7 +315,7 @@ final class LilaConcurrencyTests: XCTestCase {
             comptime {
                 let args := reflect.args(job)
                 let retName := reflect.returnType(job).name()
-                if retName != "Int64" || args.count() < 1 || !reflect.isPure(job) {
+                if retName != "Int64" or args.count() < 1 or not reflect.isPure(job) {
                     compileError("unexpected invocation metadata")
                 }
             }
@@ -403,33 +403,33 @@ final class LilaConcurrencyTests: XCTestCase {
             if retType.name() != "Choice" {
                 compileError("expected Choice returnType")
             }
-            if !reflect.isUnion(retType) || reflect.isStruct(retType) {
+            if not reflect.isUnion(retType) or reflect.isStruct(retType) {
                 compileError("Choice should be union")
             }
             let vars := reflect.variants(retType)
             if vars.count() != 2 {
                 compileError("expected 2 variants")
             }
-            if vars.get(1).fieldCount() != 2 || vars.get(1).fieldTypeHandle(1).name() != "Bool" {
+            if vars.get(1).fieldCount() != 2 or vars.get(1).fieldTypeHandle(1).name() != "Bool" {
                 compileError("variant fieldTypeHandle mismatch")
             }
 
             let fields := reflect.fields(Pair)
-            if fields.count() != 2 || fields.get(0).type().name() != "Int64" {
+            if fields.count() != 2 or fields.get(0).type().name() != "Int64" {
                 compileError("struct field type() mismatch")
             }
 
             let ps := reflect.params(calc)
-            if !reflect.isPointer(ps.get(0).type()) || reflect.pointerAccess(ps.get(0).type()) != "single" {
+            if not reflect.isPointer(ps.get(0).type()) or reflect.pointerAccess(ps.get(0).type()) != "single" {
                 compileError("param 0 pointer reflection mismatch")
             }
-            if reflect.pointerAccess(ps.get(1).type()) != "multiple" || reflect.isPointerMutable(ps.get(1).type()) {
+            if reflect.pointerAccess(ps.get(1).type()) != "multiple" or reflect.isPointerMutable(ps.get(1).type()) {
                 compileError("param 1 pointer reflection mismatch")
             }
             if reflect.pointerAccess(ps.get(2).type()) != "local" {
                 compileError("param 2 pointer reflection mismatch")
             }
-            if !reflect.isNewtype(reflect.pointee(ps.get(2).type())) {
+            if not reflect.isNewtype(reflect.pointee(ps.get(2).type())) {
                 compileError("pointee should be newtype UserId")
             }
             if reflect.underlyingType(reflect.pointee(ps.get(2).type())).name() != "Int64" {
@@ -443,7 +443,7 @@ final class LilaConcurrencyTests: XCTestCase {
             let a0Access := comptime reflect.args(inv).get(0).access()
             let a0Trans := comptime reflect.args(inv).get(0).isTransferred()
             let a2Access := comptime reflect.args(inv).get(2).access()
-            if argCnt == 3 && a0Trans && a0Access == "single" && a2Access == "local" {
+            if argCnt == 3 and a0Trans and a0Access == "single" and a2Access == "local" {
                 return "3->" ++ rName
             }
             return "bad"
@@ -762,7 +762,7 @@ final class LilaConcurrencyTests: XCTestCase {
         let detachedThreadErrorHaltsMain = """
         fn failSoon() {
             var x := 0
-            let _ := 10 / x
+            let _ := 10 div x
         }
 
         fn main() {
@@ -837,10 +837,10 @@ final class LilaConcurrencyTests: XCTestCase {
         fn ioCaller() -> String {
             comptime {
                 let effs := reflect.callerSideEffects()
-                if effs.count() != 1 || effs[0] != "IO" {
+                if effs.count() != 1 or effs[0] != "IO" {
                     compileError("expected IO in callerSideEffects")
                 }
-                if !reflect.callerPermitsSideEffect("IO.Console") {
+                if not reflect.callerPermitsSideEffect("IO.Console") {
                     compileError("expected IO to permit IO.Console")
                 }
                 if reflect.callerPermitsSideEffect("Time") {

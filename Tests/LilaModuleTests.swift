@@ -39,7 +39,7 @@ final class LilaModuleTests: XCTestCase {
 
         public module Statistics {
             public fn calculateMean(a: Int, b: Int) -> Int {
-                return (a + b) / 2
+                return (a + b) div 2
             }
         }
 
@@ -925,7 +925,7 @@ final class LilaModuleTests: XCTestCase {
         module math.statistics
 
         public fn scaledMean(a: Int, b: Int) -> Int {
-            return ((a + b) / 2) * internalScale()
+            return ((a + b) div 2) * internalScale()
         }
         """)
         let mainFile = ("main.lila", """
@@ -1128,7 +1128,7 @@ final class LilaModuleTests: XCTestCase {
         """)
         try writeTempFile("clean_proj/math/statistics/mean.lila", """
         module math.statistics
-        public fn mean2(a: Int, b: Int) -> Int = (a + b) / 2
+        public fn mean2(a: Int, b: Int) -> Int = (a + b) div 2
         """)
         try writeTempFile("clean_proj/main.lila", """
         fn main() {
@@ -1149,7 +1149,7 @@ final class LilaModuleTests: XCTestCase {
         let mismatchDir = tempRoot.appendingPathComponent("mismatch_proj")
         try writeTempFile("mismatch_proj/math/wrong_dir/mean.lila", """
         module math.statistics
-        public fn mean2(a: Int, b: Int) -> Int = (a + b) / 2
+        public fn mean2(a: Int, b: Int) -> Int = (a + b) div 2
         """)
         try writeTempFile("mismatch_proj/main.lila", """
         fn main() {

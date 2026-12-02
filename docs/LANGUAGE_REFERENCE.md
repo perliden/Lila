@@ -62,11 +62,11 @@ In interactive REPL mode (`lila`), immediate statements and expressions can be e
 LILA provides platform-independent fixed-width numeric types, strings, booleans, `Void`, user-defined `struct`, `union`, and `object` types, first-class function types, generic type instantiations, associated type projections, nominal `newtype`s, and compile-time `alias`es. All numeric types have fixed widths regardless of whether the host or target is 32-bit or 64-bit; there are no platform-dependent native-sized numeric types.
 
 ### Integer Types
-8-bit integer types (`Int8`, `UInt8`) are not included in the current language version.
 
 #### Signed Integers
 | Type | Width | Minimum | Maximum |
 |---|---:|---:|---:|
+| `Int8` | 8 bits | `-128` | `127` |
 | `Int16` | 16 bits | `-32,768` | `32,767` |
 | `Int32` | 32 bits | `-2,147,483,648` | `2,147,483,647` |
 | `Int64` | 64 bits | `-9,223,372,036,854,775,808` | `9,223,372,036,854,775,807` |
@@ -74,6 +74,7 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 #### Unsigned Integers
 | Type | Width | Minimum | Maximum |
 |---|---:|---:|---:|
+| `UInt8` | 8 bits | `0` | `255` |
 | `UInt16` | 16 bits | `0` | `65,535` |
 | `UInt32` | 32 bits | `0` | `4,294,967,295` |
 | `UInt64` | 64 bits | `0` | `18,446,744,073,709,551,615` |
@@ -112,11 +113,12 @@ LILA provides platform-independent fixed-width numeric types, strings, booleans,
 
 ### Literals
 - **Integer Literals**:
+  - Supported bases: decimal (`42`), binary (`0b1100`, `0B1100`), octal (`0o77`, `0O77`), and hexadecimal (`0xFF`, `0XFF`), with optional interior underscore digit separators (`1_000_000`, `0b1100_1010`, `0xFF_00`).
   - Default to `Int` (`Int64`) when no integer type context is provided (`let a := 100` has type `Int64`).
-  - Adopt the declared integer type directly when assigned to a binding, parameter, field, or operand with an explicit integer type (`let b: Int32 := 200`, `let c: UInt16 := 500`), or when used in a generic context constrained by an integer typespec (`T: Integer`, `T: SignedInt`, `T: UnsignedInt`).
+  - Adopt the declared integer type directly when assigned to a binding, parameter, field, or operand with an explicit integer type (`let b: Int8 := -128`, `let c: UInt16 := 500`), or when used in a generic context constrained by an integer typespec (`T: Integer`, `T: SignedInt`, `T: UnsignedInt`).
   - Integer literals do **not** implicitly convert to floating-point types (`let f: Float := 1` is a compile-time error; write `1.0` or `Float(1)`).
-  - The compiler verifies at compile time that the literal fits within the destination integer type's range (e.g., `let v: UInt16 := 70000` or `let u: UInt16 := -1` fails to compile).
-  - Minimum signed integer literals (`-32768` for `Int16`, `-2147483648` for `Int32`, `-9223372036854775808` for `Int64`) are valid directly as literals.
+  - The compiler verifies at compile time that the literal fits within the destination integer type's range (e.g., `let v: UInt8 := 256` or `let u: UInt16 := -1` fails to compile).
+  - Minimum signed integer literals (`-128` for `Int8`, `-32768` for `Int16`, `-2147483648` for `Int32`, `-9223372036854775808` for `Int64`) are valid directly as literals (including in non-decimal bases such as `-0x80`).
   - Type suffixes such as `100u32` or `100u64` are not supported and produce a parse error.
 - **Floating-Point Literals**:
   - Written with a decimal point and fractional digits (with optional scientific exponent `[eE][+-]?[0-9]+`, e.g., `3.14`, `-0.5`, `1.0e20`).
@@ -164,11 +166,19 @@ let x: Float := 2.5
 let sum := Float(n) + x        // Valid: Float (Float64)
 ```
 
-### Checked Integer Arithmetic, IEEE 754 Floats & Division
-- **Checked Integer Overflow**: All integer arithmetic (`+`, `-`, `*`, `/`, and unary `-` on signed integers) is always checked in every build configuration. Overflow or unsigned underflow produces a runtime integer overflow error; silent wrapping is not permitted.
-- **Integer Division Truncation**: Integer division truncates toward zero (e.g., `7 / 2 == 3`, `-7 / 2 == -3`).
+### Checked Integer Arithmetic, Bitwise Operations, IEEE 754 Floats & Division
+- **Checked Integer Overflow**: All integer arithmetic (`+`, `-`, `*`, `div`, `mod`, and unary `-` on signed integers) is always checked in every build configuration. Overflow or unsigned underflow produces a runtime integer overflow error; silent wrapping is not permitted.
+- **Floating-Point vs. Integer Division (`/` vs. `div` and `mod`)**:
+  - `/` is exclusively for floating-point division (`Float32` and `Float64`); using `/` with integer operands produces a compile-time diagnostic directing to `div` and `mod`.
+  - `div` is exclusively for integer division and truncates toward zero (e.g., `7 div 2 == 3`, `-7 div 3 == -2`).
+  - `mod` is exclusively for integer remainder following truncating division (e.g., `-7 mod 3 == -1`, `7 mod -3 == 1`).
+- **Bitwise Operations (`bitAnd`, `bitOr`, `bitXor`, `bitNot`, `shl`, `shr`)**:
+  - Available for integer types only (`Int8`–`Int64`, `UInt8`–`UInt64`).
+  - Operate on the fixed-width two's complement (signed) or unsigned bit representation of the integer type without arithmetic overflow.
+  - `shl` (left shift) and `shr` (logical right shift) both fill vacated bits with zero (`0`), including for negative signed integers (`Int8(-1) shr 1 == 127`).
+  - The shift amount must have the same integer type as the left operand and must lie in `0..<bitWidth`; negative shift amounts or shift amounts `>= bitWidth` produce a runtime error (or compile-time error in `comptime`).
 - **Floating-Point Arithmetic (IEEE 754)**: Floating-point `+`, `-`, `*`, and unary `-` on `Float32` and `Float64` are not overflow-checked and follow IEEE 754 semantics: overflow produces positive or negative infinity (`inf` / `-inf`), and invalid operations such as subtracting infinities produce `nan`.
-- **Division by Zero (Intentional Language Rule)**: Unlike standard IEEE 754 floating-point division, dividing by zero (`0`, `0.0`, or `-0.0`) produces a runtime division-by-zero error for **both** integer types and floating-point types (`Float32` and `Float64`).
+- **Division by Zero (Intentional Language Rule)**: Unlike standard IEEE 754 floating-point division, dividing by zero (`0`, `0.0`, or `-0.0`) produces a runtime division-by-zero error for **both** integer operations (`div`, `mod`) and floating-point division (`/` on `Float32` and `Float64`).
 
 ---
 
@@ -179,12 +189,17 @@ Operators are evaluated according to the following precedence levels (highest to
 | Level | Operators | Associativity | Description | Type Rules |
 |---|---|---|---|---|
 | **1. Primary & Postfix** | `(expr)`, literals, `[e1, e2]`, variables, `self`, `f(...)`, `f<T>(...)`, `T(...)`, `p.x`, `p.m(...)`, `a[i]`, `expr(...)` | **Left** (postfix chaining) | Grouping, atomic values, array literals, calls, generic calls, conversions, member access, method calls, subscripting | - |
-| **2. Unary** | `-`, `!` | **Right** | Arithmetic negation and logical NOT | `-SignedInt -> SignedInt`<br>`-Float -> Float`<br>`!Bool -> Bool`<br>Or custom `operator -(v: Self)` / `operator !(v: Self)` |
-| **3. Multiplicative** | `*`, `/` | **Left** | Multiplication and division | `N * N -> N`, `N / N -> N` (same numeric type `N`)<br>Or custom `operator *` / `operator /` |
+| **2. Unary** | `-`, `not`, `bitNot` | **Right** | Arithmetic negation, Boolean NOT, and bitwise NOT | `-SignedInt -> SignedInt`<br>`-Float -> Float`<br>`not Bool -> Bool`<br>`bitNot Integer -> Integer`<br>Or custom `operator -(v: Self)` / `operator not(v: Self)` / `operator bitNot(v: Self)` |
+| **3. Multiplicative** | `*`, `/`, `div`, `mod` | **Left** | Multiplication, floating-point division, integer division, and integer remainder | `N * N -> N` (same numeric type `N`)<br>`F / F -> F` (same `FloatingPoint` type `F`)<br>`I div I -> I`, `I mod I -> I` (same `Integer` type `I`)<br>Or custom `operator *` / `/` / `div` / `mod` |
 | **4. Additive & Concat** | `+`, `-`, `++` | **Left** | Arithmetic add/subtract and string concatenation | `N + N -> N`, `N - N -> N`<br>`String ++ String -> String`<br>Or custom `operator +` / `-` / `++` |
-| **5. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool` (supported non-`Void` types; excludes function types and un-overridden composites containing function types)<br>`N [<, <=, >, >=] N -> Bool` (same numeric type `N`)<br>Or custom `operator ==` / `!=` / `<` / `<=` / `>` / `>=` (any non-`Void` return type) |
-| **6. Logical AND** | `&&` | **Left** | Short-circuiting logical conjunction | `Bool && Bool -> Bool` |
-| **7. Logical OR** | `\|\|` | **Left** | Short-circuiting logical disjunction | `Bool \|\| Bool -> Bool` |
+| **5. Shift** | `shl`, `shr` | **Left** | Logical bit shift left and right (zero-fill) | `I shl I -> I`, `I shr I -> I` (same `Integer` type `I`)<br>Or custom `operator shl` / `shr` |
+| **6. Bitwise AND** | `bitAnd` | **Left** | Fixed-width bitwise AND | `I bitAnd I -> I` (same `Integer` type `I`)<br>Or custom `operator bitAnd` |
+| **7. Bitwise XOR** | `bitXor` | **Left** | Fixed-width bitwise XOR | `I bitXor I -> I` (same `Integer` type `I`)<br>Or custom `operator bitXor` |
+| **8. Bitwise OR** | `bitOr` | **Left** | Fixed-width bitwise OR | `I bitOr I -> I` (same `Integer` type `I`)<br>Or custom `operator bitOr` |
+| **9. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool` (supported non-`Void` types; excludes function types and un-overridden composites containing function types)<br>`N [<, <=, >, >=] N -> Bool` (same numeric type `N`)<br>Or custom `operator ==` / `!=` / `<` / `<=` / `>` / `>=` (any non-`Void` return type) |
+| **10. Boolean AND** | `and` | **Left** | Short-circuiting Boolean conjunction | `Bool and Bool -> Bool` |
+| **11. Boolean XOR** | `xor` | **Left** | Boolean exclusive OR | `Bool xor Bool -> Bool` |
+| **12. Boolean OR** | `or` | **Left** | Short-circuiting Boolean disjunction | `Bool or Bool -> Bool` |
 
 ### Built-In Equality Summary
 | Type | Built-In `==` / `!=` Behavior |
@@ -200,17 +215,18 @@ Operators are evaluated according to the following precedence levels (highest to
 
 > [!NOTE]
 > **Short-Circuit Evaluation**:
-> - `&&` evaluates its left operand first; if `false`, the right operand is not evaluated.
-> - `||` evaluates its left operand first; if `true`, the right operand is not evaluated.
+> - `and` evaluates its left operand first; if `false`, the right operand is not evaluated.
+> - `or` evaluates its left operand first; if `true`, the right operand is not evaluated.
+> - `xor` evaluates both operands.
 >
 > **Unary Minus & Negative Literals**:
-> - In prefix / expression-start position (such as `-42`, `f(-5)`, or `1 + -2`), `-` immediately followed by digits parses as a negative literal (allowing minimum signed literals like `-32768`, `-2147483648`, and `-9223372036854775808`).
+> - In prefix / expression-start position (such as `-42`, `-0x80`, `f(-5)`, or `1 + -2`), `-` immediately followed by digits parses as a negative literal (allowing minimum signed literals like `-128`, `-32768`, `-2147483648`, and `-9223372036854775808`).
 > - Because `-` immediately followed by digits parses as a negative literal primary, postfix operators bind directly to it (`-5.abs()` parses as `(-5).abs()`), whereas unary `-` on non-literal expressions has lower precedence than postfix operators (`-x.abs()` parses as `-(x.abs())`).
 > - After an expression (such as `x-1` or `5-3`), `-` always parses as binary subtraction.
 > - Unary `-` applied to signed integer variables or subexpressions checks for overflow at runtime (e.g., negating `-9223372036854775808` throws a runtime integer overflow error). Unary `-` on unsigned integer types is a compile-time error.
 >
 > **Non-associative & Custom Comparisons**:
-> - Chaining comparisons such as `a < b < c` is rejected at parse time. Use logical operators instead: `(a < b) && (b < c)`.
+> - Chaining comparisons such as `a < b < c` is rejected at parse time. Use Boolean operators instead: `(a < b) and (b < c)`.
 > - Custom comparison operators may return any non-`Void` type (not strictly `Bool`). Overriding `operator ==` does not automatically generate `operator !=`; define both if both are needed.
 >
 > **Disambiguating `<` vs. Generic Arguments**:
@@ -383,8 +399,8 @@ object Person {
 - **Associated Type Bindings (`type AssocName = Type`)**:
   - Supply concrete or parameterized types for typespecs requiring associated types (e.g., `type Element = T`). Inside the object's signatures, `Element` or `Self.Element` resolves to the bound type.
 - **Custom Operators (`[public | private] operator <op>(...) -> Ret`)**:
-  - Overloadable binary operators: `+`, `-`, `*`, `/`, `++`, `==`, `!=`, `<`, `<=`, `>`, `>=` (require 2 parameters, at least one of type `Self`, non-`Void` return type).
-  - Overloadable unary operators: `-`, `!` (require 1 parameter of type `Self`, non-`Void` return type).
+  - Overloadable binary operators: `+`, `-`, `*`, `/`, `div`, `mod`, `++`, `shl`, `shr`, `bitAnd`, `bitXor`, `bitOr`, `==`, `!=`, `<`, `<=`, `>`, `>=` (require 2 parameters, at least one of type `Self`, non-`Void` return type).
+  - Overloadable unary operators: `-`, `not`, `bitNot` (require 1 parameter of type `Self`, non-`Void` return type).
   - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (`LP011`).
 - **Mutating Methods & Value Semantics**:
   - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or a `deinit` struct/object), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
@@ -576,8 +592,8 @@ LILA pre-defines five **sealed** numeric category typespecs:
 
 | Built-In Typespec | Meaning / Membership |
 |---|---|
-| `SignedInt` | `Int16 \| Int32 \| Int64` |
-| `UnsignedInt` | `UInt16 \| UInt32 \| UInt64` |
+| `SignedInt` | `Int8 \| Int16 \| Int32 \| Int64` |
+| `UnsignedInt` | `UInt8 \| UInt16 \| UInt32 \| UInt64` |
 | `Integer` | `SignedInt \| UnsignedInt` |
 | `FloatingPoint` | `Float32 \| Float64` |
 | `Number` | `Integer \| FloatingPoint` |
@@ -596,8 +612,8 @@ Built-in value types are a special case whose implementations and conformances a
 
 | Built-In Types | Compiler-Registered Conformances |
 |---|---|
-| `Int16`, `Int32`, `Int64` (`Int`) | `Equatable`, `Comparable`, `Hashable`, `SignedInt`, `Integer`, `Number` |
-| `UInt16`, `UInt32`, `UInt64` | `Equatable`, `Comparable`, `Hashable`, `UnsignedInt`, `Integer`, `Number` |
+| `Int8`, `Int16`, `Int32`, `Int64` (`Int`) | `Equatable`, `Comparable`, `Hashable`, `SignedInt`, `Integer`, `Number` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | `Equatable`, `Comparable`, `Hashable`, `UnsignedInt`, `Integer`, `Number` |
 | `Float32`, `Float64` (`Float`) | `Equatable`, `Comparable`, `Hashable`, `FloatingPoint`, `Number` |
 | `String`, `Bool` | `Equatable`, `Comparable`, `Hashable` |
 
@@ -1167,4 +1183,4 @@ The following features remain outside the current language version:
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
 6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-7. **Additional Operators, Syntax & Static Analyses**: Modulo (`%`) and bitwise operators, `else if` clauses, 8-bit integers (`Int8`/`UInt8`), static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and compile-time definite-return analysis.
+7. **Additional Syntax & Static Analyses**: `else if` clauses, static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and compile-time definite-return analysis.

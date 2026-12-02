@@ -81,7 +81,7 @@ public fn any<T>(items: Array<T>, pred: local ptr @pure (T) -> Bool) -> Bool {
 public fn all<T>(items: Array<T>, pred: local ptr @pure (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
-        if !pred(items.get(i)) {
+        if not pred(items.get(i)) {
             return false
         }
         i := i + 1
@@ -123,7 +123,7 @@ public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
         return arr
     }
     // Build max-heap
-    var start := n / 2 - 1
+    var start := n div 2 - 1
     while start >= 0 {
         var root := start
         while root * 2 + 1 < n {
@@ -133,7 +133,7 @@ public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
                 swapIdx := left
             }
             let right := left + 1
-            if right < n && arr.get(swapIdx).compare(arr.get(right)) < 0 {
+            if right < n and arr.get(swapIdx).compare(arr.get(right)) < 0 {
                 swapIdx := right
             }
             if swapIdx == root {
@@ -156,7 +156,7 @@ public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
                 swapIdx := left
             }
             let right := left + 1
-            if right < end && arr.get(swapIdx).compare(arr.get(right)) < 0 {
+            if right < end and arr.get(swapIdx).compare(arr.get(right)) < 0 {
                 swapIdx := right
             }
             if swapIdx == root {
@@ -177,7 +177,7 @@ public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
     if n <= 1 {
         return arr
     }
-    var start := n / 2 - 1
+    var start := n div 2 - 1
     while start >= 0 {
         var root := start
         while root * 2 + 1 < n {
@@ -187,7 +187,7 @@ public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
                 swapIdx := left
             }
             let right := left + 1
-            if right < n && cmp(arr.get(swapIdx), arr.get(right)) < 0 {
+            if right < n and cmp(arr.get(swapIdx), arr.get(right)) < 0 {
                 swapIdx := right
             }
             if swapIdx == root {
@@ -209,7 +209,7 @@ public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
                 swapIdx := left
             }
             let right := left + 1
-            if right < end && cmp(arr.get(swapIdx), arr.get(right)) < 0 {
+            if right < end and cmp(arr.get(swapIdx), arr.get(right)) < 0 {
                 swapIdx := right
             }
             if swapIdx == root {
@@ -228,7 +228,7 @@ public fn binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Optio
     var lo := 0
     var hi := sortedItems.count()
     while lo < hi {
-        let mid := lo + (hi - lo) / 2
+        let mid := lo + (hi - lo) div 2
         let c := sortedItems.get(mid).compare(target)
         if c == 0 {
             return Some(mid)

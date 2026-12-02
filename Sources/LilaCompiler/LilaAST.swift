@@ -185,9 +185,11 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
 }
 
 public indirect enum LilaType: Equatable, Hashable, Sendable {
+    case int8
     case int16
     case int32
     case int64
+    case uint8
     case uint16
     case uint32
     case uint64
@@ -237,8 +239,8 @@ public enum LilaConstValue: Equatable, Hashable, Sendable {
 extension LilaType {
     /// Built-in primitive and alias type names that cannot be redefined.
     public static let builtInTypeNames: Set<String> = [
-        "Int", "Int16", "Int32", "Int64",
-        "UInt16", "UInt32", "UInt64",
+        "Int", "Int8", "Int16", "Int32", "Int64",
+        "UInt8", "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
         "Invocation", "LiThreadHandle", "ReflectType",
@@ -255,9 +257,11 @@ extension LilaType {
     /// `Int` is an alias for `Int64` and `Float` is an alias for `Float64`.
     public init(name: String) {
         switch name {
+        case "Int8": self = .int8
         case "Int16": self = .int16
         case "Int32": self = .int32
         case "Int64", "Int": self = .int64
+        case "UInt8": self = .uint8
         case "UInt16": self = .uint16
         case "UInt32": self = .uint32
         case "UInt64": self = .uint64
@@ -275,9 +279,11 @@ extension LilaType {
     /// Canonical user-friendly name of the type for error messages and documentation.
     public var descriptionName: String {
         switch self {
+        case .int8: return "Int8"
         case .int16: return "Int16"
         case .int32: return "Int32"
         case .int64: return "Int64"
+        case .uint8: return "UInt8"
         case .uint16: return "UInt16"
         case .uint32: return "UInt32"
         case .uint64: return "UInt64"
@@ -332,14 +338,14 @@ extension LilaType {
 
     public var isSignedInteger: Bool {
         switch self {
-        case .int16, .int32, .int64: return true
+        case .int8, .int16, .int32, .int64: return true
         default: return false
         }
     }
 
     public var isUnsignedInteger: Bool {
         switch self {
-        case .uint16, .uint32, .uint64: return true
+        case .uint8, .uint16, .uint32, .uint64: return true
         default: return false
         }
     }
@@ -361,8 +367,8 @@ extension LilaType {
 
     public var isBuiltInValueType: Bool {
         switch self {
-        case .int16, .int32, .int64,
-             .uint16, .uint32, .uint64,
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
              .float32, .float64,
              .string, .bool:
             return true
@@ -390,6 +396,7 @@ extension LilaType {
 public enum LilaUnaryOp: Equatable, Sendable {
     case negate
     case not
+    case bitNot
 }
 
 public enum LilaBinaryOp: Equatable, Sendable {
@@ -397,6 +404,8 @@ public enum LilaBinaryOp: Equatable, Sendable {
     case subtract
     case multiply
     case divide
+    case intDivide
+    case intModulo
     case concat
     case equal
     case notEqual
@@ -406,6 +415,12 @@ public enum LilaBinaryOp: Equatable, Sendable {
     case greaterThanOrEqual
     case logicalAnd
     case logicalOr
+    case logicalXor
+    case bitAnd
+    case bitOr
+    case bitXor
+    case shl
+    case shr
 
     public var symbol: String {
         switch self {
@@ -413,6 +428,8 @@ public enum LilaBinaryOp: Equatable, Sendable {
         case .subtract: return "-"
         case .multiply: return "*"
         case .divide: return "/"
+        case .intDivide: return "div"
+        case .intModulo: return "mod"
         case .concat: return "++"
         case .equal: return "=="
         case .notEqual: return "!="
@@ -420,8 +437,14 @@ public enum LilaBinaryOp: Equatable, Sendable {
         case .lessThanOrEqual: return "<="
         case .greaterThan: return ">"
         case .greaterThanOrEqual: return ">="
-        case .logicalAnd: return "&&"
-        case .logicalOr: return "||"
+        case .logicalAnd: return "and"
+        case .logicalOr: return "or"
+        case .logicalXor: return "xor"
+        case .bitAnd: return "bitAnd"
+        case .bitOr: return "bitOr"
+        case .bitXor: return "bitXor"
+        case .shl: return "shl"
+        case .shr: return "shr"
         }
     }
 }
@@ -431,6 +454,8 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
     case subtract = "-"
     case multiply = "*"
     case divide = "/"
+    case intDivide = "div"
+    case intModulo = "mod"
     case concat = "++"
     case equal = "=="
     case notEqual = "!="
@@ -438,14 +463,20 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
     case lessThanOrEqual = "<="
     case greaterThan = ">"
     case greaterThanOrEqual = ">="
-    case not = "!"
+    case not = "not"
+    case bitAnd = "bitAnd"
+    case bitOr = "bitOr"
+    case bitXor = "bitXor"
+    case bitNot = "bitNot"
+    case shl = "shl"
+    case shr = "shr"
 
     public var allowsUnary: Bool {
-        self == .subtract || self == .not
+        self == .subtract || self == .not || self == .bitNot
     }
 
     public var allowsBinary: Bool {
-        self != .not
+        self != .not && self != .bitNot
     }
 
     public var mangledName: String {
@@ -454,6 +485,8 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .subtract: return "sub"
         case .multiply: return "mul"
         case .divide: return "div"
+        case .intDivide: return "idiv"
+        case .intModulo: return "mod"
         case .concat: return "concat"
         case .equal: return "eq"
         case .notEqual: return "neq"
@@ -462,6 +495,12 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .greaterThan: return "gt"
         case .greaterThanOrEqual: return "gte"
         case .not: return "not"
+        case .bitAnd: return "bitand"
+        case .bitOr: return "bitor"
+        case .bitXor: return "bitxor"
+        case .bitNot: return "bitnot"
+        case .shl: return "shl"
+        case .shr: return "shr"
         }
     }
 
@@ -471,6 +510,8 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .subtract: return .subtract
         case .multiply: return .multiply
         case .divide: return .divide
+        case .intDivide: return .intDivide
+        case .intModulo: return .intModulo
         case .concat: return .concat
         case .equal: return .equal
         case .notEqual: return .notEqual
@@ -478,7 +519,12 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .lessThanOrEqual: return .lessThanOrEqual
         case .greaterThan: return .greaterThan
         case .greaterThanOrEqual: return .greaterThanOrEqual
-        case .not: return nil
+        case .bitAnd: return .bitAnd
+        case .bitOr: return .bitOr
+        case .bitXor: return .bitXor
+        case .shl: return .shl
+        case .shr: return .shr
+        case .not, .bitNot: return nil
         }
     }
 
@@ -486,6 +532,7 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         switch self {
         case .subtract: return .negate
         case .not: return .not
+        case .bitNot: return .bitNot
         default: return nil
         }
     }
@@ -496,6 +543,8 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .subtract: self = .subtract
         case .multiply: self = .multiply
         case .divide: self = .divide
+        case .intDivide: self = .intDivide
+        case .intModulo: self = .intModulo
         case .concat: self = .concat
         case .equal: self = .equal
         case .notEqual: self = .notEqual
@@ -503,7 +552,12 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .lessThanOrEqual: self = .lessThanOrEqual
         case .greaterThan: self = .greaterThan
         case .greaterThanOrEqual: self = .greaterThanOrEqual
-        case .logicalAnd, .logicalOr:
+        case .bitAnd: self = .bitAnd
+        case .bitOr: self = .bitOr
+        case .bitXor: self = .bitXor
+        case .shl: self = .shl
+        case .shr: self = .shr
+        case .logicalAnd, .logicalOr, .logicalXor:
             fatalError("logical operators cannot be overloaded as typespec operators")
         }
     }
@@ -512,7 +566,87 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         switch unaryOp {
         case .negate: self = .subtract
         case .not: self = .not
+        case .bitNot: self = .bitNot
         }
+    }
+}
+
+/// Shared parsing helpers for decimal, binary (`0b`), octal (`0o`), hexadecimal (`0x`), and underscore-separated numeric literals.
+public enum LilaNumericLiteralParser {
+    private static func splitSignAndRadix(_ raw: String) -> (isNeg: Bool, radix: Int, digits: String)? {
+        let cleaned = raw.filter { $0 != "_" }
+        guard !cleaned.isEmpty else { return nil }
+        var body = Substring(cleaned)
+        var isNeg = false
+        if body.first == "-" {
+            isNeg = true
+            body = body.dropFirst()
+        }
+        guard !body.isEmpty else { return nil }
+        if body.hasPrefix("0b") || body.hasPrefix("0B") {
+            let digits = String(body.dropFirst(2))
+            guard !digits.isEmpty else { return nil }
+            return (isNeg, 2, digits)
+        }
+        if body.hasPrefix("0o") || body.hasPrefix("0O") {
+            let digits = String(body.dropFirst(2))
+            guard !digits.isEmpty else { return nil }
+            return (isNeg, 8, digits)
+        }
+        if body.hasPrefix("0x") || body.hasPrefix("0X") {
+            let digits = String(body.dropFirst(2))
+            guard !digits.isEmpty else { return nil }
+            return (isNeg, 16, digits)
+        }
+        return (isNeg, 10, String(body))
+    }
+
+    public static func parseSigned<T: FixedWidthInteger & SignedInteger>(_ raw: String, as type: T.Type) -> T? {
+        guard let (isNeg, radix, digits) = splitSignAndRadix(raw) else { return nil }
+        return T((isNeg ? "-" : "") + digits, radix: radix)
+    }
+
+    public static func parseUnsigned<T: FixedWidthInteger & UnsignedInteger>(_ raw: String, as type: T.Type) -> T? {
+        guard let (isNeg, radix, digits) = splitSignAndRadix(raw), !isNeg else { return nil }
+        return T(digits, radix: radix)
+    }
+
+    public static func parseDouble(_ raw: String) -> Double? {
+        let cleaned = raw.filter { $0 != "_" }
+        guard !cleaned.isEmpty else { return nil }
+        return Double(cleaned)
+    }
+
+    public static func parseFloat(_ raw: String) -> Float? {
+        let cleaned = raw.filter { $0 != "_" }
+        guard !cleaned.isEmpty else { return nil }
+        return Float(cleaned)
+    }
+}
+
+/// Shared fixed-width integer bitwise and shift helpers ensuring uniform logical shift semantics across all evaluators.
+public enum LilaIntegerOps {
+    public static func validateShiftAmount<T: FixedWidthInteger>(_ amount: T) -> Int? {
+        if amount < 0 || amount >= T(T.bitWidth) {
+            return nil
+        }
+        return Int(amount)
+    }
+
+    public static func logicalLeftShift<T: FixedWidthInteger>(_ lhs: T, by shift: Int) -> T {
+        if let v = lhs as? Int8 { return Int8(bitPattern: UInt8(bitPattern: v) &<< shift) as! T }
+        if let v = lhs as? Int16 { return Int16(bitPattern: UInt16(bitPattern: v) &<< shift) as! T }
+        if let v = lhs as? Int32 { return Int32(bitPattern: UInt32(bitPattern: v) &<< shift) as! T }
+        if let v = lhs as? Int64 { return Int64(bitPattern: UInt64(bitPattern: v) &<< shift) as! T }
+        return lhs &<< shift
+    }
+
+    public static func logicalRightShift<T: FixedWidthInteger>(_ lhs: T, by shift: Int) -> T {
+        if let v = lhs as? Int8 { return Int8(bitPattern: UInt8(bitPattern: v) &>> shift) as! T }
+        if let v = lhs as? Int16 { return Int16(bitPattern: UInt16(bitPattern: v) &>> shift) as! T }
+        if let v = lhs as? Int32 { return Int32(bitPattern: UInt32(bitPattern: v) &>> shift) as! T }
+        if let v = lhs as? Int64 { return Int64(bitPattern: UInt64(bitPattern: v) &>> shift) as! T }
+        return lhs &>> shift
     }
 }
 
@@ -895,9 +1029,11 @@ public struct LilaLoweredCapture: Equatable, Sendable {
 public indirect enum LilaExpr: Equatable, Sendable {
     case intLiteral(String)
     case floatLiteral(String)
+    case int8(Int8)
     case int16(Int16)
     case int32(Int32)
     case int64(Int64)
+    case uint8(UInt8)
     case uint16(UInt16)
     case uint32(UInt32)
     case uint64(UInt64)

@@ -27,7 +27,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
 
     @pure
     public fn get(index: Int) -> T {
-        if index < 0 || index >= N {
+        if index < 0 or index >= N {
             __trap("FixedArray index out of bounds")
         }
         return __bufGet<T>(self.storage, index)
@@ -35,7 +35,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
 
     @pure
     public fn tryGet(index: Int) -> Optional<T> {
-        if index < 0 || index >= N {
+        if index < 0 or index >= N {
             return None
         }
         return Some(__bufGet<T>(self.storage, index))
@@ -58,7 +58,7 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
     }
 
     public mutating fn set(index: Int, value: T) {
-        if index < 0 || index >= N {
+        if index < 0 or index >= N {
             __trap("FixedArray index out of bounds")
         }
         self.storage := __bufSet<T>(self.storage, index, value)

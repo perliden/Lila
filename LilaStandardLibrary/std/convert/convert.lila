@@ -53,8 +53,8 @@ public fn intToString(n: Int) -> String {
     }
     var rev := ""
     while cur < 0 {
-        let q := cur / 10
-        let rem := cur - q * 10
+        let q := cur div 10
+        let rem := cur mod 10
         let digit := 0 - rem
         rev := digitToString(digit) ++ rev
         cur := q
@@ -74,8 +74,8 @@ public fn uintToString(n: UInt64) -> String {
     let ten := UInt64(10)
     var rev := ""
     while cur > UInt64(0) {
-        let q := cur / ten
-        let rem := cur - q * ten
+        let q := cur div ten
+        let rem := cur mod ten
         rev := digitToString(Int(rem)) ++ rev
         cur := q
     }
@@ -121,7 +121,7 @@ public fn parseInt(s: String) -> Result<Int, ParseError> {
     var i := start
     while i < len {
         let cp := __strCodePointAt(trimmed, i)
-        if cp < 48 || cp > 57 {
+        if cp < 48 or cp > 57 {
             return Err(ParseError.InvalidFormat(s))
         }
         i := i + 1
@@ -135,7 +135,7 @@ public fn parseInt(s: String) -> Result<Int, ParseError> {
     i := start
     while i < len {
         let d := __strCodePointAt(trimmed, i) - 48
-        if acc < minDiv10 || (acc == minDiv10 && d > limitLast) {
+        if acc < minDiv10 or (acc == minDiv10 and d > limitLast) {
             return Err(ParseError.Overflow(s))
         }
         acc := acc * 10 - d
@@ -150,7 +150,7 @@ public fn parseInt(s: String) -> Result<Int, ParseError> {
 @pure
 public fn parseInt32(s: String) -> Result<Int32, ParseError> {
     let val := try parseInt(s)
-    if val < -2147483648 || val > 2147483647 {
+    if val < -2147483648 or val > 2147483647 {
         return Err(ParseError.Overflow(s))
     }
     return Ok(Int32(val))
@@ -175,7 +175,7 @@ public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
             var i := 1
             while i < len {
                 let cp := __strCodePointAt(trimmed, i)
-                if cp < 48 || cp > 57 {
+                if cp < 48 or cp > 57 {
                     return Err(ParseError.InvalidFormat(s))
                 }
                 i := i + 1
@@ -189,7 +189,7 @@ public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     var i := start
     while i < len {
         let cp := __strCodePointAt(trimmed, i)
-        if cp < 48 || cp > 57 {
+        if cp < 48 or cp > 57 {
             return Err(ParseError.InvalidFormat(s))
         }
         i := i + 1
@@ -200,7 +200,7 @@ public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     i := start
     while i < len {
         let d := __strCodePointAt(trimmed, i) - 48
-        if acc > maxDiv10 || (acc == maxDiv10 && d > 5) {
+        if acc > maxDiv10 or (acc == maxDiv10 and d > 5) {
             return Err(ParseError.Overflow(s))
         }
         acc := acc * ten + UInt64(d)
@@ -215,7 +215,7 @@ public fn parseFloat(s: String) -> Result<Float, ParseError> {
     if __strByteLen(trimmed) == 0 {
         return Err(ParseError.EmptyInput)
     }
-    if !__parseFloatValid(trimmed) {
+    if not __parseFloatValid(trimmed) {
         return Err(ParseError.InvalidFormat(s))
     }
     return Ok(__parseFloatValue(trimmed))

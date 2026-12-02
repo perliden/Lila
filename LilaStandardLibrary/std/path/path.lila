@@ -19,7 +19,7 @@ public fn join(a: String, b: String) -> String {
     if __strByteLen(b) == 0 {
         return a
     }
-    if isAbsolute(b) || __strByteLen(a) == 0 {
+    if isAbsolute(b) or __strByteLen(a) == 0 {
         return b
     }
     if endsWith(a, "/") {
@@ -31,7 +31,7 @@ public fn join(a: String, b: String) -> String {
 @pure
 fileprivate fn trimTrailingSlashes(p: String) -> String {
     var end := __strLen(p)
-    while end > 0 && __strCharAt(p, end - 1) == "/" {
+    while end > 0 and __strCharAt(p, end - 1) == "/" {
         end := end - 1
     }
     if end == 0 {
@@ -91,7 +91,7 @@ public fn basename(p: String) -> String {
 @pure
 public fn extension(p: String) -> Optional<String> {
     let base := basename(p)
-    if __strByteLen(base) == 0 || base == "/" || base == "." || base == ".." {
+    if __strByteLen(base) == 0 or base == "/" or base == "." or base == ".." {
         return None
     }
     let dot := lastIndexOf(base, ".")
@@ -99,7 +99,7 @@ public fn extension(p: String) -> Optional<String> {
         None => { return None }
         Some(idx) => {
             let len := __strLen(base)
-            if idx == 0 || idx + 1 >= len {
+            if idx == 0 or idx + 1 >= len {
                 return None
             }
             return Some(__strSlice(base, idx + 1, len))
@@ -110,7 +110,7 @@ public fn extension(p: String) -> Optional<String> {
 @pure
 public fn stem(p: String) -> String {
     let base := basename(p)
-    if __strByteLen(base) == 0 || base == "/" || base == "." || base == ".." {
+    if __strByteLen(base) == 0 or base == "/" or base == "." or base == ".." {
         return base
     }
     let dot := lastIndexOf(base, ".")
@@ -137,15 +137,15 @@ public fn normalize(p: String) -> String {
     while i < parts.count() {
         let seg := parts.get(i)
         i := i + 1
-        if __strByteLen(seg) == 0 || seg == "." {
+        if __strByteLen(seg) == 0 or seg == "." {
             continue
         }
         if seg == ".." {
             let n := stack.count()
-            if n > 0 && stack.get(n - 1) != ".." {
+            if n > 0 and stack.get(n - 1) != ".." {
                 let _ := stack.pop()
             } else {
-                if !abs {
+                if not abs {
                     stack.add("..")
                 }
             }

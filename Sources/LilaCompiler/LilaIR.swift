@@ -17,9 +17,11 @@ public typealias IRTypeID = Int
 // MARK: - Lowered IR Types
 
 public indirect enum IRType: Equatable, Hashable, Sendable {
+    case int8
     case int16
     case int32
     case int64
+    case uint8
     case uint16
     case uint32
     case uint64
@@ -45,9 +47,11 @@ public indirect enum IRType: Equatable, Hashable, Sendable {
 
     public var displayName: String {
         switch self {
+        case .int8: return "i8"
         case .int16: return "i16"
         case .int32: return "i32"
         case .int64: return "i64"
+        case .uint8: return "u8"
         case .uint16: return "u16"
         case .uint32: return "u32"
         case .uint64: return "u64"
@@ -266,9 +270,11 @@ public struct IRGlobal: Equatable, Sendable {
 // MARK: - Constants & Intrinsics
 
 public enum IRConst: Equatable, Hashable, Sendable {
+    case int8(Int8)
     case int16(Int16)
     case int32(Int32)
     case int64(Int64)
+    case uint8(UInt8)
     case uint16(UInt16)
     case uint32(UInt32)
     case uint64(UInt64)
@@ -282,9 +288,11 @@ public enum IRConst: Equatable, Hashable, Sendable {
 
     public var displayString: String {
         switch self {
+        case .int8(let v): return "\(v)i8"
         case .int16(let v): return "\(v)i16"
         case .int32(let v): return "\(v)i32"
         case .int64(let v): return "\(v)i64"
+        case .uint8(let v): return "\(v)u8"
         case .uint16(let v): return "\(v)u16"
         case .uint32(let v): return "\(v)u32"
         case .uint64(let v): return "\(v)u64"
@@ -619,7 +627,7 @@ public struct IRModule: Equatable, Sendable {
 
     public func typeNeedsDrop(_ lilaType: LilaType) -> Bool {
         switch lilaType {
-        case .int16, .int32, .int64, .uint16, .uint32, .uint64,
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .function, .reflectDescriptor, .constant, .inferred:
             return false
@@ -646,9 +654,11 @@ public struct IRModule: Equatable, Sendable {
 
     public func lowerType(_ lilaType: LilaType) -> IRType {
         switch lilaType {
+        case .int8: return .int8
         case .int16: return .int16
         case .int32: return .int32
         case .int64: return .int64
+        case .uint8: return .uint8
         case .uint16: return .uint16
         case .uint32: return .uint32
         case .uint64: return .uint64

@@ -732,8 +732,10 @@ public final class LilaIRLowerer {
     private func inferExprType(_ expr: LilaExpr) -> LilaType {
         switch expr {
         case .intLiteral, .int64: return .int64
+        case .int8: return .int8
         case .int16: return .int16
         case .int32: return .int32
+        case .uint8: return .uint8
         case .uint16: return .uint16
         case .uint32: return .uint32
         case .uint64: return .uint64
@@ -1946,7 +1948,7 @@ private final class FunctionLowerer {
     private func lowerExpr(_ expr: LilaExpr, recordIfTemp: Bool = false) throws -> (reg: IRReg, irType: IRType) {
         switch expr {
         case .intLiteral(let raw):
-            guard let v = Int64(raw) else {
+            guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {
                 throw LilaIRLowererError.unsupportedConstruct("integer literal '\(raw)' out of Int64 range")
             }
             let r = allocReg(type: .int64)
@@ -1954,19 +1956,23 @@ private final class FunctionLowerer {
             return (r, .int64)
 
         case .floatLiteral(let raw):
-            guard let d = Double(raw), d.isFinite else {
+            guard let d = LilaNumericLiteralParser.parseDouble(raw), d.isFinite else {
                 throw LilaIRLowererError.unsupportedConstruct("invalid float literal '\(raw)'")
             }
             let r = allocReg(type: .float64)
             emit(.loadConst(dst: r, value: .float64(d)))
             return (r, .float64)
 
+        case .int8(let v):
+            let r = allocReg(type: .int8); emit(.loadConst(dst: r, value: .int8(v))); return (r, .int8)
         case .int16(let v):
             let r = allocReg(type: .int16); emit(.loadConst(dst: r, value: .int16(v))); return (r, .int16)
         case .int32(let v):
             let r = allocReg(type: .int32); emit(.loadConst(dst: r, value: .int32(v))); return (r, .int32)
         case .int64(let v):
             let r = allocReg(type: .int64); emit(.loadConst(dst: r, value: .int64(v))); return (r, .int64)
+        case .uint8(let v):
+            let r = allocReg(type: .uint8); emit(.loadConst(dst: r, value: .uint8(v))); return (r, .uint8)
         case .uint16(let v):
             let r = allocReg(type: .uint16); emit(.loadConst(dst: r, value: .uint16(v))); return (r, .uint16)
         case .uint32(let v):
@@ -2095,7 +2101,7 @@ private final class FunctionLowerer {
             popPartialTemps(downTo: partialSaved)
             let resType: IRType
             switch op {
-            case .equal, .notEqual, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
+            case .equal, .notEqual, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .logicalXor:
                 resType = .bool
             case .concat:
                 resType = .string
@@ -3136,7 +3142,7 @@ private final class FunctionLowerer {
 
     private func needsDropForIRType(_ irType: IRType) -> Bool {
         switch irType {
-        case .int16, .int32, .int64, .uint16, .uint32, .uint64,
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
              .function, .reflectDescriptor, .invocationInfo, .ref, .captureCell, .syncObjectType:
             return false
@@ -3194,9 +3200,11 @@ private final class FunctionLowerer {
 
     private func inferLilaType(from irType: IRType) -> LilaType {
         switch irType {
+        case .int8: return .int8
         case .int16: return .int16
         case .int32: return .int32
         case .int64: return .int64
+        case .uint8: return .uint8
         case .uint16: return .uint16
         case .uint32: return .uint32
         case .uint64: return .uint64
@@ -3220,9 +3228,11 @@ private final class FunctionLowerer {
 
     private func typedOneConstant(for irType: IRType) -> IRConst {
         switch irType {
+        case .int8: return .int8(1)
         case .int16: return .int16(1)
         case .int32: return .int32(1)
         case .int64: return .int64(1)
+        case .uint8: return .uint8(1)
         case .uint16: return .uint16(1)
         case .uint32: return .uint32(1)
         case .uint64: return .uint64(1)

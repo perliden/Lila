@@ -17,7 +17,7 @@ fileprivate fn allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
 
 fileprivate fn setBucketIndex(hashVal: UInt64, cap: Int) -> Int {
     let ucap := UInt64(cap)
-    let rem := hashVal - (hashVal / ucap) * ucap
+    let rem := hashVal mod ucap
     return Int(rem)
 }
 
@@ -214,7 +214,7 @@ public object Set<T: Hashable & Equatable> {
         var i := 0
         while i < items.count() {
             let item := items.get(i)
-            if !other.contains(item) {
+            if not other.contains(item) {
                 let _ := result.insert(item)
             }
             i := i + 1
@@ -229,7 +229,7 @@ public object Set<T: Hashable & Equatable> {
         let items := self.toArray()
         var i := 0
         while i < items.count() {
-            if !other.contains(items.get(i)) {
+            if not other.contains(items.get(i)) {
                 return false
             }
             i := i + 1

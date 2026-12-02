@@ -34,7 +34,7 @@ fn safeDivide(a: Int, b: Int) -> Optional<Int> {
     if b == 0 {
         return None
     }
-    return Some(a / b)
+    return Some(a div b)
 }
 
 comptime fn ctLookup(flag: Bool) -> Optional<Int> {
@@ -45,7 +45,7 @@ comptime fn ctLookup(flag: Bool) -> Optional<Int> {
 }
 
 fn makeResource(create: Bool, id: Int) -> Optional<single ptr Resource> {
-    if !create {
+    if not create {
         return None
     }
     return Some(Resource(id: id))

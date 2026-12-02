@@ -33,9 +33,11 @@ extension LilaTypeChecker {
 
     static func mangleType(_ type: LilaType) -> String {
         switch type {
+        case .int8: return "Int8"
         case .int16: return "Int16"
         case .int32: return "Int32"
         case .int64: return "Int64"
+        case .uint8: return "UInt8"
         case .uint16: return "UInt16"
         case .uint32: return "UInt32"
         case .uint64: return "UInt64"
@@ -112,6 +114,11 @@ extension LilaTypeChecker {
                     return ([.bool], .bool)
                 }
                 return nil
+            case .bitNot:
+                if type.isInteger {
+                    return ([type], type)
+                }
+                return nil
             default:
                 return nil
             }
@@ -119,8 +126,18 @@ extension LilaTypeChecker {
         guard arity == 2 else { return nil }
 
         switch op {
-        case .add, .subtract, .multiply, .divide:
+        case .add, .subtract, .multiply:
             if type.isNumeric {
+                return ([type, type], type)
+            }
+            return nil
+        case .divide:
+            if type.isFloat {
+                return ([type, type], type)
+            }
+            return nil
+        case .intDivide, .intModulo, .bitAnd, .bitOr, .bitXor, .shl, .shr:
+            if type.isInteger {
                 return ([type, type], type)
             }
             return nil
@@ -141,7 +158,7 @@ extension LilaTypeChecker {
                 return ([type, type], .bool)
             }
             return nil
-        case .not:
+        case .not, .bitNot:
             return nil
         }
     }
@@ -173,9 +190,11 @@ extension LilaTypeChecker {
 
     static func baseTypeName(of type: LilaType) -> String? {
         switch type {
+        case .int8: return "Int8"
         case .int16: return "Int16"
         case .int32: return "Int32"
         case .int64: return "Int64"
+        case .uint8: return "UInt8"
         case .uint16: return "UInt16"
         case .uint32: return "UInt32"
         case .uint64: return "UInt64"
@@ -604,8 +623,17 @@ extension LilaTypeChecker {
         caps.isFloat = float
         caps.isNumeric = caps.isInteger || float
         let pureAnn = LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: true)
-        for op in [LilaOperatorSymbol.add, .subtract, .multiply, .divide] {
+        for op in [LilaOperatorSymbol.add, .subtract, .multiply] {
             caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], selfType, pureAnn)]
+        }
+        if float {
+            caps.operators[OperatorKey(op: .divide, arity: 2)] = [([selfType, selfType], selfType, pureAnn)]
+        }
+        if caps.isInteger {
+            for op in [LilaOperatorSymbol.intDivide, .intModulo, .bitAnd, .bitOr, .bitXor, .shl, .shr] {
+                caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], selfType, pureAnn)]
+            }
+            caps.operators[OperatorKey(op: .bitNot, arity: 1)] = [([selfType], selfType, pureAnn)]
         }
         for op in [LilaOperatorSymbol.lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .equal, .notEqual] {
             caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], .bool, pureAnn)]
@@ -2039,8 +2067,8 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> LilaExpr {
         switch expr {
-        case .intLiteral, .floatLiteral, .int16, .int32, .int64,
-             .uint16, .uint32, .uint64, .float32, .float64,
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
              .string, .boolean, .selfRef:
             return expr
 

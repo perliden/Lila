@@ -424,9 +424,11 @@ public final class VMGlobalStorage: @unchecked Sendable {
 // MARK: - VMValue
 
 public enum VMValue: @unchecked Sendable, Equatable {
+    case int8(Int8)
     case int16(Int16)
     case int32(Int32)
     case int64(Int64)
+    case uint8(UInt8)
     case uint16(UInt16)
     case uint32(UInt32)
     case uint64(UInt64)
@@ -457,9 +459,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
 
     public static func == (lhs: VMValue, rhs: VMValue) -> Bool {
         switch (lhs, rhs) {
+        case (.int8(let a), .int8(let b)): return a == b
         case (.int16(let a), .int16(let b)): return a == b
         case (.int32(let a), .int32(let b)): return a == b
         case (.int64(let a), .int64(let b)): return a == b
+        case (.uint8(let a), .uint8(let b)): return a == b
         case (.uint16(let a), .uint16(let b)): return a == b
         case (.uint32(let a), .uint32(let b)): return a == b
         case (.uint64(let a), .uint64(let b)): return a == b
@@ -533,9 +537,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
 
     public func typeName(in module: BytecodeModule) -> String {
         switch self {
+        case .int8: return "Int8"
         case .int16: return "Int16"
         case .int32: return "Int32"
         case .int64: return "Int64"
+        case .uint8: return "UInt8"
         case .uint16: return "UInt16"
         case .uint32: return "UInt32"
         case .uint64: return "UInt64"
@@ -575,9 +581,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
 
     public func format(in module: BytecodeModule, readRef: ((VMRef) -> VMValue)? = nil) -> String {
         switch self {
+        case .int8(let v): return String(v)
         case .int16(let v): return String(v)
         case .int32(let v): return String(v)
         case .int64(let v): return String(v)
+        case .uint8(let v): return String(v)
         case .uint16(let v): return String(v)
         case .uint32(let v): return String(v)
         case .uint64(let v): return String(v)
@@ -650,9 +658,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
 
     public func toLilaValue(in module: BytecodeModule, fallbackEnv: LilaEnvironment = LilaEnvironment()) -> LilaValue {
         switch self {
+        case .int8(let v): return .int8(v)
         case .int16(let v): return .int16(v)
         case .int32(let v): return .int32(v)
         case .int64(let v): return .int64(v)
+        case .uint8(let v): return .uint8(v)
         case .uint16(let v): return .uint16(v)
         case .uint32(let v): return .uint32(v)
         case .uint64(let v): return .uint64(v)
@@ -721,9 +731,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return 0
         }
         switch (lhs, rhs) {
+        case (.int8(let a), .int8(let b)): return cmp(a, b)
         case (.int16(let a), .int16(let b)): return cmp(a, b)
         case (.int32(let a), .int32(let b)): return cmp(a, b)
         case (.int64(let a), .int64(let b)): return cmp(a, b)
+        case (.uint8(let a), .uint8(let b)): return cmp(a, b)
         case (.uint16(let a), .uint16(let b)): return cmp(a, b)
         case (.uint32(let a), .uint32(let b)): return cmp(a, b)
         case (.uint64(let a), .uint64(let b)): return cmp(a, b)
@@ -762,9 +774,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
             }
         }
         switch value {
+        case .int8(let v): mixByte(11); mixInt(v)
         case .int16(let v): mixByte(1); mixInt(v)
         case .int32(let v): mixByte(2); mixInt(v)
         case .int64(let v): mixByte(3); mixInt(v)
+        case .uint8(let v): mixByte(12); mixInt(v)
         case .uint16(let v): mixByte(4); mixInt(v)
         case .uint32(let v): mixByte(5); mixInt(v)
         case .uint64(let v): mixByte(6); mixInt(v)
@@ -2029,9 +2043,11 @@ public final class LilaVM: @unchecked Sendable {
 
     private func vmValue(from c: IRConst) -> VMValue {
         switch c {
+        case .int8(let v): return .int8(v)
         case .int16(let v): return .int16(v)
         case .int32(let v): return .int32(v)
         case .int64(let v): return .int64(v)
+        case .uint8(let v): return .uint8(v)
         case .uint16(let v): return .uint16(v)
         case .uint32(let v): return .uint32(v)
         case .uint64(let v): return .uint64(v)
@@ -2052,8 +2068,25 @@ public final class LilaVM: @unchecked Sendable {
                 throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: val.typeName(in: module))
             }
             return .bool(!b)
+        case .bitNot:
+            switch val {
+            case .int8(let n): return .int8(~n)
+            case .int16(let n): return .int16(~n)
+            case .int32(let n): return .int32(~n)
+            case .int64(let n): return .int64(~n)
+            case .uint8(let n): return .uint8(~n)
+            case .uint16(let n): return .uint16(~n)
+            case .uint32(let n): return .uint32(~n)
+            case .uint64(let n): return .uint64(~n)
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "integer", actual: val.typeName(in: module))
+            }
         case .negate:
             switch val {
+            case .int8(let n):
+                let (res, ov) = (0 as Int8).subtractingReportingOverflow(n)
+                if ov { throw mode.isComptime ? LilaCompileError.comptimeError("integer overflow during compile-time evaluation") : LilaRuntimeError.integerOverflow }
+                return .int8(res)
             case .int16(let n):
                 let (res, ov) = (0 as Int16).subtractingReportingOverflow(n)
                 if ov { throw mode.isComptime ? LilaCompileError.comptimeError("integer overflow during compile-time evaluation") : LilaRuntimeError.integerOverflow }
@@ -2074,12 +2107,17 @@ public final class LilaVM: @unchecked Sendable {
         }
     }
 
-    private func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+    private func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T, typeName: String) throws -> T {
         func ovErr() -> Error {
             mode.isComptime ? LilaCompileError.comptimeError("integer overflow during compile-time evaluation") : LilaRuntimeError.integerOverflow
         }
         func divErr() -> Error {
             mode.isComptime ? LilaCompileError.comptimeError("division by zero during compile-time evaluation") : LilaRuntimeError.divisionByZero
+        }
+        func shiftErr() -> Error {
+            mode.isComptime
+                ? LilaCompileError.comptimeError("shift amount '\(r)' is out of range for '\(typeName)' (valid range: 0..<\(T.bitWidth))")
+                : LilaRuntimeError.invalidShiftAmount(amount: String(r), type: typeName, bitWidth: T.bitWidth)
         }
         switch op {
         case .add:
@@ -2094,11 +2132,28 @@ public final class LilaVM: @unchecked Sendable {
             let (res, ov) = l.multipliedReportingOverflow(by: r)
             if ov { throw ovErr() }
             return res
-        case .divide:
+        case .intDivide:
             if r == 0 { throw divErr() }
             let (res, ov) = l.dividedReportingOverflow(by: r)
             if ov { throw ovErr() }
             return res
+        case .intModulo:
+            if r == 0 { throw divErr() }
+            let (res, ov) = l.remainderReportingOverflow(dividingBy: r)
+            if ov { throw ovErr() }
+            return res
+        case .bitAnd:
+            return l & r
+        case .bitOr:
+            return l | r
+        case .bitXor:
+            return l ^ r
+        case .shl:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else { throw shiftErr() }
+            return LilaIntegerOps.logicalLeftShift(l, by: shift)
+        case .shr:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else { throw shiftErr() }
+            return LilaIntegerOps.logicalRightShift(l, by: shift)
         default:
             fatalError("unexpected int op")
         }
@@ -2131,19 +2186,46 @@ public final class LilaVM: @unchecked Sendable {
 
     private func evalBinary(_ op: LilaBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue {
         switch op {
-        case .add, .subtract, .multiply, .divide:
+        case .add, .subtract, .multiply:
             switch (lhs, rhs) {
-            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r))
-            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r))
-            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r))
-            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r))
-            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r))
-            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r))
+            case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+            case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
             case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
             case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
             default:
                 throw LilaRuntimeError.typeMismatch(expected: lhs.typeName(in: module), actual: rhs.typeName(in: module))
             }
+        case .divide:
+            switch (lhs, rhs) {
+            case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
+            case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "FloatingPoint", actual: lhs.typeName(in: module))
+            }
+        case .intDivide, .intModulo, .bitAnd, .bitOr, .bitXor, .shl, .shr:
+            switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+            case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+            case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+            case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+            case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+            case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+            case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+            case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "integer", actual: lhs.typeName(in: module))
+            }
+        case .logicalXor:
+            guard case .bool(let l) = lhs, case .bool(let r) = rhs else {
+                throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: lhs.typeName(in: module))
+            }
+            return .bool(l != r)
         case .concat:
             guard case .string(let l) = lhs, case .string(let r) = rhs else {
                 throw LilaRuntimeError.typeMismatch(expected: "String", actual: lhs.typeName(in: module))
@@ -2155,9 +2237,11 @@ public final class LilaVM: @unchecked Sendable {
             return .bool(!VMValue.equals(lhs, rhs, module: module))
         case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
             switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .bool(compareValues(op, l, r))
             case (.int16(let l), .int16(let r)): return .bool(compareValues(op, l, r))
             case (.int32(let l), .int32(let r)): return .bool(compareValues(op, l, r))
             case (.int64(let l), .int64(let r)): return .bool(compareValues(op, l, r))
+            case (.uint8(let l), .uint8(let r)): return .bool(compareValues(op, l, r))
             case (.uint16(let l), .uint16(let r)): return .bool(compareValues(op, l, r))
             case (.uint32(let l), .uint32(let r)): return .bool(compareValues(op, l, r))
             case (.uint64(let l), .uint64(let r)): return .bool(compareValues(op, l, r))
@@ -2186,6 +2270,9 @@ public final class LilaVM: @unchecked Sendable {
         guard d.isFinite else { throw ovErr() }
         let truncated = d.rounded(.towardZero)
         switch target {
+        case .int8:
+            guard truncated >= -128.0 && truncated <= 127.0 else { throw ovErr() }
+            return .int8(Int8(truncated))
         case .int16:
             guard truncated >= -32768.0 && truncated <= 32767.0 else { throw ovErr() }
             return .int16(Int16(truncated))
@@ -2195,6 +2282,9 @@ public final class LilaVM: @unchecked Sendable {
         case .int64:
             guard truncated >= -9223372036854775808.0 && truncated < 9223372036854775808.0 else { throw ovErr() }
             return .int64(Int64(truncated))
+        case .uint8:
+            guard d >= 0.0 && truncated <= 255.0 else { throw ovErr() }
+            return .uint8(UInt8(truncated))
         case .uint16:
             guard d >= 0.0 && truncated <= 65535.0 else { throw ovErr() }
             return .uint16(UInt16(truncated))
@@ -2211,9 +2301,11 @@ public final class LilaVM: @unchecked Sendable {
 
     private func convertFromInteger<S: BinaryInteger>(_ src: S, fromName: String, to target: LilaType) throws -> VMValue {
         switch target {
+        case .int8: return .int8(try convertInt(src, from: fromName, to: Int8.self, toName: "Int8"))
         case .int16: return .int16(try convertInt(src, from: fromName, to: Int16.self, toName: "Int16"))
         case .int32: return .int32(try convertInt(src, from: fromName, to: Int32.self, toName: "Int32"))
         case .int64: return .int64(try convertInt(src, from: fromName, to: Int64.self, toName: "Int64"))
+        case .uint8: return .uint8(try convertInt(src, from: fromName, to: UInt8.self, toName: "UInt8"))
         case .uint16: return .uint16(try convertInt(src, from: fromName, to: UInt16.self, toName: "UInt16"))
         case .uint32: return .uint32(try convertInt(src, from: fromName, to: UInt32.self, toName: "UInt32"))
         case .uint64: return .uint64(try convertInt(src, from: fromName, to: UInt64.self, toName: "UInt64"))
@@ -2226,6 +2318,9 @@ public final class LilaVM: @unchecked Sendable {
 
     private func convertNumeric(_ value: VMValue, to target: LilaType) throws -> VMValue {
         switch value {
+        case .int8(let v):
+            if target == .int8 { return value }
+            return try convertFromInteger(v, fromName: "Int8", to: target)
         case .int16(let v):
             if target == .int16 { return value }
             return try convertFromInteger(v, fromName: "Int16", to: target)
@@ -2235,6 +2330,9 @@ public final class LilaVM: @unchecked Sendable {
         case .int64(let v):
             if target == .int64 { return value }
             return try convertFromInteger(v, fromName: "Int64", to: target)
+        case .uint8(let v):
+            if target == .uint8 { return value }
+            return try convertFromInteger(v, fromName: "UInt8", to: target)
         case .uint16(let v):
             if target == .uint16 { return value }
             return try convertFromInteger(v, fromName: "UInt16", to: target)

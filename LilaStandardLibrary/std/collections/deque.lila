@@ -46,7 +46,7 @@ public object Deque<T> implements IndexedCollection {
     }
 
     public fn get(index: Int) -> T {
-        if index < 0 || index >= self.len {
+        if index < 0 or index >= self.len {
             __trap("Deque index out of bounds")
         }
         return __bufGet<T>(self.storage, self.physicalIndex(index))

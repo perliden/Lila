@@ -51,12 +51,12 @@ final class LilaVMTests: XCTestCase {
             println(a + b)
             println(a - b)
             println(a * b)
-            println(a / b)
+            println(a div b)
             println(Float(7) / Float(2))
-            println(false && bumpAndTrue())
-            println(true || bumpAndFalse())
+            println(false and bumpAndTrue())
+            println(true or bumpAndFalse())
             println(sideCounter)
-            println(true && bumpAndFalse())
+            println(true and bumpAndFalse())
             println(sideCounter)
             return Int32(42)
         }
@@ -163,7 +163,7 @@ final class LilaVMTests: XCTestCase {
             return sumFiltered(arr)
         }
         where {
-            fn isEven(n) = (n / 2) * 2 == n
+            fn isEven(n) = (n div 2) * 2 == n
             fn sumFiltered(xs) -> Int {
                 var total := 0
                 for v in xs {
@@ -262,7 +262,7 @@ final class LilaVMTests: XCTestCase {
                 compileError("lazyConst mismatch")
             }
             let fields := reflect.fields(SafeSum)
-            if fields.count() != 1 || fields.get(0).name() != "sum" {
+            if fields.count() != 1 or fields.get(0).name() != "sum" {
                 compileError("SafeSum reflection mismatch")
             }
         }
@@ -312,7 +312,7 @@ final class LilaVMTests: XCTestCase {
             )
             do {
                 _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                    source: "let bad := 1 / 0",
+                    source: "let bad := 1 div 0",
                     environment: env,
                     backend: backend
                 )

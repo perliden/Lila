@@ -10,7 +10,7 @@ public fn isOk<T, E>(res: Result<T, E>) -> Bool {
 
 @pure
 public fn isErr<T, E>(res: Result<T, E>) -> Bool {
-    return !isOk<T, E>(res)
+    return not isOk<T, E>(res)
 }
 
 @pure

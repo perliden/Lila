@@ -34,7 +34,7 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
         if acc == "local" {
             compileError("type '" ++ tName ++ "' cannot cross threads: local access cannot cross threads")
         }
-        if acc == "multiple" && reflect.isPointerMutable(t) {
+        if acc == "multiple" and reflect.isPointerMutable(t) {
             compileError("type '" ++ tName ++ "' cannot cross threads: mutable multiple ptr cannot cross threads")
         }
         let nextVisited := cloneAndAppend(visited, tName)
@@ -51,7 +51,7 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
         checkTypeTransferable(reflect.underlyingType(t), nextVisited)
         return
     }
-    if reflect.isStruct(t) || reflect.isObject(t) {
+    if reflect.isStruct(t) or reflect.isObject(t) {
         let nextVisited := cloneAndAppend(visited, tName)
         let fields := reflect.fields(t)
         var i := 0
@@ -86,7 +86,7 @@ public fn launch<R>(
         var i := 0
         while i < effs.count() {
             let eff := effs[i]
-            if !reflect.callerPermitsSideEffect(eff) {
+            if not reflect.callerPermitsSideEffect(eff) {
                 compileError("thread worker requires side effect '" ++ eff ++ "' not permitted by caller")
             }
             i := i + 1

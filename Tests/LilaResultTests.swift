@@ -40,10 +40,10 @@ final class LilaResultTests: XCTestCase {
             if variants.count() != 2 {
                 compileError("expected 2 variants on Result")
             }
-            if variants[0].name() != "Ok" || variants[1].name() != "Err" {
+            if variants[0].name() != "Ok" or variants[1].name() != "Err" {
                 compileError("unexpected variant names")
             }
-            if variants[0].fieldName(0) != "value" || variants[1].fieldName(0) != "error" {
+            if variants[0].fieldName(0) != "value" or variants[1].fieldName(0) != "error" {
                 compileError("unexpected variant field names")
             }
         }
@@ -174,7 +174,7 @@ final class LilaResultTests: XCTestCase {
         let source = """
         @sideEffects(IO.Console)
         fn validate(flag: Bool) -> Result<Void, String> {
-            if !flag {
+            if not flag {
                 return Err("validation failed")
             }
             println("validated")
@@ -317,7 +317,7 @@ final class LilaResultTests: XCTestCase {
         fn main() {
             let repo := Repo(bonus: 5)
             for id in 0..7 {
-                if id == 0 || id == 2 || id == 5 {
+                if id == 0 or id == 2 or id == 5 {
                     match compute(repo, id) {
                         Ok(val) => { println(val) }
                         Err(AppError.NotFound(missing)) => { println("not-found:" ++ "0") }
@@ -360,7 +360,7 @@ final class LilaResultTests: XCTestCase {
         fn evaluateAll(chooseErr: Bool) -> Result<Int, String> {
             let s := try okInt(10) + try okInt(20)
             let neg := -try okInt(5)
-            let okFlag := !try okBool(false)
+            let okFlag := not try okBool(false)
             let px := (try pairRes()).a
             let deeply := try try nested(false, false)
             let inferred := try Ok(42)
@@ -374,7 +374,7 @@ final class LilaResultTests: XCTestCase {
         }
 
         fn testNestedErrs(outer: Bool) -> Result<Int, String> {
-            return Ok(try try nested(outer, !outer))
+            return Ok(try try nested(outer, not outer))
         }
 
         fn main() {
@@ -501,7 +501,7 @@ final class LilaResultTests: XCTestCase {
             if n < 0 {
                 return Err("neg")
             }
-            return Ok(n / 2)
+            return Ok(n div 2)
         }
 
         @pure fn pureDoubleHalf(n: Int) -> Result<Int, String> {
@@ -513,7 +513,7 @@ final class LilaResultTests: XCTestCase {
             if x == 0 {
                 return Err("zero")
             }
-            return Ok(100 / x)
+            return Ok(100 div x)
         }
 
         comptime fn ctCompute(x: Int) -> Result<Int, String> {
@@ -699,7 +699,7 @@ final class LilaResultTests: XCTestCase {
             | BadToken
 
         public fn parseNum(ok: Bool) -> Result<Int, ParseErr> {
-            if !ok {
+            if not ok {
                 return Err(ParseErr.BadToken)
             }
             return Ok(77)

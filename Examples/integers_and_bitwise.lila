@@ -1,0 +1,52 @@
+// Example demonstrating integer div/mod, 8-bit integers, non-decimal literals,
+// keyword Boolean logic (and/or/xor/not), and bitwise operators (bitAnd/bitOr/bitXor/bitNot/shl/shr).
+
+fn main() {
+    // 1. Integer division (`div`) and remainder (`mod`) truncate toward zero
+    let q := 7 div 2
+    let r := 7 mod 2
+    let nq := -7 div 3
+    let nr := -7 mod 3
+    println(q)   // 3
+    println(r)   // 1
+    println(nq)  // -2
+    println(nr)  // -1
+
+    // Floating-point division uses `/`
+    let f := 7.0 / 2.0
+    println(f)   // 3.5
+
+    // 2. 8-bit integers (`Int8` and `UInt8`) and non-decimal literals
+    let s8: Int8 := -128
+    let u8: UInt8 := 0xFF
+    let mask: UInt8 := 0b1100_1010
+    let oct: Int8 := 0o77
+    println(s8)
+    println(u8)
+    println(mask)
+    println(oct)
+
+    // 3. Bitwise operators on fixed-width integers
+    let a := 0b1100
+    let b := 0b1010
+    println(a bitAnd b)   // 8 (0b1000)
+    println(a bitOr b)    // 14 (0b1110)
+    println(a bitXor b)   // 6 (0b0110)
+    println(bitNot Int8(0)) // -1
+    println(a shl 2)      // 48
+    println(a shr 2)      // 3
+
+    // Logical right shift fills vacated bits with zero even for negative signed integers
+    let negOne: Int8 := -1
+    println(negOne shr 1) // 127
+
+    // 4. Boolean operators (`and`, `or`, `xor`, `not`) with short-circuiting
+    let x := 0
+    if x != 0 and 100 div x > 5 {
+        println("unreachable")
+    } else {
+        println("short-circuit prevented division by zero")
+    }
+    println(true xor false)
+    println(not false)
+}

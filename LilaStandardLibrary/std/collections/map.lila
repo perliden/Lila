@@ -22,7 +22,7 @@ fileprivate fn allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
 
 fileprivate fn mapBucketIndex(hashVal: UInt64, cap: Int) -> Int {
     let ucap := UInt64(cap)
-    let rem := hashVal - (hashVal / ucap) * ucap
+    let rem := hashVal mod ucap
     return Int(rem)
 }
 
