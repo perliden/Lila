@@ -1,92 +1,46 @@
-# Complete LILA Roadmap — Version 1
+# LILA – New Roadmap Backlog
 
-> [!NOTE]
-> This is a **preliminary** reference listing planned LILA language additions and their approximate implementation order. Specific details and ordering may evolve over time.
->
-> **Execution Backend Note:** LILA has transitioned to the `LilaIR` / `LilaBytecode` / `LilaVM` pipeline as its sole execution backend (with the legacy tree-walking interpreter retired), laying the foundation for future C transpilation and LLVM backends.
+The previous roadmap is implemented, except for manual locking. The tree-walking interpreter is also being retired, as LilaVM and the bytecode system are now working.
 
----
+The following is the updated backlog, grouped into five categories. The ordering is organizational, not a priority ranking.
 
-## Part I — Language Foundations
+## 1. Language features and safety
 
-### 1. Basic language features
-- Generics
-- Typespec
-- Unions
-- Pattern matching
-- Exhaustiveness checking
+- **1a.** Basic contracts
+- **1b.** Annotating unverified data – taint tracking for data originating from external input.
+- **1c.** Isolated objects
+- **1d.** Runtime checks for multiple writable pointers.
+- **1e.** Macros – compile-time code generation and syntactic abstractions. Particularly important for supporting backend-specific implementations in the standard library and making C transpilation practical.
 
-### 2. Side effects
-- `@sideEffects(none)` by default
-- Effect annotations and validation
-- `mutates`
-- Object and method effect restrictions
+## 2. Concurrency and parallel computing
 
-### 3. Memory and pointers
-- Pointer categories
-- `takes`
-- Deterministic cleanup
-- Local GC
-- Shared pointers
-- Lifetime and access rules
-- Local multiple pointers in functions
-- Views
+- **2a.** `Send()` – safe transfer of values between LiThreads.
+- **2b.** Lightweight background execution – `backgroundExecute()` using a shared worker pool to parallelize computations without creating new LiThreads.
+- **2c.** Manual locking – the remaining feature from the previous roadmap.
 
-### 4. Object isolation
-- Isolated fields
-- Isolation propagation
-- Pointer restrictions
-- Function parameter and return restrictions
+## 3. Compiler and code generation
 
-### 5. Defer
-- Deferred function invocations
-- Unevaluated arguments
-- Integration with `takes` and cleanup
-- Support for future `LiThread` launching
+- **3a.** Transpilation to C.
+- **3b.** Machine-code generation using LLVM.
+- **3c.** Incremental compilation and caching intermediate compilation steps.
 
-### 6. Comptime
-- Compile-time execution
-- Compile-time parameters
-- Restrictions and evaluation
-- Resource limits
-- Side-effect-free by default
+## 4. Standard library and developer experience
 
-### 7. Comptime reflection
-- Function and object metadata
-- `args`
-- `isSynchronized`
-- `getFuncSideEffects`
-- `getObjSideEffects`
+- **4a.** Expanded standard library, with support for different execution backends (LilaVM, C and eventually LLVM).
+- **4b.** Reworked `print()` function, potentially using macros for flexible argument handling and formatting.
+- **4c.** Better compiler help messages.
+- **4d.** `debug.print`.
 
-### 8. Basic standard library
-- Print
-- Array
-- Basic collection operations
-- Result/error handling
+## 5. Code quality and maintenance
 
----
+- **5a.** Comprehensive Antigravity codebase audit:
+  - Review architecture and implementation.
+  - Identify bugs and potential problems.
+  - Identify unnecessary complexity and duplicated code.
+  - Clean up and refactor where appropriate.
+  - Fix identified issues.
+  - Verify that existing functionality continues working.
 
-## Part II — Concurrency
+Total: 17 items, counting the Antigravity audit as one item.
 
-### 9. LiThreads
-- Thread creation and launching
-- Thread-specific heaps and GC
-- Thread termination
-- Sendability
-- Thread restrictions
-- `LiThread.launch(defer ...)`
-- `backgroundExecute(defer ...)`
-
-### 10. Synchronized objects
-- Implicit shared/global placement
-- Implicit mutex protection
-- Isolated mutable state
-- Restrictions on public mutable fields
-- Interaction restrictions
-
-### 11. Manual locking
-- `@manualLocking`
-- `LockStore`
-- `withLock`
-- All-or-nothing locking
-- Nested-locking restrictions
+One important architectural consideration: macros should be designed with multiple compilation backends in mind from the beginning. They will be particularly valuable for allowing the standard library to select or generate appropriate implementations for LilaVM versus C without exposing those differences to ordinary LILA programs.
