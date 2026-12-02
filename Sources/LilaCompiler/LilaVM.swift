@@ -6,11 +6,6 @@
 
 import Foundation
 
-public enum LilaExecutionBackend: String, Equatable, Sendable {
-    case vm
-    case treeWalk = "tree-walk"
-}
-
 public final class LilaVMReplState: @unchecked Sendable {
     public let lowerer: LilaIRLowerer
     public var bytecode: BytecodeModule
@@ -656,74 +651,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
         }
     }
 
-    public func toLilaValue(in module: BytecodeModule, fallbackEnv: LilaEnvironment = LilaEnvironment()) -> LilaValue {
-        switch self {
-        case .int8(let v): return .int8(v)
-        case .int16(let v): return .int16(v)
-        case .int32(let v): return .int32(v)
-        case .int64(let v): return .int64(v)
-        case .uint8(let v): return .uint8(v)
-        case .uint16(let v): return .uint16(v)
-        case .uint32(let v): return .uint32(v)
-        case .uint64(let v): return .uint64(v)
-        case .float32(let v): return .float32(v)
-        case .float64(let v): return .float64(v)
-        case .string(let s): return .string(s)
-        case .bool(let b): return .boolean(b)
-        case .void, .uninitialized: return .void
-        case .structVal(let tid, let fields):
-            let layout = module.structs[tid]
-            var dict: [String: LilaValue] = [:]
-            for (f, val) in zip(layout.fields, fields) {
-                dict[f.name] = val.toLilaValue(in: module, fallbackEnv: fallbackEnv)
-            }
-            return .structInstance(type: layout.name, fields: dict)
-        case .objectVal(let tid, let fields):
-            let layout = module.objects[tid]
-            var dict: [String: LilaValue] = [:]
-            for (f, val) in zip(layout.fields, fields) {
-                dict[f.name] = val.toLilaValue(in: module, fallbackEnv: fallbackEnv)
-            }
-            return .objectInstance(type: layout.name, fields: dict)
-        case .unionVal(let tid, let vIdx, let fields):
-            let layout = module.unions[tid]
-            let variant = layout.variants[vIdx]
-            return .unionInstance(
-                type: layout.name,
-                variant: variant.name,
-                fieldNames: variant.fields.map(\.name),
-                fieldValues: fields.map { $0.toLilaValue(in: module, fallbackEnv: fallbackEnv) }
-            )
-        case .buffer(let elems, let cap):
-            return .buffer(
-                elements: elems.map { $0?.toLilaValue(in: module, fallbackEnv: fallbackEnv) },
-                capacity: cap
-            )
-        case .closure(let fid, _):
-            let fnMeta = module.functions[fid]
-            let dummyFn = LilaFunction(
-                name: fnMeta.name,
-                params: [],
-                returnType: fnMeta.returnType,
-                body: [],
-                closureEnv: fallbackEnv,
-                effects: fnMeta.effects,
-                isPure: fnMeta.isPure
-            )
-            return .function(dummyFn)
-        case .pointer(let kind, let target):
-            switch target {
-            case .heapBox(let box):
-                return .pointer(kind: kind, box: LilaHeapBox(box.value.toLilaValue(in: module, fallbackEnv: fallbackEnv)))
-            case .ref(let r):
-                let resolved = (try? LilaVM.readRefStatic(r)) ?? .void
-                return .pointer(kind: kind, box: LilaHeapBox(resolved.toLilaValue(in: module, fallbackEnv: fallbackEnv)))
-            }
-        default:
-            return .void
-        }
-    }
-
     static func builtInCompare(_ lhs: VMValue, _ rhs: VMValue) -> Int64? {
         func cmp<T: Comparable>(_ a: T, _ b: T) -> Int64 {
             if a < b { return -1 }
@@ -806,7 +733,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
 // MARK: - Execution Mode & Call Frame
 
 public enum VMExecutionMode: @unchecked Sendable {
-    case runtime(output: LilaInterpreter.OutputHandler)
+    case runtime(output: LilaRuntimeHost.OutputHandler)
     case comptime(host: ComptimeVMHostProtocol, maxSteps: Int, maxCallDepth: Int)
 
     public var isComptime: Bool {

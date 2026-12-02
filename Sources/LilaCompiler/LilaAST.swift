@@ -1500,3 +1500,10 @@ extension LilaStmt {
         .typespecDecl(visibility: .private, name: name, isSealed: isSealed, typeParams: typeParams, permittedTypes: permittedTypes, body: body)
     }
 }
+
+public enum LilaSelfMode: Equatable, Sendable {
+    case readOnly
+    case mutating
+    case initializing
+    case deinitializing
+}

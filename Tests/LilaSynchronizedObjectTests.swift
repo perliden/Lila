@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaSynchronizedObjectTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -869,8 +869,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         try await assertEqualAsync(try await run(globalSyncSource), "2\n")
 
         // Multi-turn REPL: synchronized object persistence and transitive deadlock check across turns
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             @sideEffects(none)
             synchronized object ReplCounter {
@@ -881,14 +881,14 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             let rc := ReplCounter()
             fn bumpRepl() { rc.inc() }
             """,
-            environment: env
+            session: env
         )
-        let turn2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let turn2 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             rc.inc()
             println(rc.get())
             """,
-            environment: env
+            session: env
         )
         XCTAssertEqual(turn2.output, "1\n")
 
@@ -900,7 +900,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         """
         await assertThrowsAsync(
-            try await LilaInterpreter.runInteractiveAndCaptureOutput(source: badTurn, environment: env)
+            try await LilaRunner.runInteractiveAndCaptureOutput(source: badTurn, session: env)
         ) { err in
             XCTAssertTrue(err is LilaCompileError, "Expected LilaCompileError, got \(err)")
         }

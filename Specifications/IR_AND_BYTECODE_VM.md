@@ -8,11 +8,9 @@ The design also serves as the foundation for future native backends: **C transpi
 
 ## 1. Overview & Compilation Pipeline
 
-Previously, LILA used two separate tree-walking interpreters that walked the AST directly and looked up variables, fields, and functions by string name at runtime:
-- `LilaComptimeEvaluator` evaluated `comptime { ... }` blocks and `comptime <expr>` expressions.
-- `LilaInterpreter` executed the lowered program at runtime.
+Previously, LILA used two separate tree-walking interpreters (`LilaComptimeEvaluator` and `LilaInterpreter`) that walked the AST directly and looked up variables, fields, and functions by string name at runtime. Both legacy tree-walking evaluators and the migration `--backend=tree-walk` / `LilaExecutionBackend` toggle have now been retired.
 
-In the new architecture, both stages share **one IR, one bytecode format, and one VM**:
+In the unified architecture, all compile-time and runtime execution runs exclusively through **one IR (`LilaIR`), one bytecode format (`LilaBytecode`), and one VM (`LilaVM`)**:
 
 ```text
 LILA Source Code
@@ -41,8 +39,6 @@ LILA Source Code
        ├──► Next:   C Transpiler (consumes LilaIR directly)
        └──► Later:  LLVM Backend (consumes LilaIR directly)
 ```
-
-During the migration period, the original tree-walking evaluator remains available behind `--backend=tree-walk` (and `LilaExecutionBackend.treeWalk`) for side-by-side differential testing, while the bytecode VM (`--backend=vm`) is the default.
 
 ---
 
@@ -279,9 +275,9 @@ Because `LilaIR` is already typed, monomorphized, index-addressed, and explicit 
 ## 8. CLI & REPL Integration
 
 - **CLI**:
-  - `lila run [--backend=vm|tree-walk] <files...>` (defaults to `vm`)
-  - `lila check [--backend=vm|tree-walk] <files...>`
+  - `lila run [--strictness=easy|moderate|laborious] <files...>` — compiles and executes the program on `LilaVM`.
+  - `lila check [--strictness=easy|moderate|laborious] <files...>` — runs parsing, module resolution, type checking, strictness checking, and `LilaVM` comptime evaluation without running `main()`.
   - `lila dump-ir [--bytecode] <files...>` — prints the lowered `LilaIR` (and disassembled `LilaBytecode` with `--bytecode`) after type checking and comptime folding.
 - **REPL (`runInteractive`)**:
-  - Each REPL input compiles incrementally into the session's `LilaVMReplState` (appending new types, globals, functions, and a turn-entry function onto the existing `IRModule` and `BytecodeModule`).
+  - Each REPL input compiles incrementally into the session's `LilaREPLSession` / `LilaVMReplState` (appending new types, globals, functions, and a turn-entry function onto the existing `IRModule` and `BytecodeModule`).
   - Before executing a turn, the VM snapshots `IRModule`, `BytecodeModule`, and global storage; if a runtime error occurs, all three are rolled back cleanly alongside `LilaTypeEnv`.

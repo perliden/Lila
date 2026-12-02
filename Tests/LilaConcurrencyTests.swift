@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaConcurrencyTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -118,7 +118,7 @@ final class LilaConcurrencyTests: XCTestCase {
             }
         }
         let box = OutputBox()
-        let interpreter = LilaInterpreter { chunk in
+        let interpreter = LilaRunner { chunk in
             box.append(chunk)
         }
         await assertThrowsAsync(try await interpreter.run(source: source)) { err in
@@ -894,17 +894,17 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError(mixedCallerEffects, containing: "IO.Console")
 
         // Multi-turn REPL usage of std.threads.launch and std.threads.join
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "@pure fn triple(n: Int) -> Int = n * 3",
-            environment: env
+            session: env
         )
-        let turn2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let turn2 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             let h := std.threads.launch(invocation triple(14))
             println(std.threads.join(takes h))
             """,
-            environment: env
+            session: env
         )
         XCTAssertEqual(turn2.output, "42\n")
     }

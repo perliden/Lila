@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaStep6Tests: XCTestCase {
     private func run(_ body: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: body)
+        try await LilaRunner.runAndCaptureOutput(source: body)
     }
 
     private func assertCompileError(_ source: String, file: StaticString = #filePath, line: UInt = #line) async {

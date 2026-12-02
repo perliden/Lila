@@ -3,7 +3,7 @@
 > [!NOTE]
 > This is a **preliminary** reference listing planned LILA language additions and their approximate implementation order. Specific details and ordering may evolve over time.
 >
-> **Execution Backend Note:** Transitioning to a bytecode VM may happen relatively soon (potentially ahead of or between stages listed below).
+> **Execution Backend Note:** LILA has transitioned to the `LilaIR` / `LilaBytecode` / `LilaVM` pipeline as its sole execution backend (with the legacy tree-walking interpreter retired), laying the foundation for future C transpilation and LLVM backends.
 
 ---
 

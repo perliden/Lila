@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaOptionalTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -634,7 +634,7 @@ final class LilaOptionalTests: XCTestCase {
             }
         }
         """)
-        let output = try await LilaInterpreter.runAndCaptureOutput(files: [mod, main])
+        let output = try await LilaRunner.runAndCaptureOutput(files: [mod, main])
         await assertEqualAsync(output, "5\nnone\n30\n")
 
         // Unconstrained Some/None with opened Alt<T> in scope is ambiguous
@@ -646,7 +646,7 @@ final class LilaOptionalTests: XCTestCase {
         }
         """)
         await assertThrowsAsync(
-            try await LilaInterpreter.runAndCaptureOutput(files: [mod, ambMain])
+            try await LilaRunner.runAndCaptureOutput(files: [mod, ambMain])
         ) { err in
             guard case LilaCompileError.ambiguousVariant(let variant, let unions) = err else {
                 XCTFail("expected ambiguousVariant, got \(err)")
@@ -664,7 +664,7 @@ final class LilaOptionalTests: XCTestCase {
         """)
         let okMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
-            try await LilaInterpreter.runAndCaptureOutput(files: [modOptional, okMain])
+            try await LilaRunner.runAndCaptureOutput(files: [modOptional, okMain])
         ) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInType("Optional"))
         }
@@ -681,7 +681,7 @@ final class LilaOptionalTests: XCTestCase {
         """)
         let leakMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
-            try await LilaInterpreter.runAndCaptureOutput(files: [leakMod, leakMain])
+            try await LilaRunner.runAndCaptureOutput(files: [leakMod, leakMain])
         ) { err in
             guard case LilaCompileError.publicSignatureExposesLessVisibleType = err else {
                 XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
@@ -690,17 +690,17 @@ final class LilaOptionalTests: XCTestCase {
         }
 
         // Interactive REPL
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             fn nonZero(x: Int) -> Optional<Int> {
                 if x == 0 { return None }
                 return Some(x)
             }
             """,
-            environment: env
+            session: env
         )
-        let replOut = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let replOut = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             let a := Some(10)
             let b: Optional<Int> := None
@@ -715,7 +715,7 @@ final class LilaOptionalTests: XCTestCase {
             println(a)
             println(b)
             """,
-            environment: env
+            session: env
         )
         await assertEqualAsync(replOut.output, "5\nnone\nSome(value: 10)\nNone\n")
     }

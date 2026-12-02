@@ -1,7 +1,7 @@
 // LilaStdlibIntrinsics.swift
 //
-// Runtime host abstraction and shared intrinsic implementations used across
-// the bytecode VM, tree-walk interpreter, and compile-time evaluators.
+// Runtime host abstraction and shared intrinsic implementations used by LilaVM
+// across both runtime and compile-time execution modes.
 
 import Foundation
 import Dispatch

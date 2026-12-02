@@ -12,7 +12,7 @@ final class LilaPointerTests: XCTestCase {
     """ + "\n"
 
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private final class FlagBox: @unchecked Sendable {
@@ -26,7 +26,7 @@ final class LilaPointerTests: XCTestCase {
         line: UInt = #line
     ) async {
         let didExecute = FlagBox()
-        let interpreter = LilaInterpreter(output: { _ in didExecute.flag = true })
+        let interpreter = LilaRunner(output: { _ in didExecute.flag = true })
         await assertThrowsAsync(try await interpreter.run(source: source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("expected LilaCompileError[\(expectedCode.rawValue)], got \(error)", file: file, line: line)

@@ -6,21 +6,21 @@ final class LilaStrictnessTests: XCTestCase {
         _ source: String,
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, strictness: strictness)
+        try await LilaRunner.runAndCaptureOutputWithWarnings(source: source, strictness: strictness)
     }
 
     private func runFiles(
         _ files: [LilaSourceFile],
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        try await LilaInterpreter.runAndCaptureOutputWithWarnings(files: files, strictness: strictness)
+        try await LilaRunner.runAndCaptureOutputWithWarnings(files: files, strictness: strictness)
     }
 
     private func check(
         _ source: String,
         strictness: LilaStrictnessLevel = .easy
     ) throws -> [LilaCompileWarning] {
-        try LilaInterpreter.checkOnlyWithWarnings(
+        try LilaRunner.checkOnlyWithWarnings(
             files: [LilaSourceFile(name: "main.lila", source: source)],
             strictness: strictness
         )
@@ -31,7 +31,7 @@ final class LilaStrictnessTests: XCTestCase {
         stdlibPath: String? = nil,
         strictness: LilaStrictnessLevel = .easy
     ) throws -> [LilaCompileWarning] {
-        try LilaInterpreter.checkOnlyWithWarnings(
+        try LilaRunner.checkOnlyWithWarnings(
             files: files,
             stdlibPath: stdlibPath,
             strictness: strictness
@@ -806,23 +806,23 @@ final class LilaStrictnessTests: XCTestCase {
         final class Collector: @unchecked Sendable {
             var items: [LilaCompileWarning] = []
         }
-        let env = LilaEnvironment()
+        let env = LilaREPLSession()
         let warnings = Collector()
-        let repl = LilaInterpreter(backend: .vm, strictness: .easy, warningHandler: { w in
+        let repl = LilaRunner(strictness: .easy, warningHandler: { w in
             warnings.items.append(w)
         })
 
         // Beginner turn: unused parameter allowed
-        _ = try await repl.runInteractive(source: "fn f(unused: Int) -> Int = 1", environment: env, strictness: .easy)
+        _ = try await repl.runInteractive(source: "fn f(unused: Int) -> Int = 1", session: env, strictness: .easy)
         XCTAssertFalse(warnings.items.contains { $0.description.contains("[unusedParameter]") })
 
         // Switch to strict: unused parameter warns
-        _ = try await repl.runInteractive(source: "fn g(unused: Int) -> Int = 2", environment: env, strictness: .moderate)
+        _ = try await repl.runInteractive(source: "fn g(unused: Int) -> Int = 2", session: env, strictness: .moderate)
         XCTAssertTrue(warnings.items.contains { $0.description.contains("[unusedParameter]") && $0.description.contains("'unused'") })
 
         // Top-level @strictness rejected in REPL
         do {
-            _ = try await repl.runInteractive(source: "@strictness(laborious)", environment: env, strictness: .easy)
+            _ = try await repl.runInteractive(source: "@strictness(laborious)", session: env, strictness: .easy)
             XCTFail("Expected top-level @strictness directive to fail in REPL")
         } catch let err as LilaCompileError {
             XCTAssertTrue(err.description.contains("@strictness"), "got: \(err)")
@@ -835,7 +835,7 @@ final class LilaStrictnessTests: XCTestCase {
             module repl_strict {
                 public fn bad(u: Int) -> Int = 1
             }
-            """, environment: env, strictness: .easy)
+            """, session: env, strictness: .easy)
             XCTFail("Expected missingDocumentation error inside laborious REPL inline module")
         } catch let err as LilaCompileError {
             XCTAssertTrue(err.description.contains("[missingDocumentation]"), "got: \(err)")
@@ -902,6 +902,11 @@ final class LilaStrictnessTests: XCTestCase {
             XCTAssertTrue(badFlagRes.stderr.contains("unknown strictness level"))
         }
 
+        // Retired `--backend=tree-walk` flag is rejected as unknown option
+        let retiredBackendRes = try runCLI(["check", "--backend=tree-walk", srcFile.path])
+        XCTAssertNotEqual(retiredBackendRes.status, 0)
+        XCTAssertTrue(retiredBackendRes.stderr.contains("unknown option"))
+
         // REPL `:strictness` and `:strictness laborious`
         let replRes = try runCLI([], stdin: ":strictness\n:strictness laborious\nfn u(a: Int) -> Int = 1\nexit\n")
         XCTAssertTrue(replRes.stdout.contains("Strictness: easy"), "stdout: \(replRes.stdout)")
@@ -940,26 +945,24 @@ final class LilaStrictnessTests: XCTestCase {
         }
         """
 
-        // Easy: implicit conversions succeed silently on both VM and tree-walk backends
-        for backend in [LilaExecutionBackend.vm, .treeWalk] {
-            let (out, warnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+        // Easy: implicit conversions succeed silently
+        do {
+            let (out, warnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(
                 source: implicitBidirectionalSrc,
-                backend: backend,
                 strictness: .easy
             )
             XCTAssertEqual(out, "611\n")
-            XCTAssertTrue(warnings.isEmpty, "unexpected warnings in easy (\(backend)): \(warnings)")
+            XCTAssertTrue(warnings.isEmpty, "unexpected warnings in easy: \(warnings)")
         }
 
         // Moderate: implicit conversions succeed with [implicitNewtypeConversion] warnings
-        for backend in [LilaExecutionBackend.vm, .treeWalk] {
-            let (out, warnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+        do {
+            let (out, warnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(
                 source: implicitBidirectionalSrc,
-                backend: backend,
                 strictness: .moderate
             )
             XCTAssertEqual(out, "611\n")
-            XCTAssertFalse(warnings.isEmpty, "expected warnings in moderate (\(backend))")
+            XCTAssertFalse(warnings.isEmpty, "expected warnings in moderate")
             XCTAssertTrue(
                 warnings.allSatisfy { $0.description.contains("[implicitNewtypeConversion]") },
                 "unexpected warnings in moderate: \(warnings)"
@@ -994,15 +997,12 @@ final class LilaStrictnessTests: XCTestCase {
         }
         """
         for level in [LilaStrictnessLevel.easy, .moderate, .laborious] {
-            for backend in [LilaExecutionBackend.vm, .treeWalk] {
-                let (out, warnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
-                    source: explicitSrc,
-                    backend: backend,
-                    strictness: level
-                )
-                XCTAssertEqual(out, "134\n")
-                XCTAssertTrue(warnings.isEmpty, "unexpected warnings at \(level): \(warnings)")
-            }
+            let (out, warnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(
+                source: explicitSrc,
+                strictness: level
+            )
+            XCTAssertEqual(out, "134\n")
+            XCTAssertTrue(warnings.isEmpty, "unexpected warnings at \(level): \(warnings)")
         }
     }
 

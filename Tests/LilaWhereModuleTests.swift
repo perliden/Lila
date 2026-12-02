@@ -3,15 +3,15 @@ import XCTest
 
 final class LilaWhereModuleTests: XCTestCase {
     private func runOutput(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func runWithWarnings(_ source: String) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source)
+        try await LilaRunner.runAndCaptureOutputWithWarnings(source: source)
     }
 
     private func checkWithWarnings(_ source: String) throws -> [LilaCompileWarning] {
-        try LilaInterpreter.checkOnlyWithWarnings(files: [LilaSourceFile(name: "main.lila", source: source)])
+        try LilaRunner.checkOnlyWithWarnings(files: [LilaSourceFile(name: "main.lila", source: source)])
     }
 
     private func assertCompileError(
@@ -785,18 +785,18 @@ final class LilaWhereModuleTests: XCTestCase {
         try await assertEqualAsync(try await runOutput(source), "36\ninspectWhereType.where.Meta\n")
 
         // REPL interaction across turns
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             fn quad(x: Int) -> Int = dbl(dbl(x))
             where
                 fn dbl(v) = v * 2
             """,
-            environment: env
+            session: env
         )
-        let (replOut, replVal) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (replOut, replVal) = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "println(quad(5))\nquad(5)",
-            environment: env
+            session: env
         )
         XCTAssertEqual(replOut, "20\n20\n")
         XCTAssertEqual(replVal, .int64(20))

@@ -4,7 +4,7 @@ import XCTest
 final class LilaModuleTests: XCTestCase {
     private func runFiles(_ files: [(String, String)]) async throws -> String {
         let sources = files.map { LilaSourceFile(name: $0.0, source: $0.1) }
-        return try await LilaInterpreter.runAndCaptureOutput(files: sources)
+        return try await LilaRunner.runAndCaptureOutput(files: sources)
     }
 
     private func assertCompileError(
@@ -91,7 +91,7 @@ final class LilaModuleTests: XCTestCase {
         }
 
         // Check-only over library modules without entry file succeeds
-        try LilaInterpreter.checkOnly(files: [
+        try LilaRunner.checkOnly(files: [
             LilaSourceFile(name: "lib1.lila", source: "module LibA\npublic fn a() -> Int = 1"),
             LilaSourceFile(name: "lib2.lila", source: "module LibB\npublic fn b() -> Int = LibA.a() + 1"),
         ])
@@ -804,35 +804,35 @@ final class LilaModuleTests: XCTestCase {
     // MARK: - 6. REPL with Modules
 
     func testREPLWithNestedModulesAndOpen() async throws {
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             module Math {
                 public let piInt := 3
                 public fn add(a: Int, b: Int) -> Int = a + b
             }
             """,
-            environment: env
+            session: env
         )
-        let r1 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r1 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "Math.add(Math.piInt, 4)",
-            environment: env
+            session: env
         )
         XCTAssertEqual(r1.output, "7\n")
 
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "open Math",
-            environment: env
+            session: env
         )
-        let r2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r2 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "add(piInt, 10)",
-            environment: env
+            session: env
         )
         XCTAssertEqual(r2.output, "13\n")
 
-        await assertThrowsAsync(try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        await assertThrowsAsync(try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "module FileHeaderNotAllowed",
-            environment: env
+            session: env
         ))
     }
 
@@ -1138,7 +1138,7 @@ final class LilaModuleTests: XCTestCase {
         """)
 
         let cleanLoaded = try LilaModuleLoader.loadSourceFiles(from: [cleanDir.path])
-        let cleanResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+        let cleanResult = try await LilaRunner.runAndCaptureOutputWithWarnings(
             files: cleanLoaded.files,
             sourceRoot: cleanLoaded.sourceRoot
         )
@@ -1158,7 +1158,7 @@ final class LilaModuleTests: XCTestCase {
         """)
 
         let mismatchLoaded = try LilaModuleLoader.loadSourceFiles(from: [mismatchDir.path])
-        let mismatchResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+        let mismatchResult = try await LilaRunner.runAndCaptureOutputWithWarnings(
             files: mismatchLoaded.files,
             sourceRoot: mismatchLoaded.sourceRoot
         )
@@ -1179,7 +1179,7 @@ final class LilaModuleTests: XCTestCase {
             println(extra.math_helpers.triple(7))
         }
         """)]
-        let stdOut = try await LilaInterpreter.runAndCaptureOutput(files: stdUser, stdlibPath: stdDir.path)
+        let stdOut = try await LilaRunner.runAndCaptureOutput(files: stdUser, stdlibPath: stdDir.path)
         XCTAssertEqual(stdOut, "21\n")
     }
 
@@ -1514,7 +1514,7 @@ final class LilaModuleTests: XCTestCase {
         try fm.createDirectory(at: badFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "module std.wrong\npublic fn f() -> Int = 1\n".write(to: badFile, atomically: true, encoding: .utf8)
 
-        let alignResult = try await LilaInterpreter.runAndCaptureOutputWithWarnings(
+        let alignResult = try await LilaRunner.runAndCaptureOutputWithWarnings(
             files: [LilaSourceFile(name: "main.lila", source: "fn main() { println(std.wrong.f()) }")],
             stdlibPath: tempRoot.path
         )

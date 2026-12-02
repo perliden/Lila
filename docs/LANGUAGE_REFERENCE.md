@@ -1,6 +1,6 @@
 # LILA Language Reference
 
-This document describes the syntax, type system, typespecs, generics, operators, statements, program structure, and runtime semantics implemented in the **LILA** compiler and interpreter.
+This document describes the syntax, type system, typespecs, generics, operators, statements, program structure, and runtime semantics implemented in the **LILA** compiler and virtual machine (`LilaVM`).
 
 ---
 

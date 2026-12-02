@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaIsolationTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertIsolationError(

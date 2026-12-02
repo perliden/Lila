@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaResultTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -726,7 +726,7 @@ final class LilaResultTests: XCTestCase {
             }
         }
         """)
-        let output = try await LilaInterpreter.runAndCaptureOutput(files: [mod, main])
+        let output = try await LilaRunner.runAndCaptureOutput(files: [mod, main])
         await assertEqualAsync(output, "80\nbad-token\n")
 
         // Cannot declare a module named Result
@@ -736,7 +736,7 @@ final class LilaResultTests: XCTestCase {
         """)
         let okMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
-            try await LilaInterpreter.runAndCaptureOutput(files: [modResult, okMain])
+            try await LilaRunner.runAndCaptureOutput(files: [modResult, okMain])
         ) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotRedefineBuiltInType("Result"))
         }
@@ -753,7 +753,7 @@ final class LilaResultTests: XCTestCase {
         """)
         let leakMain = LilaSourceFile(name: "main.lila", source: "fn main() {}")
         await assertThrowsAsync(
-            try await LilaInterpreter.runAndCaptureOutput(files: [leakMod, leakMain])
+            try await LilaRunner.runAndCaptureOutput(files: [leakMod, leakMain])
         ) { err in
             guard case LilaCompileError.publicSignatureExposesLessVisibleType = err else {
                 XCTFail("expected publicSignatureExposesLessVisibleType, got \(err)")
@@ -762,8 +762,8 @@ final class LilaResultTests: XCTestCase {
         }
 
         // Interactive REPL
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             fn step(x: Int) -> Result<Int, String> {
                 if x < 0 { return Err("neg") }
@@ -774,9 +774,9 @@ final class LilaResultTests: XCTestCase {
                 return Ok(try step(a))
             }
             """,
-            environment: env
+            session: env
         )
-        let replOut = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let replOut = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: """
             match pipeline(10) {
                 Ok(v) => { println(v) }
@@ -787,15 +787,15 @@ final class LilaResultTests: XCTestCase {
                 Err(e) => { println(e) }
             }
             """,
-            environment: env
+            session: env
         )
         await assertEqualAsync(replOut.output, "12\nneg\n")
 
         // Top-level `try` in the REPL is disallowed
         await assertThrowsAsync(
-            try await LilaInterpreter.runInteractiveAndCaptureOutput(
+            try await LilaRunner.runInteractiveAndCaptureOutput(
                 source: "let bad := try step(1)",
-                environment: env
+                session: env
             )
         ) { err in
             XCTAssertEqual(err as? LilaCompileError, .tryOutsideResultFunction(enclosingReturnType: nil))

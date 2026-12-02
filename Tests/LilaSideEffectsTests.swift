@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaSideEffectsTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -180,20 +180,20 @@ final class LilaSideEffectsTests: XCTestCase {
     }
 
     func testREPLUnrestrictedDefaultAndExplicitErrors() async throws {
-        let env = LilaEnvironment()
-        let (out1, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        let (out1, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "println(\"repl-ok\")",
-            environment: env
+            session: env
         )
         XCTAssertEqual(out1, "repl-ok\n")
 
-        let (_, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (_, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "@sideEffects(IO.Console) fn sayHi() { println(\"hi\") }",
-            environment: env
+            session: env
         )
-        let (out2, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let (out2, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "sayHi()",
-            environment: env
+            session: env
         )
         XCTAssertEqual(out2, "hi\n")
     }

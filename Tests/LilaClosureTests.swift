@@ -2,16 +2,14 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaClosureTests: XCTestCase {
-    private func assertDifferentialOutput(
+    private func assertOutput(
         _ source: String,
         expectedOutput: String,
         strictness: LilaStrictnessLevel = .easy,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        let vmOut = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: .vm, strictness: strictness)
-        let twOut = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: .treeWalk, strictness: strictness)
-        XCTAssertEqual(vmOut, twOut, "VM and tree-walk outputs diverged", file: file, line: line)
+        let vmOut = try await LilaRunner.runAndCaptureOutput(source: source, strictness: strictness)
         XCTAssertEqual(vmOut, expectedOutput, file: file, line: line)
     }
 
@@ -22,17 +20,15 @@ final class LilaClosureTests: XCTestCase {
         line: UInt = #line,
         validate: (Error) -> Void
     ) async {
-        for backend in [LilaExecutionBackend.vm, .treeWalk] {
-            do {
-                _ = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: backend, strictness: strictness)
-                XCTFail("Expected compile error on \(backend) for source:\n\(source)", file: file, line: line)
-            } catch {
-                validate(error)
-            }
+        do {
+            _ = try await LilaRunner.runAndCaptureOutput(source: source, strictness: strictness)
+            XCTFail("Expected compile error for source:\n\(source)", file: file, line: line)
+        } catch {
+            validate(error)
         }
     }
 
-    // MARK: - Positive Tests (Differential VM + Tree-Walk)
+    // MARK: - Positive Tests
 
     func testNonCapturingAndPureCopyableValueClosures() async throws {
         let source = """
@@ -72,7 +68,7 @@ final class LilaClosureTests: XCTestCase {
             println(direct)
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "11\n21\n105\n107\n9\n1000\n")
+        try await assertOutput(source, expectedOutput: "11\n21\n105\n107\n9\n1000\n")
     }
 
     func testMemberPathAliasSelfAndMultiplePtrCaptures() async throws {
@@ -120,7 +116,7 @@ final class LilaClosureTests: XCTestCase {
             println(f2(4))
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "40\n154\n22\n20\n")
+        try await assertOutput(source, expectedOutput: "40\n154\n22\n20\n")
     }
 
     func testStatefulSingleMutPtrAndPureOwnedSinglePtrClosures() async throws {
@@ -164,7 +160,7 @@ final class LilaClosureTests: XCTestCase {
             println(reader())
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "15\n20\n101\n210\n450\n42\n")
+        try await assertOutput(source, expectedOutput: "15\n20\n101\n210\n450\n42\n")
     }
 
     func testLocalClosuresInferenceAndStdCollections() async throws {
@@ -209,7 +205,7 @@ final class LilaClosureTests: XCTestCase {
             println(res)
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "8\n21\n15\n")
+        try await assertOutput(source, expectedOutput: "8\n21\n15\n")
     }
 
     func testLocalClosureOwningSinglePtrAndLocalPtrCleanup() async throws {
@@ -236,7 +232,7 @@ final class LilaClosureTests: XCTestCase {
         }
         """
         // First call: 1 + 4 + 10 = 15; second call: 15 + 5 + 10 = 30 => sum 45
-        try await assertDifferentialOutput(source, expectedOutput: "45\n")
+        try await assertOutput(source, expectedOutput: "45\n")
     }
 
     func testStatementWhereAndFunctionWherePrecedence() async throws {
@@ -282,7 +278,7 @@ final class LilaClosureTests: XCTestCase {
             println(singleExprPrecedence(23))
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "11\n21\n31\n24\n123\n")
+        try await assertOutput(source, expectedOutput: "11\n21\n31\n24\n123\n")
     }
 
     func testComptimeClosuresSupported() async throws {
@@ -308,7 +304,7 @@ final class LilaClosureTests: XCTestCase {
             println(comptime buildAtComptime(2))
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "12\n")
+        try await assertOutput(source, expectedOutput: "12\n")
     }
 
     func testNestedNonCapturingFunctionWarningByStrictness() async throws {
@@ -323,15 +319,15 @@ final class LilaClosureTests: XCTestCase {
         }
         """
 
-        let (begOut, begWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .easy)
+        let (begOut, begWarnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(source: source, strictness: .easy)
         XCTAssertEqual(begOut, "5\n")
         XCTAssertFalse(begWarnings.contains { $0.message.contains("[nestedNonCapturingFunction]") })
 
-        let (strictOut, strictWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .moderate)
+        let (strictOut, strictWarnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(source: source, strictness: .moderate)
         XCTAssertEqual(strictOut, "5\n")
         XCTAssertTrue(strictWarnings.contains { $0.message.contains("[nestedNonCapturingFunction]") })
 
-        let (labOut, labWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: source, backend: .vm, strictness: .laborious)
+        let (labOut, labWarnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(source: source, strictness: .laborious)
         XCTAssertEqual(labOut, "5\n")
         XCTAssertTrue(labWarnings.contains { $0.message.contains("[nestedNonCapturingFunction]") })
 
@@ -347,7 +343,7 @@ final class LilaClosureTests: XCTestCase {
             println(outer(4))
         }
         """
-        let (_, whereWarnings) = try await LilaInterpreter.runAndCaptureOutputWithWarnings(source: whereSource, backend: .vm, strictness: .laborious)
+        let (_, whereWarnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(source: whereSource, strictness: .laborious)
         XCTAssertFalse(whereWarnings.contains { $0.message.contains("[nestedNonCapturingFunction]") })
     }
 

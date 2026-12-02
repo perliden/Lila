@@ -478,25 +478,25 @@ Inside any synchronized execution context for `S`:
 
 ### Compiler & Runtime Implementation Notes (Reference)
 
-When implementing this specification in the LILA compiler and interpreter:
+When implementing this specification in the LILA compiler and VM:
 
 1. **AST & Parser (`LilaAST.swift`, `LilaParser.swift`, `LilaModuleSystem.swift`)**:
    - Add `"synchronized"` to `LilaLexicon.keywords`.
-   - Add `isSynchronized: Bool = false` to `LilaStmt.objectDecl` (and to `RawObjectDecl`, `CheckedObjectDef`, and runtime `LilaObjectDef`).
+   - Add `isSynchronized: Bool = false` to `LilaStmt.objectDecl` (and to `RawObjectDecl` and `CheckedObjectDef`).
    - Support `[public | private] synchronized object` (after annotations) in top-level, module, block, `where`, and REPL parsers.
 2. **Type Checker, Isolation & Deadlock Analysis (`LilaTypeChecker.swift`, `LilaPointerChecker.swift`, `LilaTypespecChecker.swift`)**:
    - Validate mandatory explicit `annotations.sideEffects == .none && !annotations.isPure` on synchronized objects.
    - Enforce field visibility (`var` must be `.isolated`; `private`/`public` `let` deeply immutable/transferable; no `deinit`-bearing/`Invocation`/`LiThreadHandle` fields), forbid `deinit`/`operator`/`@pure` members, forbid `==`/`!=` and `print`/`println`, forbid explicit pointers directly to synchronized object types (`LP009`), allow `mutating fn` calls on `let`/rvalue synchronized receivers, and treat synchronized handles as isolation-transparent in `LilaPointerChecker`.
    - Implement fixed-point `mayAcquireMonitor` call-graph pass and validate all synchronized execution contexts (Section 8).
    - Reject synchronized object construction/calls inside `comptime` evaluation.
-3. **Reflection & Standard Library (`LilaComptimeEvaluator.swift`, `LilaTypeChecker.swift`, `LilaStandardLibrary/LiThreads.lila`)**:
-   - Add `reflect.isSynchronized(T) -> Bool` in typechecking and `LilaComptimeEvaluator`.
-   - Update `isTransferableType` in `LiThreads.lila` to return `true` when `reflect.isSynchronized(t)`.
-4. **Interpreter Runtime (`LilaInterpreter.swift`)**:
-   - Introduce `LilaSynchronizedBox` (`final class: @unchecked Sendable`) holding the mutable field dictionary `[String: LilaValue]` and an async FIFO reentrant monitor (`LilaReentrantMonitor`) keyed by `LilaTaskContext.threadName` (`"main"` when nil).
-   - Add `.synchronizedObject(type: String, box: LilaSynchronizedBox)` to `LilaValue`.
-   - In `.methodCall`, evaluate receiver and arguments first, acquire `box.monitor` for the current `LiThread`, execute the method body with `defer` releasing the monitor on all exit paths, and commit updated fields back to `box` under the lock before release.
-   - For `public let` / `private let` `.memberAccess`, read directly from `box` without acquiring the monitor.
+3. **Reflection & Standard Library (`LilaVMComptimeEvaluator.swift`, `LilaTypeChecker.swift`, `LilaStandardLibrary/std/threads/threads.lila`)**:
+   - Add `reflect.isSynchronized(T) -> Bool` in typechecking and `LilaVMComptimeEvaluator`.
+   - Update `isTransferableType` in `std/threads/threads.lila` to return `true` when `reflect.isSynchronized(t)`.
+4. **VM & Runtime (`LilaVM.swift`, `LilaRuntime.swift`)**:
+   - Introduce `VMSynchronizedBox` (`final class: @unchecked Sendable`) holding the mutable field array `[VMValue]` and an async FIFO reentrant monitor (`LilaReentrantMonitor` in `LilaRuntime.swift`) keyed by `LilaTaskContext.threadName` (`"main"` when nil).
+   - Add `.syncObject(typeID: IRTypeID, box: VMSynchronizedBox)` to `VMValue`.
+   - Lower synchronized method calls to evaluate receiver and arguments first, emit `lockMonitor`, execute the method call, and emit `unlockMonitor` on normal completion and `try`-unwind edges (with call-frame `heldMonitors` unwinding on runtime errors).
+   - For `public let` / `private let` field accesses, read directly from `box` without acquiring the monitor.
 
 ---
 

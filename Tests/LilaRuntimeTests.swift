@@ -1,7 +1,7 @@
 import XCTest
 @testable import LilaCompiler
 
-final class LilaInterpreterTests: XCTestCase {
+final class LilaRuntimeTests: XCTestCase {
 
     // MARK: - Entry Point & Top-Level Validation
 
@@ -10,7 +10,7 @@ final class LilaInterpreterTests: XCTestCase {
         let x: Int32 := 10
         fn notMain() {}
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .missingEntryPoint("main"))
         }
     }
@@ -19,7 +19,7 @@ final class LilaInterpreterTests: XCTestCase {
         let source = """
         fn main(x: Int32) {}
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .invalidEntryPoint("entry point 'main' must take no parameters"))
         }
     }
@@ -30,7 +30,7 @@ final class LilaInterpreterTests: XCTestCase {
             return "not allowed"
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .invalidEntryPoint("entry point 'main' must return 'Void', 'Int32', or 'Int', found 'String'"))
         }
     }
@@ -41,7 +41,7 @@ final class LilaInterpreterTests: XCTestCase {
             return 42
         }
         """
-        let interpreter = LilaInterpreter()
+        let interpreter = LilaRunner()
         let exitCode = try await interpreter.run(source: source)
         XCTAssertEqual(exitCode, 42)
     }
@@ -52,7 +52,7 @@ final class LilaInterpreterTests: XCTestCase {
             println("running")
         }
         """
-        let interpreter = LilaInterpreter()
+        let interpreter = LilaRunner()
         let exitCode = try await interpreter.run(source: source)
         XCTAssertEqual(exitCode, 0)
     }
@@ -66,7 +66,7 @@ final class LilaInterpreterTests: XCTestCase {
             ("x := 10\nfn main() {}", .invalidTopLevelStatement("assignment to 'x'")),
         ]
         for (source, expectedError) in badSources {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
                 XCTAssertEqual(error as? LilaCompileError, expectedError)
             }
         }
@@ -82,25 +82,25 @@ final class LilaInterpreterTests: XCTestCase {
             println(gCounter)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "150\n")
     }
 
     // MARK: - Interactive REPL Mode
 
     func testInteractiveModeAllowsImmediateStatements() async throws {
-        let env = LilaEnvironment()
-        let (out1, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "var x: Int32 := 10", environment: env)
+        let env = LilaREPLSession()
+        let (out1, _) = try await LilaRunner.runInteractiveAndCaptureOutput(source: "var x: Int32 := 10", session: env)
         XCTAssertEqual(out1, "")
 
-        let (out2, _) = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "x := x + 5", environment: env)
+        let (out2, _) = try await LilaRunner.runInteractiveAndCaptureOutput(source: "x := x + 5", session: env)
         XCTAssertEqual(out2, "")
 
-        let (out3, val3) = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "x", environment: env)
+        let (out3, val3) = try await LilaRunner.runInteractiveAndCaptureOutput(source: "x", session: env)
         XCTAssertEqual(out3, "15\n")
         XCTAssertEqual(val3, .int32(15))
 
-        let (out4, val4) = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "2 + 3 * 4", environment: env)
+        let (out4, val4) = try await LilaRunner.runInteractiveAndCaptureOutput(source: "2 + 3 * 4", session: env)
         XCTAssertEqual(out4, "14\n")
         XCTAssertEqual(val4, .int64(14))
     }
@@ -108,7 +108,7 @@ final class LilaInterpreterTests: XCTestCase {
     // MARK: - Arithmetic & Expressions
 
     func testArithmeticEvaluation() async throws {
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: """
+        let output = try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             let a: Int32 := 10 + 2 * 5
             let b: Int32 := (10 + 2) * 5
@@ -129,7 +129,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := 10 div 0
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaRuntimeError, .divisionByZero)
         }
     }
@@ -141,7 +141,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := \(maxInt) + 1
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaRuntimeError, .integerOverflow)
         }
     }
@@ -153,7 +153,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := \(minInt) - 1
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaRuntimeError, .integerOverflow)
         }
     }
@@ -165,7 +165,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := \(maxInt) * 2
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaRuntimeError, .integerOverflow)
         }
     }
@@ -177,7 +177,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := \(minInt) div -1
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaRuntimeError, .integerOverflow)
         }
     }
@@ -185,7 +185,7 @@ final class LilaInterpreterTests: XCTestCase {
     // MARK: - Strings and Built-ins
 
     func testStringConcatenationAndPrinting() async throws {
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: """
+        let output = try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             var greeting: String := "Hello" ++ " " ++ "world!"
             print(greeting)
@@ -198,7 +198,7 @@ final class LilaInterpreterTests: XCTestCase {
     // MARK: - Comparisons
 
     func testComparisons() async throws {
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: """
+        let output = try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             println(10 == 10)
             println(10 != 10)
@@ -221,7 +221,7 @@ final class LilaInterpreterTests: XCTestCase {
             let b: Bool := 10 == true
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             guard case .typeMismatch(let expected, let actual) = error as? LilaCompileError else {
                 XCTFail("Expected typeMismatch compile error, got \(error)")
                 return
@@ -234,7 +234,7 @@ final class LilaInterpreterTests: XCTestCase {
     // MARK: - Scoping and Declarations
 
     func testVariableLookupAndShadowing() async throws {
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: """
+        let output = try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             let x: Int32 := 100
             if true {
@@ -253,7 +253,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(unknownVar)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("unknownVar"))
         }
     }
@@ -265,7 +265,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := 2
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .duplicateVariable("x"))
         }
     }
@@ -279,7 +279,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(inner)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("inner"))
         }
     }
@@ -290,7 +290,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: Int32 := "not an int"
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Int32", actual: "String"))
         }
     }
@@ -301,7 +301,7 @@ final class LilaInterpreterTests: XCTestCase {
             let x: MyType := 10
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedType("MyType"))
         }
     }
@@ -309,7 +309,7 @@ final class LilaInterpreterTests: XCTestCase {
     // MARK: - Control Flow
 
     func testIfElseBranching() async throws {
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: """
+        let output = try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             let flag: Bool := false
             if flag {
@@ -330,7 +330,7 @@ final class LilaInterpreterTests: XCTestCase {
             }
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Bool", actual: "Int64"))
         }
     }
@@ -348,7 +348,7 @@ final class LilaInterpreterTests: XCTestCase {
             }
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "Hello world\n")
     }
 
@@ -364,7 +364,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(x) // Trailing comment
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "30\n")
     }
 
@@ -380,7 +380,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(x)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "10\n15\n")
     }
 
@@ -391,7 +391,7 @@ final class LilaInterpreterTests: XCTestCase {
             x := 20
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("x"))
         }
     }
@@ -403,7 +403,7 @@ final class LilaInterpreterTests: XCTestCase {
             x := "hello"
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Int32", actual: "String"))
         }
     }
@@ -418,7 +418,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(x)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "99\n")
     }
 
@@ -436,7 +436,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(sum)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "15\n")
     }
 
@@ -450,7 +450,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(sum)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "15\n")
     }
 
@@ -464,7 +464,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(executed)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "false\n")
     }
 
@@ -486,7 +486,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(count)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "2147483647\n9223372036854775807\n2\n")
     }
 
@@ -503,7 +503,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(count)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "3\n")
     }
 
@@ -520,7 +520,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(sum)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "12\n")
     }
 
@@ -530,7 +530,7 @@ final class LilaInterpreterTests: XCTestCase {
             break
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .invalidControlFlow("break outside of loop"))
         }
     }
@@ -548,7 +548,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(not false)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "true\nfalse\ntrue\nfalse\nfalse\ntrue\n")
     }
 
@@ -559,7 +559,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(res)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "false\n")
     }
 
@@ -570,7 +570,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(res)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "true\n")
     }
 
@@ -588,7 +588,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(d)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "-10\n-15\n10\n")
     }
 
@@ -600,7 +600,7 @@ final class LilaInterpreterTests: XCTestCase {
             let negMin: Int32 := -min
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaRuntimeError, .integerOverflow)
         }
     }
@@ -617,7 +617,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(result)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "42\n")
     }
 
@@ -633,7 +633,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(factorial(5))
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "120\n")
     }
 
@@ -647,7 +647,7 @@ final class LilaInterpreterTests: XCTestCase {
             greet("Lila")
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "Hello, Lila!\n")
     }
 
@@ -660,7 +660,7 @@ final class LilaInterpreterTests: XCTestCase {
             let res: Int32 := add(1)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .argumentCountMismatch(expected: 2, actual: 1))
         }
     }
@@ -680,7 +680,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "10\n20\nPoint(x: 10, y: 20)\n")
     }
 
@@ -699,7 +699,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "100\n200\nPoint(x: 100, y: 200)\n")
     }
 
@@ -714,7 +714,7 @@ final class LilaInterpreterTests: XCTestCase {
             p.x := 100
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("p"))
         }
     }
@@ -730,7 +730,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p.z)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedMember(type: "Point", member: "z"))
         }
     }
@@ -764,7 +764,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p.getAge())
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "30\n31\n31\n")
     }
 
@@ -785,7 +785,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p4)
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "Anonymous\nPerson(age: 30, name: Anonymous)\nPerson(age: 18, name: Alice)\nPerson(age: 40, name: Bob)\n")
     }
 
@@ -799,7 +799,7 @@ final class LilaInterpreterTests: XCTestCase {
             let p: Person := Person(name: "Bob")
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: missingField)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: missingField)) { error in
             XCTAssertEqual(error as? LilaCompileError, .missingObjectField(objectName: "Person", fieldName: "age"))
         }
 
@@ -811,7 +811,7 @@ final class LilaInterpreterTests: XCTestCase {
             let p: Person := Person(height: 180)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: unknownField)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: unknownField)) { error in
             XCTAssertEqual(error as? LilaCompileError, .unknownObjectField(objectName: "Person", fieldName: "height"))
         }
     }
@@ -826,7 +826,7 @@ final class LilaInterpreterTests: XCTestCase {
             let p: Person := Person()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: uninitialized)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: uninitialized)) { error in
             XCTAssertEqual(error as? LilaCompileError, .uninitializedField(type: "Person", field: "age"))
         }
 
@@ -842,7 +842,7 @@ final class LilaInterpreterTests: XCTestCase {
             let p: Person := Person()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: letAssignedTwiceInInit)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: letAssignedTwiceInInit)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Person", field: "id"))
         }
 
@@ -856,7 +856,7 @@ final class LilaInterpreterTests: XCTestCase {
             let p: Person := Person()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: returnExprInInit)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: returnExprInInit)) { error in
             XCTAssertEqual(error as? LilaCompileError, .typeMismatch(expected: "Void", actual: "Int64"))
         }
     }
@@ -878,7 +878,7 @@ final class LilaInterpreterTests: XCTestCase {
             p.tryChange(20)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Person", field: "id"))
         }
     }
@@ -903,7 +903,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(a.combinedAge(b))
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: sameTypeSuccess), "42\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: sameTypeSuccess), "42\n")
 
         // Private field read externally
         let privateFieldRead = """
@@ -915,7 +915,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p.age)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: privateFieldRead)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: privateFieldRead)) { error in
             XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Person", member: "age"))
         }
 
@@ -929,7 +929,7 @@ final class LilaInterpreterTests: XCTestCase {
             p.age := 20
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: privateFieldWrite)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: privateFieldWrite)) { error in
             XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Person", member: "age"))
         }
 
@@ -944,7 +944,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p.secret())
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: privateMethodCall)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: privateMethodCall)) { error in
             XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Person", member: "secret"))
         }
 
@@ -960,7 +960,7 @@ final class LilaInterpreterTests: XCTestCase {
             let t: Token := Token(99)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: privateInitFail)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: privateInitFail)) { error in
             XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "Token", member: "init"))
         }
 
@@ -979,7 +979,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(b.peek(a))
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: otherObjectPrivateAccess)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: otherObjectPrivateAccess)) { error in
             XCTAssertEqual(error as? LilaCompileError, .inaccessibleMember(type: "A", member: "x"))
         }
     }
@@ -997,7 +997,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p.getAge())
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: implicitFieldAccess)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: implicitFieldAccess)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedVariable("age"))
         }
 
@@ -1011,7 +1011,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p.run())
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: implicitMethodCall)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: implicitMethodCall)) { error in
             XCTAssertEqual(error as? LilaCompileError, .undefinedFunction("helper"))
         }
 
@@ -1020,7 +1020,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(self)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: selfOutside)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: selfOutside)) { error in
             XCTAssertEqual(error as? LilaCompileError, .selfOutsideObject)
         }
     }
@@ -1039,7 +1039,7 @@ final class LilaInterpreterTests: XCTestCase {
             c.inc()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: mutateLetObject)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: mutateLetObject)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("c"))
         }
 
@@ -1053,7 +1053,7 @@ final class LilaInterpreterTests: XCTestCase {
             c.count := 5
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: assignPublicFieldOnLet)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: assignPublicFieldOnLet)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableVariable("c"))
         }
 
@@ -1069,7 +1069,7 @@ final class LilaInterpreterTests: XCTestCase {
             Counter().inc()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: mutateTemporary)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: mutateTemporary)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotMutateTemporary(method: "inc"))
         }
 
@@ -1086,7 +1086,7 @@ final class LilaInterpreterTests: XCTestCase {
             c.badInc()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: mutateInNonMutating)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: mutateInNonMutating)) { error in
             XCTAssertEqual(error as? LilaCompileError, .mutatingInNonMutatingMethod(member: "count"))
         }
 
@@ -1106,7 +1106,7 @@ final class LilaInterpreterTests: XCTestCase {
             c.badCaller()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: callMutatingFromNonMutating)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: callMutatingFromNonMutating)) { error in
             XCTAssertEqual(error as? LilaCompileError, .mutatingInNonMutatingMethod(member: "inc"))
         }
 
@@ -1129,7 +1129,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(c.count)
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: nestedSelfMutating), "2\n2\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: nestedSelfMutating), "2\n2\n")
     }
 
     func testObjectValueSemanticsAndNestedMutation() async throws {
@@ -1172,7 +1172,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(p1.getAge())
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "true\n20\n30\ntrue\n20\n55\n20\n")
 
         // Mutating through immutable object field fails
@@ -1190,13 +1190,13 @@ final class LilaInterpreterTests: XCTestCase {
             w.fixedPerson.setAge(25)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: nestedImmutableField)) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: nestedImmutableField)) { error in
             XCTAssertEqual(error as? LilaCompileError, .cannotAssignToImmutableField(type: "Wrapper", field: "fixedPerson"))
         }
     }
 
     func testInteractiveModeSupportsObjects() async throws {
-        let env = LilaEnvironment()
+        let env = LilaREPLSession()
         let objDecl = """
         object Person {
             private var age: Int32 := 0
@@ -1211,10 +1211,10 @@ final class LilaInterpreterTests: XCTestCase {
             }
         }
         """
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: objDecl, environment: env)
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "var p: Person := Person(25)", environment: env)
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "p.setAge(26)", environment: env)
-        let (out, val) = try await LilaInterpreter.runInteractiveAndCaptureOutput(source: "p.getAge()", environment: env)
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(source: objDecl, session: env)
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(source: "var p: Person := Person(25)", session: env)
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(source: "p.setAge(26)", session: env)
+        let (out, val) = try await LilaRunner.runInteractiveAndCaptureOutput(source: "p.getAge()", session: env)
         XCTAssertEqual(out, "26\n")
         XCTAssertEqual(val, .int32(26))
     }
@@ -1237,7 +1237,7 @@ final class LilaInterpreterTests: XCTestCase {
         }
         """
         try await assertEqualAsync(
-            try await LilaInterpreter.runAndCaptureOutput(source: source),
+            try await LilaRunner.runAndCaptureOutput(source: source),
             "inf\nnan\nfalse\ntrue\nfalse\ninf\n"
         )
 
@@ -1248,7 +1248,7 @@ final class LilaInterpreterTests: XCTestCase {
             let i := Int(nanVal)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: nanToInt)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: nanToInt)) { err in
             XCTAssertEqual(err as? LilaRuntimeError, .conversionOverflow(from: "Float64", to: "Int64"))
         }
 
@@ -1258,7 +1258,7 @@ final class LilaInterpreterTests: XCTestCase {
             let i := Int32(infVal)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: infToInt)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: infToInt)) { err in
             XCTAssertEqual(err as? LilaRuntimeError, .conversionOverflow(from: "Float64", to: "Int32"))
         }
     }
@@ -1285,7 +1285,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(o.holder.inner.x)
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: nestedMutation), "12\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: nestedMutation), "12\n")
 
         let uninitMethodReadInInit = """
         object Bad {
@@ -1302,7 +1302,7 @@ final class LilaInterpreterTests: XCTestCase {
             let b := Bad()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: uninitMethodReadInInit)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: uninitMethodReadInInit)) { err in
             XCTAssertEqual(err as? LilaCompileError, .selfUsedBeforeInit(type: "Bad", uninitializedField: "val"))
         }
 
@@ -1316,7 +1316,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(f(false))
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: missingReturn)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: missingReturn)) { err in
             XCTAssertEqual(err as? LilaRuntimeError, .typeMismatch(expected: "Int64", actual: "Void"))
         }
 
@@ -1331,7 +1331,7 @@ final class LilaInterpreterTests: XCTestCase {
             println("main reached")
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: globalInitFailure)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: globalInitFailure)) { err in
             XCTAssertEqual(err as? LilaRuntimeError, .divisionByZero)
         }
 
@@ -1362,9 +1362,9 @@ final class LilaInterpreterTests: XCTestCase {
             println(sum)
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: whileMatchAndForBounds), "4\n6\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: whileMatchAndForBounds), "4\n6\n")
 
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { continue }")) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { continue }")) { err in
             XCTAssertEqual(err as? LilaCompileError, .invalidControlFlow("continue outside of loop"))
         }
     }
@@ -1379,7 +1379,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(Foo(4))
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), "40\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: source), "40\n")
     }
 
     func testMutatingMethodReevaluatesReceiverAfterArgsAndDefaultedLetOverride() async throws {
@@ -1401,7 +1401,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(c.n)
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: receiverMutation), "11\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: receiverMutation), "11\n")
 
         // A defaulted `let` field may be overridden once in `fn init`, but not twice.
         let overrideOnce = """
@@ -1416,7 +1416,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(c.port)
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: overrideOnce), "9090\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: overrideOnce), "9090\n")
 
         let overrideTwice = """
         object BadConfig {
@@ -1430,7 +1430,7 @@ final class LilaInterpreterTests: XCTestCase {
             let c := BadConfig()
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: overrideTwice)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: overrideTwice)) { err in
             XCTAssertEqual(err as? LilaCompileError, .cannotAssignToImmutableField(type: "BadConfig", field: "port"))
         }
     }
@@ -1467,7 +1467,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(savedFn())
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: loops), "10200\n64\n1\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: loops), "10200\n64\n1\n")
 
         // Chained nested mutating method call on struct->object path updates through ResolvedMutableTarget
         let chainedMutating = """
@@ -1487,7 +1487,7 @@ final class LilaInterpreterTests: XCTestCase {
             println(r.branch.leaf.count)
         }
         """
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: chainedMutating), "16\n16\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: chainedMutating), "16\n16\n")
     }
 
     func testSingleExpressionFunctions() async throws {
@@ -1542,19 +1542,19 @@ final class LilaInterpreterTests: XCTestCase {
             println(apply(square, 7))
         }
         """
-        let output = try await LilaInterpreter.runAndCaptureOutput(source: source)
+        let output = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(output, "true\nfalse\n36\n35\nHello!\nhi\n42\n5\n35\n7\n4\n49\n")
 
         // Single-expression `main` returning Void works directly.
         let singleExprMain = #"fn main() -> Void = println("single-expr main")"#
-        try await assertEqualAsync(try await LilaInterpreter.runAndCaptureOutput(source: singleExprMain), "single-expr main\n")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: singleExprMain), "single-expr main\n")
 
         // Type mismatch on return value is rejected at compile time.
         let wrongReturnType = """
         fn bad(n: Int32) -> Bool = n * n
         fn main() {}
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: wrongReturnType)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: wrongReturnType)) { err in
             XCTAssertTrue(err is LilaCompileError)
         }
 
@@ -1563,7 +1563,7 @@ final class LilaInterpreterTests: XCTestCase {
         fn bad() -> Void = 42
         fn main() {}
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: nonVoidInVoid)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: nonVoidInVoid)) { err in
             XCTAssertTrue(err is LilaCompileError)
         }
 
@@ -1572,7 +1572,7 @@ final class LilaInterpreterTests: XCTestCase {
         fn printHello() -> Void = println("Hello!")
         fn main() { printHello() }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: missingSideEffects)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: missingSideEffects)) { err in
             XCTAssertTrue(err is LilaCompileError)
         }
     }

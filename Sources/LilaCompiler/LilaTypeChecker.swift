@@ -2,7 +2,7 @@
 //
 // Compile-time type checker, alias/newtype resolver, typespec verifier,
 // generic monomorphizer, and AST lowerer for LILA.
-// Runs before LilaInterpreter so that all type errors, typespec conformance
+// Runs before IR lowering and LilaVM execution so that all type errors, typespec conformance
 // checks, generic constraints, literal range checks, mixed-type arithmetic,
 // newtype nominal distinctions, and alias resolution/cycle errors are caught
 // statically, while typespecs, aliases, newtypes, and generics are erased/monomorphized
@@ -1848,13 +1848,11 @@ public enum LilaTypeChecker {
     public static func checkProgram(
         _ statements: [LilaStmt],
         stdlibPath: String? = nil,
-        comptimeBackend: LilaExecutionBackend = .vm,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType) {
         let checked = try checkProgramWithWarnings(
             statements,
             stdlibPath: stdlibPath,
-            comptimeBackend: comptimeBackend,
             defaultStrictness: defaultStrictness
         )
         return (checked.statements, checked.mainName, checked.mainReturnType)
@@ -1863,14 +1861,12 @@ public enum LilaTypeChecker {
     public static func checkProgramWithWarnings(
         _ statements: [LilaStmt],
         stdlibPath: String? = nil,
-        comptimeBackend: LilaExecutionBackend = .vm,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let checked = try checkProgramWithWarnings(
             files: [LilaParsedFile(name: "main.lila", statements: statements)],
             requireEntryFile: true,
             stdlibPath: stdlibPath,
-            comptimeBackend: comptimeBackend,
             defaultStrictness: defaultStrictness
         )
         guard let mainName = checked.mainName else {
@@ -1885,7 +1881,6 @@ public enum LilaTypeChecker {
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        comptimeBackend: LilaExecutionBackend = .vm,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType) {
         let checked = try checkProgramWithWarnings(
@@ -1893,7 +1888,6 @@ public enum LilaTypeChecker {
             requireEntryFile: requireEntryFile,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            comptimeBackend: comptimeBackend,
             defaultStrictness: defaultStrictness
         )
         return (checked.statements, checked.mainName, checked.mainReturnType)
@@ -1904,7 +1898,6 @@ public enum LilaTypeChecker {
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        comptimeBackend: LilaExecutionBackend = .vm,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let resolved = try LilaModuleSystem.compileFiles(
@@ -1978,12 +1971,7 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
-        switch comptimeBackend {
-        case .vm:
-            lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
-        case .treeWalk:
-            lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
-        }
+        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
         return (lowered, mainName, mainReturnType, resolved.warnings + ctx.strictness.warnings)
     }
 
@@ -1992,14 +1980,12 @@ public enum LilaTypeChecker {
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
         stdlibPath: String? = nil,
-        comptimeBackend: LilaExecutionBackend = .vm,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv) {
         let checked = try checkInteractiveWithWarnings(
             statements,
             in: typeEnv,
             stdlibPath: stdlibPath,
-            comptimeBackend: comptimeBackend,
             defaultStrictness: defaultStrictness
         )
         return (checked.statements, checked.nextTypeEnv)
@@ -2009,7 +1995,6 @@ public enum LilaTypeChecker {
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
         stdlibPath: String? = nil,
-        comptimeBackend: LilaExecutionBackend = .vm,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv, warnings: [LilaCompileWarning]) {
         let (preludeProg, turnProg) = try LilaModuleSystem.compileInteractiveTurn(
@@ -2073,12 +2058,7 @@ public enum LilaTypeChecker {
                 ctx.env.cachedComptimeDecls.append(stmt)
             }
         }
-        switch comptimeBackend {
-        case .vm:
-            lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
-        case .treeWalk:
-            lowered = try LilaComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
-        }
+        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
         for stmt in lowered {
             switch stmt {
             case .letDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl:

@@ -290,7 +290,7 @@ Migrated from `LiThreads.lila`:
 
 ## 4. Runtime Intrinsic Surface (`__*`)
 
-Only standard-library modules (`LilaModuleNode.isStdlib == true`) may reference `__Buffer<T>` or invoke `__*` intrinsics. Every intrinsic maps 1:1 to a dedicated `IRIntrinsic` executed identically by `LilaVM`, `LilaInterpreter`, `LilaVMComptimeEvaluator`, and `LilaComptimeEvaluator` (with effectful intrinsics rejected in `comptime` contexts):
+Only standard-library modules (`LilaModuleNode.isStdlib == true`) may reference `__Buffer<T>` or invoke `__*` intrinsics. Every intrinsic maps 1:1 to a dedicated `IRIntrinsic` executed by `LilaVM` (in both `.runtime` and `.comptime` modes, with effectful intrinsics rejected in `comptime` contexts):
 - **Buffer & Formatting (`@pure`)**: `__bufAlloc`, `__bufLen`, `__bufGet`, `__bufSet`, `__bufClear`, `__trap`, `__formatValue`, `__builtinCompare`, `__builtinHash`
 - **String (`@pure`)**: `__strLen`, `__strByteLen`, `__strCharAt`, `__strSlice`, `__strCodePointAt`, `__strFromCodePoint`, `__strIndexOf`, `__strLastIndexOf`, `__strToLower`, `__strToUpper`, `__strTrim`, `__strTrimStart`, `__strTrimEnd`, `__floatToString`, `__parseFloatValid`, `__parseFloatValue`
 - **Math (`@pure`)**: `__mathSqrt`, `__mathCbrt`, `__mathPow`, `__mathExp`, `__mathLn`, `__mathLog2`, `__mathLog10`, `__mathFloor`, `__mathCeil`, `__mathRound`, `__mathTrunc`, `__mathFmod`, `__mathSin`, `__mathCos`, `__mathTan`, `__mathAsin`, `__mathAcos`, `__mathAtan`, `__mathAtan2`, `__mathHypot`, `__mathIsNaN`, `__mathIsInfinite`, `__mathIsFinite`

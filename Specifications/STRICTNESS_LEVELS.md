@@ -529,7 +529,7 @@ Implementing this specification integrates cleanly into the existing compiler pi
 5. **[LilaTypeChecker.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaTypeChecker.swift)**:
    - Add `LilaCompileError` cases for strictness errors (`strictnessNotAllowed`, `strictnessUnusedLocal`, `strictnessUnusedParameter`, `strictnessUnusedOpen`, `strictnessUnnecessaryMutability`, `strictnessMissingDocumentation`, `strictnessTryForbidden`, `strictnessDiscardedResult`, `strictnessUnexaminedResult`, `strictnessImplicitNewtypeConversion`).
    - Thread `strictness: LilaStrictnessLevel = .easy` through `checkProgramWithWarnings`.
-6. **[LilaInterpreter.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaInterpreter.swift)** & **[main.swift](file:///home/loa/Src/Lila/Sources/LilaCLI/main.swift)**:
+6. **[LilaRuntime.swift](file:///home/loa/Src/Lila/Sources/LilaCompiler/LilaRuntime.swift)** & **[main.swift](file:///home/loa/Src/Lila/Sources/LilaCLI/main.swift)**:
    - Add `--strictness=easy|moderate|laborious` option parsing across `run`, `check`, `dump-ir`, default file execution, and REPL startup.
    - Add `:strictness` / `:strictness <level>` REPL command support.
 7. **Test Suite (`Tests/LilaStrictnessTests.swift`)**:

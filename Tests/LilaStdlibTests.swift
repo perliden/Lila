@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaStdlibTests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -124,38 +124,38 @@ final class LilaStdlibTests: XCTestCase {
     }
 
     func testInteractiveREPLWithOpenCollectionsAndReflection() async throws {
-        let env = LilaEnvironment()
-        let r1 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        let r1 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "struct Pt { x: Int, y: Int }",
-            environment: env
+            session: env
         )
         XCTAssertEqual(r1.output, "")
 
         // Reflection and std.prelude Array work immediately, while Map requires `open std.collections` or qualification.
-        let r2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r2 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "comptime reflect.fields(Pt).count()",
-            environment: env
+            session: env
         )
         XCTAssertEqual(r2.output, "2\n")
 
-        await assertThrowsAsync(try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        await assertThrowsAsync(try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "var bad: Map<String, Int> := Map<String, Int>()",
-            environment: env
+            session: env
         ))
 
-        let rQualified = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let rQualified = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "var q: std.collections.Array<Int> := [1, 2]; q.count()",
-            environment: env
+            session: env
         )
         XCTAssertEqual(rQualified.output, "2\n")
 
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "open std.collections",
-            environment: env
+            session: env
         )
-        let r3 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let r3 = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "var nums: Array<Int> := [10, 20]; nums.add(30); nums",
-            environment: env
+            session: env
         )
         XCTAssertEqual(r3.output, "[10, 20, 30]\n")
     }

@@ -373,7 +373,7 @@ In v1, declaring a single-access stateful closure with `let` (`let next := @side
    - Enforce capture rules, resolve capture-list types/paths at the creation statement, infer local closure parameter/return types and effects, and map closure types to plain, `single ptr`, or `local ptr` function types before pointer checking runs.
    - Reuse `LilaPointerChecker` (`LP001`–`LP016`) on closure creation (`takes` moves, `local ptr` non-escape) and closure usage (`single ptr` non-copyability, `local ptr` borrowing).
    - Remove implicit-capture fallback in nested `fn` checking and add the `[nestedNonCapturingFunction]` strictness check in `LilaStrictnessChecker`.
-3. **IR, Bytecode & VM (`LilaIR`, `LilaBytecode`, `LilaVM`, `LilaComptimeEvaluator`)**:
+3. **IR, Bytecode & VM (`LilaIR`, `LilaBytecode`, `LilaVM`, `LilaVMComptimeEvaluator`)**:
    - `LilaIR` and `LilaVM` already represent every function value as a fat pair `(funcID, captures[])` with `MAKE_CLOSURE` and `CALL_VALUE` (`IR_AND_BYTECODE_VM.md` §2.7).
    - Because v1 forbids mutating captured value copies and captures owned mutable state via `single mut ptr` values, v1 closures do **not** require heap-allocated mutable upvalue capture cells—every capture in `captures[]` is simply a read-only value or pointer slot copied/moved at `MAKE_CLOSURE` time.
    - Cleanup of owned `single [mut] ptr` captures inside a `single ptr` closure is handled deterministically when the `single ptr` closure box itself is dropped (since `deinit` captures are forbidden in v1, freeing the closure environment simply frees the captured `single` pointer boxes it owns).

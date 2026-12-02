@@ -2,16 +2,14 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaStandardLibraryTests: XCTestCase {
-    private func runBothBackends(
+    private func runAndAssert(
         _ source: String,
         expectedOutput: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for backend in [LilaExecutionBackend.vm, LilaExecutionBackend.treeWalk] {
-            let out = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: backend)
-            XCTAssertEqual(out, expectedOutput, "Backend \(backend.rawValue) mismatch", file: file, line: line)
-        }
+        let out = try await LilaRunner.runAndCaptureOutput(source: source)
+        XCTAssertEqual(out, expectedOutput, file: file, line: line)
     }
 
     private func assertCompileError(
@@ -20,7 +18,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source), file: file, line: line) { error in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source), file: file, line: line) { error in
             guard let compileError = error as? LilaCompileError else {
                 XCTFail("Expected LilaCompileError, got \(error)", file: file, line: line)
                 return
@@ -36,29 +34,27 @@ final class LilaStandardLibraryTests: XCTestCase {
         }
     }
 
-    private func assertRuntimeTrapBothBackends(
+    private func assertRuntimeTrap(
         _ source: String,
         containing substring: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for backend in [LilaExecutionBackend.vm, LilaExecutionBackend.treeWalk] {
-            await assertThrowsAsync(
-                try await LilaInterpreter.runAndCaptureOutput(source: source, backend: backend),
+        await assertThrowsAsync(
+            try await LilaRunner.runAndCaptureOutput(source: source),
+            file: file,
+            line: line
+        ) { error in
+            guard let runtimeError = error as? LilaRuntimeError else {
+                XCTFail("Expected LilaRuntimeError, got \(error)", file: file, line: line)
+                return
+            }
+            XCTAssertTrue(
+                runtimeError.description.contains(substring),
+                "Expected '\(runtimeError.description)' to contain '\(substring)'",
                 file: file,
                 line: line
-            ) { error in
-                guard let runtimeError = error as? LilaRuntimeError else {
-                    XCTFail("Expected LilaRuntimeError on \(backend.rawValue), got \(error)", file: file, line: line)
-                    return
-                }
-                XCTAssertTrue(
-                    runtimeError.description.contains(substring),
-                    "Expected '\(runtimeError.description)' to contain '\(substring)' on \(backend.rawValue)",
-                    file: file,
-                    line: line
-                )
-            }
+            )
         }
     }
 
@@ -141,10 +137,10 @@ final class LilaStandardLibraryTests: XCTestCase {
             println("ok")
         }
         """
-        try await runBothBackends(source, expectedOutput: "less\nok\n")
+        try await runAndAssert(source, expectedOutput: "less\nok\n")
 
         // assertEq failure formats actual and expected
-        await assertRuntimeTrapBothBackends(
+        await assertRuntimeTrap(
             "fn main() { assertEq(1, 2) }",
             containing: "expected 2, got 1"
         )
@@ -293,7 +289,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             println("collections ok")
         }
         """
-        try await runBothBackends(source, expectedOutput: "collections ok\n")
+        try await runAndAssert(source, expectedOutput: "collections ok\n")
     }
 
     // MARK: - 3. std.string, std.convert, std.math, std.path
@@ -383,7 +379,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             println("str-conv-math-path ok")
         }
         """
-        try await runBothBackends(source, expectedOutput: "str-conv-math-path ok\n")
+        try await runAndAssert(source, expectedOutput: "str-conv-math-path ok\n")
     }
 
     // MARK: - 4. std.time & std.random
@@ -430,7 +426,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             println("time-random ok")
         }
         """
-        try await runBothBackends(source, expectedOutput: "time-random ok\n")
+        try await runAndAssert(source, expectedOutput: "time-random ok\n")
     }
 
     // MARK: - 5. std.io, std.env, std.fs
@@ -467,16 +463,13 @@ final class LilaStandardLibraryTests: XCTestCase {
             }
         }
         """
-        for backend in [LilaExecutionBackend.vm, LilaExecutionBackend.treeWalk] {
-            let io = try await LilaInterpreter.runAndCaptureIO(
-                source: source,
-                stdinLines: ["alice"],
-                programArgs: ["--flag", "input.txt"],
-                backend: backend
-            )
-            XCTAssertEqual(io.stdout, "prompt:got=alice\neof2\n", "stdout mismatch on \(backend.rawValue)")
-            XCTAssertEqual(io.stderr, "err1:err2\n", "stderr mismatch on \(backend.rawValue)")
-        }
+        let io = try await LilaRunner.runAndCaptureIO(
+            source: source,
+            stdinLines: ["alice"],
+            programArgs: ["--flag", "input.txt"]
+        )
+        XCTAssertEqual(io.stdout, "prompt:got=alice\neof2\n")
+        XCTAssertEqual(io.stderr, "err1:err2\n")
     }
 
     func testStdFsLifecycleAndErrors() async throws {
@@ -541,13 +534,11 @@ final class LilaStandardLibraryTests: XCTestCase {
             println("fs ok")
         }
         """
-        for backend in [LilaExecutionBackend.vm, LilaExecutionBackend.treeWalk] {
-            if fm.fileExists(atPath: tempDir.path) {
-                try? fm.removeItem(at: tempDir)
-            }
-            let out = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: backend)
-            XCTAssertEqual(out, "fs ok\n", "Backend \(backend.rawValue) mismatch")
+        if fm.fileExists(atPath: tempDir.path) {
+            try? fm.removeItem(at: tempDir)
         }
+        let out = try await LilaRunner.runAndCaptureOutput(source: source)
+        XCTAssertEqual(out, "fs ok\n")
     }
 
     // MARK: - 6. Comptime Evaluation & Effect/Purity Enforcement
@@ -601,7 +592,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             println(CT_SUMMARY)
         }
         """
-        try await runBothBackends(comptimeProgram, expectedOutput: "/A/C:28\n")
+        try await runAndAssert(comptimeProgram, expectedOutput: "/A/C:28\n")
 
         // Effectful stdlib functions forbidden inside @pure
         await assertCompileError(

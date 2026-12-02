@@ -2,33 +2,27 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaVMTests: XCTestCase {
-    private func assertDifferentialOutput(
+    private func assertVMOutput(
         _ source: String,
-        expectedOutput: String? = nil,
+        expectedOutput: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        let vmOut = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: .vm)
-        let twOut = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: .treeWalk)
-        XCTAssertEqual(vmOut, twOut, "VM output diverged from tree-walk interpreter", file: file, line: line)
-        if let expectedOutput {
-            XCTAssertEqual(vmOut, expectedOutput, file: file, line: line)
-        }
+        let vmOut = try await LilaRunner.runAndCaptureOutput(source: source)
+        XCTAssertEqual(vmOut, expectedOutput, file: file, line: line)
     }
 
-    private func assertDifferentialExitCode(
+    private func assertVMExitCode(
         _ source: String,
         expectedCode: Int32,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        let vmCode = try await LilaInterpreter(backend: .vm, output: { _ in }).run(source: source)
-        let twCode = try await LilaInterpreter(backend: .treeWalk, output: { _ in }).run(source: source)
-        XCTAssertEqual(vmCode, twCode, file: file, line: line)
+        let vmCode = try await LilaRunner(output: { _ in }).run(source: source)
         XCTAssertEqual(vmCode, expectedCode, file: file, line: line)
     }
 
-    func testDifferentialArithmeticConversionsAndShortCircuit() async throws {
+    func testVMArithmeticConversionsAndShortCircuit() async throws {
         let source = """
         var sideCounter: Int := 0
 
@@ -61,11 +55,11 @@ final class LilaVMTests: XCTestCase {
             return Int32(42)
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "17\n7\n60\n2\n3.5\nfalse\ntrue\n0\nfalse\n10\n")
-        try await assertDifferentialExitCode(source, expectedCode: 42)
+        try await assertVMOutput(source, expectedOutput: "17\n7\n60\n2\n3.5\nfalse\ntrue\n0\nfalse\n10\n")
+        try await assertVMExitCode(source, expectedCode: 42)
     }
 
-    func testDifferentialStructsObjectsOperatorsAndShallowMutability() async throws {
+    func testVMStructsObjectsOperatorsAndShallowMutability() async throws {
         let source = """
         struct Vec2 {
             x: Int
@@ -102,10 +96,10 @@ final class LilaVMTests: XCTestCase {
             println(holder.ptrField.value)
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "Vec2(x: 10, y: 4)\n15\n123\n")
+        try await assertVMOutput(source, expectedOutput: "Vec2(x: 10, y: 4)\n15\n123\n")
     }
 
-    func testDifferentialDeinitOrderTakesLocalMutPtrAndTryUnwind() async throws {
+    func testVMDeinitOrderTakesLocalMutPtrAndTryUnwind() async throws {
         let source = """
         struct Tag {
             id: Int
@@ -152,10 +146,10 @@ final class LilaVMTests: XCTestCase {
             }
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "15\n900\n2\n1\nbad\n")
+        try await assertVMOutput(source, expectedOutput: "15\n900\n2\n1\nbad\n")
     }
 
-    func testDifferentialGenericsCollectionsWhereAndMatch() async throws {
+    func testVMGenericsCollectionsWhereAndMatch() async throws {
         let source = """
         open std.collections
 
@@ -188,10 +182,10 @@ final class LilaVMTests: XCTestCase {
             }
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "12\n20\n99\n")
+        try await assertVMOutput(source, expectedOutput: "12\n20\n99\n")
     }
 
-    func testDifferentialNestedCapturingClosuresMutableAndEscaping() async throws {
+    func testVMNestedCapturingClosuresMutableAndEscaping() async throws {
         let source = """
         struct CounterBox {
             val: Int
@@ -229,10 +223,10 @@ final class LilaVMTests: XCTestCase {
             println(testSiblingAndWhere(5))
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "11\n12\n101\n13\n10\n")
+        try await assertVMOutput(source, expectedOutput: "11\n12\n101\n13\n10\n")
     }
 
-    func testDifferentialComptimeReflectionThreadsAndSynchronizedObject() async throws {
+    func testVMComptimeReflectionThreadsAndSynchronizedObject() async throws {
         let source = """
         open std.threads
 
@@ -289,48 +283,37 @@ final class LilaVMTests: XCTestCase {
             println(s.total())
         }
         """
-        try await assertDifferentialOutput(source, expectedOutput: "25\n20\n110\n")
+        try await assertVMOutput(source, expectedOutput: "25\n20\n110\n")
     }
 
-    func testDifferentialREPLTurnsAndErrorRollback() async throws {
-        func runREPLSequence(backend: LilaExecutionBackend) async throws -> [String] {
-            let env = LilaEnvironment()
-            let t1 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                source: "var counter := 10",
-                environment: env,
-                backend: backend
+    func testVMREPLTurnsAndErrorRollback() async throws {
+        let env = LilaREPLSession()
+        let t1 = try await LilaRunner.runInteractiveAndCaptureOutput(
+            source: "var counter := 10",
+            session: env
+        )
+        let t2 = try await LilaRunner.runInteractiveAndCaptureOutput(
+            source: "@sideEffects(State) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
+            session: env
+        )
+        let t3 = try await LilaRunner.runInteractiveAndCaptureOutput(
+            source: "bump(5)",
+            session: env
+        )
+        do {
+            _ = try await LilaRunner.runInteractiveAndCaptureOutput(
+                source: "let bad := 1 div 0",
+                session: env
             )
-            let t2 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                source: "@sideEffects(State) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
-                environment: env,
-                backend: backend
-            )
-            let t3 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                source: "bump(5)",
-                environment: env,
-                backend: backend
-            )
-            do {
-                _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                    source: "let bad := 1 div 0",
-                    environment: env,
-                    backend: backend
-                )
-                XCTFail("Expected divisionByZero")
-            } catch let err as LilaRuntimeError {
-                XCTAssertEqual(err, .divisionByZero)
-            }
-            let t4 = try await LilaInterpreter.runInteractiveAndCaptureOutput(
-                source: "counter + 1",
-                environment: env,
-                backend: backend
-            )
-            return [t1.output, t2.output, t3.output, t4.output]
+            XCTFail("Expected divisionByZero")
+        } catch let err as LilaRuntimeError {
+            XCTAssertEqual(err, .divisionByZero)
         }
-
-        let vmOutputs = try await runREPLSequence(backend: .vm)
-        let twOutputs = try await runREPLSequence(backend: .treeWalk)
-        XCTAssertEqual(vmOutputs, twOutputs)
+        let t4 = try await LilaRunner.runInteractiveAndCaptureOutput(
+            source: "counter + 1",
+            session: env
+        )
+        let vmOutputs = [t1.output, t2.output, t3.output, t4.output]
         XCTAssertEqual(vmOutputs, ["", "", "15\n", "16\n"])
     }
 
@@ -358,7 +341,7 @@ final class LilaVMTests: XCTestCase {
             b.inc()
         }
         """
-        let dumped = try LilaInterpreter.dumpIR(source: source, includeBytecode: true)
+        let dumped = try LilaRunner.dumpIR(source: source, includeBytecode: true)
         XCTAssertTrue(dumped.contains("=== LILA IR Module ==="))
         XCTAssertTrue(dumped.contains("alloc_cell"))
         XCTAssertTrue(dumped.contains("make_closure"))
@@ -382,7 +365,7 @@ final class LilaVMTests: XCTestCase {
             println(comptime spin())
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: stepLimit, backend: .vm)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: stepLimit)) { err in
             guard case LilaCompileError.comptimeLimitExceeded = err else {
                 XCTFail("Expected comptimeLimitExceeded, got \(err)")
                 return
@@ -398,7 +381,7 @@ final class LilaVMTests: XCTestCase {
             println(comptime dive(300))
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: depthLimit, backend: .vm)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: depthLimit)) { err in
             guard case LilaCompileError.comptimeLimitExceeded = err else {
                 XCTFail("Expected comptimeLimitExceeded, got \(err)")
                 return
@@ -412,7 +395,7 @@ final class LilaVMTests: XCTestCase {
             println(gA)
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: circularGlobal, backend: .vm)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: circularGlobal)) { err in
             guard case LilaCompileError.comptimeError(let msg) = err else {
                 XCTFail("Expected circular global comptimeError, got \(err)")
                 return
@@ -427,7 +410,7 @@ final class LilaVMTests: XCTestCase {
             println(comptime readMut())
         }
         """
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: mutableGlobalRead, backend: .vm)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: mutableGlobalRead)) { err in
             guard case LilaCompileError.comptimeUnsupportedOperation = err else {
                 XCTFail("Expected comptimeUnsupportedOperation, got \(err)")
                 return

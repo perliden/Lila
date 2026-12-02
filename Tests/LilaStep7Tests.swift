@@ -3,7 +3,7 @@ import XCTest
 
 final class LilaStep7Tests: XCTestCase {
     private func run(_ source: String) async throws -> String {
-        try await LilaInterpreter.runAndCaptureOutput(source: source)
+        try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
     private func assertCompileError(
@@ -549,18 +549,18 @@ final class LilaStep7Tests: XCTestCase {
     }
 
     func testInteractiveREPLWithUnions() async throws {
-        let env = LilaEnvironment()
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let env = LilaREPLSession()
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "union Maybe<T> = | Nothing | Just(val: T)",
-            environment: env
+            session: env
         )
-        _ = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        _ = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "let x := Just(123)",
-            environment: env
+            session: env
         )
-        let res = try await LilaInterpreter.runInteractiveAndCaptureOutput(
+        let res = try await LilaRunner.runInteractiveAndCaptureOutput(
             source: "match x { Nothing => { println(0) }\n Just(v) => { println(v) } }",
-            environment: env
+            session: env
         )
         XCTAssertEqual(res.output, "123\n")
     }

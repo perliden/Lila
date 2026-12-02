@@ -2,38 +2,34 @@ import XCTest
 @testable import LilaCompiler
 
 final class LilaArithmeticAndBitwiseTests: XCTestCase {
-    private func assertBothBackends(
+    private func assertOutput(
         _ source: String,
         expectedOutput: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        let vmOut = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: .vm)
-        let twOut = try await LilaInterpreter.runAndCaptureOutput(source: source, backend: .treeWalk)
-        XCTAssertEqual(vmOut, twOut, "VM output diverged from tree-walk interpreter", file: file, line: line)
+        let vmOut = try await LilaRunner.runAndCaptureOutput(source: source)
         XCTAssertEqual(vmOut, expectedOutput, file: file, line: line)
     }
 
-    private func assertRuntimeErrorBothBackends(
+    private func assertRuntimeError(
         _ source: String,
         expected: LilaRuntimeError,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for backend in [LilaExecutionBackend.vm, LilaExecutionBackend.treeWalk] {
-            await assertThrowsAsync(
-                try await LilaInterpreter.runAndCaptureOutput(source: source, backend: backend),
+        await assertThrowsAsync(
+            try await LilaRunner.runAndCaptureOutput(source: source),
+            file: file,
+            line: line
+        ) { error in
+            XCTAssertEqual(
+                error as? LilaRuntimeError,
+                expected,
+                "Unexpected runtime error: \(error)",
                 file: file,
                 line: line
-            ) { error in
-                XCTAssertEqual(
-                    error as? LilaRuntimeError,
-                    expected,
-                    "Unexpected runtime error on backend \(backend.rawValue): \(error)",
-                    file: file,
-                    line: line
-                )
-            }
+            )
         }
     }
 
@@ -120,7 +116,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         ok
 
         """
-        try await assertBothBackends(source, expectedOutput: expected)
+        try await assertOutput(source, expectedOutput: expected)
     }
 
     func testIntegerDivAndModErrorsAndOverflow() async throws {
@@ -133,7 +129,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             "let x: UInt64 := 10 div 0",
         ]
         for body in divByZeroCases {
-            await assertRuntimeErrorBothBackends("fn main() {\n\(body)\n}", expected: .divisionByZero)
+            await assertRuntimeError("fn main() {\n\(body)\n}", expected: .divisionByZero)
         }
 
         let overflowCases = [
@@ -147,13 +143,13 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             "let a: Int64 := -9223372036854775808\nlet b := a mod -1",
         ]
         for body in overflowCases {
-            await assertRuntimeErrorBothBackends("fn main() {\n\(body)\n}", expected: .integerOverflow)
+            await assertRuntimeError("fn main() {\n\(body)\n}", expected: .integerOverflow)
         }
 
         // Comptime div/mod by zero and overflow
         for ctExpr in ["10 mod 0", "10 div 0", "Int8(-128) div Int8(-1)", "Int8(-128) mod Int8(-1)"] {
             let source = "fn main() { let x := comptime (\(ctExpr)) }"
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: source)) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: source)) { err in
                 guard case .comptimeError = err as? LilaCompileError else {
                     XCTFail("Expected comptimeError for \(ctExpr), got \(err)")
                     return
@@ -173,10 +169,10 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             println(b)
         }
         """
-        try await assertBothBackends(validFloatSource, expectedOutput: "3.5\n3.5\n")
+        try await assertOutput(validFloatSource, expectedOutput: "3.5\n3.5\n")
 
-        await assertRuntimeErrorBothBackends("fn main() { let x: Float32 := Float32(1.0) / Float32(0.0) }", expected: .divisionByZero)
-        await assertRuntimeErrorBothBackends("fn main() { let x := 1.0 / -0.0 }", expected: .divisionByZero)
+        await assertRuntimeError("fn main() { let x: Float32 := Float32(1.0) / Float32(0.0) }", expected: .divisionByZero)
+        await assertRuntimeError("fn main() { let x := 1.0 / -0.0 }", expected: .divisionByZero)
 
         // Two integer operands with '/'
         let bothIntsCases = [
@@ -186,7 +182,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             "fn main() { let a: UInt16 := 8\nlet b: UInt16 := 2\nlet c := a / b }",
         ]
         for src in bothIntsCases {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: src)) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
                 guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
                     XCTFail("Expected invalidOperatorOperands, got \(err)")
                     return
@@ -205,7 +201,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("fn main() { let a: Int32 := 7\nlet b: Float32 := 2.0\nlet x := a / b }", "Int32", "Float32", "Float32(...)"),
         ]
         for (src, leftDesc, rightDesc, convHint) in mixedIntFloatCases {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: src)) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
                 guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
                     XCTFail("Expected invalidOperatorOperands, got \(err)")
                     return
@@ -219,7 +215,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         }
 
         // 'div' and 'mod' rejected on floats with helpful message
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { let x := 7.0 div 2.0 }")) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := 7.0 div 2.0 }")) { err in
             guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
                 XCTFail("Expected invalidOperatorOperands, got \(err)")
                 return
@@ -229,7 +225,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             XCTAssertTrue(msg.contains("'/'"))
         }
 
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { let x := 7.0 mod 2 }")) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := 7.0 mod 2 }")) { err in
             guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
                 XCTFail("Expected invalidOperatorOperands, got \(err)")
                 return
@@ -239,7 +235,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         }
 
         // Generic T: Number rejects '/' (requires FloatingPoint)
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: """
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: """
         fn f<T: Number>(a: T, b: T) -> T { return a / b }
         fn main() { println(f(1.0, 2.0)) }
         """)) { err in
@@ -251,7 +247,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         }
 
         // Mixed integer widths with div / mod
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: """
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             let a: Int8 := 10
             let b: Int16 := 2
@@ -353,7 +349,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         -1
 
         """
-        try await assertBothBackends(source, expectedOutput: expected)
+        try await assertOutput(source, expectedOutput: expected)
 
         // Out-of-range literals
         for (decl, lit, typeName) in [
@@ -362,7 +358,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("let x: UInt8 := -1", "-1", "UInt8"),
             ("let x: UInt8 := 256", "256", "UInt8"),
         ] {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { \(decl) }")) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { \(decl) }")) { err in
                 XCTAssertEqual(err as? LilaCompileError, .integerLiteralOutOfRange(literal: lit, type: typeName))
             }
         }
@@ -378,11 +374,11 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             "let a: UInt8 := 20\nlet b := a * 13",
         ]
         for body in overflow8Cases {
-            await assertRuntimeErrorBothBackends("fn main() {\n\(body)\n}", expected: .integerOverflow)
+            await assertRuntimeError("fn main() {\n\(body)\n}", expected: .integerOverflow)
         }
 
         // Unary negate on UInt8 is compile error
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { let a: UInt8 := 1\nlet b := -a }")) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let a: UInt8 := 1\nlet b := -a }")) { err in
             XCTAssertTrue(err is LilaCompileError)
         }
 
@@ -396,7 +392,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("Int8(128.0)", "Float64", "Int8"),
             ("UInt8(256.0)", "Float64", "UInt8"),
         ] {
-            await assertRuntimeErrorBothBackends("fn main() { let x := \(expr) }", expected: .conversionOverflow(from: fromT, to: toT))
+            await assertRuntimeError("fn main() { let x := \(expr) }", expected: .conversionOverflow(from: fromT, to: toT))
         }
     }
 
@@ -439,10 +435,10 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         [1, 2, 3]
 
         """
-        try await assertBothBackends(source, expectedOutput: expected)
+        try await assertOutput(source, expectedOutput: expected)
 
         for badLit in ["0b102", "0b", "0b_1", "0o8", "0xG", "0x", "100_", "100u8"] {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { let x := \(badLit) }")) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := \(badLit) }")) { err in
                 XCTAssertTrue(err is LilaParseError, "Expected parse error for \(badLit), got \(err)")
             }
         }
@@ -528,7 +524,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         28
 
         """
-        try await assertBothBackends(source, expectedOutput: expected)
+        try await assertOutput(source, expectedOutput: expected)
 
         // Helpful parse errors for legacy &&, ||, !
         for (src, expectedSub) in [
@@ -536,7 +532,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("fn main() { let a := true || false }", "or"),
             ("fn main() { let a := !true }", "not"),
         ] {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: src)) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
                 guard let parseErr = err as? LilaParseError else {
                     XCTFail("Expected LilaParseError, got \(err)")
                     return
@@ -552,7 +548,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("fn main() { let a := 1 xor 2 }", "bitXor"),
             ("fn main() { let a := not 1 }", "bitNot"),
         ] {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: src)) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
                 guard case .invalidOperatorOperands(let msg) = err as? LilaCompileError else {
                     XCTFail("Expected invalidOperatorOperands, got \(err)")
                     return
@@ -643,7 +639,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         -77
 
         """
-        try await assertBothBackends(source, expectedOutput: expected)
+        try await assertOutput(source, expectedOutput: expected)
 
         // Out-of-range shift amounts at runtime
         let badShiftCases: [(String, String, String, Int)] = [
@@ -658,7 +654,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             ("let x := 1 shr 64", "64", "Int64", 64),
         ]
         for (body, amt, typeName, width) in badShiftCases {
-            await assertRuntimeErrorBothBackends(
+            await assertRuntimeError(
                 "fn main() { \(body) }",
                 expected: .invalidShiftAmount(amount: amt, type: typeName, bitWidth: width)
             )
@@ -666,7 +662,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
 
         // Out-of-range shift amounts at comptime
         for expr in ["Int8(1) shl Int8(-1)", "Int8(1) shr Int8(8)", "1 shl 64"] {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: "fn main() { let x := comptime (\(expr)) }")) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: "fn main() { let x := comptime (\(expr)) }")) { err in
                 guard case .comptimeError = err as? LilaCompileError else {
                     XCTFail("Expected comptimeError for \(expr), got \(err)")
                     return
@@ -684,7 +680,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             "fn main() { let x := 1.5 shl 1.0 }",
         ]
         for src in badBitwiseSources {
-            await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: src)) { err in
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: src)) { err in
                 guard case .invalidOperatorOperands = err as? LilaCompileError else {
                     XCTFail("Expected invalidOperatorOperands for '\(src)', got \(err)")
                     return
@@ -693,7 +689,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         }
 
         // Mixed integer widths in bitwise/shift ops rejected
-        await assertThrowsAsync(try await LilaInterpreter.runAndCaptureOutput(source: """
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: """
         fn main() {
             let a: UInt8 := 1
             let b: Int64 := 2
@@ -780,6 +776,6 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         10
 
         """
-        try await assertBothBackends(source, expectedOutput: expected)
+        try await assertOutput(source, expectedOutput: expected)
     }
 }
