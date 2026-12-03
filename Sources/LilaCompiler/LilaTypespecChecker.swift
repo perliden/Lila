@@ -92,6 +92,8 @@ extension LilaTypeChecker {
             return "LiThreadHandle<\(mangleType(returnType))>"
         case .reflectDescriptor(let r):
             return r.descriptionName
+        case .localComposite(let inner):
+            return "Local<\(mangleType(inner))>"
         case .inferred:
             return "<inferred>"
         }
@@ -184,6 +186,8 @@ extension LilaTypeChecker {
             return isConcreteType(returnType, ctx: ctx)
         case .threadHandle(let returnType):
             return isConcreteType(returnType, ctx: ctx)
+        case .localComposite(let inner):
+            return isConcreteType(inner, ctx: ctx)
         default:
             return true
         }
@@ -216,6 +220,7 @@ extension LilaTypeChecker {
         case .pointer: return nil
         case .invocation: return "Invocation"
         case .threadHandle: return "LiThreadHandle"
+        case .localComposite(let inner): return baseTypeName(of: inner)
         }
     }
 
@@ -573,7 +578,7 @@ extension LilaTypeChecker {
                     caps.fields[name] = (isMutable, subType)
                 case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTakes: $0.isTakes)
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
                     }
                     let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                     let method = LilaObjectMethod(
@@ -1067,6 +1072,13 @@ extension LilaTypeChecker {
                         reason: "parameter \(i + 1) of method '\(methodReq.name)' 'takes' modifier does not match requirement"
                     )
                 }
+                if impl.params[i].isMutable != reqP.isMutable {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of method '\(methodReq.name)' 'var' modifier does not match requirement"
+                    )
+                }
                 if !LilaTypeChecker.isTypeAssignable(reqP.type, to: impl.params[i].type) && impl.params[i].type != reqP.type {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
@@ -1081,6 +1093,57 @@ extension LilaTypeChecker {
                     typespec: typespecDisplay,
                     reason: "method '\(methodReq.name)' returns '\(impl.returnType.descriptionName)', expected '\(methodReq.returnType.descriptionName)'"
                 )
+            }
+            let reqLifetime = effectiveLifetimeSources(
+                explicit: methodReq.annotations.lifetime,
+                isMethod: true,
+                isMutatingMethod: methodReq.isMutating,
+                returnType: methodReq.returnType,
+                env: ctx.env,
+                activeTypeParams: ctx.activeTypeParams
+            )
+            let implLifetime = effectiveLifetimeSources(
+                explicit: impl.annotations.lifetime,
+                isMethod: true,
+                isMutatingMethod: impl.isMutating,
+                returnType: impl.returnType,
+                env: ctx.env,
+                activeTypeParams: ctx.activeTypeParams
+            )
+            if let implSources = implLifetime {
+                guard let reqSources = reqLifetime else {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "method '\(methodReq.name)' returns a local view whose '@lifetime' must match the typespec requirement"
+                    )
+                }
+                for implSrc in implSources {
+                    let matchedReq: LilaLifetimeSource?
+                    if implSrc.paramName == "self" {
+                        matchedReq = reqSources.first(where: { $0.paramName == "self" })
+                    } else if let implIdx = impl.params.firstIndex(where: { $0.name == implSrc.paramName }),
+                              implIdx < methodReq.params.count {
+                        let reqParamName = methodReq.params[implIdx].name
+                        matchedReq = reqSources.first(where: { $0.paramName == reqParamName })
+                    } else {
+                        matchedReq = nil
+                    }
+                    guard let reqSrc = matchedReq else {
+                        throw LilaCompileError.conformanceViolation(
+                            type: type.descriptionName,
+                            typespec: typespecDisplay,
+                            reason: "method '\(methodReq.name)' '@lifetime' depends on '\(implSrc.paramName)', which is not allowed by the typespec"
+                        )
+                    }
+                    if implSrc.isMutable && !reqSrc.isMutable {
+                        throw LilaCompileError.conformanceViolation(
+                            type: type.descriptionName,
+                            typespec: typespecDisplay,
+                            reason: "method '\(methodReq.name)' '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
+                        )
+                    }
+                }
             }
             let reqEffects = methodReq.annotations.effectiveEffects(default: .none)
             if !implEffects.isSubset(of: reqEffects) {
@@ -1184,7 +1247,7 @@ extension LilaTypeChecker {
                 case .field(let isMutable, let name, let type):
                     reqs.fields.append((isMutable, name, resolveReqType(type)))
                 case .method(let annotations, let isMutating, let name, let params, let ret):
-                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTakes: $0.isTakes) }
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable) }
                     let resolvedRet = resolveReqType(ret)
                     reqs.methods.append((annotations, isMutating, name, resolvedParams, resolvedRet))
                 case .operatorReq(let annotations, let op, let params, let ret):
@@ -1287,6 +1350,8 @@ extension LilaTypeChecker {
             )
         case .threadHandle(let returnType):
             return .threadHandle(returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap))
+        case .localComposite(let inner):
+            return .localComposite(resolveAssocWithMap(inner, selfType: selfType, assocMap: assocMap))
         default:
             return type
         }
@@ -1375,7 +1440,7 @@ extension LilaTypeChecker {
             if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
                 }
                 let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
                 let subM = LilaObjectMethod(
@@ -1393,7 +1458,7 @@ extension LilaTypeChecker {
             if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
                 let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
                 }
                 let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
                 let subM = LilaObjectMethod(
@@ -1600,6 +1665,15 @@ extension LilaTypeChecker {
             guard case .threadHandle(let cRet) = concrete else { return false }
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
 
+        case .localComposite(let pInner):
+            let cInner: LilaType
+            if case .localComposite(let ci) = concrete {
+                cInner = ci
+            } else {
+                cInner = concrete
+            }
+            return unifyType(pattern: pInner, concrete: cInner, typeParamNames: typeParamNames, bindings: &bindings)
+
         default:
             return pattern == concrete
         }
@@ -1649,6 +1723,8 @@ extension LilaTypeChecker {
             )
         case .threadHandle(let returnType):
             return .threadHandle(returnType: substituteTypeRaw(returnType, map: map, selfType: selfType))
+        case .localComposite(let inner):
+            return .localComposite(substituteTypeRaw(inner, map: map, selfType: selfType))
         default:
             return type
         }
@@ -1673,7 +1749,7 @@ extension LilaTypeChecker {
                     return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
                 case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTakes: $0.isTakes)
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .method(annotations: annotations, isMutating: isMutating, name: name, params: subParams, returnType: subRet)
@@ -1755,6 +1831,9 @@ extension LilaTypeChecker {
         case .threadHandle(let returnType):
             return .threadHandle(returnType: try resolveAssociatedType(returnType, ctx: ctx))
 
+        case .localComposite(let inner):
+            return try resolveAssociatedType(inner, ctx: ctx)
+
         default:
             return type
         }
@@ -1811,7 +1890,7 @@ extension LilaTypeChecker {
     ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
         let subMethods = try methods.map { m in
             let subParams = try m.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -1829,7 +1908,7 @@ extension LilaTypeChecker {
         }
         let subOps = try operators.map { op in
             let subParams = try op.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = try substituteType(op.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try op.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -1921,7 +2000,7 @@ extension LilaTypeChecker {
         case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let body, let whereDecls):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
@@ -1950,7 +2029,7 @@ extension LilaTypeChecker {
             }
             return .matchStmt(subject: subSubject, arms: subArms)
 
-        case .structDecl(let vis, let name, let typeParams, let conformances, let fields, let deinitBody):
+        case .structDecl(let vis, let isLocal, let name, let typeParams, let conformances, let fields, let deinitBody):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -1961,6 +2040,7 @@ extension LilaTypeChecker {
             let subDeinit = try deinitBody.map { try $0.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) } }
             return .structDecl(
                 visibility: vis,
+                isLocal: isLocal,
                 name: name,
                 typeParams: subTypeParams,
                 conformances: subConf,
@@ -2003,7 +2083,7 @@ extension LilaTypeChecker {
                 operators: subOps
             )
 
-        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let isLocal, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2022,7 +2102,7 @@ extension LilaTypeChecker {
             }
             let subInit: LilaObjectInit? = try initializer.map { initDef in
                 let p = try initDef.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx), isTakes: $0.isTakes)
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx), isTakes: $0.isTakes, isMutable: $0.isMutable)
                 }
                 let b = try initDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
                 let w = try initDef.whereDecls.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
@@ -2045,6 +2125,7 @@ extension LilaTypeChecker {
                 annotations: annotations,
                 isSynchronized: isSynchronized,
                 isIsolated: isIsolated,
+                isLocal: isLocal,
                 name: name,
                 typeParams: subTypeParams,
                 conformances: subConf,
@@ -2095,10 +2176,13 @@ extension LilaTypeChecker {
         case .comptimeBlock(let body):
             return .comptimeBlock(try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) })
 
+        case .block(let body):
+            return .block(try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) })
+
         case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
             let subParams = try params.map { p in
                 let subT: LilaType = (p.type == .inferred) ? .inferred : try substituteType(p.type, map: map, selfType: selfType, ctx: ctx)
-                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime)
+                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime, isMutable: p.isMutable)
             }
             let subRet: LilaType? = try ret.map { rt in
                 rt == .inferred ? .inferred : try substituteType(rt, map: map, selfType: selfType, ctx: ctx)
@@ -2300,7 +2384,7 @@ extension LilaTypeChecker {
         case .closureExpr(let ann, let captures, let params, let ret, let isSingle, let body):
             let subParams = try params.map { p in
                 let subT: LilaType = (p.type == .inferred) ? .inferred : try substituteType(p.type, map: map, selfType: selfType, ctx: ctx)
-                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime)
+                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime, isMutable: p.isMutable)
             }
             let subRet: LilaType? = try ret.map { rt in
                 rt == .inferred ? .inferred : try substituteType(rt, map: map, selfType: selfType, ctx: ctx)
@@ -2329,7 +2413,8 @@ extension LilaTypeChecker {
                     name: p.name,
                     type: try substituteType(p.type, map: map, selfType: selfType, ctx: ctx),
                     isTakes: p.isTakes,
-                    isComptime: p.isComptime
+                    isComptime: p.isComptime,
+                    isMutable: p.isMutable
                 )
             }
             let subRet = try substituteType(ret, map: map, selfType: selfType, ctx: ctx)

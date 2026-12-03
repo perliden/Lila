@@ -327,11 +327,13 @@ public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
     case spawnUnchecked = "__spawnUnchecked"
     case joinThread = "__joinThread"
 
-    // String (Unicode scalar semantics)
+    // String (Unicode scalar semantics & UTF-8 byte views)
     case strLen = "__strLen"
     case strByteLen = "__strByteLen"
     case strCharAt = "__strCharAt"
     case strSlice = "__strSlice"
+    case strValidateUtf8Range = "__strValidateUtf8Range"
+    case strByteSlice = "__strByteSlice"
     case strCodePointAt = "__strCodePointAt"
     case strFromCodePoint = "__strFromCodePoint"
     case strIndexOf = "__strIndexOf"
@@ -695,6 +697,8 @@ public struct IRModule: Equatable, Sendable {
             return false
         case .selfType, .associated:
             return false
+        case .localComposite(let inner):
+            return typeNeedsDrop(inner)
         }
     }
 
@@ -726,6 +730,8 @@ public struct IRModule: Equatable, Sendable {
             return true
         case .selfType, .associated:
             return true
+        case .localComposite(let inner):
+            return isBorrowedValueType(inner)
         }
     }
 
@@ -741,6 +747,9 @@ public struct IRModule: Equatable, Sendable {
         }
         if param.isTakes {
             return .ownedTransfer
+        }
+        if param.isMutable {
+            return .borrowMutable
         }
         return isBorrowedValueType(param.type) ? .borrowReadOnly : .byValue
     }
@@ -787,6 +796,8 @@ public struct IRModule: Equatable, Sendable {
             return .threadHandle
         case .reflectDescriptor(let r):
             return .reflectDescriptor(r)
+        case .localComposite(let inner):
+            return lowerType(inner)
         case .selfType, .associated, .constant, .inferred:
             return .any
         }

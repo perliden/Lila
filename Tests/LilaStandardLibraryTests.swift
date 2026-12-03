@@ -192,7 +192,7 @@ final class LilaStandardLibraryTests: XCTestCase {
             assert(a == [30, 20, 10], "swap")
             a.reverse()
             assert(a == [10, 20, 30], "reverse")
-            assert(a.slice(1, 3) == [20, 30], "slice")
+            assert(a.slice(1, 3).toArray() == [20, 30], "slice")
             var b := a.clone()
             b.appendAll([40, 50])
             assert(b.pop() == Some(50), "pop")

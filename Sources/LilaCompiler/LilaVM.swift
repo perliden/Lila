@@ -1948,8 +1948,14 @@ public final class LilaVM: @unchecked Sendable {
             frame.registers[dstReg] = .buffer(elements: Array(repeating: nil, count: Int(cap)), capacity: Int(cap))
 
         case .bufGet:
-            guard case .buffer(let elems, _) = args[0], case .int64(let idx) = args[1] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[0].typeName(in: module))
+            let bufVal: VMValue
+            if case .pointer(_, let ptrTarget) = args[0] {
+                bufVal = try Self.readPointerTarget(ptrTarget)
+            } else {
+                bufVal = args[0]
+            }
+            guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
             }
             guard idx >= 0 && Int(idx) < elems.count else {
                 let msg = "buffer index \(idx) out of bounds"
@@ -1964,6 +1970,21 @@ public final class LilaVM: @unchecked Sendable {
             frame.registers[dstReg] = val
 
         case .bufSet:
+            if case .pointer(_, let ptrTarget) = args[0] {
+                let deref = try Self.readPointerTarget(ptrTarget)
+                guard case .buffer(var elems, let cap) = deref, case .int64(let idx) = args[1] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: deref.typeName(in: module))
+                }
+                guard idx >= 0 && Int(idx) < elems.count else {
+                    let msg = "buffer index \(idx) out of bounds"
+                    if mode.isComptime { throw LilaCompileError.comptimeError(msg) }
+                    throw LilaRuntimeError.trap(msg)
+                }
+                elems[Int(idx)] = args[2]
+                try Self.writePointerTarget(ptrTarget, value: VMValue.buffer(elements: elems, capacity: cap))
+                frame.registers[dstReg] = .void
+                return nil
+            }
             guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
                 throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[0].typeName(in: module))
             }
@@ -1988,8 +2009,14 @@ public final class LilaVM: @unchecked Sendable {
             frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
 
         case .bufLen:
-            guard case .buffer(_, let cap) = args[0] else {
-                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: args[0].typeName(in: module))
+            let bufVal: VMValue
+            if case .pointer(_, let ptrTarget) = args[0] {
+                bufVal = try Self.readPointerTarget(ptrTarget)
+            } else {
+                bufVal = args[0]
+            }
+            guard case .buffer(_, let cap) = bufVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName(in: module))
             }
             frame.registers[dstReg] = .int64(Int64(cap))
 
@@ -2147,8 +2174,14 @@ public final class LilaVM: @unchecked Sendable {
     }
 
     private func executeScalarStdlibIntrinsic(op: IRIntrinsic, args: [VMValue]) throws -> VMValue {
-        let scalarArgs: [LilaStdlibIntrinsics.ScalarValue] = args.map { arg in
-            switch arg {
+        let scalarArgs: [LilaStdlibIntrinsics.ScalarValue] = try args.map { (arg: VMValue) throws -> LilaStdlibIntrinsics.ScalarValue in
+            let unwrapped: VMValue
+            if case .pointer(_, let ptrTarget) = arg {
+                unwrapped = try Self.readPointerTarget(ptrTarget)
+            } else {
+                unwrapped = arg
+            }
+            switch unwrapped {
             case .void: return .void
             case .bool(let b): return .bool(b)
             case .int64(let n): return .int64(n)
@@ -2226,6 +2259,34 @@ public final class LilaVM: @unchecked Sendable {
     }
 
     // MARK: - Ref Read/Write
+
+    public static func readPointerTarget(_ target: VMPointerTarget) throws -> VMValue {
+        switch target {
+        case .heapBox(let b):
+            return b.value
+        case .ref(let r):
+            return try readRefStatic(r)
+        case .regionSlot(let s):
+            guard s.isAlive && s.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
+            }
+            return s.value
+        }
+    }
+
+    public static func writePointerTarget(_ target: VMPointerTarget, value: VMValue) throws {
+        switch target {
+        case .heapBox(let b):
+            b.value = value
+        case .ref(let r):
+            try writeRefStatic(r, value: value)
+        case .regionSlot(let s):
+            guard s.isAlive && s.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer write")
+            }
+            s.value = value
+        }
+    }
 
     public static func readRefStatic(_ ref: VMRef) throws -> VMValue {
         switch ref {

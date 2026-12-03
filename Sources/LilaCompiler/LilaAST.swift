@@ -12,6 +12,9 @@ public enum LilaStdlibNames {
     public static let prelude = "std.prelude"
     public static let array = "std.collections.Array"
     public static let fixedArray = "std.collections.FixedArray"
+    public static let slice = "std.collections.Slice"
+    public static let mutSlice = "std.collections.MutSlice"
+    public static let stringSlice = "std.string.StringSlice"
     public static let threadsPrefix = "std.threads."
     public static let threadsLaunch = "std.threads.launch"
     public static let threadsJoin = "std.threads.join"
@@ -76,22 +79,44 @@ public struct LilaEffectSet: Equatable, Hashable, Sendable {
     }
 }
 
+/// A declaration-local `@lifetime(...)` source entry (`param` or `mut param`).
+public struct LilaLifetimeSource: Equatable, Hashable, Sendable {
+    public let isMutable: Bool
+    public let paramName: String
+
+    public init(isMutable: Bool = false, paramName: String) {
+        self.isMutable = isMutable
+        self.paramName = paramName
+    }
+
+    public var description: String {
+        isMutable ? "mut \(paramName)" : paramName
+    }
+}
+
 /// Annotations attached to a function, object, member, or function type.
 public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let sideEffects: LilaEffectSet?
     public let isPure: Bool
+    public let lifetime: [LilaLifetimeSource]?
     public let rawNames: [String]
 
     public static let empty = LilaAnnotations()
 
-    public init(sideEffects: LilaEffectSet? = nil, isPure: Bool = false, rawNames: [String] = []) {
+    public init(
+        sideEffects: LilaEffectSet? = nil,
+        isPure: Bool = false,
+        lifetime: [LilaLifetimeSource]? = nil,
+        rawNames: [String] = []
+    ) {
         self.sideEffects = sideEffects
         self.isPure = isPure
+        self.lifetime = lifetime
         self.rawNames = rawNames
     }
 
     public var isEmpty: Bool {
-        sideEffects == nil && !isPure && rawNames.isEmpty
+        sideEffects == nil && !isPure && lifetime == nil && rawNames.isEmpty
     }
 
     public func effectiveEffects(default defaultSet: LilaEffectSet = .none) -> LilaEffectSet {
@@ -248,6 +273,8 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case constant(LilaConstValue)
     /// Compile-time-only reflection descriptor type (never valid at runtime).
     case reflectDescriptor(LilaReflectType)
+    /// Explicit `local <CompositeType>` type annotation (`local Slice<T>`, `local StringSlice`).
+    case localComposite(LilaType)
     /// Placeholder type for an omitted parameter or return type inside a `where` module (resolved by type inference).
     case inferred
 
@@ -364,6 +391,8 @@ extension LilaType {
             }
         case .reflectDescriptor(let r):
             return r.descriptionName
+        case .localComposite(let inner):
+            return "local \(inner.descriptionName)"
         case .inferred:
             return "<inferred>"
         }
@@ -707,12 +736,20 @@ public struct LilaParam: Equatable, Hashable, Sendable {
     public let type: LilaType
     public let isTakes: Bool
     public let isComptime: Bool
+    public let isMutable: Bool
 
-    public init(name: String, type: LilaType, isTakes: Bool = false, isComptime: Bool = false) {
+    public init(
+        name: String,
+        type: LilaType,
+        isTakes: Bool = false,
+        isComptime: Bool = false,
+        isMutable: Bool = false
+    ) {
         self.name = name
         self.type = type
         self.isTakes = isTakes
         self.isComptime = isComptime
+        self.isMutable = isMutable
     }
 }
 
@@ -1258,8 +1295,10 @@ public indirect enum LilaStmt: Equatable, Sendable {
         whereDecls: [LilaStmt]
     )
     case returnStmt(LilaExpr?)
+    case block([LilaStmt])
     case structDecl(
         visibility: LilaVisibility,
+        isLocal: Bool,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -1283,6 +1322,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
         annotations: LilaAnnotations,
         isSynchronized: Bool,
         isIsolated: Bool,
+        isLocal: Bool,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -1431,13 +1471,24 @@ extension LilaStmt {
     }
 
     public static func structDecl(
+        visibility: LilaVisibility,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(visibility: .private, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
+        .structDecl(visibility: visibility, isLocal: false, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
+    }
+
+    public static func structDecl(
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        fields: [LilaStructField],
+        deinitBody: [LilaStmt]? = nil
+    ) -> LilaStmt {
+        .structDecl(visibility: .private, isLocal: false, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
     }
 
     public static func structDecl(
@@ -1445,7 +1496,40 @@ extension LilaStmt {
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(visibility: .private, name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
+        .structDecl(visibility: .private, isLocal: false, name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
+    }
+
+    public static func objectDecl(
+        visibility: LilaVisibility,
+        annotations: LilaAnnotations,
+        isSynchronized: Bool = false,
+        isIsolated: Bool = false,
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit? = nil,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    ) -> LilaStmt {
+        .objectDecl(
+            visibility: visibility,
+            annotations: annotations,
+            isSynchronized: isSynchronized,
+            isIsolated: isIsolated,
+            isLocal: false,
+            name: name,
+            typeParams: typeParams,
+            conformances: conformances,
+            associatedTypes: associatedTypes,
+            fields: fields,
+            initializer: initializer,
+            deinitDecl: deinitDecl,
+            methods: methods,
+            operators: operators
+        )
     }
 
     public static func objectDecl(
@@ -1467,6 +1551,7 @@ extension LilaStmt {
             annotations: annotations,
             isSynchronized: isSynchronized,
             isIsolated: isIsolated,
+            isLocal: false,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -1495,6 +1580,7 @@ extension LilaStmt {
             annotations: .empty,
             isSynchronized: false,
             isIsolated: false,
+            isLocal: false,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -1519,6 +1605,7 @@ extension LilaStmt {
             annotations: .empty,
             isSynchronized: false,
             isIsolated: false,
+            isLocal: false,
             name: name,
             typeParams: [],
             conformances: [],

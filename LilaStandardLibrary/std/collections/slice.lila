@@ -1,0 +1,132 @@
+module std.collections
+
+public typespec Contiguous<T> = object {
+    @lifetime(self)
+    fn asSlice() -> local Slice<T>
+}
+
+public typespec MutContiguous<T> = Contiguous<T> & object {
+    @lifetime(mut self)
+    mutating fn asMutSlice() -> local MutSlice<T>
+}
+
+public local object Slice<T> {
+    isolated let buf: local ptr __Buffer<T>
+    isolated let offset: Int
+    isolated let len: Int
+
+    @pure
+    public fn init(buf: local ptr __Buffer<T>, offset: Int, len: Int) {
+        self.buf := buf
+        self.offset := offset
+        self.len := len
+    }
+
+    @pure
+    public fn count() -> Int {
+        return self.len
+    }
+
+    @pure
+    public fn isEmpty() -> Bool {
+        return self.len == 0
+    }
+
+    @pure
+    public fn get(index: Int) -> T {
+        if index < 0 or index >= self.len {
+            __trap("Slice index out of bounds")
+        }
+        return __bufGet(self.buf, self.offset + index)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn subslice(start: Int, end: Int) -> local Slice<T> {
+        if start < 0 or end < start or end > self.len {
+            __trap("Slice subslice range out of bounds")
+        }
+        return Slice<T>(self.buf, self.offset + start, end - start)
+    }
+
+    @sideEffects(none)
+    public fn toArray() -> Array<T> {
+        var out := Array<T>()
+        out.reserve(self.len)
+        var i := 0
+        while i < self.len {
+            out.add(self.get(i))
+            i := i + 1
+        }
+        return out
+    }
+}
+
+public local object MutSlice<T> {
+    isolated let buf: local mut ptr __Buffer<T>
+    isolated let offset: Int
+    isolated let len: Int
+
+    @pure
+    public fn init(buf: local mut ptr __Buffer<T>, offset: Int, len: Int) {
+        self.buf := buf
+        self.offset := offset
+        self.len := len
+    }
+
+    @pure
+    public fn count() -> Int {
+        return self.len
+    }
+
+    @pure
+    public fn isEmpty() -> Bool {
+        return self.len == 0
+    }
+
+    @pure
+    public fn get(index: Int) -> T {
+        if index < 0 or index >= self.len {
+            __trap("MutSlice index out of bounds")
+        }
+        return __bufGet(self.buf, self.offset + index)
+    }
+
+    @sideEffects(none)
+    public mutating fn set(index: Int, value: T) {
+        if index < 0 or index >= self.len {
+            __trap("MutSlice index out of bounds")
+        }
+        __bufSet(self.buf, self.offset + index, value)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn subslice(start: Int, end: Int) -> local Slice<T> {
+        if start < 0 or end < start or end > self.len {
+            __trap("MutSlice subslice range out of bounds")
+        }
+        return Slice<T>(self.buf, self.offset + start, end - start)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn mutSubslice(start: Int, end: Int) -> local MutSlice<T> {
+        if start < 0 or end < start or end > self.len {
+            __trap("MutSlice mutSubslice range out of bounds")
+        }
+        return MutSlice<T>(mut self.buf, self.offset + start, end - start)
+    }
+
+    @sideEffects(none)
+    public fn toArray() -> Array<T> {
+        var out := Array<T>()
+        out.reserve(self.len)
+        var i := 0
+        while i < self.len {
+            out.add(self.get(i))
+            i := i + 1
+        }
+        return out
+    }
+}

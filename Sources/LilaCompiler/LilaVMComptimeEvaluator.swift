@@ -113,6 +113,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 return params.allSatisfy(isConcreteReflectType) && isConcreteReflectType(ret)
             case .invocation(let ret, _, _), .threadHandle(let ret):
                 return isConcreteReflectType(ret)
+            case .localComposite(let inner):
+                return isConcreteReflectType(inner)
             default:
                 return true
             }
@@ -611,6 +613,9 @@ public enum LilaVMComptimeEvaluator {
                 try runBlock(body)
                 return nil
 
+            case .block(let body):
+                return .block(try lowerStmts(body))
+
             case .letDecl(let vis, let name, let type, let value):
                 let loweredVal = try lowerExpr(value)
                 // If an immutable global's initializer contained comptimeExpr, keep IR global init in sync?
@@ -689,7 +694,7 @@ public enum LilaVMComptimeEvaluator {
                     whereDecls: loweredWhere
                 )
 
-            case .objectDecl(let vis, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
+            case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
                 let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                     methods.contains(where: {
                         LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -755,6 +760,7 @@ public enum LilaVMComptimeEvaluator {
                     annotations: ann,
                     isSynchronized: isSync,
                     isIsolated: isIso,
+                    isLocal: isLocal,
                     name: name,
                     typeParams: tp,
                     conformances: conf,
@@ -812,9 +818,9 @@ public enum LilaVMComptimeEvaluator {
                     operators: loweredOps
                 )
 
-            case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
+            case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
                 let loweredDeinit = try deinitBody.map { try lowerStmts($0) }
-                return .structDecl(visibility: vis, name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
+                return .structDecl(visibility: vis, isLocal: isLocal, name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
 
             case .expr(let expr):
                 if case .comptimeExpr(let inner) = expr {

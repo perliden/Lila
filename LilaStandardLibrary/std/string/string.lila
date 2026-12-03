@@ -225,3 +225,56 @@ public fn join(parts: Array<String>, sep: String) -> String {
     }
     return sb.toString()
 }
+
+public local object StringSlice {
+    isolated let base: local ptr String
+    isolated let byteOffset: Int
+    isolated let byteLength: Int
+
+    @pure
+    public fn init(base: local ptr String, byteOffset: Int, byteLength: Int) {
+        self.base := base
+        self.byteOffset := byteOffset
+        self.byteLength := byteLength
+    }
+
+    @pure
+    public fn byteCount() -> Int {
+        return self.byteLength
+    }
+
+    @pure
+    public fn isEmpty() -> Bool {
+        return self.byteLength == 0
+    }
+
+    @lifetime(self)
+    @pure
+    public fn subslice(startByte: Int, endByte: Int) -> local StringSlice {
+        if startByte < 0 or endByte < startByte or endByte > self.byteLength {
+            __trap("StringSlice subslice range out of bounds")
+        }
+        let absStart := self.byteOffset + startByte
+        let absEnd := self.byteOffset + endByte
+        __strValidateUtf8Range(self.base, absStart, absEnd)
+        return StringSlice(self.base, absStart, endByte - startByte)
+    }
+
+    @pure
+    public fn toString() -> String {
+        return __strByteSlice(self.base, self.byteOffset, self.byteOffset + self.byteLength)
+    }
+}
+
+@lifetime(s)
+@pure
+public fn asSlice(s: local ptr String) -> local StringSlice {
+    return StringSlice(s, 0, __strByteLen(s))
+}
+
+@lifetime(s)
+@pure
+public fn sliceBytes(s: local ptr String, start: Int, end: Int) -> local StringSlice {
+    __strValidateUtf8Range(s, start, end)
+    return StringSlice(s, start, end - start)
+}

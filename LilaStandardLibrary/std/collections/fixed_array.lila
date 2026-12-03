@@ -1,6 +1,6 @@
 module std.collections
 
-public object FixedArray<T, comptime N: Int> implements IndexedCollection {
+public object FixedArray<T, comptime N: Int> implements IndexedCollection, MutContiguous<T> {
     type Element = T
 
     private var storage: __Buffer<T>
@@ -62,6 +62,36 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection {
             __trap("FixedArray index out of bounds")
         }
         self.storage := __bufSet<T>(self.storage, index, value)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn slice(start: Int, end: Int) -> local Slice<T> {
+        if start < 0 or end < start or end > N {
+            __trap("FixedArray slice range out of bounds")
+        }
+        return Slice<T>(self.storage, start, end - start)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn asSlice() -> local Slice<T> {
+        return Slice<T>(self.storage, 0, N)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn mutSlice(start: Int, end: Int) -> local MutSlice<T> {
+        if start < 0 or end < start or end > N {
+            __trap("FixedArray mutSlice range out of bounds")
+        }
+        return MutSlice<T>(mut self.storage, start, end - start)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn asMutSlice() -> local MutSlice<T> {
+        return MutSlice<T>(mut self.storage, 0, N)
     }
 
     public fn toArray() -> Array<T> {

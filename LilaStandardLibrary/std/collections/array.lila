@@ -6,7 +6,7 @@ public typespec IndexedCollection = object {
     fn get(index: Int) -> Element
 }
 
-public object Array<T> implements IndexedCollection {
+public object Array<T> implements IndexedCollection, MutContiguous<T> {
     type Element = T
 
     private var storage: __Buffer<T>
@@ -171,18 +171,34 @@ public object Array<T> implements IndexedCollection {
         }
     }
 
-    public fn slice(start: Int, end: Int) -> Array<T> {
+    @lifetime(self)
+    @pure
+    public fn slice(start: Int, end: Int) -> local Slice<T> {
         if start < 0 or end < start or end > self.len {
             __trap("Array slice range out of bounds")
         }
-        var out := Array<T>()
-        out.reserve(end - start)
-        var i := start
-        while i < end {
-            out.add(__bufGet<T>(self.storage, i))
-            i := i + 1
+        return Slice<T>(self.storage, start, end - start)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn asSlice() -> local Slice<T> {
+        return Slice<T>(self.storage, 0, self.len)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn mutSlice(start: Int, end: Int) -> local MutSlice<T> {
+        if start < 0 or end < start or end > self.len {
+            __trap("Array mutSlice range out of bounds")
         }
-        return out
+        return MutSlice<T>(mut self.storage, start, end - start)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn asMutSlice() -> local MutSlice<T> {
+        return MutSlice<T>(mut self.storage, 0, self.len)
     }
 
     public mutating fn appendAll(other: Array<T>) {

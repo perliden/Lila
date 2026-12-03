@@ -254,6 +254,8 @@ public struct BytecodeModule: Equatable, Sendable {
             return false
         case .selfType, .associated:
             return false
+        case .localComposite(let inner):
+            return typeNeedsDrop(inner)
         }
     }
 

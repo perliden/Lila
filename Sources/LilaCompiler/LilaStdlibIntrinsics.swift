@@ -68,6 +68,37 @@ public enum LilaStdlibIntrinsics {
         Int64(s.utf8.count)
     }
 
+    public static func strValidateUtf8Range(_ s: String, start: Int64, end: Int64) throws {
+        let utf8Count = s.utf8.count
+        guard start >= 0 && end >= start && Int(end) <= utf8Count else {
+            throw LilaIntrinsicTrap.trapped(
+                "StringSlice range \(start)..<\(end) out of bounds for string of byte length \(utf8Count)"
+            )
+        }
+        func isScalarBoundary(_ byteOffset: Int) -> Bool {
+            if byteOffset == 0 || byteOffset == utf8Count { return true }
+            let idx = s.utf8.index(s.utf8.startIndex, offsetBy: byteOffset)
+            return (s.utf8[idx] & 0xC0) != 0x80
+        }
+        guard isScalarBoundary(Int(start)) else {
+            throw LilaIntrinsicTrap.trapped(
+                "StringSlice start byte offset \(start) does not lie on a UTF-8 scalar boundary"
+            )
+        }
+        guard isScalarBoundary(Int(end)) else {
+            throw LilaIntrinsicTrap.trapped(
+                "StringSlice end byte offset \(end) does not lie on a UTF-8 scalar boundary"
+            )
+        }
+    }
+
+    public static func strByteSlice(_ s: String, start: Int64, end: Int64) throws -> String {
+        try strValidateUtf8Range(s, start: start, end: end)
+        let startIdx = s.utf8.index(s.utf8.startIndex, offsetBy: Int(start))
+        let endIdx = s.utf8.index(s.utf8.startIndex, offsetBy: Int(end))
+        return String(decoding: s.utf8[startIdx..<endIdx], as: UTF8.self)
+    }
+
     public static func strCharAt(_ s: String, index: Int64) throws -> String {
         let scalars = Array(s.unicodeScalars)
         guard index >= 0 && Int(index) < scalars.count else {
@@ -555,6 +586,11 @@ public enum LilaStdlibIntrinsics {
             return .string(try strCharAt(try expectString(args, 0, name), index: try expectInt64(args, 1, name)))
         case "__strSlice":
             return .string(try strSlice(try expectString(args, 0, name), start: try expectInt64(args, 1, name), end: try expectInt64(args, 2, name)))
+        case "__strValidateUtf8Range":
+            try strValidateUtf8Range(try expectString(args, 0, name), start: try expectInt64(args, 1, name), end: try expectInt64(args, 2, name))
+            return .void
+        case "__strByteSlice":
+            return .string(try strByteSlice(try expectString(args, 0, name), start: try expectInt64(args, 1, name), end: try expectInt64(args, 2, name)))
         case "__strCodePointAt":
             return .int64(try strCodePointAt(try expectString(args, 0, name), index: try expectInt64(args, 1, name)))
         case "__strFromCodePoint":

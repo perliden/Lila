@@ -880,7 +880,7 @@ final class LilaParserTests: XCTestCase {
         """
         let parsed = try parseLila(source: source)
         XCTAssertEqual(parsed.count, 5)
-        if case .structDecl(_, let name, let tp, let conf, _, _) = parsed[0] {
+        if case .structDecl(_, _, let name, let tp, let conf, _, _) = parsed[0] {
             XCTAssertEqual(name, "Pair")
             XCTAssertEqual(tp.count, 2)
             XCTAssertEqual(conf, [LilaTypespecRef(name: "Equatable")])

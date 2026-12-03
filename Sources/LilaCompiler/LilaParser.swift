@@ -970,6 +970,7 @@ struct AnnotationListParser: Parser {
         let firstPos = input
         var sideEffects: LilaEffectSet? = nil
         var isPure = false
+        var lifetime: [LilaLifetimeSource]? = nil
         var rawNames: [String] = []
 
         while true {
@@ -1062,6 +1063,61 @@ struct AnnotationListParser: Parser {
                 rawNames.append("sideEffects")
                 input = cursor
 
+            case "lifetime":
+                guard lifetime == nil else {
+                    throw LilaSyntaxError("duplicate '@lifetime' annotation", at: annPos)
+                }
+                var cursor = afterWord
+                try Spaces(includesLineBreaks: false).parse(&cursor)
+                guard cursor.first == "(" else {
+                    throw LilaSyntaxError("expected '(' after '@lifetime'", at: cursor)
+                }
+                cursor = cursor.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+                guard cursor.first != ")" else {
+                    throw LilaSyntaxError("expected lifetime parameter in '@lifetime(...)'", at: cursor)
+                }
+                var sources: [LilaLifetimeSource] = []
+                while true {
+                    try Spaces(includesLineBreaks: true).parse(&cursor)
+                    var isMutable = false
+                    if let (w, afterW) = LilaLexicon.peekWord(cursor), w == "mut" {
+                        var afterMut = afterW
+                        let beforeSpace = afterMut.startIndex
+                        if LilaLexicon.skipSpacesNonThrowing(&afterMut, includesLineBreaks: true),
+                           afterMut.startIndex > beforeSpace,
+                           let nextCh = afterMut.first,
+                           LilaLexicon.isIdentifierStart(nextCh) {
+                            isMutable = true
+                            cursor = afterMut
+                        }
+                    }
+                    let paramName: String
+                    if let (w, afterW) = LilaLexicon.peekWord(cursor), w == "self" {
+                        paramName = "self"
+                        cursor = afterW
+                    } else {
+                        paramName = try Name(role: "lifetime parameter").parse(&cursor)
+                    }
+                    sources.append(LilaLifetimeSource(isMutable: isMutable, paramName: paramName))
+                    try Spaces(includesLineBreaks: true).parse(&cursor)
+                    if cursor.first == "," {
+                        cursor = cursor.dropFirst()
+                        try Spaces(includesLineBreaks: true).parse(&cursor)
+                        if cursor.first == ")" {
+                            throw LilaSyntaxError("expected lifetime parameter after ',' in '@lifetime(...)'", at: cursor)
+                        }
+                    } else if cursor.first == ")" {
+                        cursor = cursor.dropFirst()
+                        break
+                    } else {
+                        throw LilaSyntaxError("expected ',' or ')' in '@lifetime(...)'", at: cursor)
+                    }
+                }
+                lifetime = sources
+                rawNames.append("lifetime")
+                input = cursor
+
             case "strictness":
                 var strictProbe = annPos
                 _ = try parseStrictnessAnnotation(&strictProbe)
@@ -1078,7 +1134,7 @@ struct AnnotationListParser: Parser {
             throw LilaSyntaxError("'@pure' cannot be combined with non-empty '@sideEffects(\(explicit.description))'", at: firstPos)
         }
 
-        return LilaAnnotations(sideEffects: sideEffects, isPure: isPure, rawNames: rawNames)
+        return LilaAnnotations(sideEffects: sideEffects, isPure: isPure, lifetime: lifetime, rawNames: rawNames)
     }
 }
 
@@ -1191,6 +1247,11 @@ struct TypeAnnotation: Parser {
                 if w == "ptr" {
                     break
                 }
+            }
+            if modifiers.count == 1 && modifiers[0].word == "local" {
+                input = scan
+                let inner = try TypeAnnotation().parse(&input)
+                return .localComposite(inner)
             }
             if !modifiers.isEmpty {
                 input = scan
@@ -2975,6 +3036,24 @@ struct ParamListParser: Parser {
                         input = afterComptime
                     }
                 }
+                var isVar = false
+                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "var" {
+                    var afterVar = afterWord
+                    let beforeSpace = afterVar.startIndex
+                    if LilaLexicon.skipSpacesNonThrowing(&afterVar, includesLineBreaks: true),
+                       afterVar.startIndex > beforeSpace,
+                       let nextCh = afterVar.first,
+                       LilaLexicon.isIdentifierStart(nextCh) {
+                        if isTakes {
+                            throw LilaSyntaxError("'var' cannot be combined with 'takes' on a parameter", at: input)
+                        }
+                        if isComptime {
+                            throw LilaSyntaxError("'var' cannot be combined with 'comptime' on a parameter", at: input)
+                        }
+                        isVar = true
+                        input = afterVar
+                    }
+                }
                 let pPos = input
                 let pName = try Name(role: "parameter name").parse(&input)
                 guard !seenParams.contains(pName) else {
@@ -3005,7 +3084,7 @@ struct ParamListParser: Parser {
                 } else {
                     throw LilaSyntaxError("expected ':'", at: input)
                 }
-                params.append(LilaParam(name: pName, type: pType, isTakes: isTakes, isComptime: isComptime))
+                params.append(LilaParam(name: pName, type: pType, isTakes: isTakes, isComptime: isComptime, isMutable: isVar))
                 try Spaces(includesLineBreaks: true).parse(&input)
                 if input.first == "," {
                     input = input.dropFirst()
@@ -3340,6 +3419,7 @@ struct ReturnStatementParser: Parser {
 /// `[public|private] struct Name [<T, ...>] [implements ...] { field1: Type1, field2: Type2 }`
 struct StructDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
+    var isLocal: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         return try ParserContext.$barePtrIsIsolated.withValue(false) {
@@ -3439,16 +3519,17 @@ struct StructDeclarationParser: Parser {
             }
         }
         try BlockClose().parse(&input)
-        return .structDecl(visibility: visibility, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
+        return .structDecl(visibility: visibility, isLocal: isLocal, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
     }
 }
 
-/// `[public|private] [synchronized | isolated] object Name [<T, ...>] [implements ...] { members }`
+/// `[public|private] [synchronized | isolated | local] object Name [<T, ...>] [implements ...] { members }`
 struct ObjectDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
     var isSynchronized: Bool = false
     var isIsolated: Bool = false
+    var isLocal: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
         return try ParserContext.$barePtrIsIsolated.withValue(false) {
@@ -3757,6 +3838,7 @@ struct ObjectDeclarationParser: Parser {
             annotations: annotations,
             isSynchronized: isSynchronized,
             isIsolated: isIsolated,
+            isLocal: isLocal,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -4458,6 +4540,8 @@ private func parseAfterSynchronizedKeyword(
         throw LilaSyntaxError("'\(nextWord)' must appear before 'synchronized' (e.g. '@sideEffects(none) \(nextWord) synchronized object ...')", at: input)
     case "isolated":
         throw LilaSyntaxError("'synchronized' and 'isolated' cannot be combined on the same 'object' declaration", at: input)
+    case "local":
+        throw LilaSyntaxError("'synchronized' and 'local' cannot be combined on the same 'object' declaration", at: input)
     case "object":
         return try ObjectDeclarationParser(visibility: visibility, annotations: annotations, isSynchronized: true).parse(&input)
     default:
@@ -4485,10 +4569,44 @@ private func parseAfterIsolatedKeyword(
         throw LilaSyntaxError("'\(nextWord)' must appear before 'isolated' (e.g. '\(nextWord) isolated object ...')", at: input)
     case "synchronized":
         throw LilaSyntaxError("'isolated' and 'synchronized' cannot be combined on the same 'object' declaration", at: input)
+    case "local":
+        throw LilaSyntaxError("'isolated' and 'local' cannot be combined on the same 'object' declaration", at: input)
     case "object":
         return try ObjectDeclarationParser(visibility: visibility, annotations: annotations, isSynchronized: false, isIsolated: true).parse(&input)
     default:
         throw LilaSyntaxError("'isolated' can only modify 'object' or 'ptr'", at: input)
+    }
+}
+
+private func parseAfterLocalKeyword(
+    visibility: LilaVisibility,
+    annotations: LilaAnnotations,
+    input: inout Substring
+) throws -> LilaStmt {
+    try Spaces().parse(&input)
+    try Keyword("local").parse(&input)
+    try Spaces().parse(&input)
+    if input.first == "@" {
+        throw LilaSyntaxError("annotations must appear before 'local' (e.g. '@sideEffects(none) local object ...')", at: input)
+    }
+    guard let nextFirst = input.first, LilaLexicon.isIdentifierStart(nextFirst),
+          let (nextWord, _) = LilaLexicon.peekWord(input) else {
+        throw LilaSyntaxError("'local' can only modify 'object' or 'struct' declarations", at: input)
+    }
+    switch nextWord {
+    case "public", "private", "fileprivate":
+        throw LilaSyntaxError("'\(nextWord)' must appear before 'local' (e.g. '\(nextWord) local object ...')", at: input)
+    case "synchronized", "isolated":
+        throw LilaSyntaxError("'local' cannot be combined with '\(nextWord)' on the same declaration", at: input)
+    case "object":
+        return try ObjectDeclarationParser(visibility: visibility, annotations: annotations, isLocal: true).parse(&input)
+    case "struct":
+        if !annotations.isEmpty {
+            throw LilaSyntaxError("annotations cannot be applied to 'struct' declarations", at: input)
+        }
+        return try StructDeclarationParser(visibility: visibility, isLocal: true).parse(&input)
+    default:
+        throw LilaSyntaxError("'local' can only modify 'object' or 'struct' declarations", at: input)
     }
 }
 
@@ -4548,6 +4666,11 @@ struct StatementParser: Parser {
         try Spaces().parse(&probe)
         guard let first = probe.first else {
             throw LilaSyntaxError("expected statement, found end of input", at: probe)
+        }
+
+        if first == LilaLexicon.blockOpen {
+            input = probe
+            return .block(try BlockParser().parse(&input))
         }
 
         if first == "@" {
@@ -4644,6 +4767,8 @@ struct StatementParser: Parser {
                     return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
                 case "isolated":
                     return try parseAfterIsolatedKeyword(visibility: visibility, annotations: annotations, input: &input)
+                case "local":
+                    return try parseAfterLocalKeyword(visibility: visibility, annotations: annotations, input: &input)
                 default:
                     throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations", at: input)
                 }
@@ -4704,6 +4829,8 @@ struct StatementParser: Parser {
                     return try UnionDeclarationParser(visibility: visibility).parse(&input)
                 case "object":
                     return try ObjectDeclarationParser(visibility: visibility).parse(&input)
+                case "local":
+                    return try parseAfterLocalKeyword(visibility: visibility, annotations: .empty, input: &input)
                 case "synchronized":
                     return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: .empty, input: &input)
                 case "newtype":
@@ -4771,6 +4898,16 @@ struct StatementParser: Parser {
                 input = matchProbe
                 return matchStmt
             case "object": return try ObjectDeclarationParser().parse(&input)
+            case "local":
+                var afterLocal = wordProbe
+                try Spaces().parse(&afterLocal)
+                if let nextAfterLocal = LilaLexicon.peekWord(afterLocal)?.word,
+                   nextAfterLocal == "object" || nextAfterLocal == "struct"
+                    || nextAfterLocal == "synchronized" || nextAfterLocal == "isolated"
+                    || nextAfterLocal == "public" || nextAfterLocal == "private" || nextAfterLocal == "fileprivate" {
+                    return try parseAfterLocalKeyword(visibility: .private, annotations: .empty, input: &input)
+                }
+                break
             case "synchronized": return try parseAfterSynchronizedKeyword(visibility: .private, annotations: .empty, input: &input)
             case "isolated":
                 var afterIso = wordProbe

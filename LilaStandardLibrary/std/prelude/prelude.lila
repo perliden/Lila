@@ -1,5 +1,6 @@
 module std.prelude
 
-public open std.collections { Array, FixedArray }
+public open std.collections { Array, FixedArray, Slice, MutSlice, Contiguous, MutContiguous }
+public open std.string { StringSlice }
 public open std.assert { assert, assertEq, panic }
 public open std.io { print, println }

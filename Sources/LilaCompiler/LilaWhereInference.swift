@@ -741,7 +741,7 @@ extension LilaTypeChecker {
             case .expr(let e):
                 _ = try inferWalkExpr(e, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-            case .comptimeBlock(let body):
+            case .comptimeBlock(let body), .block(let body):
                 var ctLocals = localVars
                 try inferWalkStatements(body, expectedReturn: .unknown, localVars: &ctLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
@@ -813,6 +813,8 @@ extension LilaTypeChecker {
             return params.contains { typeReferencesAnyParam($0, paramNames) } || typeReferencesAnyParam(ret, paramNames)
         case .invocation(let ret, _, _), .threadHandle(let ret):
             return typeReferencesAnyParam(ret, paramNames)
+        case .localComposite(let inner):
+            return typeReferencesAnyParam(inner, paramNames)
         default:
             return false
         }
@@ -924,7 +926,7 @@ extension LilaTypeChecker {
                 let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
                 let subParams = gfa.targetFunction.params.compactMap { p -> LilaParam? in
                     guard let st = try? substituteType(p.type, map: map, selfType: nil, ctx: ctx) else { return nil }
-                    return LilaParam(name: p.name, type: st, isTakes: p.isTakes, isComptime: p.isComptime)
+                    return LilaParam(name: p.name, type: st, isTakes: p.isTakes, isComptime: p.isComptime, isMutable: p.isMutable)
                 }
                 if subParams.count == gfa.targetFunction.params.count,
                    let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
@@ -1505,7 +1507,8 @@ extension LilaTypeChecker {
             name: param.name,
             type: rewriteWherePrefix(in: param.type, from: oldPrefix, to: newPrefix),
             isTakes: param.isTakes,
-            isComptime: param.isComptime
+            isComptime: param.isComptime,
+            isMutable: param.isMutable
         )
     }
 
@@ -1535,6 +1538,8 @@ extension LilaTypeChecker {
             return .invocation(returnType: rewriteWherePrefix(in: ret, from: oldPrefix, to: newPrefix), effects: effects, isPure: isPure)
         case .threadHandle(let ret):
             return .threadHandle(returnType: rewriteWherePrefix(in: ret, from: oldPrefix, to: newPrefix))
+        case .localComposite(let inner):
+            return .localComposite(rewriteWherePrefix(in: inner, from: oldPrefix, to: newPrefix))
         case .constant(.function(let fn)):
             return .constant(.function(rewriteWhereName(fn, from: oldPrefix, to: newPrefix)))
         default:
@@ -1660,9 +1665,10 @@ extension LilaTypeChecker {
                 body: rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix),
                 whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix)
             )
-        case .structDecl(let vis, let name, let tp, let conf, let fields, let deinitBody):
+        case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
             return .structDecl(
                 visibility: vis,
+                isLocal: isLocal,
                 name: rewriteWhereName(name, from: oldPrefix, to: newPrefix),
                 typeParams: tp,
                 conformances: conf.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
@@ -1686,12 +1692,13 @@ extension LilaTypeChecker {
                 methods: methods.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 operators: ops.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
             )
-        case .objectDecl(let vis, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+        case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
             return .objectDecl(
                 visibility: vis,
                 annotations: ann,
                 isSynchronized: isSync,
                 isIsolated: isIso,
+                isLocal: isLocal,
                 name: rewriteWhereName(name, from: oldPrefix, to: newPrefix),
                 typeParams: tp,
                 conformances: conf.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
@@ -1747,6 +1754,8 @@ extension LilaTypeChecker {
             )
         case .comptimeBlock(let body):
             return .comptimeBlock(rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix))
+        case .block(let body):
+            return .block(rewriteWherePrefix(in: body, from: oldPrefix, to: newPrefix))
         case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
             return .closureDecl(
                 annotations: ann,
