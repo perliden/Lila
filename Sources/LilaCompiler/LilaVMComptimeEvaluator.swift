@@ -124,6 +124,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .single?: accessStr = "single"
             case .multiple?: accessStr = "multiple"
             case .local?: accessStr = "local"
+            case .isolated?: accessStr = "isolated"
             case nil: accessStr = "value"
             }
             return VMReflectParamInfo(
@@ -142,6 +143,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .single?: accessStr = "single"
             case .multiple?: accessStr = "multiple"
             case .local?: accessStr = "local"
+            case .isolated?: accessStr = "isolated"
             case nil: accessStr = "value"
             }
             return VMReflectParamInfo(
@@ -247,6 +249,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(lookupObjectMeta(try resolveReflectTypeValue()) != nil)
         case "isSynchronized":
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isSynchronized == true)
+        case "isIsolated":
+            return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isIsolated == true)
         case "isUnion":
             return .bool(lookupUnionMeta(try resolveReflectTypeValue()) != nil)
         case "isNewtype":
@@ -288,6 +292,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .single: return .string("single")
             case .multiple: return .string("multiple")
             case .local: return .string("local")
+            case .isolated: return .string("isolated")
             }
 
         case "isPointerMutable":
@@ -684,7 +689,7 @@ public enum LilaVMComptimeEvaluator {
                     whereDecls: loweredWhere
                 )
 
-            case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
+            case .objectDecl(let vis, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
                 let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                     methods.contains(where: {
                         LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -749,6 +754,7 @@ public enum LilaVMComptimeEvaluator {
                     visibility: vis,
                     annotations: ann,
                     isSynchronized: isSync,
+                    isIsolated: isIso,
                     name: name,
                     typeParams: tp,
                     conformances: conf,
@@ -924,6 +930,9 @@ public enum LilaVMComptimeEvaluator {
             case .allocPointer(let kind, let value):
                 return .allocPointer(kind: kind, value: try lowerExpr(value))
 
+            case .optionalTake(let target, let unionType):
+                return .optionalTake(target: try lowerExpr(target), unionType: unionType)
+
             case .convertPointer(let kind, let value):
                 return .convertPointer(kind: kind, expr: try lowerExpr(value))
 
@@ -1054,7 +1063,7 @@ public enum LilaVMComptimeEvaluator {
             }
             return .constructUnion(typeName: u.name, variant: variant.name, args: args)
 
-        case .pointer, .invocation, .threadHandle, .syncObject, .ref, .captureCell:
+        case .pointer, .invocation, .threadHandle, .syncObject, .isolatedObject, .ref, .captureCell:
             throw LilaCompileError.comptimeUnsupportedOperation("pointer, handle, or synchronized object value cannot escape compile time")
         }
     }

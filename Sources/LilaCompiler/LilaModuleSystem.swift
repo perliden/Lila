@@ -1129,7 +1129,7 @@ public enum LilaModuleSystem {
                 )
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
-            case .objectDecl(let vis, _, _, let name, _, _, _, _, _, _, _, _):
+            case .objectDecl(let vis, _, _, _, let name, _, _, _, _, _, _, _, _):
                 try registerModuleDeclaration(
                     name: name,
                     kind: .objectDecl,
@@ -2942,6 +2942,11 @@ public enum LilaModuleSystem {
             case .allocPointer(let kind, let val):
                 return .allocPointer(kind: kind, value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
+            case .optionalTake(let target, let unionType):
+                let resTarget = try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                let resUnion = try resolveType(unionType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                return .optionalTake(target: resTarget, unionType: resUnion)
+
             case .convertPointer(let kind, let inner):
                 return .convertPointer(kind: kind, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
 
@@ -3093,7 +3098,7 @@ public enum LilaModuleSystem {
                     scopes[scopes.count - 1].valueLocals.insert(name)
                 case .structDecl(_, let name, _, _, _, _),
                      .unionDecl(_, _, let name, _, _, _, _, _, _),
-                     .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _),
+                     .objectDecl(_, _, _, _, let name, _, _, _, _, _, _, _, _),
                      .newtypeDecl(_, let name, _, _),
                      .typespecDecl(_, let name, _, _, _, _):
                     scopes[scopes.count - 1].typeLocals.insert(name)
@@ -3381,7 +3386,7 @@ public enum LilaModuleSystem {
                         strictness: strictness
                     ))
 
-                case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                case .objectDecl(let vis, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     if vis == .fileprivate {
                         throw LilaCompileError.fileprivateNotAllowed("local object '\(name)'")
                     }
@@ -3389,7 +3394,7 @@ public enum LilaModuleSystem {
                         throw LilaCompileError.invalidTopLevelStatement("visibility modifier on local object '\(name)'")
                     }
                     let resolved = try resolveObjectDeclBody(
-                        visibility: .private, annotations: ann, isSynchronized: isSync, canonicalName: name,
+                        visibility: .private, annotations: ann, isSynchronized: isSync, isIsolated: isIso, canonicalName: name,
                         typeParams: tp, conformances: conf, associatedTypes: assoc,
                         fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                         methods: methods, operators: ops,
@@ -3721,6 +3726,7 @@ public enum LilaModuleSystem {
             visibility: LilaVisibility,
             annotations: LilaAnnotations,
             isSynchronized: Bool,
+            isIsolated: Bool,
             canonicalName: String,
             typeParams: [LilaTypeParam],
             conformances: [LilaTypespecRef],
@@ -3824,6 +3830,7 @@ public enum LilaModuleSystem {
                 visibility: visibility,
                 annotations: annotations,
                 isSynchronized: isSynchronized,
+                isIsolated: isIsolated,
                 name: canonicalName,
                 typeParams: resTp,
                 conformances: resConf,
@@ -3918,7 +3925,7 @@ public enum LilaModuleSystem {
                     try registerWhereDecl(name: name, kind: .structDecl)
                 case .unionDecl(_, _, let name, _, _, let variants, _, _, _):
                     try registerWhereDecl(name: name, kind: .unionDecl, unionVariants: variants.map(\.name))
-                case .objectDecl(_, _, _, let name, _, _, _, _, _, _, _, _):
+                case .objectDecl(_, _, _, _, let name, _, _, _, _, _, _, _, _):
                     try registerWhereDecl(name: name, kind: .objectDecl)
                 case .newtypeDecl(_, let name, _, _):
                     try registerWhereDecl(name: name, kind: .newtypeDecl)
@@ -4074,12 +4081,13 @@ public enum LilaModuleSystem {
                         strictness: enclosingStrictness
                     ))
 
-                case .objectDecl(_, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                case .objectDecl(_, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                     let canon = whereEntries[name]!.canonicalName
                     whereOtherDecls.append(try resolveObjectDeclBody(
                         visibility: .private,
                         annotations: ann,
                         isSynchronized: isSync,
+                        isIsolated: isIso,
                         canonicalName: canon,
                         typeParams: tp,
                         conformances: conf,
@@ -4314,7 +4322,7 @@ public enum LilaModuleSystem {
                         )
                         otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, resolvedUnion))
 
-                    case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+                    case .objectDecl(let vis, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
                         let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                         recordDeclCanon(canon, isStdlib: modIsStdlib)
                         declStrictness[canon] = stmtStrictness
@@ -4334,7 +4342,7 @@ public enum LilaModuleSystem {
                             }
                         }
                         let resolvedObj = try resolveObjectDeclBody(
-                            visibility: vis, annotations: ann, isSynchronized: isSync, canonicalName: canon,
+                            visibility: vis, annotations: ann, isSynchronized: isSync, isIsolated: isIso, canonicalName: canon,
                             typeParams: tp, conformances: conf, associatedTypes: assoc,
                             fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
                             methods: methods, operators: ops,
@@ -4745,6 +4753,9 @@ public enum LilaModuleSystem {
              .takes(let e), .allocPointer(_, let e), .convertPointer(_, let e),
              .invocation(let e), .tryExpr(let e, _):
             collectCanonicalRefs(in: e, into: &refs)
+        case .optionalTake(let target, let unionType):
+            collectCanonicalRefs(in: target, into: &refs)
+            collectCanonicalRefs(in: unionType, into: &refs)
         case .binary(_, let l, let r):
             collectCanonicalRefs(in: l, into: &refs)
             collectCanonicalRefs(in: r, into: &refs)
@@ -4881,7 +4892,7 @@ public enum LilaModuleSystem {
                 for s in o.body { collectCanonicalRefs(in: s, into: &refs) }
                 for s in o.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
             }
-        case .objectDecl(_, _, _, _, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+        case .objectDecl(_, _, _, _, _, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
             for p in tp {
                 if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
                 if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
@@ -5031,7 +5042,8 @@ public enum LilaModuleSystem {
             for a in args { collectExprReferences(a.expr, into: &refs) }
         case .numericConvert(_, let e), .unary(_, let e), .comptimeExpr(let e),
              .compileError(let e), .takes(let e), .allocPointer(_, let e),
-             .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _):
+             .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _),
+             .optionalTake(let e, _):
             collectExprReferences(e, into: &refs)
         case .binary(_, let l, let r):
             collectExprReferences(l, into: &refs)

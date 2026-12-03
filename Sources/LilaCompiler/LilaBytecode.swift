@@ -32,6 +32,7 @@ public enum BytecodeOp: Equatable, Sendable {
     case constructStruct(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructSyncObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
+    case constructIsolatedObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructUnion(dst: IRReg, typeID: IRTypeID, variantIndex: Int, fields: [IRReg])
     case constructBuffer(dst: IRReg, elements: [IRReg], capacity: Int)
     case getField(dst: IRReg, target: IRReg, fieldIndex: Int)
@@ -46,6 +47,7 @@ public enum BytecodeOp: Equatable, Sendable {
     case refField(dst: IRReg, baseRef: IRReg, fieldIndex: Int, autoDerefPointer: Bool)
     case loadRef(dst: IRReg, ref: IRReg)
     case storeRef(ref: IRReg, src: IRReg, dropOld: Bool)
+    case swapRef(dst: IRReg, ref: IRReg, src: IRReg)
     case makeLocalPtrFromRef(dst: IRReg, kind: LilaPointerKind, ref: IRReg)
 
     // Pointers
@@ -68,6 +70,8 @@ public enum BytecodeOp: Equatable, Sendable {
     case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
+    case pushRegion(obj: IRReg)
+    case popRegion
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
     case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
 
@@ -102,6 +106,7 @@ public enum BytecodeOp: Equatable, Sendable {
         case (.constructStruct(let a1, let a2, let a3), .constructStruct(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.constructObject(let a1, let a2, let a3), .constructObject(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.constructSyncObject(let a1, let a2, let a3), .constructSyncObject(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
+        case (.constructIsolatedObject(let a1, let a2, let a3), .constructIsolatedObject(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.constructUnion(let a1, let a2, let a3, let a4), .constructUnion(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
         case (.constructBuffer(let a1, let a2, let a3), .constructBuffer(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.getField(let a1, let a2, let a3), .getField(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
@@ -114,6 +119,7 @@ public enum BytecodeOp: Equatable, Sendable {
         case (.refField(let a1, let a2, let a3, let a4), .refField(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
         case (.loadRef(let a1, let a2), .loadRef(let b1, let b2)): return a1 == b1 && a2 == b2
         case (.storeRef(let a1, let a2, let a3), .storeRef(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
+        case (.swapRef(let a1, let a2, let a3), .swapRef(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.makeLocalPtrFromRef(let a1, let a2, let a3), .makeLocalPtrFromRef(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.allocPointer(let a1, let a2, let a3), .allocPointer(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.convertPointer(let a1, let a2, let a3), .convertPointer(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
@@ -130,6 +136,8 @@ public enum BytecodeOp: Equatable, Sendable {
         case (.callIndirect(let a1, let a2, let a3), .callIndirect(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.lockMonitor(let a1), .lockMonitor(let b1)): return a1 == b1
         case (.unlockMonitor(let a1), .unlockMonitor(let b1)): return a1 == b1
+        case (.pushRegion(let a1), .pushRegion(let b1)): return a1 == b1
+        case (.popRegion, .popRegion): return true
         case (.createInvocation(let a1, let a2, let a3, let a4), .createInvocation(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
         case (.intrinsic(let a1, let a2, let a3), .intrinsic(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
         case (.compileError(let a1), .compileError(let b1)): return a1 == b1
@@ -400,6 +408,8 @@ public enum LilaBytecodeCompiler {
             return .constructObject(dst: dst, typeID: typeID, fields: fields)
         case .constructSyncObject(let dst, let typeID, let fields):
             return .constructSyncObject(dst: dst, typeID: typeID, fields: fields)
+        case .constructIsolatedObject(let dst, let typeID, let fields):
+            return .constructIsolatedObject(dst: dst, typeID: typeID, fields: fields)
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
             return .constructUnion(dst: dst, typeID: typeID, variantIndex: variantIndex, fields: fields)
         case .constructBuffer(let dst, let elements, let capacity):
@@ -424,6 +434,8 @@ public enum LilaBytecodeCompiler {
             return .loadRef(dst: dst, ref: ref)
         case .storeRef(let ref, let src, let dropOld):
             return .storeRef(ref: ref, src: src, dropOld: dropOld)
+        case .swapRef(let dst, let ref, let src):
+            return .swapRef(dst: dst, ref: ref, src: src)
         case .makeLocalPtrFromRef(let dst, let kind, let ref):
             return .makeLocalPtrFromRef(dst: dst, kind: kind, ref: ref)
         case .allocPointer(let dst, let kind, let src):
@@ -456,6 +468,10 @@ public enum LilaBytecodeCompiler {
             return .lockMonitor(syncObj: syncObj)
         case .unlockMonitor(let syncObj):
             return .unlockMonitor(syncObj: syncObj)
+        case .pushRegion(let obj):
+            return .pushRegion(obj: obj)
+        case .popRegion:
+            return .popRegion
         case .createInvocation(let dst, let funcID, let captures, let args):
             return .createInvocation(dst: dst, funcID: funcID, captures: captures, args: args)
         case .intrinsic(let dst, let op, let args):
@@ -534,6 +550,8 @@ extension BytecodeOp {
             return "CONSTRUCT_OBJECT r\(dst), obj#\(typeID), (\(regs(fields)))"
         case .constructSyncObject(let dst, let typeID, let fields):
             return "CONSTRUCT_SYNC r\(dst), sync#\(typeID), (\(regs(fields)))"
+        case .constructIsolatedObject(let dst, let typeID, let fields):
+            return "CONSTRUCT_ISOLATED r\(dst), iso#\(typeID), (\(regs(fields)))"
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
             return "CONSTRUCT_UNION r\(dst), union#\(typeID)#\(variantIndex), (\(regs(fields)))"
         case .constructBuffer(let dst, let elements, let capacity):
@@ -558,6 +576,8 @@ extension BytecodeOp {
             return "LOAD_REF r\(dst), r\(ref)"
         case .storeRef(let ref, let src, let dropOld):
             return "STORE_REF r\(ref), r\(src)\(dropOld ? " [drop_old]" : "")"
+        case .swapRef(let dst, let ref, let src):
+            return "SWAP_REF r\(dst), r\(ref), r\(src)"
         case .makeLocalPtrFromRef(let dst, let kind, let ref):
             return "MAKE_LOCAL_PTR r\(dst), (\(kind.modifierDescription)), r\(ref)"
         case .allocPointer(let dst, let kind, let src):
@@ -590,6 +610,10 @@ extension BytecodeOp {
             return "LOCK_MONITOR r\(syncObj)"
         case .unlockMonitor(let syncObj):
             return "UNLOCK_MONITOR r\(syncObj)"
+        case .pushRegion(let obj):
+            return "PUSH_REGION r\(obj)"
+        case .popRegion:
+            return "POP_REGION"
         case .createInvocation(let dst, let funcID, let captures, let args):
             return "CREATE_INV r\(dst), fn#\(funcID), caps=[\(regs(captures))], args=(\(regs(args)))"
         case .intrinsic(let dst, let op, let args):

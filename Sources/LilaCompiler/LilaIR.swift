@@ -172,6 +172,7 @@ public struct IRObjectLayout: Equatable, Sendable {
     public let id: IRTypeID
     public let name: String
     public let isSynchronized: Bool
+    public let isIsolated: Bool
     public let fields: [IRObjectFieldLayout]
     public var initFunc: IRFuncID?
     public let initVisibility: LilaVisibility
@@ -184,6 +185,7 @@ public struct IRObjectLayout: Equatable, Sendable {
         id: IRTypeID,
         name: String,
         isSynchronized: Bool,
+        isIsolated: Bool = false,
         fields: [IRObjectFieldLayout],
         initFunc: IRFuncID? = nil,
         initVisibility: LilaVisibility = .public,
@@ -195,6 +197,7 @@ public struct IRObjectLayout: Equatable, Sendable {
         self.id = id
         self.name = name
         self.isSynchronized = isSynchronized
+        self.isIsolated = isIsolated
         self.fields = fields
         self.initFunc = initFunc
         self.initVisibility = initVisibility
@@ -503,6 +506,7 @@ public enum IRInst: Equatable, Sendable {
     case constructStruct(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructSyncObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
+    case constructIsolatedObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructUnion(dst: IRReg, typeID: IRTypeID, variantIndex: Int, fields: [IRReg])
     case constructBuffer(dst: IRReg, elements: [IRReg], capacity: Int)
     case getField(dst: IRReg, target: IRReg, fieldIndex: Int)
@@ -517,6 +521,7 @@ public enum IRInst: Equatable, Sendable {
     case refField(dst: IRReg, baseRef: IRReg, fieldIndex: Int, autoDerefPointer: Bool)
     case loadRef(dst: IRReg, ref: IRReg)
     case storeRef(ref: IRReg, src: IRReg, dropOld: Bool)
+    case swapRef(dst: IRReg, ref: IRReg, src: IRReg)
     case makeLocalPtrFromRef(dst: IRReg, kind: LilaPointerKind, ref: IRReg)
 
     // Pointers
@@ -539,6 +544,8 @@ public enum IRInst: Equatable, Sendable {
     case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
+    case pushRegion(obj: IRReg)
+    case popRegion
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
     case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
 
@@ -729,6 +736,7 @@ public struct IRModule: Equatable, Sendable {
             case .local(_, true): return .borrowMutable
             case .single: return .ownedTransfer
             case .multiple: return .sharedPointer
+            case .isolated: return .byValue
             }
         }
         if param.isTakes {
@@ -916,6 +924,9 @@ extension IRInst {
         case .constructSyncObject(let dst, let typeID, let fields):
             let name = typeID < module.objects.count ? module.objects[typeID].name : "sync#\(typeID)"
             return "%r\(dst) = construct_sync_object \(name) (\(regs(fields)))"
+        case .constructIsolatedObject(let dst, let typeID, let fields):
+            let name = typeID < module.objects.count ? module.objects[typeID].name : "iso#\(typeID)"
+            return "%r\(dst) = construct_isolated_object \(name) (\(regs(fields)))"
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
             let name = typeID < module.unions.count ? module.unions[typeID].name : "union#\(typeID)"
             return "%r\(dst) = construct_union \(name)#\(variantIndex) (\(regs(fields)))"
@@ -941,6 +952,8 @@ extension IRInst {
             return "%r\(dst) = load_ref %r\(ref)"
         case .storeRef(let ref, let src, let dropOld):
             return "store_ref %r\(ref), %r\(src)\(dropOld ? " [drop_old]" : "")"
+        case .swapRef(let dst, let ref, let src):
+            return "%r\(dst) = swap_ref %r\(ref), %r\(src)"
         case .makeLocalPtrFromRef(let dst, let kind, let ref):
             return "%r\(dst) = make_local_ptr (\(kind.modifierDescription)) %r\(ref)"
         case .allocPointer(let dst, let kind, let src):
@@ -974,6 +987,10 @@ extension IRInst {
             return "lock_monitor %r\(syncObj)"
         case .unlockMonitor(let syncObj):
             return "unlock_monitor %r\(syncObj)"
+        case .pushRegion(let obj):
+            return "push_region %r\(obj)"
+        case .popRegion:
+            return "pop_region"
         case .createInvocation(let dst, let funcID, let captures, let args):
             let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
             return "%r\(dst) = create_invocation @\(fnName) captures=[\(regs(captures))] args=(\(regs(args)))"

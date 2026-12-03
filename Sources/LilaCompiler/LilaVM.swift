@@ -110,6 +110,65 @@ public final class VMHeapBox: @unchecked Sendable {
     }
 }
 
+public final class VMRegionSlotRef: @unchecked Sendable {
+    public weak var region: VMRegionHeap?
+    public let slotID: Int
+    public var value: VMValue
+    public var isAlive: Bool = true
+
+    public init(region: VMRegionHeap, slotID: Int, value: VMValue) {
+        self.region = region
+        self.slotID = slotID
+        self.value = value
+    }
+}
+
+public final class VMRegionHeap: @unchecked Sendable {
+    private var slots: [VMRegionSlotRef] = []
+    private var nextSlotID: Int = 0
+    public var allocsSinceGC: Int = 0
+    public var isDisposed: Bool = false
+    public static let gcThreshold: Int = 256
+
+    public init() {}
+
+    public var liveSlotCount: Int { slots.count }
+
+    public func alloc(_ value: VMValue) -> VMRegionSlotRef {
+        let slot = VMRegionSlotRef(region: self, slotID: nextSlotID, value: value)
+        nextSlotID += 1
+        slots.append(slot)
+        allocsSinceGC += 1
+        return slot
+    }
+
+    public func dispose() {
+        guard !isDisposed else { return }
+        isDisposed = true
+        for slot in slots {
+            slot.isAlive = false
+            slot.value = .void
+        }
+        slots.removeAll()
+    }
+
+    public func sweep(keeping visited: Set<ObjectIdentifier>) {
+        guard !isDisposed else { return }
+        var surviving: [VMRegionSlotRef] = []
+        surviving.reserveCapacity(slots.count)
+        for slot in slots {
+            if visited.contains(ObjectIdentifier(slot)) {
+                surviving.append(slot)
+            } else {
+                slot.isAlive = false
+                slot.value = .void
+            }
+        }
+        slots = surviving
+        allocsSinceGC = 0
+    }
+}
+
 public final class VMCaptureCell: @unchecked Sendable {
     public var value: VMValue
 
@@ -300,6 +359,7 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
     case captureCell(VMCaptureCell)
     case heapBox(VMHeapBox)
     case syncBoxField(box: VMSynchronizedBox, fieldIndex: Int)
+    case regionSlot(VMRegionSlotRef)
     case field(parent: VMRef, fieldIndex: Int)
 
     public static func == (lhs: VMRef, rhs: VMRef) -> Bool {
@@ -314,6 +374,8 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
             return a === b
         case (.syncBoxField(let b1, let i1), .syncBoxField(let b2, let i2)):
             return b1 === b2 && i1 == i2
+        case (.regionSlot(let a), .regionSlot(let b)):
+            return a === b
         case (.field(let p1, let i1), .field(let p2, let i2)):
             return p1 == p2 && i1 == i2
         default:
@@ -325,6 +387,7 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
 public enum VMPointerTarget: @unchecked Sendable, Equatable {
     case heapBox(VMHeapBox)
     case ref(VMRef)
+    case regionSlot(VMRegionSlotRef)
 
     public static func == (lhs: VMPointerTarget, rhs: VMPointerTarget) -> Bool {
         switch (lhs, rhs) {
@@ -332,6 +395,8 @@ public enum VMPointerTarget: @unchecked Sendable, Equatable {
             return a === b
         case (.ref(let a), .ref(let b)):
             return a == b
+        case (.regionSlot(let a), .regionSlot(let b)):
+            return a === b
         default:
             return false
         }
@@ -435,6 +500,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case uninitialized
     case structVal(typeID: IRTypeID, fields: [VMValue])
     case objectVal(typeID: IRTypeID, fields: [VMValue])
+    case isolatedObject(typeID: IRTypeID, fields: [VMValue], region: VMRegionHeap)
     case syncObject(typeID: IRTypeID, box: VMSynchronizedBox)
     case unionVal(typeID: IRTypeID, variantIndex: Int, fields: [VMValue])
     case buffer(elements: [VMValue?], capacity: Int)
@@ -469,6 +535,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case (.void, .void), (.uninitialized, .uninitialized): return true
         case (.structVal(let t1, let f1), .structVal(let t2, let f2)): return t1 == t2 && f1 == f2
         case (.objectVal(let t1, let f1), .objectVal(let t2, let f2)): return t1 == t2 && f1 == f2
+        case (.isolatedObject(let t1, let f1, let r1), .isolatedObject(let t2, let f2, let r2)): return t1 == t2 && r1 === r2 && f1 == f2
         case (.syncObject(let t1, let b1), .syncObject(let t2, let b2)): return t1 == t2 && b1 === b2
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)): return t1 == t2 && v1 == v2 && f1 == f2
         case (.buffer(let e1, let c1), .buffer(let e2, let c2)): return c1 == c2 && e1 == e2
@@ -546,7 +613,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .bool: return "Bool"
         case .void, .uninitialized: return "Void"
         case .structVal(let tid, _): return tid < module.structs.count ? module.structs[tid].name : "Struct"
-        case .objectVal(let tid, _), .syncObject(let tid, _): return tid < module.objects.count ? module.objects[tid].name : "Object"
+        case .objectVal(let tid, _), .isolatedObject(let tid, _, _), .syncObject(let tid, _): return tid < module.objects.count ? module.objects[tid].name : "Object"
         case .unionVal(let tid, _, _): return tid < module.unions.count ? module.unions[tid].name : "Union"
         case .buffer: return "__Buffer"
         case .closure(let fid, _):
@@ -559,6 +626,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
             switch target {
             case .heapBox(let box): return "\(kind.modifierDescription) \(box.value.typeName(in: module))"
             case .ref: return "\(kind.modifierDescription) Ref"
+            case .regionSlot(let slot): return "\(kind.modifierDescription) \(slot.value.typeName(in: module))"
             }
         case .invocation(let box):
             return LilaType.invocation(returnType: box.returnType, effects: box.effects, isPure: box.isPure).descriptionName
@@ -616,6 +684,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return "\(layout.name)(\(str))"
         case .syncObject(let tid, _):
             return "<synchronized \(module.objects[tid].name)>"
+        case .isolatedObject(let tid, _, _):
+            return "<isolated \(module.objects[tid].name)>"
         case .unionVal(let tid, let vIdx, let fieldValues):
             let variant = module.unions[tid].variants[vIdx]
             if fieldValues.isEmpty {
@@ -634,6 +704,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 return box.value.format(in: module, readRef: readRef)
             case .ref(let r):
                 return readRef?(r).format(in: module, readRef: readRef) ?? "<ref>"
+            case .regionSlot(let slot):
+                return slot.value.format(in: module, readRef: readRef)
             }
         case .invocation(let box):
             let raw = box.funcID < module.functions.count ? module.functions[box.funcID].displayName : "fn#\(box.funcID)"
@@ -756,6 +828,7 @@ public final class VMCallFrame: @unchecked Sendable {
     public let isDropFrame: Bool
     public let lazyGlobalID: IRGlobalID?
     public let invocationBorrowedDrops: [VMValue]
+    public let savedRegionStackDepth: Int
 
     public init(
         funcID: IRFuncID,
@@ -764,7 +837,8 @@ public final class VMCallFrame: @unchecked Sendable {
         dstReg: IRReg?,
         isDropFrame: Bool = false,
         lazyGlobalID: IRGlobalID? = nil,
-        invocationBorrowedDrops: [VMValue] = []
+        invocationBorrowedDrops: [VMValue] = [],
+        savedRegionStackDepth: Int = 0
     ) {
         self.funcID = funcID
         self.function = function
@@ -774,6 +848,7 @@ public final class VMCallFrame: @unchecked Sendable {
         self.isDropFrame = isDropFrame
         self.lazyGlobalID = lazyGlobalID
         self.invocationBorrowedDrops = invocationBorrowedDrops
+        self.savedRegionStackDepth = savedRegionStackDepth
     }
 }
 
@@ -787,6 +862,7 @@ public final class LilaVM: @unchecked Sendable {
 
     private var callStack: [VMCallFrame] = []
     private var dropStack: [DropAction] = []
+    private var regionStack: [(region: VMRegionHeap, rootSource: VMValue)] = []
     private var stepCounter: UInt64 = 0
 
     // Comptime budget & lazy global state
@@ -798,6 +874,7 @@ public final class LilaVM: @unchecked Sendable {
     private enum DropAction {
         case dropValue(VMValue)
         case dropFieldsAfterDeinit(box: VMHeapBox, isStruct: Bool, typeID: IRTypeID)
+        case disposeRegion(VMRegionHeap)
     }
 
     private enum VMSuspension {
@@ -932,6 +1009,7 @@ public final class LilaVM: @unchecked Sendable {
     private func pushEntryFrame(funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue]) throws {
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
+        regionStack.removeAll(keepingCapacity: true)
         guard funcID >= 0 && funcID < module.functions.count else {
             throw LilaRuntimeError.undefinedFunction("fn#\(funcID)")
         }
@@ -955,6 +1033,7 @@ public final class LilaVM: @unchecked Sendable {
         }
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
+        regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
     }
 
@@ -971,6 +1050,7 @@ public final class LilaVM: @unchecked Sendable {
         }
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
+        regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
 
         guard !guardedValues.isEmpty else { return }
@@ -1131,6 +1211,14 @@ public final class LilaVM: @unchecked Sendable {
                 let vals = fieldRegs.map { frame.registers[$0] }
                 frame.registers[dst] = .syncObject(typeID: typeID, box: VMSynchronizedBox(fields: vals))
 
+            case .constructIsolatedObject(let dst, let typeID, let fieldRegs):
+                if mode.isComptime {
+                    let name = module.objects[typeID].name
+                    throw LilaCompileError.comptimeUnsupportedOperation("isolated object '\(name)' cannot be constructed at compile time")
+                }
+                let vals = fieldRegs.map { frame.registers[$0] }
+                frame.registers[dst] = .isolatedObject(typeID: typeID, fields: vals, region: VMRegionHeap())
+
             case .constructUnion(let dst, let typeID, let variantIndex, let fieldRegs):
                 let vals = fieldRegs.map { frame.registers[$0] }
                 frame.registers[dst] = .unionVal(typeID: typeID, variantIndex: variantIndex, fields: vals)
@@ -1144,7 +1232,7 @@ public final class LilaVM: @unchecked Sendable {
             case .getField(let dst, let target, let fieldIndex):
                 let targetVal = frame.registers[target]
                 switch targetVal {
-                case .structVal(_, let fields), .objectVal(_, let fields):
+                case .structVal(_, let fields), .objectVal(_, let fields), .isolatedObject(_, let fields, _):
                     let v = fields[fieldIndex]
                     if case .uninitialized = v {
                         throw LilaRuntimeError.uninitializedField(type: targetVal.typeName(in: module), field: "#\(fieldIndex)")
@@ -1188,12 +1276,13 @@ public final class LilaVM: @unchecked Sendable {
                 guard case .pointer(let kind, let target) = frame.registers[ptrReg] else {
                     throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[ptrReg].typeName(in: module))
                 }
-                guard kind.isMutable else {
+                guard kind.isMutable || kind.isIsolated else {
                     throw LilaRuntimeError.cannotAssignToImmutableVariable("pointer")
                 }
                 switch target {
                 case .heapBox(let box): frame.registers[dst] = .ref(.heapBox(box))
                 case .ref(let r): frame.registers[dst] = .ref(r)
+                case .regionSlot(let slot): frame.registers[dst] = .ref(.regionSlot(slot))
                 }
 
             case .refField(let dst, let baseRefReg, let fieldIndex, let autoDerefPointer):
@@ -1205,12 +1294,13 @@ public final class LilaVM: @unchecked Sendable {
                     if autoDerefPointer {
                         let fVal = box.getField(fieldIndex)
                         if case .pointer(let kind, let target) = fVal {
-                            guard kind.isMutable else {
+                            guard kind.isMutable || kind.isIsolated else {
                                 throw LilaRuntimeError.cannotAssignToImmutableField(type: parentVal.typeName(in: module), field: "#\(fieldIndex)")
                             }
                             switch target {
                             case .heapBox(let b): frame.registers[dst] = .ref(.heapBox(b))
                             case .ref(let r): frame.registers[dst] = .ref(r)
+                            case .regionSlot(let s): frame.registers[dst] = .ref(.regionSlot(s))
                             }
                             break
                         }
@@ -1221,12 +1311,13 @@ public final class LilaVM: @unchecked Sendable {
                     if autoDerefPointer {
                         let fVal = try Self.readRefStatic(fieldRef)
                         if case .pointer(let kind, let target) = fVal {
-                            guard kind.isMutable else {
+                            guard kind.isMutable || kind.isIsolated else {
                                 throw LilaRuntimeError.cannotAssignToImmutableField(type: parentVal.typeName(in: module), field: "#\(fieldIndex)")
                             }
                             switch target {
                             case .heapBox(let b): frame.registers[dst] = .ref(.heapBox(b))
                             case .ref(let r): frame.registers[dst] = .ref(r)
+                            case .regionSlot(let s): frame.registers[dst] = .ref(.regionSlot(s))
                             }
                             break
                         }
@@ -1252,6 +1343,15 @@ public final class LilaVM: @unchecked Sendable {
                     try drainDrops()
                 }
 
+            case .swapRef(let dst, let refReg, let src):
+                guard case .ref(let r) = frame.registers[refReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
+                }
+                let newVal = frame.registers[src]
+                let oldVal = try Self.readRefStatic(r)
+                try Self.writeRefStatic(r, value: newVal)
+                frame.registers[dst] = oldVal
+
             case .makeLocalPtrFromRef(let dst, let kind, let refReg):
                 if mode.isComptime {
                     throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
@@ -1266,7 +1366,18 @@ public final class LilaVM: @unchecked Sendable {
                     throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
                 }
                 let inner = frame.registers[src]
-                frame.registers[dst] = .pointer(kind: kind, target: .heapBox(VMHeapBox(inner)))
+                if kind.isIsolated {
+                    guard let region = regionStack.last?.region else {
+                        throw LilaRuntimeError.invalidControlFlow("allocated isolated ptr outside an isolated object region")
+                    }
+                    if region.allocsSinceGC >= VMRegionHeap.gcThreshold {
+                        collectRegionGarbage(region)
+                    }
+                    let slot = region.alloc(inner)
+                    frame.registers[dst] = .pointer(kind: .isolated, target: .regionSlot(slot))
+                } else {
+                    frame.registers[dst] = .pointer(kind: kind, target: .heapBox(VMHeapBox(inner)))
+                }
 
             case .convertPointer(let dst, let kind, let src):
                 if mode.isComptime {
@@ -1275,7 +1386,36 @@ public final class LilaVM: @unchecked Sendable {
                 guard case .pointer(_, let target) = frame.registers[src] else {
                     throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[src].typeName(in: module))
                 }
-                frame.registers[dst] = .pointer(kind: kind, target: target)
+                if kind.isIsolated {
+                    guard let region = regionStack.last?.region else {
+                        throw LilaRuntimeError.invalidControlFlow("absorbed pointer outside an isolated object region")
+                    }
+                    switch target {
+                    case .heapBox(let box):
+                        guard !box.isCleanedUp else {
+                            throw LilaRuntimeError.invalidControlFlow("use of moved single pointer during region absorption")
+                        }
+                        let inner = box.value
+                        box.isCleanedUp = true
+                        box.value = .void
+                        if region.allocsSinceGC >= VMRegionHeap.gcThreshold {
+                            collectRegionGarbage(region)
+                        }
+                        let slot = region.alloc(inner)
+                        frame.registers[dst] = .pointer(kind: .isolated, target: .regionSlot(slot))
+                    case .regionSlot(let slot):
+                        frame.registers[dst] = .pointer(kind: .isolated, target: .regionSlot(slot))
+                    case .ref(let r):
+                        let inner = try Self.readRefStatic(r)
+                        if region.allocsSinceGC >= VMRegionHeap.gcThreshold {
+                            collectRegionGarbage(region)
+                        }
+                        let slot = region.alloc(inner)
+                        frame.registers[dst] = .pointer(kind: .isolated, target: .regionSlot(slot))
+                    }
+                } else {
+                    frame.registers[dst] = .pointer(kind: kind, target: target)
+                }
 
             case .derefPointer(let dst, let ptrReg):
                 guard case .pointer(_, let target) = frame.registers[ptrReg] else {
@@ -1284,6 +1424,11 @@ public final class LilaVM: @unchecked Sendable {
                 switch target {
                 case .heapBox(let box): frame.registers[dst] = box.value
                 case .ref(let r): frame.registers[dst] = try Self.readRefStatic(r)
+                case .regionSlot(let slot):
+                    guard slot.isAlive && slot.region?.isDisposed == false else {
+                        throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
+                    }
+                    frame.registers[dst] = slot.value
                 }
 
             case .initMoveFlag(let flagReg, let isMoved):
@@ -1332,6 +1477,8 @@ public final class LilaVM: @unchecked Sendable {
                         calleeVal = box.value
                     case .ref(let r):
                         calleeVal = try Self.readRefStatic(r)
+                    case .regionSlot(let slot):
+                        calleeVal = slot.value
                     }
                 default:
                     calleeVal = frame.registers[calleeReg]
@@ -1361,6 +1508,26 @@ public final class LilaVM: @unchecked Sendable {
                 box.monitor.unlock(for: LilaTaskContext.threadName)
                 if let idx = frame.heldMonitors.lastIndex(where: { $0 === box }) {
                     frame.heldMonitors.remove(at: idx)
+                }
+
+            case .pushRegion(let objReg):
+                let rawVal = frame.registers[objReg]
+                let objVal: VMValue
+                if case .ref(let r) = rawVal {
+                    objVal = try Self.readRefStatic(r)
+                } else {
+                    objVal = rawVal
+                }
+                guard case .isolatedObject(_, _, let region) = objVal else {
+                    throw LilaRuntimeError.typeMismatch(expected: "isolated object", actual: objVal.typeName(in: module))
+                }
+                regionStack.append((region: region, rootSource: rawVal))
+
+            case .popRegion:
+                if let popped = regionStack.popLast() {
+                    if popped.region.allocsSinceGC >= VMRegionHeap.gcThreshold && !popped.region.isDisposed {
+                        collectRegionGarbage(popped.region, extraRoot: popped.rootSource)
+                    }
                 }
 
             case .createInvocation(let dst, let fnID, let capRegs, let argRegs):
@@ -1483,7 +1650,8 @@ public final class LilaVM: @unchecked Sendable {
             dstReg: dstReg,
             isDropFrame: isDropFrame,
             lazyGlobalID: lazyGlobalID,
-            invocationBorrowedDrops: invocationBorrowedDrops
+            invocationBorrowedDrops: invocationBorrowedDrops,
+            savedRegionStackDepth: regionStack.count
         )
         for (idx, reg) in fn.paramRegisters.enumerated() {
             newFrame.registers[reg] = args[idx]
@@ -1508,6 +1676,9 @@ public final class LilaVM: @unchecked Sendable {
         let threadName = LilaTaskContext.threadName
         for mon in finished.heldMonitors.reversed() {
             mon.monitor.unlock(for: threadName)
+        }
+        if regionStack.count > finished.savedRegionStackDepth {
+            regionStack.removeLast(regionStack.count - finished.savedRegionStackDepth)
         }
         if let gid = finished.lazyGlobalID {
             evaluatingGlobals.remove(gid)
@@ -1548,7 +1719,8 @@ public final class LilaVM: @unchecked Sendable {
                             dropStack.append(.dropValue(fVal))
                         }
                     }
-                case .objectVal(_, let fields) where !isStruct:
+                case .objectVal(_, let fields) where !isStruct,
+                     .isolatedObject(_, let fields, _) where !isStruct:
                     let layout = module.objects[typeID]
                     for (idx, fVal) in fields.enumerated() where idx < layout.fields.count {
                         if module.typeNeedsDrop(layout.fields[idx].type) {
@@ -1558,6 +1730,9 @@ public final class LilaVM: @unchecked Sendable {
                 default:
                     break
                 }
+
+            case .disposeRegion(let region):
+                region.dispose()
 
             case .dropValue(let val):
                 switch val {
@@ -1590,6 +1765,23 @@ public final class LilaVM: @unchecked Sendable {
                         let tmpBox = VMHeapBox(val)
                         dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: false, typeID: tid))
                         try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        return
+                    } else {
+                        for (idx, fVal) in fields.enumerated() where idx < layout.fields.count {
+                            if module.typeNeedsDrop(layout.fields[idx].type) {
+                                dropStack.append(.dropValue(fVal))
+                            }
+                        }
+                    }
+
+                case .isolatedObject(let tid, let fields, let region):
+                    let layout = module.objects[tid]
+                    dropStack.append(.disposeRegion(region))
+                    if let deinitFn = layout.deinitFunc {
+                        let tmpBox = VMHeapBox(val)
+                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: false, typeID: tid))
+                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        regionStack.append((region: region, rootSource: .ref(.heapBox(tmpBox))))
                         return
                     } else {
                         for (idx, fVal) in fields.enumerated() where idx < layout.fields.count {
@@ -1633,6 +1825,98 @@ public final class LilaVM: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    // MARK: - Local Region Mark-and-Sweep GC
+
+    private func collectRegionGarbage(_ targetRegion: VMRegionHeap, extraRoot: VMValue? = nil) {
+        var visited = Set<ObjectIdentifier>()
+        var seenRefs = Set<ObjectIdentifier>()
+        var worklist: [VMValue] = []
+
+        func pushValue(_ v: VMValue) {
+            worklist.append(v)
+        }
+
+        func pushRef(_ r: VMRef) {
+            switch r {
+            case .frameReg(let frame, let reg):
+                if reg >= 0 && reg < frame.registers.count {
+                    pushValue(frame.registers[reg])
+                }
+            case .global(let storage, let gid):
+                if let gv = storage.get(gid) {
+                    pushValue(gv)
+                }
+            case .captureCell(let cell):
+                if seenRefs.insert(ObjectIdentifier(cell)).inserted {
+                    pushValue(cell.value)
+                }
+            case .heapBox(let box):
+                if !box.isCleanedUp && seenRefs.insert(ObjectIdentifier(box)).inserted {
+                    pushValue(box.value)
+                }
+            case .syncBoxField(let box, let idx):
+                pushValue(box.getField(idx))
+            case .regionSlot(let slot):
+                if slot.region === targetRegion {
+                    if visited.insert(ObjectIdentifier(slot)).inserted {
+                        pushValue(slot.value)
+                    }
+                } else if slot.isAlive && seenRefs.insert(ObjectIdentifier(slot)).inserted {
+                    pushValue(slot.value)
+                }
+            case .field(let parent, _):
+                pushRef(parent)
+            }
+        }
+
+        for frame in callStack {
+            for v in frame.registers { pushValue(v) }
+            for cell in frame.captures { pushRef(.captureCell(cell)) }
+        }
+        for entry in regionStack {
+            pushValue(entry.rootSource)
+        }
+        let globalSnap = globals.snapshot()
+        for gv in globalSnap.values {
+            if let v = gv { pushValue(v) }
+        }
+        if let extraRoot {
+            pushValue(extraRoot)
+        }
+
+        while let val = worklist.popLast() {
+            switch val {
+            case .structVal(_, let fields), .objectVal(_, let fields), .unionVal(_, _, let fields):
+                for f in fields { pushValue(f) }
+            case .isolatedObject(_, let fields, _):
+                for f in fields { pushValue(f) }
+            case .buffer(let elems, _):
+                for e in elems {
+                    if let elem = e { pushValue(elem) }
+                }
+            case .closure(_, let caps):
+                for cell in caps { pushRef(.captureCell(cell)) }
+            case .captureCell(let cell):
+                pushRef(.captureCell(cell))
+            case .ref(let r):
+                pushRef(r)
+            case .pointer(_, let target):
+                switch target {
+                case .heapBox(let box):
+                    pushRef(.heapBox(box))
+                case .ref(let r):
+                    pushRef(r)
+                case .regionSlot(let slot):
+                    pushRef(.regionSlot(slot))
+                }
+            default:
+                break
+            }
+        }
+
+        targetRegion.sweep(keeping: visited)
     }
 
     // MARK: - Intrinsics
@@ -1721,6 +2005,7 @@ public final class LilaVM: @unchecked Sendable {
                     switch target {
                     case .heapBox(let b): return b.value
                     case .ref(let r): return try Self.readRefStatic(r)
+                    case .regionSlot(let s): return s.value
                     }
                 }
                 return v
@@ -1738,6 +2023,7 @@ public final class LilaVM: @unchecked Sendable {
                 switch target {
                 case .heapBox(let b): v = b.value
                 case .ref(let r): v = try Self.readRefStatic(r)
+                case .regionSlot(let s): v = s.value
                 }
             } else {
                 v = args[0]
@@ -1953,10 +2239,15 @@ public final class LilaVM: @unchecked Sendable {
             return box.value
         case .syncBoxField(let box, let idx):
             return box.getField(idx)
+        case .regionSlot(let slot):
+            guard slot.isAlive && slot.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
+            }
+            return slot.value
         case .field(let parent, let idx):
             let pVal = try readRefStatic(parent)
             switch pVal {
-            case .structVal(_, let fields), .objectVal(_, let fields):
+            case .structVal(_, let fields), .objectVal(_, let fields), .isolatedObject(_, let fields, _):
                 return fields[idx]
             case .syncObject(_, let box):
                 return box.getField(idx)
@@ -1978,6 +2269,11 @@ public final class LilaVM: @unchecked Sendable {
             box.value = value
         case .syncBoxField(let box, let idx):
             box.setField(idx, value: value)
+        case .regionSlot(let slot):
+            guard slot.isAlive && slot.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer write")
+            }
+            slot.value = value
         case .field(let parent, let idx):
             let pVal = try readRefStatic(parent)
             switch pVal {
@@ -1987,6 +2283,9 @@ public final class LilaVM: @unchecked Sendable {
             case .objectVal(let tid, var fields):
                 fields[idx] = value
                 try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields))
+            case .isolatedObject(let tid, var fields, let region):
+                fields[idx] = value
+                try writeRefStatic(parent, value: .isolatedObject(typeID: tid, fields: fields, region: region))
             case .syncObject(_, let box):
                 box.setField(idx, value: value)
             default:

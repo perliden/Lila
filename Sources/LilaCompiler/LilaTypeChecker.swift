@@ -709,6 +709,7 @@ public struct CheckedUnionDef: Equatable, Sendable {
 public struct CheckedObjectDef: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let isSynchronized: Bool
+    public let isIsolated: Bool
     public let name: String
     public let callGraphID: String
     public let typeParams: [LilaTypeParam]
@@ -726,6 +727,7 @@ public struct CheckedObjectDef: Equatable, Sendable {
     public init(
         annotations: LilaAnnotations = .empty,
         isSynchronized: Bool = false,
+        isIsolated: Bool = false,
         name: String,
         callGraphID: String? = nil,
         typeParams: [LilaTypeParam] = [],
@@ -742,6 +744,7 @@ public struct CheckedObjectDef: Equatable, Sendable {
     ) {
         self.annotations = annotations
         self.isSynchronized = isSynchronized
+        self.isIsolated = isIsolated
         self.name = name
         self.callGraphID = callGraphID ?? name
         self.typeParams = typeParams
@@ -1697,6 +1700,7 @@ public enum LilaTypeChecker {
     private struct RawObjectDecl {
         let annotations: LilaAnnotations
         let isSynchronized: Bool
+        let isIsolated: Bool
         let typeParams: [LilaTypeParam]
         let conformances: [LilaTypespecRef]
         let associatedTypes: [LilaAssociatedTypeBinding]
@@ -1825,6 +1829,9 @@ public enum LilaTypeChecker {
         let currentCallableKey: String?
         let currentSyncObjectName: String?
         let isInsideSyncContext: Bool
+        let currentIsolatedObjectName: String?
+        let isInIsolatedMutableContext: Bool
+        let isCheckingConfinedGenericContainer: Bool
         let currentStrictness: LilaStrictnessLevel
         let currentMethodMutatedSelf: Bool
         let isCheckingMonomorphizedCopy: Bool
@@ -1889,6 +1896,9 @@ public enum LilaTypeChecker {
         var currentCallableKey: String? = nil
         var currentSyncObjectName: String? = nil
         var isInsideSyncContext: Bool = false
+        var currentIsolatedObjectName: String? = nil
+        var isInIsolatedMutableContext: Bool = false
+        var isCheckingConfinedGenericContainer: Bool = false
         var currentStrictness: LilaStrictnessLevel = .easy
         var entryStrictness: LilaStrictnessLevel = .easy
         var declStrictness: [String: LilaStrictnessLevel] = [:]
@@ -1965,6 +1975,9 @@ public enum LilaTypeChecker {
                 currentCallableKey: currentCallableKey,
                 currentSyncObjectName: currentSyncObjectName,
                 isInsideSyncContext: isInsideSyncContext,
+                currentIsolatedObjectName: currentIsolatedObjectName,
+                isInIsolatedMutableContext: isInIsolatedMutableContext,
+                isCheckingConfinedGenericContainer: isCheckingConfinedGenericContainer,
                 currentStrictness: currentStrictness,
                 currentMethodMutatedSelf: currentMethodMutatedSelf,
                 isCheckingMonomorphizedCopy: isCheckingMonomorphizedCopy,
@@ -2019,6 +2032,9 @@ public enum LilaTypeChecker {
             currentCallableKey = state.currentCallableKey
             currentSyncObjectName = state.currentSyncObjectName
             isInsideSyncContext = state.isInsideSyncContext
+            currentIsolatedObjectName = state.currentIsolatedObjectName
+            isInIsolatedMutableContext = state.isInIsolatedMutableContext
+            isCheckingConfinedGenericContainer = state.isCheckingConfinedGenericContainer
             currentStrictness = state.currentStrictness
             currentMethodMutatedSelf = state.currentMethodMutatedSelf
             isCheckingMonomorphizedCopy = state.isCheckingMonomorphizedCopy
@@ -2057,6 +2073,9 @@ public enum LilaTypeChecker {
                 ctx.closureCapturedVarNames = []
                 ctx.closureCapturedPaths = [:]
                 ctx.isCheckingLocalClosureArg = false
+                ctx.currentIsolatedObjectName = nil
+                ctx.isInIsolatedMutableContext = false
+                ctx.isCheckingConfinedGenericContainer = false
                 return try body(&ctx)
             }
         }
@@ -2940,11 +2959,12 @@ public enum LilaTypeChecker {
                 )
                 raw.unionOrder.append(name)
 
-            case .objectDecl(_, let annotations, let isSynchronized, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+            case .objectDecl(_, let annotations, let isSynchronized, let isIsolated, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
                 try registerSymbol(name)
                 raw.objects[name] = RawObjectDecl(
                     annotations: annotations,
                     isSynchronized: isSynchronized,
+                    isIsolated: isIsolated,
                     typeParams: typeParams,
                     conformances: conformances,
                     associatedTypes: assocTypes,
@@ -4131,6 +4151,11 @@ public enum LilaTypeChecker {
                         "mutable field '\(objectName).\(field.name)' in synchronized object must be 'isolated'"
                     )
                 }
+                if rawObj.isIsolated && field.visibility != .isolated {
+                    throw LilaCompileError.isolationError(
+                        "field '\(objectName).\(field.name)' in an 'isolated object' cannot be declared '\(field.visibility == .public ? "public" : "private")'; all fields share the object's isolation domain"
+                    )
+                }
                 let t = try substituteType(
                     try resolveTypeWithActiveContext(field.type, allowSelf: true),
                     map: [:],
@@ -4331,6 +4356,7 @@ public enum LilaTypeChecker {
             ctx.env.scopes[scopeIdx].objects[objectName] = CheckedObjectDef(
                 annotations: rawObj.annotations,
                 isSynchronized: rawObj.isSynchronized,
+                isIsolated: rawObj.isIsolated,
                 name: objectName,
                 callGraphID: objCallGraphID,
                 typeParams: resolvedTypeParams,
@@ -4496,6 +4522,9 @@ public enum LilaTypeChecker {
                     for tp in st.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
                     for f in st.fields {
                         try validatePointerType(f.type, position: .field(owner: structName, name: f.name), isTakes: false, ctx: ctx)
+                        if st.deinitBody != nil {
+                            try forbidIsolatedPtrEverywhere(f.type, contextDesc: "struct '\(structName)' with 'deinit'", ctx: ctx)
+                        }
                         try ensureTypeReady(f.type, ctx: &ctx)
                     }
                 }
@@ -4523,9 +4552,11 @@ public enum LilaTypeChecker {
                     for op in u.rawOperators {
                         for p in op.params {
                             try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTakes: p.isTakes, ctx: ctx)
+                            try forbidIsolatedPtrEverywhere(p.type, contextDesc: "operator '\(op.op.rawValue)' on '\(unionName)'", ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                         try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTakes: false, ctx: ctx)
+                        try forbidIsolatedPtrEverywhere(op.returnType, contextDesc: "operator '\(op.op.rawValue)' on '\(unionName)'", ctx: ctx)
                         try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
@@ -4538,6 +4569,9 @@ public enum LilaTypeChecker {
                     for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for f in obj.fields {
                         try validatePointerType(f.type, position: .field(owner: objectName, name: f.name), isTakes: false, ctx: ctx)
+                        if !obj.isIsolated {
+                            try forbidIsolatedPtrEverywhere(f.type, contextDesc: "non-isolated object field '\(objectName).\(f.name)'", ctx: ctx)
+                        }
                         if f.visibility == .isolated {
                             try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, ctx: ctx)
                         }
@@ -4549,23 +4583,32 @@ public enum LilaTypeChecker {
                     if let initDef = obj.initializer {
                         for p in initDef.params {
                             try validatePointerType(p.type, position: .param(callable: "\(objectName).init", name: p.name), isTakes: p.isTakes, ctx: ctx)
+                            try forbidIsolatedPtrEverywhere(p.type, contextDesc: "initializer '\(objectName).init'", ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                     }
                     for m in obj.rawMethods {
                         for p in m.params {
                             try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTakes: p.isTakes, ctx: ctx)
+                            if !obj.isIsolated || m.visibility == .public {
+                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "method '\(objectName).\(m.name)'", ctx: ctx)
+                            }
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                         try validatePointerType(m.returnType, position: .returnType(callable: "\(objectName).\(m.name)"), isTakes: false, ctx: ctx)
+                        if !obj.isIsolated || m.visibility == .public {
+                            try forbidIsolatedPtrEverywhere(m.returnType, contextDesc: "method '\(objectName).\(m.name)'", ctx: ctx)
+                        }
                         try ensureTypeReady(m.returnType, ctx: &ctx)
                     }
                     for op in obj.rawOperators {
                         for p in op.params {
                             try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTakes: p.isTakes, ctx: ctx)
+                            try forbidIsolatedPtrEverywhere(p.type, contextDesc: "operator '\(op.op.rawValue)' on '\(objectName)'", ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                         try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTakes: false, ctx: ctx)
+                        try forbidIsolatedPtrEverywhere(op.returnType, contextDesc: "operator '\(op.op.rawValue)' on '\(objectName)'", ctx: ctx)
                         try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
@@ -4637,6 +4680,9 @@ public enum LilaTypeChecker {
                     }
                     try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
                     try validatePointerType(t, position: .param(callable: funcName, name: param.name), isTakes: param.isTakes, isComptime: param.isComptime, ctx: ctx)
+                    if ctx.whereCheckContext == nil {
+                        try forbidIsolatedPtrEverywhere(t, contextDesc: "function '\(funcName)'", ctx: ctx)
+                    }
                     try ensureTypeReady(t, ctx: &ctx)
                     return LilaParam(name: param.name, type: t, isTakes: param.isTakes, isComptime: param.isComptime)
                 }
@@ -4650,6 +4696,9 @@ public enum LilaTypeChecker {
                     )
                     try forbidComptimeOnlyTypeAtRuntime(resolvedR, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
                     try validatePointerType(resolvedR, position: .returnType(callable: funcName), isTakes: false, ctx: ctx)
+                    if ctx.whereCheckContext == nil {
+                        try forbidIsolatedPtrEverywhere(resolvedR, contextDesc: "function '\(funcName)'", ctx: ctx)
+                    }
                     try ensureTypeReady(resolvedR, ctx: &ctx)
                     ret = resolvedR
                 }
@@ -5225,6 +5274,11 @@ public enum LilaTypeChecker {
                         "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be assigned to variable '\(name)'"
                     )
                 }
+            }
+            if depth == 0 {
+                try forbidIsolatedPtrEverywhere(valType, contextDesc: "global variable '\(name)'", ctx: ctx)
+            } else {
+                try ensureIsolatedPtrAllowedInContext(valType, contextDesc: "variable '\(name)'", ctx: ctx)
             }
             let (finalVal, finalType, newLocalOrigin) = try checkAndLowerPointerValueTransfer(
                 rawValueExpr: valueExpr,
@@ -5822,11 +5876,12 @@ public enum LilaTypeChecker {
         case .matchStmt(let subjectExpr, let arms):
             return try checkMatchStatement(subjectExpr: subjectExpr, arms: arms, ctx: &ctx)
 
-        case .objectDecl(let vis, let annotations, let isSynchronized, let name, _, _, _, _, _, _, let originalMethods, let originalOperators):
+        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let name, _, _, _, _, _, _, let originalMethods, let originalOperators):
             return try checkObjectDeclStmt(
                 visibility: vis,
                 annotations: annotations,
                 isSynchronized: isSynchronized,
+                isIsolated: isIsolated,
                 name: name,
                 originalMethods: originalMethods,
                 originalOperators: originalOperators,
@@ -5921,6 +5976,8 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = nil
                 ctx.currentSelfType = nil
                 ctx.currentAssociatedTypes = [:]
+                ctx.currentIsolatedObjectName = nil
+                ctx.isInIsolatedMutableContext = false
             }
             ctx.selfMode = nil
             ctx.enclosingLocalSelfContext = hadLocalSelf
@@ -6115,6 +6172,8 @@ public enum LilaTypeChecker {
                 ctx.selfMode = .readOnly
                 ctx.initState = nil
                 ctx.activeLoopInitCheck = nil
+                ctx.movedVariables = []
+                ctx.activeLoopMovedCheck = nil
                 ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.isInComptimeBlockOrExpr = false
@@ -6183,8 +6242,12 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = name
                 ctx.currentSelfType = selfType
                 ctx.selfMode = nil
+                ctx.currentIsolatedObjectName = nil
+                ctx.isInIsolatedMutableContext = false
                 ctx.initState = nil
                 ctx.activeLoopInitCheck = nil
+                ctx.movedVariables = []
+                ctx.activeLoopMovedCheck = nil
                 ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.isInComptimeBlockOrExpr = false
@@ -6256,6 +6319,7 @@ public enum LilaTypeChecker {
         visibility vis: LilaVisibility,
         annotations: LilaAnnotations,
         isSynchronized: Bool,
+        isIsolated: Bool,
         name: String,
         originalMethods: [LilaObjectMethod],
         originalOperators: [LilaOperatorDecl],
@@ -6305,6 +6369,8 @@ public enum LilaTypeChecker {
                     ctx.currentObjectType = nil
                     ctx.currentSelfType = nil
                     ctx.selfMode = nil
+                    ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
+                    ctx.isInIsolatedMutableContext = def.isIsolated
                     ctx.initState = nil
                     ctx.activeLoopInitCheck = nil
                     ctx.isInStructDeinit = false
@@ -6352,6 +6418,8 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = name
                 ctx.currentSelfType = selfType
                 ctx.selfMode = .initializing
+                ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
+                ctx.isInIsolatedMutableContext = def.isIsolated
                 ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.isInComptimeBlockOrExpr = false
@@ -6435,8 +6503,12 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = name
                 ctx.currentSelfType = selfType
                 ctx.selfMode = .deinitializing
+                ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
+                ctx.isInIsolatedMutableContext = def.isIsolated
                 ctx.initState = nil
                 ctx.activeLoopInitCheck = nil
+                ctx.movedVariables = []
+                ctx.activeLoopMovedCheck = nil
                 ctx.isInStructDeinit = false
                 ctx.enclosingLocalSelfContext = false
                 ctx.loopDepth = 0
@@ -6485,8 +6557,12 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = name
                 ctx.currentSelfType = selfType
                 ctx.selfMode = methodDef.isMutating ? .mutating : .readOnly
+                ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
+                ctx.isInIsolatedMutableContext = def.isIsolated && methodDef.isMutating
                 ctx.initState = nil
                 ctx.activeLoopInitCheck = nil
+                ctx.movedVariables = []
+                ctx.activeLoopMovedCheck = nil
                 ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.isInComptimeBlockOrExpr = false
@@ -6572,8 +6648,12 @@ public enum LilaTypeChecker {
                 ctx.currentObjectType = name
                 ctx.currentSelfType = selfType
                 ctx.selfMode = nil
+                ctx.currentIsolatedObjectName = nil
+                ctx.isInIsolatedMutableContext = false
                 ctx.initState = nil
                 ctx.activeLoopInitCheck = nil
+                ctx.movedVariables = []
+                ctx.activeLoopMovedCheck = nil
                 ctx.isInStructDeinit = false
                 ctx.loopDepth = 0
                 ctx.isInComptimeBlockOrExpr = false
@@ -6625,6 +6705,7 @@ public enum LilaTypeChecker {
                 visibility: vis,
                 annotations: annotations,
                 isSynchronized: isSynchronized,
+                isIsolated: isIsolated,
                 name: name,
                 typeParams: [],
                 conformances: [],
@@ -6990,7 +7071,10 @@ public enum LilaTypeChecker {
             try forbidComptimeOnlyTypeAtRuntime(finalType, contextDesc: "variable '\(name)'", allowComptimeOnly: ctx.isInComptimeContext)
         }
         if scopeIdx == 0 {
+            try forbidIsolatedPtrEverywhere(finalType, contextDesc: "global variable '\(name)'", ctx: ctx)
             recordVariableEscape(valueExpr, type: finalType, context: "global variable '\(name)'", ctx: &ctx)
+        } else {
+            try ensureIsolatedPtrAllowedInContext(finalType, contextDesc: "variable '\(name)'", ctx: ctx)
         }
 
         let storedInvOrigin: InvocationOrigin? = {
@@ -7127,7 +7211,14 @@ public enum LilaTypeChecker {
                 throw LilaCompileError.pointerError(code: .LP001, message: "use of moved variable '\(name)' after 'takes'")
             }
             if case .pointer(let ptrKind, let pointee) = binding.type {
-                guard ptrKind.isMutable else {
+                if ptrKind == .isolated {
+                    guard ctx.isInIsolatedMutableContext else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP003,
+                            message: "cannot mutate through 'isolated ptr' inside a non-mutating method; declare the method 'mutating fn'"
+                        )
+                    }
+                } else if !ptrKind.isMutable {
                     throw LilaCompileError.pointerError(
                         code: .LP003,
                         message: "cannot mutate through read-only pointer '\(name)' ('\(ptrKind.modifierDescription)')"
@@ -7170,7 +7261,14 @@ public enum LilaTypeChecker {
                     if let st = try? lookupCheckedStruct(for: derefType, ctx: &ctx),
                        let f = st.fields.first(where: { $0.name == member }),
                        case .pointer(let pKind, let pointee) = f.type {
-                        if !pKind.isMutable {
+                        if pKind == .isolated {
+                            guard ctx.isInIsolatedMutableContext else {
+                                throw LilaCompileError.pointerError(
+                                    code: .LP003,
+                                    message: "cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
+                                )
+                            }
+                        } else if !pKind.isMutable {
                             throw LilaCompileError.pointerError(
                                 code: .LP003,
                                 message: "cannot mutate through read-only pointer field '\(member)' ('\(pKind.modifierDescription)')"
@@ -7190,7 +7288,14 @@ public enum LilaTypeChecker {
                         } else if f.visibility == .private && ctx.currentObjectType != obj.name {
                             throw LilaCompileError.inaccessibleMember(type: derefType.descriptionName, member: member)
                         }
-                        if !pKind.isMutable {
+                        if pKind == .isolated {
+                            guard ctx.isInIsolatedMutableContext else {
+                                throw LilaCompileError.pointerError(
+                                    code: .LP003,
+                                    message: "cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
+                                )
+                            }
+                        } else if !pKind.isMutable {
                             throw LilaCompileError.pointerError(
                                 code: .LP003,
                                 message: "cannot mutate through read-only pointer field '\(member)' ('\(pKind.modifierDescription)')"
@@ -7228,7 +7333,14 @@ public enum LilaTypeChecker {
                     throw LilaCompileError.undefinedMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
-                    guard pKind.isMutable else {
+                    if pKind == .isolated {
+                        guard ctx.isInIsolatedMutableContext else {
+                            throw LilaCompileError.pointerError(
+                                code: .LP003,
+                                message: "cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
+                            )
+                        }
+                    } else if !pKind.isMutable {
                         throw LilaCompileError.pointerError(
                             code: .LP003,
                             message: "cannot mutate through read-only pointer field '\(member)'"
@@ -7251,7 +7363,14 @@ public enum LilaTypeChecker {
                     throw LilaCompileError.inaccessibleMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
-                    guard pKind.isMutable else {
+                    if pKind == .isolated {
+                        guard ctx.isInIsolatedMutableContext else {
+                            throw LilaCompileError.pointerError(
+                                code: .LP003,
+                                message: "cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
+                            )
+                        }
+                    } else if !pKind.isMutable {
                         throw LilaCompileError.pointerError(
                             code: .LP003,
                             message: "cannot mutate through read-only pointer field '\(member)'"
@@ -7268,6 +7387,16 @@ public enum LilaTypeChecker {
             }
 
         default:
+            if let (_, exprType) = try? checkExpr(target, expectedType: nil, ctx: &ctx),
+               case .pointer(.isolated, let pointee) = exprType {
+                guard ctx.isInIsolatedMutableContext else {
+                    throw LilaCompileError.pointerError(
+                        code: .LP003,
+                        message: "cannot mutate through 'isolated ptr' inside a non-mutating method; declare the method 'mutating fn'"
+                    )
+                }
+                return LValueInfo(type: pointee, canAssignLetField: false)
+            }
             switch operation {
             case .fieldAssignment:
                 throw LilaCompileError.cannotMutateTemporary(method: "assignment")
@@ -8093,12 +8222,20 @@ public enum LilaTypeChecker {
 
         case .allocPointer(let kind, let value):
             let (checkedVal, valType) = try checkExpr(value, expectedType: expectedType?.pointeeType, ctx: &ctx)
-            return (.allocPointer(kind: kind, value: checkedVal), .pointer(kind, valType), nil)
+            let ptrT = LilaType.pointer(kind, valType)
+            if kind == .isolated {
+                try ensureIsolatedPtrAllowedInContext(ptrT, contextDesc: "pointer allocation", ctx: ctx)
+            }
+            return (.allocPointer(kind: kind, value: checkedVal), ptrT, nil)
 
         case .convertPointer(let kind, let inner):
             let (checkedInner, innerType, _) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
             let pointee = innerType.pointeeType ?? innerType
             return (.convertPointer(kind: kind, expr: checkedInner), .pointer(kind, pointee), nil)
+
+        case .optionalTake(let target, let unionType):
+            let (checkedTarget, _) = try checkExpr(target, expectedType: unionType, ctx: &ctx)
+            return (.optionalTake(target: checkedTarget, unionType: unionType), unionType, nil)
 
         case .invocation(let inner):
             return try checkInvocationExpr(inner, expectedType: expectedType, ctx: &ctx)
@@ -8439,6 +8576,24 @@ public enum LilaTypeChecker {
                     "equality operator '\(op.symbol)' is not supported for synchronized object type '\(lType.descriptionName)'"
                 )
             }
+            if containsIsolatedObject(lType, env: ctx.env) {
+                throw LilaCompileError.isolationError(
+                    "built-in equality operator '\(op.symbol)' is not supported for isolated object type '\(lType.descriptionName)'"
+                )
+            }
+            func isAllowedIsolatedEqualityType(_ t: LilaType) -> Bool {
+                if case .pointer(.isolated, _) = t { return true }
+                if case .generic("Optional", let args) = t, args.count == 1,
+                   case .pointer(.isolated, _) = args[0] {
+                    return true
+                }
+                return false
+            }
+            if !isAllowedIsolatedEqualityType(lType), let hit = containsIsolatedPtr(lType, ctx: ctx) {
+                throw LilaCompileError.isolationError(
+                    "built-in equality operator '\(op.symbol)' is not supported for isolation-confined type '\(lType.descriptionName)' (contains '\(hit)')"
+                )
+            }
             guard lType == rType else {
                 throw LilaCompileError.typeMismatch(expected: lType.descriptionName, actual: rType.descriptionName)
             }
@@ -8557,7 +8712,10 @@ public enum LilaTypeChecker {
                 if let initState = ctx.initState, !initState.definitelyInitialized.contains(member) {
                     throw LilaCompileError.uninitializedField(type: initState.objectName, field: member)
                 }
-                let origin: IsolationOrigin? = (fieldDef.visibility == .isolated && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
+                let isCopyableConfinedInDomain = objDef.isIsolated
+                    && !isNonCopyable(fieldDef.type, ctx: ctx)
+                    && containsIsolatedPtr(fieldDef.type, ctx: ctx) != nil
+                let origin: IsolationOrigin? = (fieldDef.visibility == .isolated && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx) && !isCopyableConfinedInDomain)
                     ? IsolationOrigin(objectName: objDef.name, fieldName: member, pathDescription: "self.\(member)")
                     : nil
                 return (.memberAccess(target: .selfRef, member: member), fieldDef.type, origin)
@@ -8705,6 +8863,22 @@ public enum LilaTypeChecker {
             try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
             let isLiteralSelf: Bool
             if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
+            if objDef.isIsolated {
+                if ctx.isInComptimeContext {
+                    throw LilaCompileError.comptimeUnsupportedOperation(
+                        "isolated object method '\(objDef.name).\(methodName)' cannot be called at compile time"
+                    )
+                }
+                if method.visibility == .private && !isLiteralSelf {
+                    let touchesConfined = method.params.contains { containsIsolatedPtr($0.type, ctx: ctx) != nil }
+                        || containsIsolatedPtr(method.returnType, ctx: ctx) != nil
+                    if touchesConfined {
+                        throw LilaCompileError.isolationError(
+                            "private method '\(objDef.name).\(methodName)' referencing 'isolated ptr' can only be called on 'self', not on another instance"
+                        )
+                    }
+                }
+            }
             if objDef.isSynchronized {
                 if ctx.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation(
@@ -8753,6 +8927,53 @@ public enum LilaTypeChecker {
                 expectedType: expectedType,
                 ctx: &ctx
             )
+        }
+
+        // 2b2. Built-in `Optional<T>.take()`, and `isSome()` / `isNone()` for non-copyable `Optional<T>`
+        if let uInfo = try lookupCheckedUnionInfo(for: targetType, ctx: &ctx),
+           uInfo.baseName == "Optional" {
+            if methodName == "take" {
+                guard args.isEmpty else {
+                    throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+                }
+                if ctx.currentIsPure {
+                    throw LilaCompileError.pureViolation(reason: "pure function cannot call mutating method 'take' on 'Optional'")
+                }
+                _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod("take"), ctx: &ctx)
+                let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+                if let rPath = recvPath, ctx.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP007,
+                        message: "cannot call mutating method 'take' on 'Optional' while iterating over it in 'for..in'"
+                    )
+                }
+                try ensureIsolatedPtrAllowedInContext(targetType, contextDesc: "'Optional.take()'", ctx: ctx)
+                return (.optionalTake(target: loweredTarget, unionType: targetType), targetType, nil)
+            }
+            if (methodName == "isSome" || methodName == "isNone") && uInfo.def.methods[methodName] == nil {
+                guard args.isEmpty else {
+                    throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+                }
+                let someResult = (methodName == "isSome")
+                let matchAst: LilaExpr = .matchExpr(
+                    subject: loweredTarget,
+                    arms: [
+                        LilaMatchExprArm(
+                            pattern: .variant(typeName: uInfo.runtimeName, name: "Some", subpatterns: [.wildcard]),
+                            guardExpr: nil,
+                            statements: [],
+                            valueExpr: .boolean(someResult)
+                        ),
+                        LilaMatchExprArm(
+                            pattern: .variant(typeName: uInfo.runtimeName, name: "None", subpatterns: []),
+                            guardExpr: nil,
+                            statements: [],
+                            valueExpr: .boolean(!someResult)
+                        ),
+                    ]
+                )
+                return (matchAst, .bool, nil)
+            }
         }
 
         // 2c. Concrete or generic union own method
@@ -8910,6 +9131,7 @@ public enum LilaTypeChecker {
                     recordVariableEscape(el, type: elType, context: "FixedArray literal", ctx: &ctx)
                     loweredElems.append(finalEl)
                 }
+                try ensureIsolatedPtrAllowedInContext(exp, contextDesc: "array literal", ctx: ctx)
                 try ensureTypeReady(exp, ctx: &ctx)
                 let mangled = mangleType(exp)
                 return (
@@ -8958,6 +9180,7 @@ public enum LilaTypeChecker {
                     recordVariableEscape(el, type: elType, context: "Array literal", ctx: &ctx)
                     loweredElems.append(finalEl)
                 }
+                try ensureIsolatedPtrAllowedInContext(exp, contextDesc: "array literal", ctx: ctx)
                 try ensureTypeReady(exp, ctx: &ctx)
                 let mangled = mangleType(exp)
                 return (
@@ -9024,6 +9247,7 @@ public enum LilaTypeChecker {
         }
 
         let arrType = LilaType.generic(name: LilaStdlibNames.array, args: [elemType])
+        try ensureIsolatedPtrAllowedInContext(arrType, contextDesc: "array literal", ctx: ctx)
         try ensureTypeReady(arrType, ctx: &ctx)
         let mangled = mangleType(arrType)
         return (
@@ -9136,7 +9360,7 @@ public enum LilaTypeChecker {
         }
 
         switch method {
-        case "name", "kind", "isStruct", "isObject", "isSynchronized", "isUnion", "isNewtype",
+        case "name", "kind", "isStruct", "isObject", "isSynchronized", "isIsolated", "isUnion", "isNewtype",
              "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
              "isPointerMutable", "elementType", "underlyingType", "isVoid",
              "isConcrete", "isInvocation", "isThreadHandle", "typeOf",
@@ -9169,7 +9393,7 @@ public enum LilaTypeChecker {
             let retType: LilaType
             switch method {
             case "name", "kind", "pointerAccess": retType = .string
-            case "isStruct", "isObject", "isSynchronized", "isUnion", "isNewtype",
+            case "isStruct", "isObject", "isSynchronized", "isIsolated", "isUnion", "isNewtype",
                  "isFunction", "isPointer", "isArray", "isPointerMutable",
                  "isVoid", "isConcrete", "isInvocation", "isThreadHandle": retType = .bool
             case "pointee", "elementType", "underlyingType", "typeOf": retType = .reflectDescriptor(.typeInfo)
@@ -9771,8 +9995,10 @@ public enum LilaTypeChecker {
                     ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
                     defer { ctx.env.scopes.append(contentsOf: savedScopes) }
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
+                    let hasConfinedArgs = args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
                     loweredDeinit = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
                         let deinitKey = "deinit:\(mangled)"
+                        ctx.isCheckingConfinedGenericContainer = hasConfinedArgs
                         ctx.currentCallableKey = deinitKey
                         ctx.currentSyncObjectName = nil
                         ctx.isInsideSyncContext = false
@@ -9958,9 +10184,11 @@ public enum LilaTypeChecker {
                     let uDefault = uDef.annotations.effectiveEffects(default: .none)
                     let uIsPure = uDef.annotations.isPure
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
+                    let hasConfinedArgs = args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
 
                     (loweredMethods, loweredOpMethods) = try ctx.withMonomorphizedBody {
                         ctx -> ([LilaObjectMethod], [LilaObjectMethod]) in
+                        ctx.isCheckingConfinedGenericContainer = hasConfinedArgs
                         ctx.activeTypeParams = [:]
                         ctx.currentAssociatedTypes = subAssoc
                         ctx.isInComptimeContext = isComptimeOnlyMono
@@ -10229,6 +10457,7 @@ public enum LilaTypeChecker {
             ctx.env.instantiatedObjects[mangled] = CheckedObjectDef(
                 annotations: objDef.annotations,
                 isSynchronized: objDef.isSynchronized,
+                isIsolated: objDef.isIsolated,
                 name: mangled,
                 callGraphID: mangled,
                 typeParams: [],
@@ -10260,6 +10489,7 @@ public enum LilaTypeChecker {
                     ctx -> ([LilaObjectField], LilaObjectInit?, LilaObjectDeinit?, [LilaObjectMethod], [LilaObjectMethod]) in
                     ctx.activeTypeParams = [:]
                     ctx.currentAssociatedTypes = subAssoc
+                    ctx.isCheckingConfinedGenericContainer = !objDef.isIsolated && args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
                     ctx.isInComptimeContext = isComptimeOnlyMono
                     ctx.enclosingLocalSelfContext = false
                     ctx.structDeinitFields = []
@@ -10274,7 +10504,18 @@ public enum LilaTypeChecker {
                     var fieldsOut: [LilaObjectField] = []
                     for field in subFields {
                         try validatePointerType(field.type, position: .field(owner: type.descriptionName, name: field.name), isTakes: false, ctx: ctx)
-                        if field.visibility == .isolated {
+                        if objDef.isIsolated {
+                            if field.visibility != .isolated {
+                                throw LilaCompileError.isolationError(
+                                    "isolated object '\(type.descriptionName)' cannot declare '\(field.visibility == .public ? "public" : "private")' field '\(field.name)'; all fields of an 'isolated object' are isolated to the object"
+                                )
+                            }
+                            ctx.currentIsolatedObjectName = mangled
+                            ctx.isInIsolatedMutableContext = true
+                        } else if !ctx.isCheckingConfinedGenericContainer {
+                            try forbidIsolatedPtrEverywhere(field.type, contextDesc: "field '\(type.descriptionName).\(field.name)'", ctx: ctx)
+                        }
+                        if field.visibility == .isolated && !objDef.isIsolated {
                             try validateIsolatedFieldType(field.type, objectName: type.descriptionName, fieldName: field.name, ctx: ctx)
                         }
                         try ensureTypeReady(field.type, ctx: &ctx)
@@ -10289,8 +10530,8 @@ public enum LilaTypeChecker {
                             } else {
                                 ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(field.name)", for: fieldInitKey)
                             }
-                            ctx.currentObjectType = nil
-                            ctx.currentSelfType = nil
+                            ctx.currentObjectType = objDef.isIsolated ? mangled : nil
+                            ctx.currentSelfType = objDef.isIsolated ? type : nil
                             ctx.selfMode = nil
                             ctx.initState = nil
                             ctx.activeLoopInitCheck = nil
@@ -10315,6 +10556,8 @@ public enum LilaTypeChecker {
                             )
                             loweredDefault = finalDefault
                         }
+                        ctx.currentIsolatedObjectName = nil
+                        ctx.isInIsolatedMutableContext = false
                         fieldsOut.append(LilaObjectField(
                             visibility: field.visibility,
                             isMutable: field.isMutable,
@@ -10333,10 +10576,21 @@ public enum LilaTypeChecker {
                         ctx.currentCallableKey = initKey
                         ctx.isInsideSyncContext = objDef.isSynchronized
                         ctx.currentSyncObjectName = objDef.isSynchronized ? mangled : nil
+                        ctx.currentIsolatedObjectName = objDef.isIsolated ? mangled : nil
+                        ctx.isInIsolatedMutableContext = objDef.isIsolated
+                        defer {
+                            ctx.currentIsolatedObjectName = nil
+                            ctx.isInIsolatedMutableContext = false
+                        }
                         if objDef.isSynchronized {
                             ctx.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(type.descriptionName).init")
                         } else {
                             ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).init", for: initKey)
+                        }
+                        if objDef.isIsolated {
+                            for p in initDef.params {
+                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "initializer parameter '\(type.descriptionName).init(\(p.name))'", ctx: ctx)
+                            }
                         }
                         ctx.currentReturnType = .void
                         ctx.currentObjectType = mangled
@@ -10415,6 +10669,12 @@ public enum LilaTypeChecker {
                         ctx.currentCallableKey = deinitKey
                         ctx.isInsideSyncContext = false
                         ctx.currentSyncObjectName = nil
+                        ctx.currentIsolatedObjectName = objDef.isIsolated ? mangled : nil
+                        ctx.isInIsolatedMutableContext = objDef.isIsolated
+                        defer {
+                            ctx.currentIsolatedObjectName = nil
+                            ctx.isInIsolatedMutableContext = false
+                        }
                         ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
                         ctx.currentReturnType = .void
                         ctx.currentObjectType = mangled
@@ -10459,6 +10719,20 @@ public enum LilaTypeChecker {
                         ctx.currentCallableKey = methodKey
                         ctx.isInsideSyncContext = objDef.isSynchronized
                         ctx.currentSyncObjectName = objDef.isSynchronized ? mangled : nil
+                        ctx.currentIsolatedObjectName = objDef.isIsolated ? mangled : nil
+                        ctx.isInIsolatedMutableContext = objDef.isIsolated && m.isMutating
+                        defer {
+                            ctx.currentIsolatedObjectName = nil
+                            ctx.isInIsolatedMutableContext = false
+                        }
+                        if objDef.isIsolated && m.visibility == .public {
+                            for p in m.params {
+                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "public method parameter '\(type.descriptionName).\(m.name)(\(p.name))'", ctx: ctx)
+                            }
+                            if m.returnType != .void {
+                                try forbidIsolatedPtrEverywhere(m.returnType, contextDesc: "public method return type of '\(type.descriptionName).\(m.name)'", ctx: ctx)
+                            }
+                        }
                         if objDef.isSynchronized {
                             ctx.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(type.descriptionName).\(m.name)")
                         } else {
@@ -10526,6 +10800,16 @@ public enum LilaTypeChecker {
                         ctx.currentCallableKey = opKey
                         ctx.isInsideSyncContext = false
                         ctx.currentSyncObjectName = nil
+                        ctx.currentIsolatedObjectName = nil
+                        ctx.isInIsolatedMutableContext = false
+                        if objDef.isIsolated {
+                            for p in opDecl.params {
+                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "operator '\(type.descriptionName).\(opDecl.op.rawValue)' parameter '\(p.name)'", ctx: ctx)
+                            }
+                            if opDecl.returnType != .void {
+                                try forbidIsolatedPtrEverywhere(opDecl.returnType, contextDesc: "operator '\(type.descriptionName).\(opDecl.op.rawValue)' return type", ctx: ctx)
+                            }
+                        }
                         ctx.env.syncCallGraph.setDisplayName("\(type.descriptionName).operator \(opDecl.op.rawValue)", for: opKey)
                         ctx.currentReturnType = opDecl.returnType
                         ctx.currentObjectType = mangled
@@ -10581,6 +10865,7 @@ public enum LilaTypeChecker {
             let monoDecl: LilaStmt = .objectDecl(
                 annotations: objDef.annotations,
                 isSynchronized: objDef.isSynchronized,
+                isIsolated: objDef.isIsolated,
                 name: mangled,
                 typeParams: [],
                 conformances: [],
@@ -10957,6 +11242,7 @@ public enum LilaTypeChecker {
             return CheckedObjectDef(
                 annotations: objDef.annotations,
                 isSynchronized: objDef.isSynchronized,
+                isIsolated: objDef.isIsolated,
                 name: objDef.name,
                 callGraphID: objDef.callGraphID,
                 typeParams: objDef.typeParams,
@@ -11088,6 +11374,7 @@ public enum LilaTypeChecker {
         case .single: return "single"
         case .multiple: return "multiple"
         case .local: return "local"
+        case .isolated: return "isolated"
         }
     }
 
@@ -11206,6 +11493,12 @@ public enum LilaTypeChecker {
             for (i, arg) in rawArgs.enumerated() {
                 let expectedArgT = sig.params[i].type.pointeeType ?? sig.params[i].type
                 let (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedArgT, ctx: &ctx)
+                if containsIsolatedObject(cType, env: ctx.env) {
+                    throw LilaCompileError.isolationError(
+                        "isolated object '\(cType.descriptionName)' cannot be captured in an invocation"
+                    )
+                }
+                try forbidIsolatedPtrEverywhere(cType, contextDesc: "invocation argument", ctx: ctx)
                 if let origin = cIso {
                     throw LilaCompileError.isolationError(
                         "isolated data '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to an invocation"
@@ -11252,6 +11545,13 @@ public enum LilaTypeChecker {
             resolvedParams = subParams
             resolvedRet = retType
         }
+
+        if containsIsolatedObject(resolvedRet, env: ctx.env) {
+            throw LilaCompileError.isolationError(
+                "isolated object '\(resolvedRet.descriptionName)' cannot be returned from an invocation"
+            )
+        }
+        try forbidIsolatedPtrEverywhere(resolvedRet, contextDesc: "invocation return type", ctx: ctx)
 
         let containsLocal = argIsLocalTainted || resolvedParams.contains { $0.type.pointerKind?.isLocal == true }
         let argDescs = resolvedParams.map { p in
@@ -11798,6 +12098,12 @@ public enum LilaTypeChecker {
                 "synchronized object '\(argType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
             )
         }
+        if containsIsolatedObject(erasedArg, env: ctx.env) {
+            throw LilaCompileError.isolationError(
+                "isolated object '\(argType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
+            )
+        }
+        try forbidIsolatedPtrEverywhere(erasedArg, contextDesc: "'\(operation)'", ctx: ctx)
     }
 
     private struct StdlibIntrinsicSig: Sendable {
@@ -12502,9 +12808,16 @@ public enum LilaTypeChecker {
             ctx.activeMonoKeys.append(monoName)
             defer { ctx.activeMonoKeys.removeLast() }
 
-            for ta in typeArgs { try ensureTypeReady(ta, ctx: &ctx) }
+            for ta in typeArgs {
+                try ensureIsolatedPtrAllowedInContext(ta, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
+                try ensureTypeReady(ta, ctx: &ctx)
+            }
+            try ensureIsolatedPtrAllowedInContext(subRet, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
             try ensureTypeReady(subRet, ctx: &ctx)
-            for p in subParams { try ensureTypeReady(p.type, ctx: &ctx) }
+            for p in subParams {
+                try ensureIsolatedPtrAllowedInContext(p.type, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
 
             ctx.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
                 annotations: sig.annotations,
@@ -12526,7 +12839,12 @@ public enum LilaTypeChecker {
             ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
             defer { ctx.env.scopes.append(contentsOf: savedScopes) }
 
+            let hasConfinedArgs = typeArgs.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
+                || subParams.contains { containsIsolatedPtr($0.type, ctx: ctx) != nil }
+                || containsIsolatedPtr(subRet, ctx: ctx) != nil
+
             let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
+                ctx.isCheckingConfinedGenericContainer = hasConfinedArgs
                 ctx.currentCallableKey = monoKey
                 ctx.currentSyncObjectName = nil
                 ctx.isInsideSyncContext = false
@@ -12537,10 +12855,10 @@ public enum LilaTypeChecker {
                 ctx.selfMode = nil
                 ctx.initState = nil
                 ctx.activeLoopInitCheck = nil
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
                 ctx.movedVariables = []
                 ctx.activeLoopMovedCheck = nil
+                ctx.isInStructDeinit = false
+                ctx.loopDepth = 0
                 ctx.isolatedVariables = [:]
                 ctx.currentAssociatedTypes = [:]
                 ctx.isInComptimeContext = sig.isComptime
@@ -12723,6 +13041,7 @@ public enum LilaTypeChecker {
         )
 
         if !ctx.activeTypeParams.isEmpty || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+            try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "struct construction '\(instantiatedType.descriptionName)'", ctx: ctx)
             let subFields = try stDef.fields.map {
                 LilaStructField(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx))
             }
@@ -12738,6 +13057,7 @@ public enum LilaTypeChecker {
             return (.genericCall(name: name, typeArgs: typeArgs, args: loweredArgs), instantiatedType)
         }
 
+        try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "struct construction '\(instantiatedType.descriptionName)'", ctx: ctx)
         try ensureTypeReady(instantiatedType, ctx: &ctx)
         let mangled = mangleType(instantiatedType)
         guard let monoDef = ctx.env.instantiatedStructs[mangled] else {
@@ -12842,6 +13162,7 @@ public enum LilaTypeChecker {
             let abstractObj = CheckedObjectDef(
                 annotations: objDef.annotations,
                 isSynchronized: objDef.isSynchronized,
+                isIsolated: objDef.isIsolated,
                 name: name,
                 callGraphID: objDef.callGraphID,
                 typeParams: [],
@@ -13327,6 +13648,7 @@ public enum LilaTypeChecker {
                 ctx.movedVariables = savedMoved
                 ctx.strictness = savedStrictness
             }
+            try ensureIsolatedPtrAllowedInContext(targetType, contextDesc: "struct construction '\(typeName)'", ctx: ctx)
             let loweredArgs = try checkStructConstructor(structDef: structDef, args: args, ctx: &ctx)
             return (.call(name: typeName, args: loweredArgs), targetType)
         }
@@ -13552,6 +13874,11 @@ public enum LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = objDef.name
+        if objDef.isIsolated && ctx.isInComptimeContext {
+            throw LilaCompileError.comptimeUnsupportedOperation(
+                "isolated object '\(name)' cannot be constructed at compile time"
+            )
+        }
         if objDef.isSynchronized {
             if ctx.isInComptimeContext {
                 throw LilaCompileError.comptimeUnsupportedOperation(
@@ -13897,6 +14224,7 @@ public enum LilaTypeChecker {
                 if ctx.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiatedType, ctx: &ctx)
                 }
+                try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant 'Result.Ok'", ctx: ctx)
                 return (.constructUnion(typeName: mangleType(instantiatedType), variant: "Ok", args: []), instantiatedType)
             } else {
                 if let explicit = explicitTypeArgs, explicit.count == 2,
@@ -13972,6 +14300,7 @@ public enum LilaTypeChecker {
                     }
                 }
             }
+            try ensureIsolatedPtrAllowedInContext(.custom(unionDef.name), contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
             return (.constructUnion(typeName: unionDef.name, variant: variant.name, args: orderedArgs), .custom(unionDef.name))
         }
 
@@ -14058,6 +14387,7 @@ public enum LilaTypeChecker {
         if ctx.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             try ensureTypeReady(instantiatedType, ctx: &ctx)
         }
+        try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
         let runtimeName = mangleType(instantiatedType)
         return (.constructUnion(typeName: runtimeName, variant: variant.name, args: orderedArgs), instantiatedType)
     }
@@ -14068,24 +14398,15 @@ public enum LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaStmt {
         let (loweredSubject, subjectType, subjectIso) = try checkExprFull(subjectExpr, expectedType: nil, ctx: &ctx)
-        let isResultMatch = LilaStrictnessTracker.isResultType(subjectType)
+        let effectiveSubjectType = (subjectType.pointerKind == .isolated ? subjectType.pointeeType ?? subjectType : subjectType)
+        let isResultMatch = LilaStrictnessTracker.isResultType(effectiveSubjectType)
         if isResultMatch {
             ctx.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.env)
         }
-        guard (try lookupCheckedUnionInfo(for: subjectType, ctx: &ctx)) != nil else {
-            throw LilaCompileError.invalidMatchTarget(subjectType.descriptionName)
+        guard (try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)) != nil else {
+            throw LilaCompileError.invalidMatchTarget(effectiveSubjectType.descriptionName)
         }
-        if let origin = subjectIso {
-            throw LilaCompileError.isolationError(
-                "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(subjectType.descriptionName)' is non-copyable"
-            )
-        }
-        if isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(subjectType, ctx: ctx) {
-            throw LilaCompileError.pointerError(
-                code: .LP011,
-                message: "cannot copy non-copyable union value of type '\(subjectType.descriptionName)' in 'match'"
-            )
-        }
+        try ensureIsolatedPtrAllowedInContext(effectiveSubjectType, contextDesc: "'match'", ctx: ctx)
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchArm] = []
@@ -14105,12 +14426,24 @@ public enum LilaTypeChecker {
             ctx.currentMatchVisibleModuleNames = arm.visibleModuleNames
             let (loweredPattern, bindings) = try checkPattern(
                 arm.pattern,
-                expectedType: subjectType,
+                expectedType: effectiveSubjectType,
                 isTopLevel: true,
                 seenBindings: &seenBindings,
                 ctx: &ctx
             )
             ctx.currentMatchVisibleModuleNames = []
+            if let origin = subjectIso, bindings.contains(where: { !isCopyableAndPointerFree($0.1, ctx: ctx) }) {
+                throw LilaCompileError.isolationError(
+                    "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(effectiveSubjectType.descriptionName)' is non-copyable"
+                )
+            }
+            if isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(effectiveSubjectType, ctx: ctx),
+               bindings.contains(where: { isNonCopyable($0.1, ctx: ctx) }) {
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable union value of type '\(effectiveSubjectType.descriptionName)' in 'match'"
+                )
+            }
             if isResultMatch && ctx.currentStrictness == .laborious {
                 switch loweredPattern {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
@@ -14120,7 +14453,7 @@ public enum LilaTypeChecker {
                 }
             }
 
-            if try !isPatternUseful(row: [loweredPattern], against: matrix, types: [subjectType], ctx: &ctx) {
+            if try !isPatternUseful(row: [loweredPattern], against: matrix, types: [effectiveSubjectType], ctx: &ctx) {
                 throw LilaCompileError.unreachableMatchArm(pattern: patternDescription(arm.pattern))
             }
             if arm.guardExpr == nil {
@@ -14196,9 +14529,9 @@ public enum LilaTypeChecker {
             ctx.initState = st
         }
 
-        if try isPatternUseful(row: [.wildcard], against: matrix, types: [subjectType], ctx: &ctx) {
-            let missing = try missingMatchPatterns(against: matrix, type: subjectType, ctx: &ctx)
-            throw LilaCompileError.nonExhaustiveMatch(union: subjectType.descriptionName, missing: missing)
+        if try isPatternUseful(row: [.wildcard], against: matrix, types: [effectiveSubjectType], ctx: &ctx) {
+            let missing = try missingMatchPatterns(against: matrix, type: effectiveSubjectType, ctx: &ctx)
+            throw LilaCompileError.nonExhaustiveMatch(union: effectiveSubjectType.descriptionName, missing: missing)
         }
 
         return .matchStmt(subject: loweredSubject, arms: loweredArms)
@@ -14211,24 +14544,15 @@ public enum LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType, IsolationOrigin?) {
         let (loweredSubject, subjectType, subjectIso) = try checkExprFull(subjectExpr, expectedType: nil, ctx: &ctx)
-        let isResultMatch = LilaStrictnessTracker.isResultType(subjectType)
+        let effectiveSubjectType = (subjectType.pointerKind == .isolated ? subjectType.pointeeType ?? subjectType : subjectType)
+        let isResultMatch = LilaStrictnessTracker.isResultType(effectiveSubjectType)
         if isResultMatch {
             ctx.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.env)
         }
-        guard (try lookupCheckedUnionInfo(for: subjectType, ctx: &ctx)) != nil else {
-            throw LilaCompileError.invalidMatchTarget(subjectType.descriptionName)
+        guard (try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)) != nil else {
+            throw LilaCompileError.invalidMatchTarget(effectiveSubjectType.descriptionName)
         }
-        if let origin = subjectIso {
-            throw LilaCompileError.isolationError(
-                "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(subjectType.descriptionName)' is non-copyable"
-            )
-        }
-        if isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(subjectType, ctx: ctx) {
-            throw LilaCompileError.pointerError(
-                code: .LP011,
-                message: "cannot copy non-copyable union value of type '\(subjectType.descriptionName)' in 'match'"
-            )
-        }
+        try ensureIsolatedPtrAllowedInContext(effectiveSubjectType, contextDesc: "'match'", ctx: ctx)
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchExprArm] = []
@@ -14249,12 +14573,24 @@ public enum LilaTypeChecker {
             ctx.currentMatchVisibleModuleNames = arm.visibleModuleNames
             let (loweredPattern, bindings) = try checkPattern(
                 arm.pattern,
-                expectedType: subjectType,
+                expectedType: effectiveSubjectType,
                 isTopLevel: true,
                 seenBindings: &seenBindings,
                 ctx: &ctx
             )
             ctx.currentMatchVisibleModuleNames = []
+            if let origin = subjectIso, bindings.contains(where: { !isCopyableAndPointerFree($0.1, ctx: ctx) }) {
+                throw LilaCompileError.isolationError(
+                    "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(effectiveSubjectType.descriptionName)' is non-copyable"
+                )
+            }
+            if isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(effectiveSubjectType, ctx: ctx),
+               bindings.contains(where: { isNonCopyable($0.1, ctx: ctx) }) {
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable union value of type '\(effectiveSubjectType.descriptionName)' in 'match'"
+                )
+            }
             if isResultMatch && ctx.currentStrictness == .laborious {
                 switch loweredPattern {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
@@ -14264,7 +14600,7 @@ public enum LilaTypeChecker {
                 }
             }
 
-            if try !isPatternUseful(row: [loweredPattern], against: matrix, types: [subjectType], ctx: &ctx) {
+            if try !isPatternUseful(row: [loweredPattern], against: matrix, types: [effectiveSubjectType], ctx: &ctx) {
                 throw LilaCompileError.unreachableMatchArm(pattern: patternDescription(arm.pattern))
             }
             if arm.guardExpr == nil {
@@ -14409,9 +14745,9 @@ public enum LilaTypeChecker {
             ctx.initState = st
         }
 
-        if try isPatternUseful(row: [.wildcard], against: matrix, types: [subjectType], ctx: &ctx) {
-            let missing = try missingMatchPatterns(against: matrix, type: subjectType, ctx: &ctx)
-            throw LilaCompileError.nonExhaustiveMatch(union: subjectType.descriptionName, missing: missing)
+        if try isPatternUseful(row: [.wildcard], against: matrix, types: [effectiveSubjectType], ctx: &ctx) {
+            let missing = try missingMatchPatterns(against: matrix, type: effectiveSubjectType, ctx: &ctx)
+            throw LilaCompileError.nonExhaustiveMatch(union: effectiveSubjectType.descriptionName, missing: missing)
         }
 
         let finalType = inferredResultType ?? expectedType ?? .void
@@ -14956,12 +15292,49 @@ public enum LilaTypeChecker {
         }
     }
 
+    private static func ensureIsolatedPtrAllowedInContext(
+        _ type: LilaType,
+        contextDesc: String,
+        ctx: CheckContext
+    ) throws {
+        guard ctx.currentIsolatedObjectName == nil && !ctx.isCheckingConfinedGenericContainer && ctx.activeTypeParams.isEmpty else {
+            return
+        }
+        if let hit = containsIsolatedPtr(type, ctx: ctx) {
+            throw LilaCompileError.isolationError(
+                "'\(type.descriptionName)' (containing '\(hit)') is confined to an 'isolated object' and cannot be used in \(contextDesc)"
+            )
+        }
+    }
+
+    private static func forbidIsolatedPtrEverywhere(
+        _ type: LilaType,
+        contextDesc: String,
+        ctx: CheckContext
+    ) throws {
+        if let hit = containsIsolatedPtr(type, ctx: ctx) {
+            throw LilaCompileError.isolationError(
+                "'\(type.descriptionName)' (containing '\(hit)') is confined to an 'isolated object' and cannot cross \(contextDesc)"
+            )
+        }
+    }
+
     private static func validateSynchronizedObjectFields(
         objectName: String,
         fields: [LilaObjectField],
         ctx: CheckContext
     ) throws {
         for field in fields {
+            if containsIsolatedObject(field.type, env: ctx.env) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain an 'isolated object' inside a 'synchronized object' in v1"
+                )
+            }
+            if let hit = containsIsolatedPtr(field.type, ctx: ctx) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "field '\(objectName).\(field.name)' cannot contain '\(hit)' inside a 'synchronized object'"
+                )
+            }
             var lifetimeVisited = Set<LilaType>()
             if let issue = findSyncSharedLifetimeIssue(field.type, ctx: ctx, visited: &lifetimeVisited) {
                 throw LilaCompileError.synchronizedObjectError(
@@ -15296,6 +15669,12 @@ public enum LilaTypeChecker {
                 "closures in v1 cannot capture 'synchronized object' value '\(pathDesc)'"
             )
         }
+        if containsIsolatedObject(capType, env: ctx.env) {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot capture 'isolated object' value '\(pathDesc)'"
+            )
+        }
+        try forbidIsolatedPtrEverywhere(capType, contextDesc: "closure capture '\(pathDesc)'", ctx: ctx)
         if typeHasDeinit(capType, ctx: ctx) {
             throw LilaCompileError.closureError(
                 "closures in v1 cannot capture value '\(pathDesc)' of a type with 'deinit'"
@@ -15428,6 +15807,7 @@ public enum LilaTypeChecker {
             }
             try forbidComptimeOnlyTypeAtRuntime(pType, contextDesc: "closure parameter '\(param.name)'", allowComptimeOnly: ctx.isInComptimeContext)
             try validatePointerType(pType, position: .param(callable: nameHint ?? "closure", name: param.name), isTakes: param.isTakes, ctx: ctx)
+            try forbidIsolatedPtrEverywhere(pType, contextDesc: "closure parameter '\(param.name)'", ctx: ctx)
             try ensureTypeReady(pType, ctx: &ctx)
             resolvedParams.append(LilaParam(name: param.name, type: pType, isTakes: param.isTakes, isComptime: param.isComptime))
         }
@@ -15442,6 +15822,7 @@ public enum LilaTypeChecker {
             try forbidComptimeOnlyTypeAtRuntime(subRet, contextDesc: "closure return type", allowComptimeOnly: ctx.isInComptimeContext)
             if subRet != .void {
                 try validatePointerType(subRet, position: .returnType(callable: nameHint ?? "closure"), isTakes: false, ctx: ctx)
+                try forbidIsolatedPtrEverywhere(subRet, contextDesc: "closure return type", ctx: ctx)
                 try ensureTypeReady(subRet, ctx: &ctx)
             }
             resolvedExplicitReturnType = subRet
@@ -15520,6 +15901,12 @@ public enum LilaTypeChecker {
                         "closures in v1 cannot capture 'synchronized object' value '\(varName)'"
                     )
                 }
+                if containsIsolatedObject(binding.type, env: ctx.env) {
+                    throw LilaCompileError.closureError(
+                        "closures in v1 cannot capture 'isolated object' value '\(varName)'"
+                    )
+                }
+                try forbidIsolatedPtrEverywhere(binding.type, contextDesc: "closure capture '\(varName)'", ctx: ctx)
                 if typeHasDeinit(binding.type, ctx: ctx) {
                     throw LilaCompileError.closureError(
                         "closures in v1 cannot capture value '\(varName)' of a type with 'deinit'"
@@ -15791,6 +16178,9 @@ public enum LilaTypeChecker {
                     }
                     finalReturnType = firstRet
                 }
+            }
+            if finalReturnType != .void {
+                try forbidIsolatedPtrEverywhere(finalReturnType, contextDesc: "closure return type", ctx: bodyCtx)
             }
             try enforceDefiniteReturn(body: checkedBody, returnType: finalReturnType, callableName: nameHint ?? "<closure>")
 

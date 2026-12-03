@@ -1686,11 +1686,12 @@ extension LilaTypeChecker {
                 methods: methods.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 operators: ops.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
             )
-        case .objectDecl(let vis, let ann, let isSync, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+        case .objectDecl(let vis, let ann, let isSync, let isIso, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
             return .objectDecl(
                 visibility: vis,
                 annotations: ann,
                 isSynchronized: isSync,
+                isIsolated: isIso,
                 name: rewriteWhereName(name, from: oldPrefix, to: newPrefix),
                 typeParams: tp,
                 conformances: conf.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
@@ -1855,6 +1856,11 @@ extension LilaTypeChecker {
             return .takes(rewriteWherePrefix(in: inner, from: oldPrefix, to: newPrefix))
         case .allocPointer(let kind, let v):
             return .allocPointer(kind: kind, value: rewriteWherePrefix(in: v, from: oldPrefix, to: newPrefix))
+        case .optionalTake(let target, let unionType):
+            return .optionalTake(
+                target: rewriteWherePrefix(in: target, from: oldPrefix, to: newPrefix),
+                unionType: rewriteWherePrefix(in: unionType, from: oldPrefix, to: newPrefix)
+            )
         case .convertPointer(let kind, let e):
             return .convertPointer(kind: kind, expr: rewriteWherePrefix(in: e, from: oldPrefix, to: newPrefix))
         case .invocation(let inner):

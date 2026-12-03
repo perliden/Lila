@@ -34,6 +34,9 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
         if acc == "local" {
             compileError("type '" ++ tName ++ "' cannot cross threads: local access cannot cross threads")
         }
+        if acc == "isolated" {
+            compileError("type '" ++ tName ++ "' cannot cross threads: isolated ptr cannot cross threads")
+        }
         if acc == "multiple" and reflect.isPointerMutable(t) {
             compileError("type '" ++ tName ++ "' cannot cross threads: mutable multiple ptr cannot cross threads")
         }
@@ -52,6 +55,9 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
         return
     }
     if reflect.isStruct(t) or reflect.isObject(t) {
+        if reflect.isIsolated(t) {
+            compileError("type '" ++ tName ++ "' cannot cross threads: isolated object cannot cross threads")
+        }
         let nextVisited := cloneAndAppend(visited, tName)
         let fields := reflect.fields(t)
         var i := 0

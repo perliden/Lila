@@ -63,6 +63,7 @@ extension LilaTypeChecker {
             case .local(false, true): kindTag = "LocalMutPtr"
             case .local(true, false): kindTag = "LocalMultiplePtr"
             case .local(true, true): kindTag = "LocalMultipleMutPtr"
+            case .isolated: kindTag = "IsolatedPtr"
             }
             return "\(kindTag)<\(mangleType(pointee))>"
         case .constant(let value):
@@ -2002,7 +2003,7 @@ extension LilaTypeChecker {
                 operators: subOps
             )
 
-        case .objectDecl(let vis, let annotations, let isSynchronized, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2043,6 +2044,7 @@ extension LilaTypeChecker {
                 visibility: vis,
                 annotations: annotations,
                 isSynchronized: isSynchronized,
+                isIsolated: isIsolated,
                 name: name,
                 typeParams: subTypeParams,
                 conformances: subConf,
@@ -2272,6 +2274,12 @@ extension LilaTypeChecker {
 
         case .allocPointer(let kind, let value):
             return .allocPointer(kind: kind, value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
+
+        case .optionalTake(let target, let unionType):
+            return .optionalTake(
+                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
+                unionType: try substituteType(unionType, map: map, selfType: selfType, ctx: ctx)
+            )
 
         case .convertPointer(let kind, let value):
             return .convertPointer(kind: kind, expr: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))

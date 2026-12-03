@@ -156,36 +156,49 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
     case single(isMutable: Bool)
     case multiple(isMutable: Bool)
     case local(isMultiple: Bool, isMutable: Bool)
+    case isolated
 
     public var isLocal: Bool {
         if case .local = self { return true }
         return false
     }
 
-    /// Maps temporary `local` pointer kinds onto the unified borrow model (`nil` for persistent pointers).
+    public var isIsolated: Bool {
+        if case .isolated = self { return true }
+        return false
+    }
+
+    /// Maps temporary `local` pointer kinds onto the unified borrow model (`nil` for persistent/isolated pointers).
     public var borrowKind: LilaBorrowKind? {
         switch self {
         case .local(_, false): return .shared
         case .local(_, true): return .exclusive
-        case .single, .multiple: return nil
+        case .single, .multiple, .isolated: return nil
         }
     }
 
-    public var isPersistent: Bool { !isLocal }
+    public var isPersistent: Bool { !isLocal && !isIsolated }
 
     public var isSingle: Bool {
         switch self {
         case .single: return true
         case .local(let isMultiple, _): return !isMultiple
-        case .multiple: return false
+        case .multiple, .isolated: return false
         }
     }
 
-    public var isMultiple: Bool { !isSingle }
+    public var isMultiple: Bool {
+        switch self {
+        case .multiple: return true
+        case .local(let isMultiple, _): return isMultiple
+        case .single, .isolated: return false
+        }
+    }
 
     public var isMutable: Bool {
         switch self {
         case .single(let m), .multiple(let m), .local(_, let m): return m
+        case .isolated: return false
         }
     }
 
@@ -199,6 +212,7 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         case .local(false, true): return "local mut ptr"
         case .local(true, false): return "local multiple ptr"
         case .local(true, true): return "local multiple mut ptr"
+        case .isolated: return "isolated ptr"
         }
     }
 }
@@ -1167,6 +1181,8 @@ public indirect enum LilaExpr: Equatable, Sendable {
         returnType: LilaType,
         body: [LilaStmt]
     )
+    /// Lowered `Optional<T>.take()` destructive swap with `None`.
+    case optionalTake(target: LilaExpr, unionType: LilaType)
     /// `match subject { Pattern [if guard] => expr | { ... } ... }` expression.
     case matchExpr(subject: LilaExpr, arms: [LilaMatchExprArm])
 }
@@ -1266,6 +1282,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
         visibility: LilaVisibility,
         annotations: LilaAnnotations,
         isSynchronized: Bool,
+        isIsolated: Bool,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -1434,6 +1451,7 @@ extension LilaStmt {
     public static func objectDecl(
         annotations: LilaAnnotations,
         isSynchronized: Bool = false,
+        isIsolated: Bool = false,
         name: String,
         typeParams: [LilaTypeParam],
         conformances: [LilaTypespecRef],
@@ -1448,6 +1466,7 @@ extension LilaStmt {
             visibility: .private,
             annotations: annotations,
             isSynchronized: isSynchronized,
+            isIsolated: isIsolated,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -1475,6 +1494,7 @@ extension LilaStmt {
             visibility: .private,
             annotations: .empty,
             isSynchronized: false,
+            isIsolated: false,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -1498,6 +1518,7 @@ extension LilaStmt {
             visibility: .private,
             annotations: .empty,
             isSynchronized: false,
+            isIsolated: false,
             name: name,
             typeParams: [],
             conformances: [],

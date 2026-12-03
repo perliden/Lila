@@ -79,6 +79,8 @@ extension LilaTypeChecker {
         case localPtr
         case localMutPtr
         case localMultiplePtr
+        case isolatedPtr
+        case isolatedMutPtr
     }
 
     /// Unified semantic borrow/ownership capability for parameters and receivers.
@@ -96,6 +98,8 @@ extension LilaTypeChecker {
         case ownedTransfer(isMutable: Bool)
         /// Persistent shared handle (`multiple [mut] ptr`).
         case persistentShared(isMutable: Bool)
+        /// Region-confined internal pointer handle (`isolated ptr`).
+        case isolatedHandle
 
         var isBorrow: Bool {
             switch self {
@@ -158,6 +162,7 @@ extension LilaTypeChecker {
         case multipleMutPtr
         case takesSinglePtr
         case takesSingleMutPtr
+        case isolatedPtr
         case borrowed
         case byValue
 
@@ -169,6 +174,7 @@ extension LilaTypeChecker {
             case .multipleMutPtr: return .persistentShared(isMutable: true)
             case .takesSinglePtr: return .ownedTransfer(isMutable: false)
             case .takesSingleMutPtr: return .ownedTransfer(isMutable: true)
+            case .isolatedPtr: return .isolatedHandle
             case .borrowed: return .sharedBorrow(isExplicitLocal: false)
             case .byValue: return .valueCopy
             }
@@ -195,12 +201,333 @@ extension LilaTypeChecker {
             case .multipleMutPtr: return { .pointer(.multiple(isMutable: true), $0) }
             case .takesSinglePtr: return { .pointer(.single(isMutable: false), $0) }
             case .takesSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
+            case .isolatedPtr: return { .pointer(.isolated, $0) }
             case .borrowed, .byValue: return { $0 }
             }
         }
     }
 
     // MARK: - Pointer Type Validation & Resource Boundaries
+
+    static func isIsolatedObjectType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        var current = type
+        var visited = Set<String>()
+        while case .custom(let name) = current {
+            guard visited.insert(name).inserted else { return false }
+            if let aliasT = env.lookupTypeAlias(name) {
+                current = aliasT
+                continue
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                return obj.isIsolated
+            }
+            return false
+        }
+        if case .generic(let baseName, _) = current {
+            let mangled = mangleType(current)
+            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
+                return obj.isIsolated
+            }
+        }
+        return false
+    }
+
+    static func containsIsolatedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        var visited = Set<LilaType>()
+        return containsIsolatedObject(type, env: env, visited: &visited)
+    }
+
+    private static func containsIsolatedObject(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .custom(let name):
+            guard visited.insert(type).inserted else { return false }
+            if let aliasT = env.lookupTypeAlias(name) {
+                return containsIsolatedObject(aliasT, env: env, visited: &visited)
+            }
+            if let nt = env.lookupNewtype(name) {
+                return containsIsolatedObject(nt.baseRuntimeType, env: env, visited: &visited)
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                if obj.isIsolated { return true }
+                return obj.fields.contains { containsIsolatedObject($0.type, env: env, visited: &visited) }
+            }
+            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
+                return st.fields.contains { containsIsolatedObject($0.type, env: env, visited: &visited) }
+            }
+            if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
+                return u.variants.contains { v in
+                    v.fields.contains { containsIsolatedObject($0.type, env: env, visited: &visited) }
+                }
+            }
+            return false
+        case .generic(let baseName, let args):
+            guard visited.insert(type).inserted else { return false }
+            let mangled = mangleType(type)
+            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
+                if obj.isIsolated { return true }
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return obj.fields.contains {
+                    containsIsolatedObject(substituteTypeRaw($0.type, map: subMap, selfType: type), env: env, visited: &visited)
+                }
+            }
+            if let st = env.instantiatedStructs[mangled] ?? env.lookupStruct(baseName) {
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return st.fields.contains {
+                    containsIsolatedObject(substituteTypeRaw($0.type, map: subMap, selfType: type), env: env, visited: &visited)
+                }
+            }
+            if let u = env.instantiatedUnions[mangled] ?? env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                return u.variants.contains { v in
+                    v.fields.contains {
+                        containsIsolatedObject(substituteTypeRaw($0.type, map: subMap, selfType: type), env: env, visited: &visited)
+                    }
+                }
+            }
+            return args.contains { containsIsolatedObject($0, env: env, visited: &visited) }
+        case .buffer(let elem):
+            return containsIsolatedObject(elem, env: env, visited: &visited)
+        case .pointer(_, let pointee):
+            return containsIsolatedObject(pointee, env: env, visited: &visited)
+        default:
+            return false
+        }
+    }
+
+    /// Returns a description if `type` contains or reaches an `isolated ptr` outside an `isolated object` boundary.
+    /// Stops at `isolated object` itself because an `isolated object` encapsulates its own internal pointers.
+    static func containsIsolatedPtr(_ type: LilaType, ctx: CheckContext) -> String? {
+        var visited = Set<LilaType>()
+        return containsIsolatedPtr(type, ctx: ctx, visited: &visited)
+    }
+
+    private static func containsIsolatedPtr(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> String? {
+        switch type {
+        case .pointer(let kind, let inner):
+            if kind == .isolated {
+                return type.descriptionName
+            }
+            return containsIsolatedPtr(inner, ctx: ctx, visited: &visited)
+        case .buffer(let elem):
+            return containsIsolatedPtr(elem, ctx: ctx, visited: &visited)
+        case .invocation(let ret, _, _), .threadHandle(let ret):
+            return containsIsolatedPtr(ret, ctx: ctx, visited: &visited)
+        case .function(let params, let ret, _, _):
+            for p in params {
+                if let hit = containsIsolatedPtr(p, ctx: ctx, visited: &visited) { return hit }
+            }
+            return containsIsolatedPtr(ret, ctx: ctx, visited: &visited)
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return nil }
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return containsIsolatedPtr(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return containsIsolatedPtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                for f in st.fields {
+                    if let hit = containsIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return hit }
+                }
+                return nil
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isIsolated { return nil }
+                for f in obj.fields {
+                    if let hit = containsIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return hit }
+                }
+                return nil
+            }
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                for v in u.variants {
+                    for f in v.fields {
+                        if let hit = containsIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return hit }
+                    }
+                }
+                return nil
+            }
+            return nil
+        case .generic(let baseName, let args):
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            let mangled = mangleType(type)
+            if let obj = ctx.env.instantiatedObjects[mangled] ?? ctx.env.lookupObject(baseName), obj.isIsolated {
+                return nil
+            }
+            for arg in args {
+                if let hit = containsIsolatedPtr(arg, ctx: ctx, visited: &visited) { return hit }
+            }
+            if let st = ctx.env.lookupStruct(baseName) {
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in st.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let hit = containsIsolatedPtr(subType, ctx: ctx, visited: &visited) { return hit }
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in obj.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let hit = containsIsolatedPtr(subType, ctx: ctx, visited: &visited) { return hit }
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for v in u.variants {
+                    for f in v.fields {
+                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                        if let hit = containsIsolatedPtr(subType, ctx: ctx, visited: &visited) { return hit }
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func validateIsolatedPtrPointee(
+        _ pointee: LilaType,
+        ctx: CheckContext
+    ) throws {
+        if case .pointer = pointee {
+            throw LilaCompileError.pointerError(
+                code: .LP009,
+                message: "pointer-to-pointer types ('isolated ptr \(pointee.descriptionName)') are not permitted"
+            )
+        }
+        if isSynchronizedObjectType(pointee, env: ctx.env) {
+            throw LilaCompileError.pointerError(
+                code: .LP009,
+                message: "synchronized object '\(pointee.descriptionName)' cannot be wrapped in 'isolated ptr'"
+            )
+        }
+        var visited = Set<LilaType>()
+        if let reason = findResourceViolationForIsolatedPtr(pointee, ctx: ctx, visited: &visited) {
+            throw LilaCompileError.pointerError(
+                code: .LP013,
+                message: "type '\(pointee.descriptionName)' cannot be placed behind 'isolated ptr': \(reason)"
+            )
+        }
+    }
+
+    private static func findResourceViolationForIsolatedPtr(
+        _ type: LilaType,
+        ctx: CheckContext,
+        visited: inout Set<LilaType>
+    ) -> String? {
+        switch type {
+        case .string, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .constant, .reflectDescriptor:
+            return nil
+        case .invocation:
+            return "contains non-copyable 'Invocation' type"
+        case .threadHandle:
+            return "contains non-copyable 'LiThreadHandle' type"
+        case .buffer(let elem):
+            return findResourceViolationForIsolatedPtr(elem, ctx: ctx, visited: &visited)
+        case .pointer(let kind, let inner):
+            switch kind {
+            case .single:
+                return "contains 'single' pointer field of type '\(type.descriptionName)'"
+            case .multiple:
+                return "contains 'multiple' pointer field of type '\(type.descriptionName)'"
+            case .local:
+                return "contains 'local' pointer field of type '\(type.descriptionName)'"
+            case .isolated:
+                return findResourceViolationForIsolatedPtr(inner, ctx: ctx, visited: &visited)
+            }
+        case .custom(let name):
+            if ctx.activeTypeParams[name] != nil { return nil }
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if let aliasT = ctx.env.lookupTypeAlias(name) {
+                return findResourceViolationForIsolatedPtr(aliasT, ctx: ctx, visited: &visited)
+            }
+            if let nt = ctx.env.lookupNewtype(name) {
+                return findResourceViolationForIsolatedPtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
+            }
+            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
+                if st.deinitBody != nil {
+                    return "struct '\(name)' declares 'deinit'"
+                }
+                for f in st.fields {
+                    if let r = findResourceViolationForIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return r }
+                }
+                return nil
+            }
+            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+                if obj.isSynchronized { return nil }
+                if obj.isIsolated {
+                    return "isolated object '\(name)' cannot be placed behind 'isolated ptr'; own it directly as a field instead"
+                }
+                if obj.deinitDecl != nil {
+                    return "object '\(name)' declares 'deinit'"
+                }
+                for f in obj.fields {
+                    if let r = findResourceViolationForIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return r }
+                }
+                return nil
+            }
+            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
+                for v in u.variants {
+                    for f in v.fields {
+                        if let r = findResourceViolationForIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return r }
+                    }
+                }
+                return nil
+            }
+            return nil
+        case .generic(let baseName, let args):
+            if visited.contains(type) { return nil }
+            visited.insert(type)
+            if let st = ctx.env.lookupStruct(baseName) {
+                if st.deinitBody != nil {
+                    return "struct '\(baseName)' declares 'deinit'"
+                }
+                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in st.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let r = findResourceViolationForIsolatedPtr(subType, ctx: ctx, visited: &visited) { return r }
+                }
+            }
+            if let obj = ctx.env.lookupObject(baseName) {
+                if obj.isSynchronized { return nil }
+                if obj.isIsolated {
+                    return "isolated object '\(baseName)' cannot be placed behind 'isolated ptr'; own it directly as a field instead"
+                }
+                if obj.deinitDecl != nil {
+                    return "object '\(baseName)' declares 'deinit'"
+                }
+                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for f in obj.fields {
+                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                    if let r = findResourceViolationForIsolatedPtr(subType, ctx: ctx, visited: &visited) { return r }
+                }
+            }
+            if let u = ctx.env.lookupUnion(baseName) {
+                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
+                for v in u.variants {
+                    for f in v.fields {
+                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                        if let r = findResourceViolationForIsolatedPtr(subType, ctx: ctx, visited: &visited) { return r }
+                    }
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
 
     static func isSynchronizedObjectType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
         var current = type
@@ -321,6 +648,8 @@ extension LilaTypeChecker {
                 }
             } else if case .multiple = kind {
                 try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
+            } else if case .isolated = kind {
+                try validateIsolatedPtrPointee(pointee, ctx: ctx)
             }
             try validatePointerType(pointee, position: .other(context: "pointee of '\(type.descriptionName)'"), isTakes: false, ctx: ctx)
 
@@ -384,6 +713,9 @@ extension LilaTypeChecker {
             if case .single = kind {
                 return "contains 'single' pointer field of type '\(type.descriptionName)'"
             }
+            if case .isolated = kind {
+                return "contains 'isolated' pointer field of type '\(type.descriptionName)'"
+            }
             return findResourceViolationForMultiplePtr(inner, ctx: ctx, visited: &visited)
         case .custom(let name):
             if visited.contains(type) { return nil }
@@ -407,6 +739,9 @@ extension LilaTypeChecker {
             }
             if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
                 if obj.isSynchronized { return nil }
+                if obj.isIsolated {
+                    return "isolated object '\(name)' cannot be placed behind 'multiple ptr'"
+                }
                 if obj.deinitDecl != nil {
                     return "object '\(name)' declares 'deinit'"
                 }
@@ -445,6 +780,9 @@ extension LilaTypeChecker {
             }
             if let obj = ctx.env.lookupObject(baseName) {
                 if obj.isSynchronized { return nil }
+                if obj.isIsolated {
+                    return "isolated object '\(baseName)' cannot be placed behind 'multiple ptr'"
+                }
                 if obj.deinitDecl != nil {
                     return "object '\(baseName)' declares 'deinit'"
                 }
@@ -554,7 +892,7 @@ extension LilaTypeChecker {
                     for f in st.fields { worklist.append(f.type) }
                 } else if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
                     if obj.isSynchronized { continue }
-                    if obj.deinitDecl != nil { return true }
+                    if obj.isIsolated || obj.deinitDecl != nil { return true }
                     for f in obj.fields { worklist.append(f.type) }
                 } else if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
                     for v in u.variants {
@@ -571,7 +909,7 @@ extension LilaTypeChecker {
                     }
                 } else if let obj = ctx.env.lookupObject(baseName) {
                     if obj.isSynchronized { continue }
-                    if obj.deinitDecl != nil { return true }
+                    if obj.isIsolated || obj.deinitDecl != nil { return true }
                     let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                     for f in obj.fields {
                         worklist.append(substituteTypeRaw(f.type, map: subMap, selfType: current))
@@ -622,6 +960,9 @@ extension LilaTypeChecker {
                 return type.descriptionName
             }
             if case .single = kind {
+                return containsMultiplePtr(inner, ctx: ctx, visited: &visited)
+            }
+            if case .isolated = kind {
                 return containsMultiplePtr(inner, ctx: ctx, visited: &visited)
             }
             return nil
@@ -741,6 +1082,7 @@ extension LilaTypeChecker {
             }
             if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
                 if obj.isSynchronized { return true }
+                if obj.isIsolated { return false }
                 return obj.fields.allSatisfy { isPointerFree($0.type, ctx: ctx, visited: &visited) }
             }
             if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
@@ -766,6 +1108,7 @@ extension LilaTypeChecker {
             }
             if let obj = ctx.env.lookupObject(baseName) {
                 if obj.isSynchronized { return true }
+                if obj.isIsolated { return false }
                 let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
                 return obj.fields.allSatisfy { f in
                     let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
@@ -862,6 +1205,7 @@ extension LilaTypeChecker {
             case .multiple(true): return .multipleMutPtr
             case .single(false): return .takesSinglePtr
             case .single(true): return .takesSingleMutPtr
+            case .isolated: return .isolatedPtr
             }
         }
         return isBorrowedValueType(param.type, ctx: ctx) ? .borrowed : .byValue
@@ -883,6 +1227,7 @@ extension LilaTypeChecker {
         case (.ordinaryVar, .multipleMutPtr): return .LP014
         case (.ordinaryVar, .takesSinglePtr): return .LP010
         case (.ordinaryVar, .takesSingleMutPtr): return .LP010
+        case (.ordinaryVar, .isolatedPtr): return .LP014
         case (.ordinaryVar, .borrowed), (.ordinaryVar, .byValue): return isNonCopyableValue ? .LP011 : nil
 
         // Row: ordinary let
@@ -893,6 +1238,7 @@ extension LilaTypeChecker {
         case (.ordinaryLet, .multipleMutPtr): return .LP014
         case (.ordinaryLet, .takesSinglePtr): return .LP010
         case (.ordinaryLet, .takesSingleMutPtr): return .LP010
+        case (.ordinaryLet, .isolatedPtr): return .LP014
         case (.ordinaryLet, .borrowed), (.ordinaryLet, .byValue): return isNonCopyableValue ? .LP011 : nil
 
         // Row: temporary (newly constructed / rvalue)
@@ -903,6 +1249,7 @@ extension LilaTypeChecker {
         case (.temporary, .multipleMutPtr): return .LP009
         case (.temporary, .takesSinglePtr): return .LP010
         case (.temporary, .takesSingleMutPtr): return .LP010
+        case (.temporary, .isolatedPtr): return nil
         case (.temporary, .borrowed), (.temporary, .byValue): return nil
 
         // Row: single ptr
@@ -913,6 +1260,7 @@ extension LilaTypeChecker {
         case (.singlePtr, .multipleMutPtr): return .LP009
         case (.singlePtr, .takesSinglePtr): return nil
         case (.singlePtr, .takesSingleMutPtr): return .LP004
+        case (.singlePtr, .isolatedPtr): return .LP004
         case (.singlePtr, .borrowed), (.singlePtr, .byValue): return .LP009
 
         // Row: single mut ptr
@@ -923,6 +1271,7 @@ extension LilaTypeChecker {
         case (.singleMutPtr, .multipleMutPtr): return .LP009
         case (.singleMutPtr, .takesSinglePtr): return nil
         case (.singleMutPtr, .takesSingleMutPtr): return nil
+        case (.singleMutPtr, .isolatedPtr): return nil
         case (.singleMutPtr, .borrowed), (.singleMutPtr, .byValue): return .LP009
 
         // Row: multiple ptr
@@ -933,6 +1282,7 @@ extension LilaTypeChecker {
         case (.multiplePtr, .multipleMutPtr): return .LP004
         case (.multiplePtr, .takesSinglePtr): return .LP010
         case (.multiplePtr, .takesSingleMutPtr): return .LP010
+        case (.multiplePtr, .isolatedPtr): return .LP009
         case (.multiplePtr, .borrowed), (.multiplePtr, .byValue): return .LP009
 
         // Row: multiple mut ptr
@@ -943,6 +1293,7 @@ extension LilaTypeChecker {
         case (.multipleMutPtr, .multipleMutPtr): return nil
         case (.multipleMutPtr, .takesSinglePtr): return .LP010
         case (.multipleMutPtr, .takesSingleMutPtr): return .LP010
+        case (.multipleMutPtr, .isolatedPtr): return .LP009
         case (.multipleMutPtr, .borrowed), (.multipleMutPtr, .byValue): return .LP009
 
         // Row: local ptr
@@ -953,6 +1304,7 @@ extension LilaTypeChecker {
         case (.localPtr, .multipleMutPtr): return .LP005
         case (.localPtr, .takesSinglePtr): return .LP005
         case (.localPtr, .takesSingleMutPtr): return .LP005
+        case (.localPtr, .isolatedPtr): return .LP005
         case (.localPtr, .borrowed), (.localPtr, .byValue): return .LP009
 
         // Row: local mut ptr
@@ -963,6 +1315,7 @@ extension LilaTypeChecker {
         case (.localMutPtr, .multipleMutPtr): return .LP005
         case (.localMutPtr, .takesSinglePtr): return .LP005
         case (.localMutPtr, .takesSingleMutPtr): return .LP005
+        case (.localMutPtr, .isolatedPtr): return .LP005
         case (.localMutPtr, .borrowed), (.localMutPtr, .byValue): return .LP009
 
         // Row: local multiple ptr
@@ -973,7 +1326,26 @@ extension LilaTypeChecker {
         case (.localMultiplePtr, .multipleMutPtr): return .LP005
         case (.localMultiplePtr, .takesSinglePtr): return .LP005
         case (.localMultiplePtr, .takesSingleMutPtr): return .LP005
+        case (.localMultiplePtr, .isolatedPtr): return .LP005
         case (.localMultiplePtr, .borrowed), (.localMultiplePtr, .byValue): return .LP009
+
+        // Row: isolated ptr (inside non-mutating fn)
+        case (.isolatedPtr, .localPtr): return nil
+        case (.isolatedPtr, .localMutPtr): return .LP004
+        case (.isolatedPtr, .localMultiplePtr): return nil
+        case (.isolatedPtr, .isolatedPtr): return nil
+        case (.isolatedPtr, .multiplePtr), (.isolatedPtr, .multipleMutPtr): return .LP009
+        case (.isolatedPtr, .takesSinglePtr), (.isolatedPtr, .takesSingleMutPtr): return .LP009
+        case (.isolatedPtr, .borrowed), (.isolatedPtr, .byValue): return .LP009
+
+        // Row: isolated ptr (inside mutating fn / init / deinit)
+        case (.isolatedMutPtr, .localPtr): return nil
+        case (.isolatedMutPtr, .localMutPtr): return nil
+        case (.isolatedMutPtr, .localMultiplePtr): return nil
+        case (.isolatedMutPtr, .isolatedPtr): return nil
+        case (.isolatedMutPtr, .multiplePtr), (.isolatedMutPtr, .multipleMutPtr): return .LP009
+        case (.isolatedMutPtr, .takesSinglePtr), (.isolatedMutPtr, .takesSingleMutPtr): return .LP009
+        case (.isolatedMutPtr, .borrowed), (.isolatedMutPtr, .byValue): return .LP009
         }
     }
 
@@ -1057,6 +1429,7 @@ extension LilaTypeChecker {
             case .local(false, false): return .localPtr
             case .local(false, true): return .localMutPtr
             case .local(true, _): return .localMultiplePtr
+            case .isolated: return ctx.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
             }
         }
         return isAddressablePathMutable(expr, ctx: ctx)
@@ -1075,7 +1448,11 @@ extension LilaTypeChecker {
             // Look up if inner is a pointer or ordinary struct/object
             guard let innerType = inferredPathType(inner, ctx: ctx) else { return innerKind }
             if case .pointer(let ptrKind, let pointee) = innerType {
-                if !ptrKind.isMutable { return .ordinaryLet }
+                if ptrKind == .isolated {
+                    if !ctx.isInIsolatedMutableContext { return .ordinaryLet }
+                } else if !ptrKind.isMutable {
+                    return .ordinaryLet
+                }
                 if let objDef = try? lookupCheckedObjectReadOnly(for: pointee, ctx: ctx),
                    let fieldDef = objDef.fields.first(where: { $0.name == member }),
                    !fieldDef.isMutable {
@@ -1261,6 +1638,12 @@ extension LilaTypeChecker {
                             throw LilaCompileError.pointerError(
                                 code: .LP009,
                                 message: "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+                            )
+                        }
+                        if case .isolated = k {
+                            throw LilaCompileError.pointerError(
+                                code: .LP009,
+                                message: "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'; absorption into 'isolated ptr' is one-way"
                             )
                         }
                         if case .single(let srcMut) = k {
@@ -1471,12 +1854,124 @@ extension LilaTypeChecker {
                                 code: .LP005,
                                 message: "local access '\(valType.descriptionName)' cannot escape to parameter '\(param.name)'"
                             )
+                        case .isolated:
+                            throw LilaCompileError.pointerError(
+                                code: .LP009,
+                                message: "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+                            )
                         }
                     } else {
                         if let pointee = param.type.pointeeType {
                             try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: param.type, ctx: ctx)
                         }
                         outExpr = .allocPointer(kind: .multiple(isMutable: true), value: checkedExpr)
+                    }
+                }
+
+            case .isolatedPtr:
+                guard ctx.currentIsolatedObjectName != nil || ctx.isCheckingConfinedGenericContainer || !ctx.activeTypeParams.isEmpty else {
+                    throw LilaCompileError.isolationError(
+                        "'isolated ptr' parameter '\(param.name)' cannot be used outside an 'isolated object'"
+                    )
+                }
+                if arg.marker == .mut {
+                    throw LilaCompileError.pointerError(
+                        code: .LP015,
+                        message: "call-site marker mismatch for parameter '\(param.name)': expected no marker or 'takes', found 'mut'"
+                    )
+                }
+                if arg.marker == .takes {
+                    if isLocalSelfRef {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "'self' has local access only and cannot be passed to 'takes'"
+                        )
+                    }
+                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
+                    valType = evaluatedType
+                    let resolvedNameAndDepth: (String, Int)? = {
+                        if isClosureArg, case .variable(let mangledName) = checkedExpr,
+                           let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                            return (mangledName, mDepth)
+                        }
+                        if case .variable(let vName) = arg.expr,
+                           let (_, vDepth) = ctx.env.lookupVariableWithDepth(vName) {
+                            return (vName, vDepth)
+                        }
+                        return nil
+                    }()
+                    guard let (varName, depth) = resolvedNameAndDepth else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP010,
+                            message: "'takes' can only be applied to a whole variable of 'single' pointer type"
+                        )
+                    }
+                    if ctx.closureCapturedVarNames.contains(varName) {
+                        throw LilaCompileError.closureError(
+                            "'\(varName)' is captured by the closure and cannot be given away inside it"
+                        )
+                    }
+                    try verifyBaseType(valType)
+                    guard case .pointer(.single(let srcMut), let pointee) = valType else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP010,
+                            message: "'takes' requires a 'single mut ptr' variable for absorption into '\(param.type.descriptionName)', found '\(valType.descriptionName)'"
+                        )
+                    }
+                    guard srcMut else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP004,
+                            message: "cannot absorb read-only 'single ptr' into '\(param.type.descriptionName)'; absorption requires 'single mut ptr'"
+                        )
+                    }
+                    try validateIsolatedPtrPointee(pointee, ctx: ctx)
+                    takesVarKey = VarKey(scopeDepth: depth, name: varName)
+                    outExpr = .convertPointer(kind: .isolated, expr: .takes(checkedExpr))
+                } else {
+                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
+                    valType = evaluatedType
+                    try verifyBaseType(valType)
+                    if case .pointer(let k, let srcPointee) = valType {
+                        switch k {
+                        case .isolated:
+                            outExpr = checkedExpr
+                        case .single(let srcMut):
+                            guard isTemp else {
+                                throw LilaCompileError.pointerError(
+                                    code: .LP002,
+                                    message: "cannot absorb 'single' pointer without 'takes'"
+                                )
+                            }
+                            guard srcMut else {
+                                throw LilaCompileError.pointerError(
+                                    code: .LP004,
+                                    message: "cannot absorb read-only 'single ptr' into '\(param.type.descriptionName)'; absorption requires 'single mut ptr'"
+                                )
+                            }
+                            try validateIsolatedPtrPointee(srcPointee, ctx: ctx)
+                            outExpr = .convertPointer(kind: .isolated, expr: checkedExpr)
+                        case .multiple:
+                            throw LilaCompileError.pointerError(
+                                code: .LP009,
+                                message: "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+                            )
+                        case .local:
+                            throw LilaCompileError.pointerError(
+                                code: .LP005,
+                                message: "local access '\(valType.descriptionName)' cannot escape into '\(param.type.descriptionName)'"
+                            )
+                        }
+                    } else {
+                        guard isTemp else {
+                            throw LilaCompileError.pointerError(
+                                code: .LP014,
+                                message: "cannot implicitly create persistent pointer '\(param.type.descriptionName)' from existing ordinary value"
+                            )
+                        }
+                        if let pointee = param.type.pointeeType {
+                            try validateIsolatedPtrPointee(pointee, ctx: ctx)
+                        }
+                        outExpr = .allocPointer(kind: .isolated, value: checkedExpr)
                     }
                 }
 
@@ -1525,6 +2020,11 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError(
                             code: .LP005,
                             message: "local access '\(valType.descriptionName)' cannot escape to parameter '\(param.name)'"
+                        )
+                    case .isolated:
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
                         )
                     }
                 } else {
@@ -1575,6 +2075,7 @@ extension LilaTypeChecker {
                     case .local(false, false): srcKind = .localPtr
                     case .local(false, true): srcKind = .localMutPtr
                     case .local(true, _): srcKind = .localMultiplePtr
+                    case .isolated: srcKind = ctx.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
                     }
                     let nonCopyable = isNonCopyable(valType, ctx: ctx)
                     if let diag = checkPointerConversion(source: srcKind, target: targetMode, isNonCopyableValue: nonCopyable) {
@@ -1877,6 +2378,36 @@ extension LilaTypeChecker {
                         }
                         return (loweredValue, target, nil)
 
+                    case (.isolated, .isolated):
+                        guard ctx.currentIsolatedObjectName != nil || ctx.isCheckingConfinedGenericContainer || !ctx.activeTypeParams.isEmpty else {
+                            throw LilaCompileError.isolationError(
+                                "'isolated ptr' cannot be used outside an 'isolated object'"
+                            )
+                        }
+                        return (loweredValue, target, nil)
+
+                    case (.single(let srcMut), .isolated):
+                        guard ctx.currentIsolatedObjectName != nil || ctx.isCheckingConfinedGenericContainer || !ctx.activeTypeParams.isEmpty else {
+                            throw LilaCompileError.isolationError(
+                                "'isolated ptr' cannot be used outside an 'isolated object'"
+                            )
+                        }
+                        guard srcMut else {
+                            throw LilaCompileError.pointerError(
+                                code: .LP004,
+                                message: "cannot absorb read-only '\(inferredType.descriptionName)' into '\(target.descriptionName)'; absorption requires 'single mut ptr'"
+                            )
+                        }
+                        let transferred = try resolveSingleTransfer()
+                        try validateIsolatedPtrPointee(targetPointee, ctx: ctx)
+                        return (.convertPointer(kind: .isolated, expr: transferred), target, nil)
+
+                    case (.isolated, .single), (.isolated, .multiple):
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'; absorption into an isolated object is one-way"
+                        )
+
                     default:
                         throw LilaCompileError.pointerError(
                             code: .LP009,
@@ -1915,6 +2446,14 @@ extension LilaTypeChecker {
                 }
                 if case .multiple = targetKind {
                     try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
+                }
+                if case .isolated = targetKind {
+                    guard ctx.currentIsolatedObjectName != nil || ctx.isCheckingConfinedGenericContainer || !ctx.activeTypeParams.isEmpty else {
+                        throw LilaCompileError.isolationError(
+                            "'isolated ptr' cannot be allocated outside an 'isolated object'"
+                        )
+                    }
+                    try validateIsolatedPtrPointee(targetPointee, ctx: ctx)
                 }
                 return (.allocPointer(kind: targetKind, value: loweredValue), target, nil)
             }
@@ -1994,6 +2533,14 @@ extension LilaTypeChecker {
                 return (loweredValue, inferredType, nil)
 
             case .multiple:
+                return (loweredValue, inferredType, nil)
+
+            case .isolated:
+                guard ctx.currentIsolatedObjectName != nil || ctx.isCheckingConfinedGenericContainer || !ctx.activeTypeParams.isEmpty else {
+                    throw LilaCompileError.isolationError(
+                        "'isolated ptr' cannot be bound outside an 'isolated object'"
+                    )
+                }
                 return (loweredValue, inferredType, nil)
             }
         }
