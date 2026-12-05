@@ -1,4 +1,5 @@
 // swift-tools-version: 6.0
+// Package version: 0.0.1 (SwiftPM versions packages via git tags; see tag v0.0.1)
 import PackageDescription
 
 let package = Package(

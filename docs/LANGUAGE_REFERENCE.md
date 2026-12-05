@@ -396,11 +396,11 @@ object Person {
 - **Constructors (`fn init` vs. Automatic Constructor)**:
   - An object may declare at most one explicit initializer (`[public | private] fn init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
   - Default field initializers are evaluated before the `init` body. Inside `init`, the compiler enforces **compile-time definite initialization** across all control-flow paths: an individual field `self.f` cannot be read or borrowed until definitely initialized, a `let` field (including one with a default initializer) can be assigned at most once along any path, `self` as a whole cannot be used or used to call `self.method(...)` until every field is definitely initialized (`self.init(...)` is not supported), and every field must be initialized before `init` returns.
-  - When no explicit `fn init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression (`LP011`). Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `fn init` when internal fields should not be caller-supplied.
+  - When no explicit `fn init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression, because a non-copyable value cannot be copied from an existing variable. Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `fn init` when internal fields should not be caller-supplied.
 - **Deinitializers (`deinit { ... }`)**:
   - An object (or `struct`) may declare at most one `deinit { ... }` block (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; objects may annotate `@sideEffects(...)` within the object's effect bound; `deinit` cannot be marked `@pure`).
-  - Inside `init` and `deinit`, `self` has temporary local mutable access (`self` cannot escape via return, storage, or capture — `LP005`).
-  - Types declaring `deinit` are non-copyable (`LP011`), cannot be owned by `multiple [mut] ptr` (`LP013`), and clean up by running `deinit` first followed by fields in reverse declaration order.
+  - Inside `init` and `deinit`, `self` has temporary local mutable access (`self` cannot escape via return, storage, or capture).
+  - Types declaring `deinit` are non-copyable (they can be moved with `takes` but never copied), cannot be owned by `multiple [mut] ptr` (shared ownership would make the time of destruction unpredictable), and clean up by running `deinit` first followed by fields in reverse declaration order.
 - **`self` & Methods**:
   - All member methods inside `object` require `fn`.
   - Inside methods, `init`, and `deinit`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
@@ -409,7 +409,7 @@ object Person {
 - **Custom Operators (`[public | private] operator <op>(...) -> Ret`)**:
   - Overloadable binary operators: `+`, `-`, `*`, `/`, `div`, `mod`, `++`, `shl`, `shr`, `bitAnd`, `bitXor`, `bitOr`, `==`, `!=`, `<`, `<=`, `>`, `>=` (require 2 parameters, at least one of type `Self`, non-`Void` return type).
   - Overloadable unary operators: `-`, `not`, `bitNot` (require 1 parameter of type `Self`, non-`Void` return type).
-  - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (`LP011`).
+  - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (the operand would have to be copied into the operator).
 - **Mutating Methods & Value Semantics**:
   - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or a `deinit` struct/object), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
   - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating fn` on `p` is allowed (except shallow mutability through a nested mutable pointer field).
@@ -421,10 +421,10 @@ object Person {
 
 - **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned. A `multiple ptr` or `multiple mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single [mut] ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error; declare such fields `private` or `public`.
 - **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving a `single [mut] ptr` via `takes`.
-- **Pointer-Free / Copyable Values (Rule 0)**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
-- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, borrowed in-place by `for..in` (when elements are copyable and pointer-free, enforcing `LP007` exclusivity), or aliased via an inferred `let`/`var` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `fn`, moved out of fields via `takes` (`LP010`), or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, or custom `operator`s.
-- **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a `local` receiver (mutating method calls also enforce receiver-aware Rule A `LP007` exclusivity against overlapping `self`-rooted arguments).
-- **Non-Copyable Buffers & `deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct` / `object` `deinit` blocks cannot leak references to `self` or non-copyable/pointer fields (`LP005`).
+- **Pointer-Free / Copyable Values**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
+- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, borrowed in-place by `for..in` (when elements are copyable and pointer-free, enforcing the exclusivity rule: no overlapping mutable and other access to the same data), or aliased via an inferred `let`/`var` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `fn`, moved out of fields via `takes` (not supported yet; see *Planned: Taking a Pointer Out of a Field* in Section 5.6), or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, or custom `operator`s.
+- **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a `local` receiver (mutating method calls also enforce exclusivity between the receiver and the arguments: an argument rooted at `self` may not overlap the data the method modifies).
+- **Non-Copyable Buffers & `deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct` / `object` `deinit` blocks cannot leak references to `self` or non-copyable/pointer fields, since `self` is only temporarily accessible while the value is being destroyed.
 
 ### Functions
 User-defined functions are declared with `fn`, optionally with generic parameters:
@@ -443,7 +443,7 @@ fn greet(name: String) {
 - **Parameters (Immutable by Default & Automatic Read-Only Borrows)**:
   - All function, method, operator, `init`, `where`-helper, and closure parameters are **immutable bindings by default** (`let` semantics): reassigning a parameter (`x := ...`) or mutating fields/calling `mutating` methods on an ordinary value parameter (`xs.add(...)`, `p.x := ...`) is rejected at compile time. To obtain a local mutable copy, explicitly declare a `var` binding (e.g., `var copy := xs`). Mutating *through* mutable pointer parameters (`local mut ptr`, `multiple mut ptr`, `takes single mut ptr`) remains allowed.
   - Non-pointer aggregate, buffer, string, and generic value parameters (`String`, `Array`, `FixedArray`, `Map`, `Set`, `Deque`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are **automatically read-only borrowed** under the hood (zero copy and zero callee drop overhead), while scalars and handles (`Int*`, `UInt*`, `Float*`, `Bool`, `Void`, functions, `synchronized object`) pass by value.
-  - Static exclusivity (`LP007`) rejects overlapping mutating/exclusive and addressable borrowed paths (such as `arr.appendAll(arr)`, `box.appendFrom(box.items)`, or `merge(mut a, a)`), as well as borrowing a mutable global into a call with `@sideEffects(State)`. Multiple simultaneous read-only borrows of the same variable (`sum(xs, xs)`) are always permitted.
+  - Static exclusivity (see Section 5.6) rejects overlapping mutating/exclusive and addressable borrowed paths (such as `arr.appendAll(arr)`, `box.appendFrom(box.items)`, or `merge(mut a, a)`), as well as borrowing a mutable global into a call with `@sideEffects(State)`. Multiple simultaneous read-only borrows of the same variable (`sum(xs, xs)`) are always permitted.
   - Parameters belong to the function body's scope: declaring a local variable with the same name directly in the function body raises a compile-time duplicate declaration error, while inner blocks (`if`, `while`, `for`, `match`) may shadow parameters.
 - **Return Type**:
   - Specified with `-> ReturnType`.
@@ -574,6 +574,146 @@ numbers.clear()
 - **API**: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`, `mutating fn add(value: T)`, `mutating fn remove(at: Int) -> T`, `mutating fn clear()`.
 - **Literals & Inference**: Non-empty literals `[10, 20, 30]` infer `Array<T>`; empty `[]` requires an explicit `Array<T>` or `FixedArray<T, 0>` type context.
 - **Value Semantics & Equality**: Copying or passing an `Array<T>` or `FixedArray<T, N>` preserves value semantics (no implicit reference counting or copy-on-write). `==` and `!=` compare active elements logically when `T` supports equality. Both `Array<T>` and `FixedArray<T, N>` are supported in `comptime` code and can be returned from `comptime fn`s.
+
+---
+
+## 5.6 Pointers, Access Modes & Ownership
+
+Ordinary values (numbers, `String`, `struct`, `object`, `union`, `Array`) are copied or read-only borrowed as described elsewhere in this reference. A **pointer** is an explicit, typed handle to a value allocated on the heap. Pointers add two things to the language: control over **who owns a value** (and therefore when it is cleaned up) and control over **who may change it**.
+
+### Pointer Types
+
+A pointer type is written `[local] [single | multiple] [mut] ptr T`, always in this modifier order.
+
+| Pointer Type | Owners | Pointee Access | Cleanup |
+|---|---|---|---|
+| `single ptr T` (or `ptr T`) | Exactly one | Read-only | Deterministic: the value is destroyed (running `deinit`, if any) when its owner goes away |
+| `single mut ptr T` (or `mut ptr T`) | Exactly one | Read and write | Same as above |
+| `multiple ptr T` | Any number | Read-only for every holder | Garbage collected (tracing) |
+| `multiple mut ptr T` | Any number | Read and write through every holder | Garbage collected (tracing) |
+| `local ptr T`, `local mut ptr T`, `local multiple ptr T` | Borrowed from the caller | See [Local Access](#local-access-parameters-only) | None: the caller keeps ownership |
+
+- **`single`** is the default kind: `ptr T` means `single ptr T` and `mut ptr T` means `single mut ptr T`. `multiple` is never inferred and must always be written.
+- **Read-only by default**: without `mut`, nothing can modify the pointee through that pointer. `mut` is part of the pointer type and is independent of `let` / `var`: `let` / `var` decide whether the *variable* can be reassigned, while `mut` decides whether the *pointee* can be changed.
+- **`single` pointers need no garbage collector**: ownership is unique, so the value's lifetime is known at compile time. **`multiple` pointers** behave like ordinary garbage-collected references in languages such as C#, Go, and Kotlin.
+- **`multiple ptr` (read-only) is a promise about the data, not just about one pointer**: while a `multiple ptr` to a value exists, no mutable pointer to that same value can exist anywhere. This guarantee is **shallow**: only the pointee itself is frozen, not the values reachable through its fields.
+- **`multiple mut ptr` allows shared mutation on purpose.** Any number of holders may modify the same value; LILA does not prevent structural changes made through one holder from affecting the others, which is the programmer's responsibility.
+- **There is no null pointer.** Every pointer variable and field always refers to a live value.
+- **No pointers to parts of a value**: a pointer cannot refer to a field or an array element of another value, only to a whole allocated value.
+- **No raw pointers**: unchecked, address-level pointers are not part of the language.
+
+### Allocation
+
+There is no `new` operator. Initializing or assigning a fresh value expression `T(...)` to a variable or field whose declared type is a pointer type allocates the value on the heap and stores the pointer. Declarations without a pointer type stay ordinary values: `let p := Person(name: "Ann", age: 30)` is an ordinary `Person` value, not a pointer.
+
+```lila
+struct Person {
+    name: String
+    age: Int32
+}
+
+fn main() {
+    let a: single ptr Person := Person(name: "Ann", age: 30)       // allocates; read-only
+    let b: single mut ptr Person := Person(name: "Bob", age: 41)   // allocates; read-write
+    b.age := 42                                                    // OK: mutable pointee
+    // a.age := 31                                                 // compile-time error: read-only pointer
+}
+```
+
+### Transferring Ownership (`takes`)
+
+`takes` moves a `single` pointer to a new owner. It applies **only to `single [mut] ptr` values**, never to ordinary values, `multiple` pointers, or `local` access.
+
+- **Parameters**: a parameter that receives ownership is declared with `takes` before its name: `fn process(takes data: single ptr Person)`. The caller writes `takes` at the call site: `process(takes person)`.
+- **After a transfer**, the source variable no longer holds a pointer and cannot be used again (unless it is assigned a new pointer, if it is a `var`).
+- **The operand of `takes` must be an existing variable.** Temporaries (a fresh allocation such as `Person(...)`, or the result of a function call) are already unowned and are passed to a `takes` parameter directly, without writing `takes`.
+- **Fields cannot be taken from.** Because a field can never be left empty (there is no null pointer), `takes` on a field path such as `box.item` is a compile-time error. See [Planned: Taking a Pointer Out of a Field](#planned-taking-a-pointer-out-of-a-field).
+- **Returning** a `single` pointer from a function transfers it implicitly (`return data`); `return takes data` is also allowed. Returning a pointer to a value owned by someone else (for example `local` access) is not allowed.
+- **Closures** may capture a `single` pointer only by transfer (`[takes data]`); after that, the closure owns it, and the closure body itself cannot use `takes` on it.
+- **Call-site markers are required**: passing something for mutable access is written `mut x`, and handing over ownership is written `takes x`, so a reader can see at the call site what the callee may do.
+
+```lila
+fn send(takes data: single ptr Person) { /* owns data until the function ends */ }
+
+fn main() {
+    let p: single ptr Person := Person(name: "Ann", age: 30)
+    send(takes p)
+    // println(p.name)            // compile-time error: p was transferred
+    send(Person(name: "Bob", age: 41))   // temporary: no `takes` needed
+}
+```
+
+### Local Access (Parameters Only)
+
+`local` access is temporary: the callee may use the value during the call, and the caller keeps ownership.
+
+- `local ptr T`: read-only temporary access.
+- `local mut ptr T`: read-write temporary access. The caller writes `mut` at the call site.
+- `local multiple ptr T`: a **read-only view** that accepts any pointer to `T`, including a mutable one. It does not promise that the data cannot change through other mutable aliases that exist elsewhere.
+- `local mut multiple ptr T` (temporary mutable access to shared data) is **not allowed** for now.
+- `local` is currently a **parameter mode only**. It is not a type for variables, fields, or return values.
+- **Local access cannot escape.** It cannot be returned, stored in a variable that outlives the call, stored in a field or global, or captured by a closure that outlives the call. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
+- `local` is expected to be the common parameter mode. A parameter that requires a plain `multiple ptr` is expected to be rare.
+
+### Converting Between Pointer Types
+
+Conversions that give up ownership use `takes`. A `single` to `multiple` conversion happens only in a declaration, assignment, or result; it is not performed directly on a call argument (convert first, then pass the `multiple` pointer).
+
+| From | To | Allowed? |
+|---|---|---|
+| `single mut ptr T` | `single ptr T` | Yes, with `takes` (write access is given up permanently) |
+| `single ptr T` | `single mut ptr T` | No: copy the value instead |
+| `single ptr T` | `multiple ptr T` | Yes, with `takes` |
+| `single mut ptr T` | `multiple ptr T` | Yes, with `takes` (the value is frozen) |
+| `single mut ptr T` | `multiple mut ptr T` | Yes, with `takes` |
+| `single ptr T` | `multiple mut ptr T` | No: this would grant write access that did not exist |
+| `multiple [mut] ptr T` | `single [mut] ptr T` | No: other owners may still exist |
+| `multiple mut ptr T` | `multiple ptr T` (stored) | No: mutable aliases may still exist, which would break the read-only guarantee |
+| `single` or `multiple` pointer | `local ptr T` / `local multiple ptr T` parameter | Yes: temporary read-only access, no `takes` |
+
+A converted `single` pointer must point to a type that is allowed behind `multiple` pointers (next section), and `local` access cannot be converted to `multiple`.
+
+```lila
+let p: single mut ptr Person := Person(name: "Ann", age: 30)
+let shared: multiple ptr Person := takes p   // p is frozen and shared; p is no longer usable
+```
+
+### Which Types May Sit Behind Which Pointers
+
+| Type behind the pointer | `single [mut] ptr` | `multiple [mut] ptr` |
+|---|---|---|
+| Copyable, pointer-free values (primitives, `String`, `Array`, `struct`, `object`, `union` built from such values) | Yes | Yes |
+| `struct` / `object` with a `deinit`, or containing one | Yes | **No**: see below |
+| `struct` / `object` with a `single [mut] ptr` field | Yes | **No** |
+| Values containing `multiple` pointers | Yes | Yes (but never inside an `isolated` field) |
+| `Invocation<R>`, `LiThreadHandle<R>` | Yes (`single` only) | **No** |
+| `synchronized object` | **No** pointers at all: it is already a shared handle | **No** |
+| `Void` | No | No |
+
+The reasons behind the "No" entries: a type with `deinit` must be destroyed at a known moment, and shared ownership makes that moment unknowable; a value holding a `single` pointer is itself uniquely owned, so it cannot have several owners; invocations are single-use and need exactly one owner.
+
+### Non-Copyable Values
+
+A value is **non-copyable** if it has a `deinit`, holds a `single [mut] ptr`, or contains a non-copyable value. Non-copyable values cannot be duplicated by assignment, by passing them as ordinary arguments, by element extraction from collections (`get`, `a[i]`, `for..in`), or as operands of custom operators. They can only be moved with `takes`, constructed in place from a fresh expression, or accessed through `local` access. A collection (`__Buffer<T>`, `Array<T>`, `FixedArray<T, N>`) of non-copyable elements is itself non-copyable.
+
+### Exclusivity
+
+Within a single call or expression, LILA rejects overlapping access to the same data when at least one of the accesses can modify it:
+
+- A mutable access (`mut x`, a `mutating` method receiver, a `local mut ptr` argument) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
+- A mutating method call checks its receiver against its arguments: arguments rooted at `self` may not overlap the data the method modifies.
+- A mutable global may not be passed into a call whose effects include `@sideEffects(State)`, because the callee could reach the same global through a second route.
+- Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed.
+
+Exclusivity is checked statically within a call. It does not restrict `multiple mut ptr`, whose purpose is shared mutation.
+
+### Planned: Taking a Pointer Out of a Field
+
+*This feature is planned and is not implemented yet.*
+
+Today a `single` pointer cannot be moved out of an object field: fields can never be empty, and an `isolated` field may never give its pointer away. A pointer can therefore enter an object but not leave it again.
+
+The planned solution is to declare the field as `Optional<single ptr T>`. A take-out operation moves the pointer out of the field and leaves `None` behind, so the object stays valid at every moment. This also gives `isolated` objects a deliberate, visible way to hand over ownership of their internal data, without relaxing the rule that isolated access cannot leak any other way. Until this is implemented, `takes` on a field remains a compile-time error.
 
 ---
 
@@ -760,7 +900,7 @@ fn main() {
 - **Closure Categories via Existing Pointer Types**:
   - Non-capturing closures and `@pure` closures capturing only copyable values / `multiple ptr` have ordinary copyable function type (`[@pure | @sideEffects(none)] (P...) -> R`).
   - `@sideEffects(none)` closures with captures and `@pure` closures capturing a `single [mut] ptr` have `single ptr (...) -> R` ownership (`takes` to transfer, borrowable as `local ptr`).
-  - Strictly local closures capturing `local [multiple] ptr` have `local ptr (...) -> R` and cannot escape their call site (`LP005`/`LP008`).
+  - Strictly local closures capturing `local [multiple] ptr` have `local ptr (...) -> R` and cannot escape their call site (local access cannot be returned, stored, or captured beyond the call).
 - **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and `@sideEffects(none)` only. Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or via statement-level `where` on an expression-bearing statement) infer parameter types, return type, and purity from context; standalone closures require explicit `@pure`/`@sideEffects(none)`, explicit parameter types, and `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object`, `isolated` fields, `local mut ptr`, `multiple mut ptr`, bare non-copyable composites, mutating captured value copies, `takes` on captured pointers inside the body, and using closures with `invocation` / `LiThreads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
 - **Representation & Lifetime**: Named functions and copyable closures act as value-typed function references (equality `==`/`!=`, printing `print`/`println`, and uninstantiated generic function values remain unsupported). Nested non-capturing `fn` declarations inside function bodies should live in function-level `where` clauses (warned under `moderate` and `laborious` profiles). See [Specifications/CLOSURES.md](../Specifications/CLOSURES.md).
 
@@ -1134,13 +1274,13 @@ LILA provides built-in deferred call invocations (`invocation`, `Invocation<R>`,
 ### Invocations (`invocation`, `Invocation<R>`, `execute`)
 - **`invocation f(args...)`**: Evaluates `args...` eagerly left-to-right (before any `takes` ownership transfer commits) and packages `f` with its bound arguments into a single-use `single ptr Invocation<R>` value.
   - Passing `isolated` fields or isolated object state into an `invocation` is rejected at compile time.
-  - Capturing `local ptr` arguments taints the invocation so it cannot escape the local scope (`LP005`).
+  - Capturing `local ptr` arguments taints the invocation so it cannot escape the local scope.
   - If an `Invocation<R>` is dropped without being consumed by `execute` or `LiThreads.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
 - **Effect Annotations on `Invocation<R>`**: Effect annotations attach directly to `Invocation<R>` (never to pointer modifiers):
   - `single ptr @pure Invocation<Int>`
   - `single ptr @sideEffects(IO.Console) Invocation<Void>`
   - Subtyping permits passing a narrower-effect or `@pure` invocation where a wider `@sideEffects(...)` invocation is expected.
-  - `multiple ptr Invocation<R>` is rejected (`LP013`), and `Invocation<R>` cannot be compared with `==` or printed.
+  - `multiple ptr Invocation<R>` is rejected (an invocation is single-use and must have exactly one owner), and `Invocation<R>` cannot be compared with `==` or printed.
 - **`execute(takes inv)`**: Consumes a `single ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
 
 ### Launching & Joining Threads (`LiThreads.launch`, `LiThreadHandle<R>`, `LiThreads.join`)
@@ -1172,7 +1312,7 @@ fn main() {
 A `synchronized object` provides implicitly shared, heap-allocated mutable state protected by a per-instance reentrant monitor across `LiThreads`:
 
 - **Declaration & Mandatory Effect Discipline**: Declared with `@sideEffects(none) [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Non-empty `@sideEffects(...)` and `@pure` on the header or methods are rejected.
-- **Shared-Reference Semantics & Interior Mutability**: Instantiation allocates on the shared heap; assignments, parameters, and `LiThreads` transfers share the same instance. `mutating fn` may be called on `let` and `var` bindings externally, while internal `self` mutation remains gated on `mutating fn`. Explicit pointers directly to synchronized objects (`LP009`), built-in `==`/`!=`, and direct `print`/`println` are disallowed.
+- **Shared-Reference Semantics & Interior Mutability**: Instantiation allocates on the shared heap; assignments, parameters, and `LiThreads` transfers share the same instance. `mutating fn` may be called on `let` and `var` bindings externally, while internal `self` mutation remains gated on `mutating fn`. Explicit pointers directly to synchronized objects are rejected (a synchronized object is already a shared handle, so a pointer adds nothing), built-in `==`/`!=`, and direct `print`/`println` are disallowed.
 - **Fields & Members**: Mutable `var` fields must be `isolated`; `private let` and `public let` fields must be deeply immutable and thread-transferable (and are read lock-free). `deinit`, `deinit`-bearing/`Invocation`/`LiThreadHandle` fields, and `operator` declarations are disallowed.
 - **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` calls succeed, contending `LiThreads` wait asynchronously in FIFO order, and monitors release on every exit path. Calling methods on any other synchronized object (including another instance of the same type) or `LiThreads.launch`/`join` is rejected directly and transitively at compile time.
 
@@ -1197,7 +1337,7 @@ See the complete specification in [Specifications/WHERE_MODULES.md](../Specifica
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Additional Concurrency & Isolation Extensions**: Channels/message passing, manual locking, moving out of `isolated` fields, and borrowed views/slices/iterators are planned future features not yet implemented (Phase 1 `invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, `join`, and `synchronized object` are implemented).
+2. **Additional Concurrency & Isolation Extensions**: Channels/message passing, manual locking, moving out of `isolated` fields (planned via `Optional<single ptr T>`, see Section 5.6), and borrowed views/slices/iterators are planned future features not yet implemented (Phase 1 `invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, `join`, and `synchronized object` are implemented).
 3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
