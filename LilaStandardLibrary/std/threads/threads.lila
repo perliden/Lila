@@ -44,6 +44,9 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
         checkTypeTransferable(reflect.pointee(t), nextVisited)
         return
     }
+    if reflect.isLocal(t) {
+        compileError("type '" ++ tName ++ "' cannot cross threads: local view cannot cross threads")
+    }
     if reflect.isArray(t) {
         let nextVisited := cloneAndAppend(visited, tName)
         checkTypeTransferable(reflect.elementType(t), nextVisited)

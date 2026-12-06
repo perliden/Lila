@@ -293,9 +293,6 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             "single mut ptr Counter",
             "multiple ptr Counter",
             "multiple mut ptr Counter",
-            "local ptr Counter",
-            "local mut ptr Counter",
-            "local multiple ptr Counter",
         ] {
             let badPtr = """
             @sideEffects(none)
@@ -306,6 +303,22 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             fn main() {}
             """
             await assertPointerError(badPtr, code: .LP009)
+        }
+
+        // Phase 3: local pointers to synchronized objects are permitted for scoped container borrows (e.g. `at` / `atMut`).
+        for localKind in [
+            "local ptr Counter",
+            "local mut ptr Counter",
+        ] {
+            let okLocalPtr = """
+            @sideEffects(none)
+            synchronized object Counter {
+                isolated var v: Int := 0
+            }
+            fn f(p: \(localKind)) {}
+            fn main() {}
+            """
+            _ = try await run(okLocalPtr)
         }
 
         let eqRejected = """

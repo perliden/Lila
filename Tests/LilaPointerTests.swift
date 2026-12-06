@@ -843,7 +843,7 @@ final class LilaPointerTests: XCTestCase {
                 "takesSinglePtr": .LP010, "takesSingleMutPtr": .LP010, "byValue": .LP009,
             ],
             "multipleMutPtr": [
-                "localPtr": nil, "localMutPtr": nil, "localMultiplePtr": nil,
+                "localPtr": .LP009, "localMutPtr": .LP009, "localMultiplePtr": nil,
                 "multiplePtr": .LP016, "multipleMutPtr": nil,
                 "takesSinglePtr": .LP010, "takesSingleMutPtr": .LP010, "byValue": .LP009,
             ],
@@ -858,7 +858,7 @@ final class LilaPointerTests: XCTestCase {
                 "takesSinglePtr": .LP005, "takesSingleMutPtr": .LP005, "byValue": .LP009,
             ],
             "localMultiplePtr": [
-                "localPtr": nil, "localMutPtr": .LP004, "localMultiplePtr": nil,
+                "localPtr": .LP009, "localMutPtr": .LP004, "localMultiplePtr": nil,
                 "multiplePtr": .LP005, "multipleMutPtr": .LP005,
                 "takesSinglePtr": .LP005, "takesSingleMutPtr": .LP005, "byValue": .LP009,
             ],
@@ -1410,18 +1410,17 @@ final class LilaPointerTests: XCTestCase {
             }
         }
 
-        // 5. Shallow mutability (§4.2.6)
+        // 5. Shallow mutability (§4.2.6) on direct `let p: single mut ptr`
         let shallowMutability = """
         object Counter {
             public var count: Int
             public mutating fn inc() { self.count := self.count + 1 }
         }
-        struct Holder { c: mut ptr Counter }
         fn main() {
-            let h := Holder(c: Counter(count: 10))
-            h.c.count := 20
-            h.c.inc()
-            println(h.c.count)
+            let p: single mut ptr Counter := Counter(count: 10)
+            p.count := 20
+            p.inc()
+            println(p.count)
         }
         """
         try await assertEqualAsync(try await run(shallowMutability), "21\n")

@@ -668,7 +668,7 @@ extension LilaTypeChecker {
                 var bodyLocals = localVars
                 try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-            case .forLoop(let varName, let start, let end, let body):
+            case .forLoop(let varName, let start, let end, let body), .forRangeLoop(let varName, let start, let end, _, let body):
                 let sSlot = try inferWalkExpr(start, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 let eSlot = try inferWalkExpr(end, expected: sSlot, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 var bodyLocals = localVars
@@ -676,11 +676,18 @@ extension LilaTypeChecker {
                 bodyLocals[varName] = .concrete(loopT)
                 try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-            case .forEachLoop(let varName, let coll, let body):
+            case .forEachLoop(let varName, let mode, let coll, let body):
                 let cSlot = try inferWalkExpr(coll, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 var bodyLocals = localVars
                 if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = cSlot, let el = args.first {
-                    bodyLocals[varName] = .concrete(el)
+                    let elemSlotType: LilaType = {
+                        switch mode {
+                        case .value: return el
+                        case .localBorrow: return .pointer(.local(isMultiple: false, isMutable: false), el)
+                        case .localMutBorrow: return .pointer(.local(isMultiple: false, isMutable: true), el)
+                        }
+                    }()
+                    bodyLocals[varName] = .concrete(elemSlotType)
                 }
                 try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
@@ -1344,10 +1351,22 @@ extension LilaTypeChecker {
 
         case .subscriptAccess(let target, let index):
             let tSlot = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            _ = try inferWalkExpr(index, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            _ = try inferWalkExpr(index, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = tSlot, let el = args.first {
                 return .concrete(el)
             }
+            return .unknown
+
+        case .rangeExpr(let start, let end, let isInclusive):
+            let sSlot = try inferWalkExpr(start, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            let eSlot = try inferWalkExpr(end, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            let el = sSlot.concreteType ?? eSlot.concreteType ?? .int64
+            return .concrete(.generic(name: isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range, args: [el]))
+
+        case .rangeSlice(let target, let start, let end, _):
+            _ = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            if let start { _ = try inferWalkExpr(start, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx) }
+            if let end { _ = try inferWalkExpr(end, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx) }
             return .unknown
 
         case .matchExpr(let subject, let arms):
@@ -1628,8 +1647,10 @@ extension LilaTypeChecker {
             return .whileLoop(cond: rewriteWherePrefix(in: c, from: oldPrefix, to: newPrefix), body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix))
         case .forLoop(let v, let s, let e, let b):
             return .forLoop(varName: v, start: rewriteWherePrefix(in: s, from: oldPrefix, to: newPrefix), end: rewriteWherePrefix(in: e, from: oldPrefix, to: newPrefix), body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix))
-        case .forEachLoop(let v, let c, let b):
-            return .forEachLoop(varName: v, collection: rewriteWherePrefix(in: c, from: oldPrefix, to: newPrefix), body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix))
+        case .forRangeLoop(let v, let s, let e, let isInc, let b):
+            return .forRangeLoop(varName: v, start: rewriteWherePrefix(in: s, from: oldPrefix, to: newPrefix), end: rewriteWherePrefix(in: e, from: oldPrefix, to: newPrefix), isInclusive: isInc, body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix))
+        case .forEachLoop(let v, let mode, let c, let b):
+            return .forEachLoop(varName: v, mode: mode, collection: rewriteWherePrefix(in: c, from: oldPrefix, to: newPrefix), body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix))
         case .returnStmt(let e):
             return .returnStmt(e.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) })
         case .matchStmt(let s, let arms):
@@ -1842,6 +1863,15 @@ extension LilaTypeChecker {
             return .unopenedArrayLiteral(elems.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) })
         case .subscriptAccess(let t, let i):
             return .subscriptAccess(target: rewriteWherePrefix(in: t, from: oldPrefix, to: newPrefix), index: rewriteWherePrefix(in: i, from: oldPrefix, to: newPrefix))
+        case .rangeExpr(let s, let e, let isInc):
+            return .rangeExpr(start: rewriteWherePrefix(in: s, from: oldPrefix, to: newPrefix), end: rewriteWherePrefix(in: e, from: oldPrefix, to: newPrefix), isInclusive: isInc)
+        case .rangeSlice(let t, let s, let e, let isInc):
+            return .rangeSlice(
+                target: rewriteWherePrefix(in: t, from: oldPrefix, to: newPrefix),
+                start: s.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                end: e.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                isInclusive: isInc
+            )
         case .intrinsicCall(let n, let tArgs, let args):
             return .intrinsicCall(name: n, typeArgs: tArgs.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }, args: args.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) })
         case .constructBuffer(let elems, let cap):

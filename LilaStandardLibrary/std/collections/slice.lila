@@ -1,16 +1,38 @@
 module std.collections
 
+open std.ranges { Range, ClosedRange }
+
 public typespec Contiguous<T> = object {
+    fn count() -> Int
     @lifetime(self)
     fn asSlice() -> local Slice<T>
+    @lifetime(self)
+    fn at(index: Int) -> local ptr T
+    @lifetime(self)
+    fn splitAt(mid: Int) -> local SlicePair<T>
 }
 
 public typespec MutContiguous<T> = Contiguous<T> & object {
     @lifetime(mut self)
     mutating fn asMutSlice() -> local MutSlice<T>
+    @lifetime(mut self)
+    mutating fn atMut(index: Int) -> local mut ptr T
+    mutating fn swap(i: Int, j: Int)
+    @lifetime(mut self)
+    mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>
 }
 
-public local object Slice<T> {
+public local struct SlicePair<T> {
+    left: local Slice<T>
+    right: local Slice<T>
+}
+
+public local struct MutSlicePair<T> {
+    left: local MutSlice<T>
+    right: local MutSlice<T>
+}
+
+public local object Slice<T> implements Contiguous<T> {
     isolated let buf: local ptr __Buffer<T>
     isolated let offset: Int
     isolated let len: Int
@@ -42,11 +64,65 @@ public local object Slice<T> {
 
     @lifetime(self)
     @pure
-    public fn subslice(start: Int, end: Int) -> local Slice<T> {
+    public fn at(index: Int) -> local ptr T {
+        if index < 0 or index >= self.len {
+            __trap("Slice index out of bounds")
+        }
+        return __bufAt(self.buf, self.offset + index)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn asSlice() -> local Slice<T> {
+        return Slice<T>(self.buf, self.offset, self.len)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn slice(start: Int, end: Int) -> local Slice<T> {
         if start < 0 or end < start or end > self.len {
-            __trap("Slice subslice range out of bounds")
+            __trap("Slice slice range out of bounds")
         }
         return Slice<T>(self.buf, self.offset + start, end - start)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceClosed(start: Int, end: Int) -> local Slice<T> {
+        if start < 0 or end < start or end >= self.len {
+            __trap("Slice slice range out of bounds")
+        }
+        return Slice<T>(self.buf, self.offset + start, (end - start) + 1)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceFrom(start: Int) -> local Slice<T> {
+        return self.slice(start, self.len)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceRange(r: Range<Int>) -> local Slice<T> {
+        return self.slice(r.start, r.end)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceClosedRange(r: ClosedRange<Int>) -> local Slice<T> {
+        return self.sliceClosed(r.start, r.end)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn splitAt(mid: Int) -> local SlicePair<T> {
+        if mid < 0 or mid > self.len {
+            __trap("Slice splitAt index out of bounds")
+        }
+        return SlicePair<T>(
+            Slice<T>(self.buf, self.offset, mid),
+            Slice<T>(self.buf, self.offset + mid, self.len - mid)
+        )
     }
 
     @sideEffects(none)
@@ -62,7 +138,7 @@ public local object Slice<T> {
     }
 }
 
-public local object MutSlice<T> {
+public local object MutSlice<T> implements MutContiguous<T> {
     isolated let buf: local mut ptr __Buffer<T>
     isolated let offset: Int
     isolated let len: Int
@@ -102,20 +178,109 @@ public local object MutSlice<T> {
 
     @lifetime(self)
     @pure
-    public fn subslice(start: Int, end: Int) -> local Slice<T> {
-        if start < 0 or end < start or end > self.len {
-            __trap("MutSlice subslice range out of bounds")
+    public fn at(index: Int) -> local ptr T {
+        if index < 0 or index >= self.len {
+            __trap("MutSlice index out of bounds")
         }
-        return Slice<T>(self.buf, self.offset + start, end - start)
+        return __bufAt(self.buf, self.offset + index)
     }
 
     @lifetime(mut self)
     @sideEffects(none)
-    public mutating fn mutSubslice(start: Int, end: Int) -> local MutSlice<T> {
+    public mutating fn atMut(index: Int) -> local mut ptr T {
+        if index < 0 or index >= self.len {
+            __trap("MutSlice index out of bounds")
+        }
+        return __bufAtMut(mut self.buf, self.offset + index)
+    }
+
+    @sideEffects(none)
+    public mutating fn swap(i: Int, j: Int) {
+        if i < 0 or i >= self.len or j < 0 or j >= self.len {
+            __trap("MutSlice swap index out of bounds")
+        }
+        __bufSwap(mut self.buf, self.offset + i, self.offset + j)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn asSlice() -> local Slice<T> {
+        return Slice<T>(self.buf, self.offset, self.len)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn asMutSlice() -> local MutSlice<T> {
+        return MutSlice<T>(mut self.buf, self.offset, self.len)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn slice(start: Int, end: Int) -> local Slice<T> {
         if start < 0 or end < start or end > self.len {
-            __trap("MutSlice mutSubslice range out of bounds")
+            __trap("MutSlice slice range out of bounds")
+        }
+        return Slice<T>(self.buf, self.offset + start, end - start)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceClosed(start: Int, end: Int) -> local Slice<T> {
+        if start < 0 or end < start or end >= self.len {
+            __trap("MutSlice slice range out of bounds")
+        }
+        return Slice<T>(self.buf, self.offset + start, (end - start) + 1)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceFrom(start: Int) -> local Slice<T> {
+        return self.slice(start, self.len)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceRange(r: Range<Int>) -> local Slice<T> {
+        return self.slice(r.start, r.end)
+    }
+
+    @lifetime(copy self)
+    @pure
+    public fn sliceClosedRange(r: ClosedRange<Int>) -> local Slice<T> {
+        return self.sliceClosed(r.start, r.end)
+    }
+
+    @lifetime(copy self)
+    @sideEffects(none)
+    public mutating fn mutSlice(start: Int, end: Int) -> local MutSlice<T> {
+        if start < 0 or end < start or end > self.len {
+            __trap("MutSlice mutSlice range out of bounds")
         }
         return MutSlice<T>(mut self.buf, self.offset + start, end - start)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn splitAt(mid: Int) -> local SlicePair<T> {
+        if mid < 0 or mid > self.len {
+            __trap("MutSlice splitAt index out of bounds")
+        }
+        return SlicePair<T>(
+            Slice<T>(self.buf, self.offset, mid),
+            Slice<T>(self.buf, self.offset + mid, self.len - mid)
+        )
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T> {
+        if mid < 0 or mid > self.len {
+            __trap("MutSlice splitAtMut index out of bounds")
+        }
+        return MutSlicePair<T>(
+            MutSlice<T>(mut self.buf, self.offset, mid),
+            MutSlice<T>(mut __bufMutDup(mut self.buf), self.offset + mid, self.len - mid)
+        )
     }
 
     @sideEffects(none)
@@ -129,4 +294,10 @@ public local object MutSlice<T> {
         }
         return out
     }
+}
+
+@lifetime(immortal)
+@pure
+public fn emptySlice<T>() -> local Slice<T> {
+    return Slice<T>(__bufEmpty<T>(), 0, 0)
 }

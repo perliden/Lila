@@ -196,10 +196,11 @@ Operators are evaluated according to the following precedence levels (highest to
 | **6. Bitwise AND** | `bitAnd` | **Left** | Fixed-width bitwise AND | `I bitAnd I -> I` (same `Integer` type `I`)<br>Or custom `operator bitAnd` |
 | **7. Bitwise XOR** | `bitXor` | **Left** | Fixed-width bitwise XOR | `I bitXor I -> I` (same `Integer` type `I`)<br>Or custom `operator bitXor` |
 | **8. Bitwise OR** | `bitOr` | **Left** | Fixed-width bitwise OR | `I bitOr I -> I` (same `Integer` type `I`)<br>Or custom `operator bitOr` |
-| **9. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool` (supported non-`Void` types; excludes function types and un-overridden composites containing function types)<br>`N [<, <=, >, >=] N -> Bool` (same numeric type `N`)<br>Or custom `operator ==` / `!=` / `<` / `<=` / `>` / `>=` (any non-`Void` return type) |
-| **10. Boolean AND** | `and` | **Left** | Short-circuiting Boolean conjunction | `Bool and Bool -> Bool` |
-| **11. Boolean XOR** | `xor` | **Left** | Boolean exclusive OR | `Bool xor Bool -> Bool` |
-| **12. Boolean OR** | `or` | **Left** | Short-circuiting Boolean disjunction | `Bool or Bool -> Bool` |
+| **9. Range** | `..`, `..<` | **Non-associative** | Closed (`[start, end]`) and half-open (`[start, end)`) integer ranges | `I .. I -> ClosedRange<I>`, `I ..< I -> Range<I>` (same `Integer` type `I`) |
+| **10. Comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` | **Non-associative** | Equality and relative ordering | `T == T -> Bool`, `T != T -> Bool` (supported non-`Void` types; excludes function types and un-overridden composites containing function types)<br>`N [<, <=, >, >=] N -> Bool` (same numeric type `N`)<br>Or custom `operator ==` / `!=` / `<` / `<=` / `>` / `>=` (any non-`Void` return type) |
+| **11. Boolean AND** | `and` | **Left** | Short-circuiting Boolean conjunction | `Bool and Bool -> Bool` |
+| **12. Boolean XOR** | `xor` | **Left** | Boolean exclusive OR | `Bool xor Bool -> Bool` |
+| **13. Boolean OR** | `or` | **Left** | Short-circuiting Boolean disjunction | `Bool or Bool -> Bool` |
 
 ### Built-In Equality Summary
 | Type | Built-In `==` / `!=` Behavior |
@@ -232,8 +233,9 @@ Operators are evaluated according to the following precedence levels (highest to
 > **Disambiguating `<` vs. Generic Arguments**:
 > - After an identifier in expression position, `<...>` parses as a generic argument list when followed by `(...)` (e.g., `f<Int32>(x)`) or `.Variant` (e.g., `Result<Int, String>.Ok(1)`) and the bracketed tokens form valid type or compile-time arguments; otherwise `<` parses as the less-than operator (`a < b`).
 >
-> **Range Separator (`..`)**:
-> - `..` is not a general expression operator; it appears only as the closed-range separator in `for var in start..end { ... }` statements, where `start` and `end` are full expressions (for example, `0..n - 1` parses as `0..(n - 1)`).
+> **Range Operators (`..` and `..<`)**:
+> - `start..end` produces a closed (inclusive) `ClosedRange<T>` value `[start, end]`, and `start..<end` produces a half-open (exclusive end) `Range<T>` value `[start, end)`, where both bounds share an `Integer` type `T` (defaulting untyped integer literals to `Int` / `Int64`). Both are non-associative (`a..b..c` is a syntax error) and sit below bitwise OR (`0..n - 1` parses as `0..(n - 1)`) and above comparisons (`r == 0..<5`).
+> - Open-ended forms (`start..`, `..<end`, `..end`, `..`) are valid strictly inside bracket slicing expressions (`c[start..]`, `c[..<end]`, `c[..end]`, `c[..]`).
 
 ---
 
@@ -476,20 +478,33 @@ while count > 0 {
 ```
 
 #### Range-based and Collection For Loops
-`for` supports both closed integer ranges (`start..end`) and collection iteration:
+`for` supports integer ranges (`start..end`, `start..<end`, or any stored `Range<T>` / `ClosedRange<T>`), by-value collection iteration, and borrowed local iteration:
 
 ```lila
 for i in 1..5 {
     println(i)
 }
 
+for i in 0..<5 {
+    println(i)
+}
+
 for item in [10, 20, 30] {
     println(item)
 }
+
+for local item in items {
+    println(item.val)
+}
+
+for local mut item in items {
+    item.val := item.val + 1
+}
 ```
-- **Closed Range (`start..end`)**: Range bounds `start` and `end` are evaluated once before iteration begins and must share the same integer type (defaulting to `Int` / `Int64` when untyped literals are used). If `start > end`, the loop executes 0 times. When the loop counter reaches `end` (including type maximums such as `2147483647..2147483647` for `Int32`), the loop terminates immediately without performing an overflowing increment.
-- **Collection Iteration (`for item in collection`)**: Iterates sequentially over elements of any collection providing `count() -> Int` and `get(Int) -> T` (such as `Array<T>` and `FixedArray<T, N>`).
-- In both forms, the loop variable is an immutable local binding scoped to each iteration.
+- **Integer Ranges (`start..end`, `start..<end`, `Range<T>`, `ClosedRange<T>`)**: Bounds are evaluated once before iteration begins and must share an `Integer` type (defaulting to `Int` / `Int64`). If `start > end` (for `ClosedRange`) or `start >= end` (for `Range`), the loop executes 0 times. Both closed and half-open loops handle type limits such as `Int.max` and `Int.min` natively without overflow. `for local [mut]` over a scalar range is a compile-time error.
+- **By-Value Collection Iteration (`for item in collection`)**: Iterates sequentially over elements of any collection providing `count() -> Int` and `get(Int) -> T`. Places a lexical **Read lock** on the iterated collection and its root provenance (`LP007`) for the duration of the loop body (forbidding mutations such as `nums.clear()` or `ms.set(...)`, while rejecting non-copyable elements with `LP011`).
+- **Borrowed Iteration (`for local item in c` and `for local mut item in c`)**: Zero-copy iteration binding `item` as `local ptr T` (via `at(i)`) or `local mut ptr T` (via `atMut(i)`). Requires explicit conformance to `Contiguous<T>` (`for local`) or `MutContiguous<T>` (`for local mut`)—structural duck typing is rejected (`LP009`). Places a Read lock (`for local`) or Exclusive lock (`for local mut`) on `c` and its root provenance; `for local mut` additionally requires a mutable, addressable collection (`LP004`). Returning the loop variable from a `@lifetime(...)`-annotated function is permitted when provenance traces to a listed parameter, and rejected for temporary collections (`LP005`). Supports `isolated` fields in `self`.
+- In all forms, the loop variable binding itself is immutable (`let`) and scoped to each iteration.
 
 #### Loop Control (`break` and `continue`)
 - `break`: Immediately terminates the innermost enclosing loop (`while` or `for`), including when executed inside an `if` or `match` arm.
@@ -538,13 +553,13 @@ if count > 0 {
 
 ## 5.5 Standard Library, Imports & Collections
 
-LILA provides primitive types (`Int*`, `UInt*`, `Float*`, `String`, `Bool`, `Void`), `Optional<T>`, and `Result<T, E>` globally, re-exports core helpers (`Array`, `FixedArray`, `assert`, `assertEq`, `panic`, `print`, `println`) via `std.prelude`, and organizes standard modules under `LilaStandardLibrary/std/`.
+LILA provides primitive types (`Int*`, `UInt*`, `Float*`, `String`, `Bool`, `Void`), `Optional<T>`, and `Result<T, E>` globally, re-exports core helpers (`Array`, `FixedArray`, `Slice`, `MutSlice`, `Contiguous`, `MutContiguous`, `StringSlice`, `assert`, `assertEq`, `panic`, `print`, `println`) via `std.prelude`, and organizes standard modules under `LilaStandardLibrary/std/`.
 
 ### Module Imports (`import`)
 Top-level `import` declarations load standard-library directories (`import Collections`) or individual module files (`import Collections.Array`, `import Collections.FixedArray`). Duplicate imports are deduplicated and cyclic imports are rejected at compile time.
 
 ### `FixedArray<T, comptime N: Int>`
-Fixed-size, inline-compatible value-semantic array with a compile-time non-negative size `N`:
+Fixed-size, inline-compatible value-semantic array implementing `IndexedCollection` and `MutContiguous<T>` (and thus `Contiguous<T>`) with a compile-time non-negative size `N`:
 ```lila
 import Collections
 
@@ -553,11 +568,11 @@ println(fixed.count())     // 4
 fixed[1] := 25             // Desugars to fixed.set(1, 25)
 println(fixed[1])          // 25
 ```
-- **API**: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`.
+- **API**: `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`, scoped callbacks `withSlice(start, end, body)` and `mutating fn withMutSlice(start, end, body)`, and zero-copy views `slice(start: Int, end: Int) -> local Slice<T>`, `asSlice() -> local Slice<T>`, `mutSlice(start: Int, end: Int) -> local MutSlice<T>`, and `asMutSlice() -> local MutSlice<T>`.
 - **Indexing & Iteration**: `a[i]` desugars to `a.get(i)`; `a[i] := v` requires a mutable l-value and desugars to `a.set(i, v)`.
 
 ### `Array<T>`
-Dynamically sized, contiguous value-semantic array:
+Dynamically sized, contiguous value-semantic array implementing `IndexedCollection` and `MutContiguous<T>` (and thus `Contiguous<T>`):
 ```lila
 import Collections
 
@@ -571,9 +586,53 @@ for n in numbers {
 }
 numbers.clear()
 ```
-- **API**: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`, `mutating fn add(value: T)`, `mutating fn remove(at: Int) -> T`, `mutating fn clear()`.
+- **API**: `init()`, `count() -> Int`, `capacity() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T`, `mutating fn set(index: Int, value: T)`, `mutating fn add(value: T)`, `mutating fn remove(at: Int) -> T`, `mutating fn clear()`, scoped callbacks `withSlice(start, end, body)` and `mutating fn withMutSlice(start, end, body)`, and zero-copy views `slice(start: Int, end: Int) -> local Slice<T>`, `asSlice() -> local Slice<T>`, `mutSlice(start: Int, end: Int) -> local MutSlice<T>`, and `asMutSlice() -> local MutSlice<T>`.
 - **Literals & Inference**: Non-empty literals `[10, 20, 30]` infer `Array<T>`; empty `[]` requires an explicit `Array<T>` or `FixedArray<T, 0>` type context.
 - **Value Semantics & Equality**: Copying or passing an `Array<T>` or `FixedArray<T, N>` preserves value semantics (no implicit reference counting or copy-on-write). `==` and `!=` compare active elements logically when `T` supports equality. Both `Array<T>` and `FixedArray<T, N>` are supported in `comptime` code and can be returned from `comptime fn`s.
+
+### Zero-Copy Scoped Views (`Slice<T>`, `MutSlice<T>`, `SlicePair<T>`, `MutSlicePair<T>`, `StringSlice`), `std.ranges` & Contiguous Typespecs
+Both `Array<T>` and `FixedArray<T, comptime N: Int>` support scoped zero-copy views tied lexically to their backing container (see [Local Access, Scoped Views & `@lifetime(...)`](#local-access-scoped-views-local-object--local-struct--lifetime)):
+
+- **Callback Slicing (`withSlice` / `withMutSlice`)**: Invokes a non-escaping callback directly with a `local Slice<T>` (`withSlice(start, end, body)`) or `local MutSlice<T>` (`withMutSlice(start, end, body)`), locking the container for the duration of the callback and forbidding the view from returning (`LP005`) or capturing into escaping closures (`LP008`).
+- **`Contiguous<T>` and `MutContiguous<T>`**: Behavioral typespecs in `std.collections` (implemented explicitly by `Array<T>`, `FixedArray<T, N>`, `Slice<T>`, and `MutSlice<T>`):
+  - `Contiguous<T>` requires `count() -> Int`, `@lifetime(self) fn asSlice() -> local Slice<T>`, `@lifetime(self) fn at(index: Int) -> local ptr T`, and `@lifetime(self) fn splitAt(mid: Int) -> local SlicePair<T>`.
+  - `MutContiguous<T>` refines `Contiguous<T>` and adds `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) mutating fn atMut(index: Int) -> local mut ptr T`, `mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>`.
+- **Zero-Copy Element Borrowing & Swapping (`at`, `atMut`, `swap`)**: `at(i)` returns a read-locked `local ptr T`, `atMut(i)` returns an exclusively locked `local mut ptr T` (forbidding `takes` on the borrowed element), and `swap(i, j)` exchanges slots directly in place with zero copies or `deinit` calls—enabling `Array` and `MutSlice` of non-copyable elements (`single ptr WorkItem`, `deinit` types, and `synchronized object`s). Calling value-copying methods (`get`, `tryGet`, `first`, `last`, `clone`, `appendAll`, `toArray`) on collections of non-copyable elements remains rejected (`LP002` / `LP011`).
+- **Disjoint Splitting (`splitAt` / `splitAtMut`, `SlicePair<T>`, `MutSlicePair<T>`)**: Splits `[0, len)` into `[0, mid)` (`left`) and `[mid, len)` (`right`) (trapping if `mid < 0` or `mid > len`). `SlicePair<T>` and `MutSlicePair<T>` are `local struct`s exported from `std.collections` and `std.prelude`. While `pair` locks the whole backing container, LILA tracks field-path-disjoint exclusivity so `pair.left` and `pair.right` can be passed, mutated simultaneously (e.g., `swapHalves(mut pair.left, mut pair.right)`), and recursively split (`pair.left.splitAtMut(k)` alongside `pair.right`).
+- **`Slice<T>`** (`local object Slice<T>`): Copyable, read-only contiguous window over `Array<T>` or `FixedArray<T, N>`. Provides `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T` (`win[i]`), `at(index)`, `@lifetime(copy self) fn slice(start: Int, end: Int) -> local Slice<T>`, `splitAt(mid)`, and `toArray() -> Array<T>`. Holding a `Slice<T>` places a **Read lock** on its backing container (`LP007`). `emptySlice<T>() -> local Slice<T>` (`@lifetime(immortal)`) produces an empty slice without locking any container.
+- **`MutSlice<T>`** (`local object MutSlice<T>`): Non-copyable (`LP011`), exclusive mutable contiguous window over `Array<T>` or `FixedArray<T, N>`. Provides `count()`, `isEmpty()`, `get(index)` (`win[i]`), `mutating fn set(index, value)` (`win[i] := v`), `at(index)`, `atMut(index)`, `swap(i, j)`, `@lifetime(copy self) fn slice(start, end) -> local Slice<T>`, `@lifetime(copy self) mutating fn mutSlice(start, end) -> local MutSlice<T>`, `splitAt(mid)`, `splitAtMut(mid)`, and `toArray() -> Array<T>`. Functions taking a mutable slice declare `var param: local MutSlice<T>` (or `local mut ptr MutSlice<T>` with `mut` at the call site). Holding a `MutSlice<T>` places an **Exclusive lock** on its backing container (`LP007`).
+- **`StringSlice`** (`local object StringSlice`, exported by `std.string` and `std.prelude`): Zero-copy, read-only UTF-8 byte window over a `String`. Created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte: Int, endByte: Int) -> local StringSlice`, and `toString() -> String`. Byte ranges are runtime-validated against string bounds and UTF-8 scalar boundaries (`__trap` on invalid range or mid-code-point split).
+- **`Range<T: Integer>`, `ClosedRange<T: Integer>` (`std.ranges`, re-exported by `std.prelude`), & Bracket Slicing Sugar**: Value structs created by `start..<end` and `start..end`, supporting `==`/`!=`, `comptime`, and custom formatting (`0..<5`, `1..5`). `Array`, `FixedArray`, `Slice`, and `MutSlice` support read-only bracket slicing (`c[start..<end]`, `c[start..end]`, `c[r]` where `r` is `Range<Int>` / `ClosedRange<Int>`, `c[start..]`, `c[..<end]`, `c[..end]`, and `c[..]`), returning `local Slice<T>` and Read-locking `c`. Non-`Int` ranges (e.g. `Range<Int32>`), assigning to a bracket slice (`c[1..<3] := ...`), and bracket slicing on `String` / `StringSlice` (kept strictly on byte-named helpers) are rejected at compile time.
+
+```lila
+fn sumSlice(s: local Slice<Int>) -> Int {
+    var total := 0
+    var i := 0
+    while i < s.count() {
+        total := total + s[i]
+        i := i + 1
+    }
+    return total
+}
+
+fn scaleInPlace(var data: local MutSlice<Int>, factor: Int) {
+    var i := 0
+    while i < data.count() {
+        data[i] := data[i] * factor
+        i := i + 1
+    }
+}
+
+fn main() {
+    var nums: Array<Int> := [10, 20, 30, 40]
+    {
+        var win := nums.mutSlice(1, 3)   // Exclusive lock on `nums` (LP007)
+        scaleInPlace(win, 2)             // Modifies nums[1..3] in place -> [40, 60]
+    }                                    // `win` drops out of scope -> lock released
+    let ro := nums.asSlice()             // Read lock on `nums`
+    println(sumSlice(ro))                // 150
+}
+```
 
 ---
 
@@ -591,7 +650,7 @@ A pointer type is written `[local] [single | multiple] [mut] ptr T`, always in t
 | `single mut ptr T` (or `mut ptr T`) | Exactly one | Read and write | Same as above |
 | `multiple ptr T` | Any number | Read-only for every holder | Garbage collected (tracing) |
 | `multiple mut ptr T` | Any number | Read and write through every holder | Garbage collected (tracing) |
-| `local ptr T`, `local mut ptr T`, `local multiple ptr T` | Borrowed from the caller | See [Local Access](#local-access-parameters-only) | None: the caller keeps ownership |
+| `local ptr T`, `local mut ptr T`, `local multiple ptr T` | Borrowed from the caller | See [Local Access, Scoped Views & `@lifetime(...)`](#local-access-scoped-views-local-object--local-struct--lifetime) | None: the caller keeps ownership |
 
 - **`single`** is the default kind: `ptr T` means `single ptr T` and `mut ptr T` means `single mut ptr T`. `multiple` is never inferred and must always be written.
 - **Read-only by default**: without `mut`, nothing can modify the pointee through that pointer. `mut` is part of the pointer type and is independent of `let` / `var`: `let` / `var` decide whether the *variable* can be reassigned, while `mut` decides whether the *pointee* can be changed.
@@ -643,17 +702,37 @@ fn main() {
 }
 ```
 
-### Local Access (Parameters Only)
+### Local Access, Scoped Views (`local object` / `local struct`) & `@lifetime(...)`
 
-`local` access is temporary: the callee may use the value during the call, and the caller keeps ownership.
+`local` values are second-class, stack-scoped borrows: the caller retains ownership, and the value cannot outlive the scope or parameter provenance from which it was borrowed.
 
-- `local ptr T`: read-only temporary access.
-- `local mut ptr T`: read-write temporary access. The caller writes `mut` at the call site.
-- `local multiple ptr T`: a **read-only view** that accepts any pointer to `T`, including a mutable one. It does not promise that the data cannot change through other mutable aliases that exist elsewhere.
-- `local mut multiple ptr T` (temporary mutable access to shared data) is **not allowed** for now.
-- `local` is currently a **parameter mode only**. It is not a type for variables, fields, or return values.
-- **Local access cannot escape.** It cannot be returned, stored in a variable that outlives the call, stored in a field or global, or captured by a closure that outlives the call. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
-- `local` is expected to be the common parameter mode. A parameter that requires a plain `multiple ptr` is expected to be rare.
+- **Local pointer modes**:
+  - `local ptr T`: read-only temporary access.
+  - `local mut ptr T`: read-write temporary access (non-copyable). The caller writes `mut` at the call site.
+  - `local multiple ptr T`: a **read-only view** that accepts any pointer to `T`, including a mutable one (`multiple mut ptr T` coerces only to `local multiple ptr T`, never `local ptr T` or `local mut ptr T` — `LP009`). Borrowing views (`slice`, `mutSlice`, `at`, `atMut`, `splitAt`, `splitAtMut`, `for local [mut]`) and `@lifetime(...)` provenance along any path traversing `multiple mut ptr` or `local multiple ptr` are rejected (`LP009`).
+  - `local mut multiple ptr T` (temporary mutable access to shared data) is **not allowed** (`LP006`).
+  - **2-level nested pointers & `synchronized object` local slots**: `local [mut] ptr (single [mut] ptr U)` and `local [mut] ptr (multiple [mut] ptr U)` are valid types for container element borrows (`at`, `atMut`, `for local [mut]`), auto-dereferencing on field access, method calls, and call arguments. Heap pointers (`single` / `multiple`) cannot point to a `synchronized object`, while stack-scoped `local [mut] ptr MySyncObj` slots are permitted.
+- **General transitive read-only rule on read-only borrows**: Reaching a nested `single mut ptr` field through any read-only borrow (such as `local ptr T`, an automatic read-only value parameter, read-only `self`, `at(i)`, `for local`, or a top-level `let` global) treats that nested pointer as read-only (`LP003` / `LP004`). Direct local `let p: single mut ptr T` bindings retain shallow mutability. (`synchronized object` fields reached through read-only paths remain callable.)
+- **Stack-bound `local [mut] ptr` bindings**: Non-multiple `local ptr T` and fresh `local mut ptr T` views returned by calls (such as `at(i)` / `atMut(i)`) may be bound in local `let` / `var` variables, governed by lexical borrow locks and non-escape checks.
+- **`local object` and `local struct` composite views**: Composite declarations prefixed with `local` (`local object Slice<T>`, `local struct SlicePair<T>`, `local struct MutSlicePair<T>`) may store `local [mut|multiple] ptr` fields and other `local` composite fields. Type annotations on parameters, local bindings, and `@lifetime`-bound returns write `local TypeName` (e.g., `local Slice<Int>`, `var win: local MutSlice<Int>`). Ordinary non-`local` `object`s, `struct`s, and `union`s cannot store `local` fields (`LP008`).
+- **Non-escape invariants (`LP005`, `LP008`)**: Any `local` pointer or `local` composite value cannot be assigned to globals, stored in fields of non-`local` types, captured by escaping closures (`LP008`), transferred across `LiThreads.launch` (enforced via `reflect.isLocal(T)`), or returned upward unless governed by `@lifetime(...)`. Assigning a `local` view into a `var` view or `local struct` field requires every provenance root to live in the same or an enclosing scope (`LP005`). `invocation f(args...)` inherits borrow locks for any `local` views it captures and keeps them active for the lifetime of the `invocation` binding. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
+- **Copyability is orthogonal to locality**: A `local` composite whose fields are copyable (such as `Slice<T>`, `SlicePair<T>`, or `StringSlice`, which contain only `local ptr` and scalar fields) can be copied freely within its lexical scope. Any `local` composite containing a `local mut ptr` (such as `MutSlice<T>` or `MutSlicePair<T>`) is **non-copyable** (`LP011`) to preserve exclusive write access; mutable view parameters are written `var param: local View` (or `local mut ptr View` with `mut`).
+- **Declaration-local `@lifetime(...)` provenance**: Functions and methods returning a `local` view tie the returned view's lifetime directly to input parameter provenance using `@lifetime(...)`—without generic lifetime parameters:
+  - **Method defaults**: Non-mutating `object` methods returning a `local` view default implicitly to `@lifetime(self)`; `mutating fn` methods returning a `local` view default implicitly to `@lifetime(mut self)`. Returning a mutable `local` view requires `@lifetime(mut ...)` or `@lifetime(copy ...)` on a mutable `local` source (`LP004`).
+  - **Free functions**: Must explicitly declare `@lifetime(...)` listing every parameter from which the returned view may originate (`LP005`), unless `@lifetime(immortal)` applies.
+  - **`@lifetime(immortal)`**: Permits returning a read-only `local` view backed solely by an empty view (`__bufEmpty`, `emptySlice<T>()`, `emptyStringSlice()`), a string literal, an immutable top-level `let` global without `single mut ptr` / `multiple mut ptr`, or another `@lifetime(immortal)` call, without locking any caller argument. Forbidden on mutable return types (`LP004`) and local / `var`-global sources (`LP005`).
+  - **`@lifetime(copy source)`**: Copies/inherits root provenance from a non-multiple `local` parameter `source` (including `self`) without locking immutable view bindings (`Slice`, `StringSlice`, `local ptr`), enabling slice-narrowing loops (`s := s.slice(1, s.count())`, `ms := ms.mutSlice(1, ms.count())`) via atomic self-reassignment. May be freely mixed with standard dependencies (e.g., `@lifetime(copy a, b)`).
+  - **Multi-parameter union & transitivity**: `@lifetime(a, b)` unions provenance from both parameters so the caller keeps both locked; derived views propagate provenance transitively back to their intermediate mutable views (`MutSlice`) and root containers (`nums`), and `for local [mut]` loops permit early provenanced returns under `@lifetime(...)`.
+
+```lila
+@lifetime(a, b)
+fn pickSlice(a: local ptr Array<Int>, b: local ptr Array<Int>, useFirst: Bool) -> local Slice<Int> {
+    if useFirst {
+        return a.asSlice()
+    }
+    return b.asSlice()
+}
+```
 
 ### Converting Between Pointer Types
 
@@ -694,18 +773,21 @@ The reasons behind the "No" entries: a type with `deinit` must be destroyed at a
 
 ### Non-Copyable Values
 
-A value is **non-copyable** if it has a `deinit`, holds a `single [mut] ptr`, or contains a non-copyable value. Non-copyable values cannot be duplicated by assignment, by passing them as ordinary arguments, by element extraction from collections (`get`, `a[i]`, `for..in`), or as operands of custom operators. They can only be moved with `takes`, constructed in place from a fresh expression, or accessed through `local` access. A collection (`__Buffer<T>`, `Array<T>`, `FixedArray<T, N>`) of non-copyable elements is itself non-copyable.
+A value is **non-copyable** if it has a `deinit`, holds a `single [mut] ptr` or `local mut ptr`, or contains a non-copyable value (such as `local object MutSlice<T>`). Non-copyable values cannot be duplicated by assignment, by passing them as ordinary arguments, by element extraction from collections (`get`, `a[i]`, `for..in`), or as operands of custom operators. They can only be moved with `takes` (for owned `single` pointers), constructed in place from a fresh expression, or accessed through `local` access / `var` view parameters (`LP011`). A collection (`__Buffer<T>`, `Array<T>`, `FixedArray<T, N>`) of non-copyable elements is itself non-copyable.
 
-### Exclusivity
+### Exclusivity & Lexical Borrow Locks (`LP007`)
 
-Within a single call or expression, LILA rejects overlapping access to the same data when at least one of the accesses can modify it:
+LILA enforces exclusivity both within individual call expressions and across the lexical lifetime of any bound `local` view:
 
-- A mutable access (`mut x`, a `mutating` method receiver, a `local mut ptr` argument) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
-- A mutating method call checks its receiver against its arguments: arguments rooted at `self` may not overlap the data the method modifies.
-- A mutable global may not be passed into a call whose effects include `@sideEffects(State)`, because the callee could reach the same global through a second route.
-- Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed.
-
-Exclusivity is checked statically within a call. It does not restrict `multiple mut ptr`, whose purpose is shared mutation.
+- **Within-call exclusivity**: A mutable access (`mut x`, a `mutating` method receiver, a `local mut ptr` argument, or a `var` mutable view parameter) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
+- **Method receiver vs. arguments**: A mutating method call checks its receiver against its arguments: arguments rooted at `self` may not overlap the data the method modifies.
+- **Mutable globals & `@sideEffects(State)`**: A mutable global may not be passed into a call whose effects include `@sideEffects(State)`, because the callee could reach the same global through a second route.
+- **Lexical borrow locks (`LP007`)**: Binding a `local` view returned under `@lifetime(...)` locks its root container(s) (and intermediate mutable views such as `MutSlice`) for the remainder of the view's lexical scope (`{ ... }` blocks release locks when exited):
+  - **Read lock** (e.g., `let win := nums.slice(1, 3)`, `nums[1..<3]`, `nums.at(0)`, `let ss := asSlice(s)`, or `for [local] item in c`): multiple concurrent reads and additional read-only views are allowed, while any mutation (`nums.add(4)`), `mutSlice`, `atMut`, `splitAtMut`, or ownership transfer (`takes`) fails with `LP007`.
+  - **Exclusive lock** (e.g., `var win := nums.mutSlice(1, 3)`, `nums.atMut(0)`, `var p := nums.splitAtMut(2)`, or `for local mut item in c`): both direct reads (`nums[0]`) and mutations on the locked root fail with `LP007` until the mutable view leaves scope.
+  - **Field-path-disjoint exclusivity**: Accessing distinct non-overlapping fields of a `local struct` (such as `pair.left` and `pair.right` produced by `splitAtMut`) in the same call or alongside recursive sub-splits (`var sub := pair.left.splitAtMut(k)`) is allowed, while overlapping paths (`pair.left` with `pair.left` or whole `pair`) remain rejected (`LP007`).
+  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read or Exclusive borrow lock, calling any function whose effective side effects include `@sideEffects(State)` fails (`LP007`); `@pure` calls and calls with non-`State` effects (such as `@sideEffects(IO.Console)`) remain allowed.
+- Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed. Exclusivity does not restrict `multiple mut ptr`, whose purpose is shared mutation.
 
 ### Planned: Taking a Pointer Out of a Field
 
@@ -1042,7 +1124,7 @@ Inside `comptime` contexts (and abstractly inside generic functions or `takes co
 | `reflect.name(T)` | `String` canonical display name of type `T` |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, `"invocation"`, `"threadHandle"`, or `"primitive"`) |
 | `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isSynchronized(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
-| `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` |
+| `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isLocal(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` (`reflect.isLocal(T)` returns `true` for any `local` pointer, `local object`/`local struct`, local closure, or alias resolving to a `local` type; used by `std.threads.launch` to reject non-transferable `local` views) |
 | `reflect.pointerAccess(T)` | `String` (`"single"`, `"multiple"`, `"local"`, or `""`) |
 | `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner/element/underlying type handle |
 | `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
@@ -1337,9 +1419,9 @@ See the complete specification in [Specifications/WHERE_MODULES.md](../Specifica
 
 The following features remain outside the current language version:
 1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Additional Concurrency & Isolation Extensions**: Channels/message passing, manual locking, moving out of `isolated` fields (planned via `Optional<single ptr T>`, see Section 5.6), and borrowed views/slices/iterators are planned future features not yet implemented (Phase 1 `invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, `join`, and `synchronized object` are implemented).
+2. **Additional Concurrency & Isolation Extensions**: Channels/message passing, manual locking, and moving out of `isolated` fields (planned via `Optional<single ptr T>`, see Section 5.6) are planned future features not yet implemented (`invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, `join`, `synchronized object`, and Phase 1–2 scoped views `local object` / `local struct`, `@lifetime(...)`, `Slice<T>`, `MutSlice<T>`, `StringSlice` are implemented).
 3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
 4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
 5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
 6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-7. **Additional Syntax & Static Analyses**: Static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and returning borrowed views (`-> borrow T`) / Copy-on-Write (future options noted in [Specifications/READ_ONLY_BORROWS_PLAN.md](../Specifications/READ_ONLY_BORROWS_PLAN.md)).
+7. **Planned Extensions (Locality Polymorphism & Future Syntax)**: Stage 3B locality-polymorphic generics (`<local? T>`, fallible borrowed lookups on `Optional`/`Result`), static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and alternative borrow/COW designs noted in [Specifications/READ_ONLY_BORROWS_PLAN.md](../Specifications/READ_ONLY_BORROWS_PLAN.md).

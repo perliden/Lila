@@ -1118,30 +1118,48 @@ extension LilaTypeChecker {
                         reason: "method '\(methodReq.name)' returns a local view whose '@lifetime' must match the typespec requirement"
                     )
                 }
-                for implSrc in implSources {
-                    let matchedReq: LilaLifetimeSource?
-                    if implSrc.paramName == "self" {
-                        matchedReq = reqSources.first(where: { $0.paramName == "self" })
-                    } else if let implIdx = impl.params.firstIndex(where: { $0.name == implSrc.paramName }),
-                              implIdx < methodReq.params.count {
-                        let reqParamName = methodReq.params[implIdx].name
-                        matchedReq = reqSources.first(where: { $0.paramName == reqParamName })
-                    } else {
-                        matchedReq = nil
-                    }
-                    guard let reqSrc = matchedReq else {
-                        throw LilaCompileError.conformanceViolation(
-                            type: type.descriptionName,
-                            typespec: typespecDisplay,
-                            reason: "method '\(methodReq.name)' '@lifetime' depends on '\(implSrc.paramName)', which is not allowed by the typespec"
-                        )
-                    }
-                    if implSrc.isMutable && !reqSrc.isMutable {
-                        throw LilaCompileError.conformanceViolation(
-                            type: type.descriptionName,
-                            typespec: typespecDisplay,
-                            reason: "method '\(methodReq.name)' '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
-                        )
+                let implIsImmortal = implSources.contains(where: { $0.isImmortal })
+                let reqIsImmortal = reqSources.contains(where: { $0.isImmortal })
+                if reqIsImmortal && !implIsImmortal {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "method '\(methodReq.name)' must declare '@lifetime(immortal)' to satisfy the typespec"
+                    )
+                }
+                if !implIsImmortal {
+                    for implSrc in implSources {
+                        let matchedReq: LilaLifetimeSource?
+                        if implSrc.paramName == "self" {
+                            matchedReq = reqSources.first(where: { $0.paramName == "self" })
+                        } else if let implIdx = impl.params.firstIndex(where: { $0.name == implSrc.paramName }),
+                                  implIdx < methodReq.params.count {
+                            let reqParamName = methodReq.params[implIdx].name
+                            matchedReq = reqSources.first(where: { $0.paramName == reqParamName })
+                        } else {
+                            matchedReq = nil
+                        }
+                        guard let reqSrc = matchedReq else {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' '@lifetime' depends on '\(implSrc.paramName)', which is not allowed by the typespec"
+                            )
+                        }
+                        if implSrc.isMutable && !reqSrc.isMutable && !reqSrc.isCopy {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
+                            )
+                        }
+                        if reqSrc.isCopy && !implSrc.isCopy {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' must declare '@lifetime(copy \(implSrc.paramName))' to match the typespec"
+                            )
+                        }
                     }
                 }
             }
@@ -1984,9 +2002,19 @@ extension LilaTypeChecker {
                 body: try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             )
 
-        case .forEachLoop(let varName, let collection, let body):
+        case .forRangeLoop(let varName, let start, let end, let isInclusive, let body):
+            return .forRangeLoop(
+                varName: varName,
+                start: try substituteExpr(start, map: map, selfType: selfType, ctx: ctx),
+                end: try substituteExpr(end, map: map, selfType: selfType, ctx: ctx),
+                isInclusive: isInclusive,
+                body: try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+            )
+
+        case .forEachLoop(let varName, let mode, let collection, let body):
             return .forEachLoop(
                 varName: varName,
+                mode: mode,
                 collection: try substituteExpr(collection, map: map, selfType: selfType, ctx: ctx),
                 body: try body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
             )
@@ -2321,6 +2349,21 @@ extension LilaTypeChecker {
             return .subscriptAccess(
                 target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
                 index: try substituteExpr(index, map: map, selfType: selfType, ctx: ctx)
+            )
+
+        case .rangeExpr(let start, let end, let isInclusive):
+            return .rangeExpr(
+                start: try substituteExpr(start, map: map, selfType: selfType, ctx: ctx),
+                end: try substituteExpr(end, map: map, selfType: selfType, ctx: ctx),
+                isInclusive: isInclusive
+            )
+
+        case .rangeSlice(let target, let start, let end, let isInclusive):
+            return .rangeSlice(
+                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
+                start: try start.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                end: try end.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
+                isInclusive: isInclusive
             )
 
         case .intrinsicCall(let name, let typeArgs, let args):

@@ -226,7 +226,11 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .string(try resolveReflectTypeValue().descriptionName)
 
         case "kind":
-            let t = try resolveReflectTypeValue()
+            let rawT = try resolveReflectTypeValue()
+            let t: LilaType = {
+                if case .localComposite(let inner) = rawT { return inner }
+                return rawT
+            }()
             if case .custom(let n) = t {
                 if typeEnv.lookupNewtype(n) != nil { return .string("newtype") }
                 if typeEnv.lookupStruct(n) != nil { return .string("struct") }
@@ -253,6 +257,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isSynchronized == true)
         case "isIsolated":
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isIsolated == true)
+        case "isLocal":
+            return .bool(LilaTypeChecker.containsLocalType(try resolveReflectTypeValue(), env: typeEnv))
         case "isUnion":
             return .bool(lookupUnionMeta(try resolveReflectTypeValue()) != nil)
         case "isNewtype":
@@ -654,6 +660,15 @@ public enum LilaVMComptimeEvaluator {
                     body: try lowerStmts(body)
                 )
 
+            case .forRangeLoop(let varName, let start, let end, let isInclusive, let body):
+                return .forRangeLoop(
+                    varName: varName,
+                    start: try lowerExpr(start),
+                    end: try lowerExpr(end),
+                    isInclusive: isInclusive,
+                    body: try lowerStmts(body)
+                )
+
             case .returnStmt(let expr):
                 return .returnStmt(try expr.map { try lowerExpr($0) })
 
@@ -911,6 +926,17 @@ public enum LilaVMComptimeEvaluator {
 
             case .subscriptAccess(let target, let index):
                 return .subscriptAccess(target: try lowerExpr(target), index: try lowerExpr(index))
+
+            case .rangeExpr(let start, let end, let isInclusive):
+                return .rangeExpr(start: try lowerExpr(start), end: try lowerExpr(end), isInclusive: isInclusive)
+
+            case .rangeSlice(let target, let start, let end, let isInclusive):
+                return .rangeSlice(
+                    target: try lowerExpr(target),
+                    start: try start.map { try lowerExpr($0) },
+                    end: try end.map { try lowerExpr($0) },
+                    isInclusive: isInclusive
+                )
 
             case .intrinsicCall(let name, let ta, let args):
                 return .intrinsicCall(name: name, typeArgs: ta, args: try args.map { try lowerExpr($0) })

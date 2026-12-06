@@ -1,5 +1,7 @@
 module std.collections
 
+open std.ranges { Range, ClosedRange }
+
 public typespec IndexedCollection = object {
     type Element
     fn count() -> Int
@@ -71,7 +73,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
         }
-        self.storage := __bufSet<T>(self.storage, index, value)
+        __bufSetMut<T>(mut self.storage, index, value)
     }
 
     public mutating fn reserve(minCapacity: Int) {
@@ -85,14 +87,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         while newCap < minCapacity {
             newCap := newCap * 2
         }
-        var newBuf := __bufAlloc<T>(newCap)
-        var i := 0
-        while i < self.len {
-            let elem := __bufGet<T>(self.storage, i)
-            newBuf := __bufSet<T>(newBuf, i, elem)
-            i := i + 1
-        }
-        self.storage := newBuf
+        __bufResize<T>(mut self.storage, self.len, newCap)
         self.cap := newCap
     }
 
@@ -100,7 +95,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         if self.len >= self.cap {
             self.reserve(self.len + 1)
         }
-        self.storage := __bufSet<T>(self.storage, self.len, value)
+        __bufSetMut<T>(mut self.storage, self.len, value)
         self.len := self.len + 1
     }
 
@@ -109,10 +104,8 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
             return None
         }
         let lastIdx := self.len - 1
-        let val := __bufGet<T>(self.storage, lastIdx)
-        self.storage := __bufClear<T>(self.storage, lastIdx)
         self.len := lastIdx
-        return Some(val)
+        return Some(__bufTake<T>(mut self.storage, lastIdx))
     }
 
     public mutating fn insert(at: Int, value: T) {
@@ -122,13 +115,8 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         if self.len >= self.cap {
             self.reserve(self.len + 1)
         }
-        var i := self.len
-        while i > at {
-            let prev := __bufGet<T>(self.storage, i - 1)
-            self.storage := __bufSet<T>(self.storage, i, prev)
-            i := i - 1
-        }
-        self.storage := __bufSet<T>(self.storage, at, value)
+        __bufShiftRight<T>(mut self.storage, at, self.len)
+        __bufSetMut<T>(mut self.storage, at, value)
         self.len := self.len + 1
     }
 
@@ -136,15 +124,9 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         if at < 0 or at >= self.len {
             __trap("Array remove index out of bounds")
         }
-        let removed := __bufGet<T>(self.storage, at)
-        var i := at
-        while i + 1 < self.len {
-            let next := __bufGet<T>(self.storage, i + 1)
-            self.storage := __bufSet<T>(self.storage, i, next)
-            i := i + 1
-        }
+        let removed := __bufTake<T>(mut self.storage, at)
+        __bufShiftLeft<T>(mut self.storage, at, self.len)
         self.len := self.len - 1
-        self.storage := __bufClear<T>(self.storage, self.len)
         return removed
     }
 
@@ -152,13 +134,25 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         if i < 0 or i >= self.len or j < 0 or j >= self.len {
             __trap("Array swap index out of bounds")
         }
-        if i == j {
-            return
+        __bufSwap<T>(mut self.storage, i, j)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn at(index: Int) -> local ptr T {
+        if index < 0 or index >= self.len {
+            __trap("Array index out of bounds")
         }
-        let a := __bufGet<T>(self.storage, i)
-        let b := __bufGet<T>(self.storage, j)
-        self.storage := __bufSet<T>(self.storage, i, b)
-        self.storage := __bufSet<T>(self.storage, j, a)
+        return __bufAt<T>(self.storage, index)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn atMut(index: Int) -> local mut ptr T {
+        if index < 0 or index >= self.len {
+            __trap("Array index out of bounds")
+        }
+        return __bufAtMut<T>(mut self.storage, index)
     }
 
     public mutating fn reverse() {
@@ -182,6 +176,33 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
 
     @lifetime(self)
     @pure
+    public fn sliceClosed(start: Int, end: Int) -> local Slice<T> {
+        if start < 0 or end < start or end >= self.len {
+            __trap("Array slice range out of bounds")
+        }
+        return Slice<T>(self.storage, start, (end - start) + 1)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn sliceFrom(start: Int) -> local Slice<T> {
+        return self.slice(start, self.len)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn sliceRange(r: Range<Int>) -> local Slice<T> {
+        return self.slice(r.start, r.end)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn sliceClosedRange(r: ClosedRange<Int>) -> local Slice<T> {
+        return self.sliceClosed(r.start, r.end)
+    }
+
+    @lifetime(self)
+    @pure
     public fn asSlice() -> local Slice<T> {
         return Slice<T>(self.storage, 0, self.len)
     }
@@ -199,6 +220,30 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     @sideEffects(none)
     public mutating fn asMutSlice() -> local MutSlice<T> {
         return MutSlice<T>(mut self.storage, 0, self.len)
+    }
+
+    @lifetime(self)
+    @pure
+    public fn splitAt(mid: Int) -> local SlicePair<T> {
+        if mid < 0 or mid > self.len {
+            __trap("Array splitAt index out of bounds")
+        }
+        return SlicePair<T>(
+            Slice<T>(self.storage, 0, mid),
+            Slice<T>(self.storage, mid, self.len - mid)
+        )
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T> {
+        if mid < 0 or mid > self.len {
+            __trap("Array splitAtMut index out of bounds")
+        }
+        return MutSlicePair<T>(
+            MutSlice<T>(mut self.storage, 0, mid),
+            MutSlice<T>(mut __bufMutDup<T>(mut self.storage), mid, self.len - mid)
+        )
     }
 
     public mutating fn appendAll(other: Array<T>) {
@@ -225,7 +270,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     public mutating fn clear() {
         var i := 0
         while i < self.len {
-            self.storage := __bufClear<T>(self.storage, i)
+            __bufClearMut<T>(mut self.storage, i)
             i := i + 1
         }
         self.len := 0

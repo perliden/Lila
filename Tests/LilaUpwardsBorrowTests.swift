@@ -85,7 +85,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
             var nums: Array<Int> := [10, 20, 30, 40, 50]
             let total := nums.withSlice(1, 4, @pure fn (win) -> Int {
                 var s := 0
-                let sub := win.subslice(1, 3)
+                let sub := win.slice(1, 3)
                 var i := 0
                 while i < win.count() {
                     s := s + win[i]
@@ -235,7 +235,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
             {
                 let win := nums.slice(1, 4)
                 let copyWin := win
-                let sub := win.subslice(1, 3)
+                let sub := win.slice(1, 3)
                 println(sumSlice(win))
                 println(sumSlice(copyWin))
                 println(sumSlice(sub))
@@ -251,10 +251,10 @@ final class LilaUpwardsBorrowTests: XCTestCase {
                 scaleInPlace(win, 2)
                 win.set(0, win[0] + 5)
                 {
-                    var sub := win.mutSubslice(1, 3)
+                    var sub := win.mutSlice(1, 3)
                     sub.set(0, 999)
                 }
-                let ro := win.subslice(0, 2)
+                let ro := win.slice(0, 2)
                 println(ro[0])
                 println(ro[1])
                 let copied := win.toArray()
@@ -269,7 +269,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
             var fixed: FixedArray<Int, 4> := [2, 4, 6, 8]
             {
                 let fw := fixed.asSlice()
-                println(sumSlice(fw.subslice(1, 3)))
+                println(sumSlice(fw.slice(1, 3)))
             }
             {
                 var fm := fixed.asMutSlice()
@@ -401,7 +401,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
             {
                 let mid := middleSlice(nums)
                 println(mid[0])
-                let nested := mid.subslice(1, 3)
+                let nested := mid.slice(1, 3)
                 println(nested[0])
                 let pair := SpanPair(left: nums.slice(0, 2), right: mid)
                 println(pair.left[0] + pair.right[2])
@@ -617,12 +617,12 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         }
         """, code: .LP007)
 
-        // 8. Transitive lock via subslice keeps root container locked
+        // 8. Transitive lock via slice keeps root container locked
         await assertPointerError("""
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4]
             let s := nums.asSlice()
-            let sub := s.subslice(1, 3)
+            let sub := s.slice(1, 3)
             nums.add(5)
             println(sub[0])
         }
@@ -689,12 +689,12 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         }
         """, containing: "out of bounds")
 
-        // 4. Slice.subslice out of bounds
+        // 4. Slice.slice out of bounds
         await assertRuntimeTrap("""
         fn main() {
             let nums: Array<Int> := [1, 2, 3, 4]
             let s := nums.slice(1, 3)
-            let bad := s.subslice(0, 3)
+            let bad := s.slice(0, 3)
             println(bad.count())
         }
         """, containing: "out of bounds")
@@ -708,12 +708,12 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         }
         """, containing: "out of bounds")
 
-        // 6. MutSlice.mutSubslice out of bounds
+        // 6. MutSlice.mutSlice out of bounds
         await assertRuntimeTrap("""
         fn main() {
             var nums: Array<Int> := [1, 2, 3]
             var ms := nums.mutSlice(0, 2)
-            var bad := ms.mutSubslice(1, 5)
+            var bad := ms.mutSlice(1, 5)
             bad[0] := 1
         }
         """, containing: "out of bounds")

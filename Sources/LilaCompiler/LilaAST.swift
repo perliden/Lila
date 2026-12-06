@@ -14,6 +14,10 @@ public enum LilaStdlibNames {
     public static let fixedArray = "std.collections.FixedArray"
     public static let slice = "std.collections.Slice"
     public static let mutSlice = "std.collections.MutSlice"
+    public static let contiguous = "std.collections.Contiguous"
+    public static let mutContiguous = "std.collections.MutContiguous"
+    public static let range = "std.ranges.Range"
+    public static let closedRange = "std.ranges.ClosedRange"
     public static let stringSlice = "std.string.StringSlice"
     public static let threadsPrefix = "std.threads."
     public static let threadsLaunch = "std.threads.launch"
@@ -79,18 +83,31 @@ public struct LilaEffectSet: Equatable, Hashable, Sendable {
     }
 }
 
-/// A declaration-local `@lifetime(...)` source entry (`param` or `mut param`).
+/// A declaration-local `@lifetime(...)` source entry (`param`, `mut param`, `copy param`, or `immortal`).
 public struct LilaLifetimeSource: Equatable, Hashable, Sendable {
     public let isMutable: Bool
+    public let isCopy: Bool
+    public let isImmortal: Bool
     public let paramName: String
 
-    public init(isMutable: Bool = false, paramName: String) {
+    public init(
+        isMutable: Bool = false,
+        isCopy: Bool = false,
+        isImmortal: Bool = false,
+        paramName: String
+    ) {
         self.isMutable = isMutable
+        self.isCopy = isCopy
+        self.isImmortal = isImmortal
         self.paramName = paramName
     }
 
+    public static let immortal = LilaLifetimeSource(isImmortal: true, paramName: "immortal")
+
     public var description: String {
-        isMutable ? "mut \(paramName)" : paramName
+        if isImmortal { return "immortal" }
+        if isCopy { return "copy \(paramName)" }
+        return isMutable ? "mut \(paramName)" : paramName
     }
 }
 
@@ -185,6 +202,11 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
 
     public var isLocal: Bool {
         if case .local = self { return true }
+        return false
+    }
+
+    public var isLocalMultiple: Bool {
+        if case .local(isMultiple: true, _) = self { return true }
         return false
     }
 
@@ -1175,6 +1197,10 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case unopenedArrayLiteral([LilaExpr])
     /// Subscript access `target[index]`.
     case subscriptAccess(target: LilaExpr, index: LilaExpr)
+    /// Range expression `start..end` or `start..<end`.
+    case rangeExpr(start: LilaExpr, end: LilaExpr, isInclusive: Bool)
+    /// Bracket range slice expression `target[start..]`, `target[..<end]`, `target[..end]`, `target[..]`.
+    case rangeSlice(target: LilaExpr, start: LilaExpr?, end: LilaExpr?, isInclusive: Bool)
     /// Lowered runtime/compiler intrinsic call (e.g. `__bufAlloc`, `__bufGet`, `__bufSet`, `__bufClear`, `__trap`).
     case intrinsicCall(name: String, typeArgs: [LilaType], args: [LilaExpr])
     /// Lowered contiguous buffer literal (used for array literals and folded comptime collections).
@@ -1266,6 +1292,12 @@ public enum LilaOpenKind: Equatable, Sendable {
     case selective([LilaOpenItem])
 }
 
+public enum LilaForEachMode: Equatable, Hashable, Sendable {
+    case value
+    case localBorrow
+    case localMutBorrow
+}
+
 public indirect enum LilaStmt: Equatable, Sendable {
     case strictnessDirective(LilaStrictnessLevel)
     case documented(doc: String, stmt: LilaStmt)
@@ -1280,7 +1312,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case ifElse(cond: LilaExpr, thenBranch: [LilaStmt], elseBranch: [LilaStmt]?)
     case whileLoop(cond: LilaExpr, body: [LilaStmt])
     case forLoop(varName: String, start: LilaExpr, end: LilaExpr, body: [LilaStmt])
-    case forEachLoop(varName: String, collection: LilaExpr, body: [LilaStmt])
+    case forRangeLoop(varName: String, start: LilaExpr, end: LilaExpr, isInclusive: Bool, body: [LilaStmt])
+    case forEachLoop(varName: String, mode: LilaForEachMode = .value, collection: LilaExpr, body: [LilaStmt])
     case breakStmt
     case continueStmt
     case funcDecl(

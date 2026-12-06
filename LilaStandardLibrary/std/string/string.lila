@@ -248,7 +248,7 @@ public local object StringSlice {
         return self.byteLength == 0
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
     @pure
     public fn subslice(startByte: Int, endByte: Int) -> local StringSlice {
         if startByte < 0 or endByte < startByte or endByte > self.byteLength {
@@ -277,4 +277,10 @@ public fn asSlice(s: local ptr String) -> local StringSlice {
 public fn sliceBytes(s: local ptr String, start: Int, end: Int) -> local StringSlice {
     __strValidateUtf8Range(s, start, end)
     return StringSlice(s, start, end - start)
+}
+
+@lifetime(immortal)
+@pure
+public fn emptyStringSlice() -> local StringSlice {
+    return asSlice("")
 }

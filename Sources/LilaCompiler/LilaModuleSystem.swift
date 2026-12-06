@@ -1199,7 +1199,7 @@ public enum LilaModuleSystem {
             case .whileLoop:
                 if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("while") }
-            case .forLoop, .forEachLoop:
+            case .forLoop, .forRangeLoop, .forEachLoop:
                 if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
                 else { throw LilaCompileError.invalidTopLevelStatement("for") }
             case .breakStmt:
@@ -2897,6 +2897,21 @@ public enum LilaModuleSystem {
                     index: try resolveExpr(index, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
                 )
 
+            case .rangeExpr(let start, let end, let isInclusive):
+                return .rangeExpr(
+                    start: try resolveExpr(start, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    end: try resolveExpr(end, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    isInclusive: isInclusive
+                )
+
+            case .rangeSlice(let target, let start, let end, let isInclusive):
+                return .rangeSlice(
+                    target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                    start: try start.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                    end: try end.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                    isInclusive: isInclusive
+                )
+
             case .intrinsicCall(let name, let typeArgs, let args):
                 return .intrinsicCall(
                     name: name,
@@ -3237,12 +3252,20 @@ public enum LilaModuleSystem {
                     let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, strictness: strictness)
                     out.append(.forLoop(varName: varName, start: resStart, end: resEnd, body: resBody))
 
-                case .forEachLoop(let varName, let coll, let body):
+                case .forRangeLoop(let varName, let start, let end, let isInclusive, let body):
+                    let resStart = try resolveExpr(start, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    let resEnd = try resolveExpr(end, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
+                    var bodyScopes = scopes
+                    bodyScopes.append(LocalScope(valueLocals: [varName]))
+                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, strictness: strictness)
+                    out.append(.forRangeLoop(varName: varName, start: resStart, end: resEnd, isInclusive: isInclusive, body: resBody))
+
+                case .forEachLoop(let varName, let mode, let coll, let body):
                     let resColl = try resolveExpr(coll, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                     var bodyScopes = scopes
                     bodyScopes.append(LocalScope(valueLocals: [varName]))
                     let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, strictness: strictness)
-                    out.append(.forEachLoop(varName: varName, collection: resColl, body: resBody))
+                    out.append(.forEachLoop(varName: varName, mode: mode, collection: resColl, body: resBody))
 
                 case .breakStmt, .continueStmt:
                     out.append(stmt)
@@ -4798,6 +4821,15 @@ public enum LilaModuleSystem {
         case .subscriptAccess(let t, let i):
             collectCanonicalRefs(in: t, into: &refs)
             collectCanonicalRefs(in: i, into: &refs)
+        case .rangeExpr(let s, let e, let isInclusive):
+            refs.insert(isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range)
+            collectCanonicalRefs(in: s, into: &refs)
+            collectCanonicalRefs(in: e, into: &refs)
+        case .rangeSlice(let t, let s, let e, _):
+            refs.insert(LilaStdlibNames.slice)
+            collectCanonicalRefs(in: t, into: &refs)
+            if let s { collectCanonicalRefs(in: s, into: &refs) }
+            if let e { collectCanonicalRefs(in: e, into: &refs) }
         case .intrinsicCall(_, let tArgs, let args):
             for t in tArgs { collectCanonicalRefs(in: t, into: &refs) }
             for a in args { collectCanonicalRefs(in: a, into: &refs) }
@@ -4854,11 +4886,11 @@ public enum LilaModuleSystem {
         case .whileLoop(let c, let b):
             collectCanonicalRefs(in: c, into: &refs)
             for s in b { collectCanonicalRefs(in: s, into: &refs) }
-        case .forLoop(_, let st, let en, let b):
+        case .forLoop(_, let st, let en, let b), .forRangeLoop(_, let st, let en, _, let b):
             collectCanonicalRefs(in: st, into: &refs)
             collectCanonicalRefs(in: en, into: &refs)
             for s in b { collectCanonicalRefs(in: s, into: &refs) }
-        case .forEachLoop(_, let coll, let b):
+        case .forEachLoop(_, _, let coll, let b):
             collectCanonicalRefs(in: coll, into: &refs)
             for s in b { collectCanonicalRefs(in: s, into: &refs) }
         case .returnStmt(let e):
@@ -5014,11 +5046,11 @@ public enum LilaModuleSystem {
             case .whileLoop(let cond, let body):
                 collectExprReferences(cond, into: &refs)
                 collectExprReferences(in: body, into: &refs)
-            case .forLoop(_, let s, let e, let body):
+            case .forLoop(_, let s, let e, let body), .forRangeLoop(_, let s, let e, _, let body):
                 collectExprReferences(s, into: &refs)
                 collectExprReferences(e, into: &refs)
                 collectExprReferences(in: body, into: &refs)
-            case .forEachLoop(_, let c, let body):
+            case .forEachLoop(_, _, let c, let body):
                 collectExprReferences(c, into: &refs)
                 collectExprReferences(in: body, into: &refs)
             case .returnStmt(let expr):
@@ -5090,6 +5122,13 @@ public enum LilaModuleSystem {
         case .subscriptAccess(let t, let i):
             collectExprReferences(t, into: &refs)
             collectExprReferences(i, into: &refs)
+        case .rangeExpr(let s, let e, _):
+            collectExprReferences(s, into: &refs)
+            collectExprReferences(e, into: &refs)
+        case .rangeSlice(let t, let s, let e, _):
+            collectExprReferences(t, into: &refs)
+            if let s { collectExprReferences(s, into: &refs) }
+            if let e { collectExprReferences(e, into: &refs) }
         case .intrinsicCall(_, _, let args), .reflectCall(_, _, let args):
             for a in args { collectExprReferences(a, into: &refs) }
         case .constructObjectDirect(_, let fields):

@@ -1975,6 +1975,7 @@ public enum LilaTypeChecker {
         var closureCounter: Int = 0
         var activeBorrowLocks: [ActiveBorrowLock] = []
         var lastExprProvenance: [ProvenanceRoot] = []
+        var isCheckingMemberAccessBase: Bool = false
         var currentCallableLifetime: [LilaLifetimeSource]? = nil
 
         mutating func popScope() {
@@ -2702,6 +2703,7 @@ public enum LilaTypeChecker {
         params: [LilaParam],
         isMethod: Bool,
         isMutating: Bool,
+        selfIsLocal: Bool = false,
         returnType: LilaType,
         callableName: String,
         ctx: CheckContext
@@ -2713,14 +2715,38 @@ public enum LilaTypeChecker {
                 "'@lifetime(...)' on '\(callableName)' requires a 'local' return type, found '\(returnType.descriptionName)'"
             )
         }
+        let returnIsMutable = containsLocalMutPtr(returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        if lifetime.contains(where: { $0.isImmortal }) {
+            guard lifetime.count == 1 else {
+                throw LilaCompileError.invalidAnnotation(
+                    "'immortal' in '@lifetime(...)' on '\(callableName)' cannot be combined with other sources"
+                )
+            }
+            if returnIsMutable {
+                throw LilaCompileError.pointerError(
+                    code: .LP004,
+                    message: "'@lifetime(immortal)' on '\(callableName)' cannot return mutable local view '\(returnType.descriptionName)'"
+                )
+            }
+            return
+        }
         for src in lifetime {
+            var sourceIsMutable = src.isMutable
             if src.paramName == "self" {
                 guard isMethod else {
                     throw LilaCompileError.invalidAnnotation(
-                        "'@lifetime(\(src.isMutable ? "mut " : "")self)' is only valid on object or union methods, not '\(callableName)'"
+                        "'@lifetime(\(src.description))' is only valid on object or union methods, not '\(callableName)'"
                     )
                 }
-                if src.isMutable && !isMutating {
+                if src.isCopy {
+                    guard selfIsLocal else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "'@lifetime(copy self)' on '\(callableName)' is only valid on a 'local' type"
+                        )
+                    }
+                    sourceIsMutable = isMutating
+                } else if src.isMutable && !isMutating {
                     throw LilaCompileError.pointerError(
                         code: .LP004,
                         message: "'@lifetime(mut self)' on '\(callableName)' requires a 'mutating fn'"
@@ -2732,12 +2758,28 @@ public enum LilaTypeChecker {
                         "'@lifetime(...)' on '\(callableName)' references unknown parameter '\(src.paramName)'"
                     )
                 }
-                if src.isMutable {
-                    let paramIsMutable: Bool = {
-                        if param.isMutable { return true }
-                        if let pk = param.type.pointerKind, pk.isMutable { return true }
-                        return containsLocalMutPtr(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
-                    }()
+                if let pk = param.type.pointerKind, pk.isLocalMultiple || pk == .multiple(isMutable: true) {
+                    throw LilaCompileError.pointerError(
+                        code: .LP009,
+                        message: "'@lifetime(...)' on '\(callableName)' cannot reference '\(pk.modifierDescription)' parameter '\(src.paramName)'"
+                    )
+                }
+                let paramIsMutable: Bool = {
+                    if param.isMutable { return true }
+                    if let pk = param.type.pointerKind, pk.isMutable { return true }
+                    return containsLocalMutPtr(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                }()
+                if src.isCopy {
+                    let isNonMultipleLocal = containsLocalType(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                        && !(param.type.pointerKind?.isLocalMultiple ?? false)
+                    guard isNonMultipleLocal else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "'@lifetime(copy \(src.paramName))' on '\(callableName)' requires '\(src.paramName)' to have a non-multiple 'local' type"
+                        )
+                    }
+                    sourceIsMutable = paramIsMutable
+                } else if src.isMutable {
                     guard paramIsMutable else {
                         throw LilaCompileError.pointerError(
                             code: .LP004,
@@ -2745,6 +2787,12 @@ public enum LilaTypeChecker {
                         )
                     }
                 }
+            }
+            if returnIsMutable && !sourceIsMutable {
+                let errMsg = src.isCopy
+                    ? "'@lifetime(copy \(src.paramName))' on '\(callableName)' requires '\(src.paramName)' to be a mutable local type when returning a mutable local view"
+                    : "'@lifetime(\(src.paramName))' on '\(callableName)' must be '@lifetime(mut \(src.paramName))' when returning a mutable local view"
+                throw LilaCompileError.pointerError(code: .LP004, message: errMsg)
             }
         }
     }
@@ -2792,7 +2840,12 @@ public enum LilaTypeChecker {
         return (objectDefault, false)
     }
 
-    static func requireEffects(_ required: LilaEffectSet, operation: String, ctx: CheckContext) throws {
+    static func requireEffects(
+        _ required: LilaEffectSet,
+        operation: String,
+        enforceGlobalBorrowLocks: Bool = true,
+        ctx: CheckContext
+    ) throws {
         if ctx.isInComptimeContext {
             if required != .none {
                 throw LilaCompileError.comptimeUnsupportedOperation(
@@ -2810,6 +2863,9 @@ public enum LilaTypeChecker {
                 required: required.description,
                 allowed: ctx.currentAllowedEffects.description
             )
+        }
+        if enforceGlobalBorrowLocks {
+            try checkMutableGlobalLocksForCall(calleeEffects: required, ctx: ctx)
         }
     }
 
@@ -2849,6 +2905,7 @@ public enum LilaTypeChecker {
                 try requireEffects(
                     LilaEffectSet(effects: [.state]),
                     operation: "\(isWrite ? "modifying" : "reading") mutable global variable '\(name)'",
+                    enforceGlobalBorrowLocks: false,
                     ctx: ctx
                 )
             }
@@ -4809,6 +4866,7 @@ public enum LilaTypeChecker {
                             params: m.params,
                             isMethod: true,
                             isMutating: m.isMutating,
+                            selfIsLocal: obj.isLocal,
                             returnType: m.returnType,
                             callableName: "\(objectName).\(m.name)",
                             ctx: ctx
@@ -5582,19 +5640,28 @@ public enum LilaTypeChecker {
                     containsLocalAccess: binding.containsLocalAccess || valContainsLocal
                 )
             } else if containsLocalType(binding.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) || !valProvenance.isEmpty {
+                for root in valProvenance {
+                    if root.path.rootScopeDepth == tempRootDepth || root.path.rootScopeDepth > depth {
+                        throw LilaCompileError.pointerError(
+                            code: .LP005,
+                            message: "cannot assign local view depending on '\(root.path.rootName)' to outer-scope variable '\(name)'"
+                        )
+                    }
+                }
+                let filteredProv = valProvenance.filter { !($0.path.rootScopeDepth == depth && $0.path.rootName == name && $0.path.fields.isEmpty) }
                 ctx.env.scopes[depth].variables[name] = CheckedVarBinding(
                     type: binding.type,
                     isMutable: binding.isMutable,
                     localOrigin: binding.localOrigin,
-                    localProvenance: valProvenance,
+                    localProvenance: filteredProv,
                     isolationOrigin: binding.isolationOrigin,
                     invocationOrigin: binding.invocationOrigin,
                     containsLocalAccess: binding.containsLocalAccess,
                     isAbstractComptimeInvocation: binding.isAbstractComptimeInvocation
                 )
-                ctx.activeBorrowLocks.removeAll { $0.ownerScopeDepth == depth && $0.ownerVarName == name }
-                if !valProvenance.isEmpty {
-                    ctx.activeBorrowLocks.append(ActiveBorrowLock(ownerScopeDepth: depth, ownerVarName: name, roots: valProvenance))
+                ctx.activeBorrowLocks.removeAll { $0.ownerScopeDepth == depth && $0.ownerVarName == name && $0.ownerPath == nil }
+                if !filteredProv.isEmpty {
+                    ctx.activeBorrowLocks.append(ActiveBorrowLock(ownerScopeDepth: depth, ownerVarName: name, ownerPath: nil, roots: filteredProv))
                 }
             }
             if depth == 0 {
@@ -5675,7 +5742,9 @@ public enum LilaTypeChecker {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
                 let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
+                ctx.lastExprProvenance = []
                 let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
+                let valProvenance = ctx.lastExprProvenance
                 if case .selfRef = valueExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
                     throw LilaCompileError.pointerError(
                         code: .LP005,
@@ -5693,6 +5762,16 @@ public enum LilaTypeChecker {
                         message: "local type '\(valType.descriptionName)' cannot be stored in non-local struct field '\(structDef.name).\(member)'"
                     )
                 }
+                if structDef.isLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
+                    for root in valProvenance {
+                        if root.path.rootScopeDepth == tempRootDepth || root.path.rootScopeDepth > dstPath.rootScopeDepth {
+                            throw LilaCompileError.pointerError(
+                                code: .LP005,
+                                message: "cannot store local view depending on '\(root.path.rootName)' into field '\(dstPath.rootName).\(member)' with shorter lifetime"
+                            )
+                        }
+                    }
+                }
                 try checkNoLocalInvocationEscape(valueExpr, context: "field '\(structDef.name).\(member)'", ctx: ctx)
                 let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: valueExpr,
@@ -5704,6 +5783,18 @@ public enum LilaTypeChecker {
                     allowLocalFieldStore: structDef.isLocal,
                     ctx: &ctx
                 )
+                if structDef.isLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
+                    let filteredProv = valProvenance.filter { $0.path != dstPath }
+                    ctx.activeBorrowLocks.removeAll { $0.ownerPath == dstPath }
+                    if !filteredProv.isEmpty {
+                        ctx.activeBorrowLocks.append(ActiveBorrowLock(
+                            ownerScopeDepth: dstPath.rootScopeDepth,
+                            ownerVarName: "\(dstPath.rootName).\(member)",
+                            ownerPath: dstPath,
+                            roots: filteredProv
+                        ))
+                    }
+                }
                 if !structDef.isLocal {
                     recordVariableEscape(valueExpr, type: valType, context: "field '\(structDef.name).\(member)'", ctx: &ctx)
                 }
@@ -5781,6 +5872,21 @@ public enum LilaTypeChecker {
             }
 
         case .subscriptAssignment(let targetExpr, let indexExpr, let valueExpr):
+            if case .rangeExpr = indexExpr {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
+                )
+            }
+            if !isUntypedNumericExpr(indexExpr),
+               let knownIdx = inferredPathType(indexExpr, ctx: ctx),
+               case .generic(let idxBase, _) = knownIdx,
+               (idxBase == LilaStdlibNames.range || idxBase == LilaStdlibNames.closedRange) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
+                )
+            }
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod("set"), ctx: &ctx)
             let (loweredCall, _) = try checkExpr(
                 .methodCall(target: targetExpr, method: "set", args: [LilaCallArg(expr: indexExpr), LilaCallArg(expr: valueExpr)]),
@@ -5963,8 +6069,20 @@ public enum LilaTypeChecker {
             ctx.movedVariables = beforeLoop.union(afterBody)
             return .forLoop(varName: varName, start: loweredStart, end: loweredEnd, body: loweredBody)
 
-        case .forEachLoop(let varName, let collectionExpr, let body):
-            return try checkForEachLoop(varName: varName, collectionExpr: collectionExpr, body: body, ctx: &ctx)
+        case .forRangeLoop(let varName, let startExpr, let endExpr, let isInclusive, let body):
+            let (checkedStart, startType) = try checkExpr(startExpr, expectedType: nil, ctx: &ctx)
+            let (checkedEnd, _) = try checkExpr(endExpr, expectedType: startType, ctx: &ctx)
+            ctx.env.pushScope()
+            let scopeIdx = ctx.env.scopes.count - 1
+            ctx.env.scopes[scopeIdx].variables[varName] = CheckedVarBinding(type: startType, isMutable: false)
+            ctx.loopDepth += 1
+            let loweredBody = try checkStatementList(body, ctx: &ctx)
+            ctx.loopDepth -= 1
+            ctx.popScope()
+            return .forRangeLoop(varName: varName, start: checkedStart, end: checkedEnd, isInclusive: isInclusive, body: loweredBody)
+
+        case .forEachLoop(let varName, let mode, let collectionExpr, let body):
+            return try checkForEachLoop(varName: varName, mode: mode, collectionExpr: collectionExpr, body: body, ctx: &ctx)
 
         case .breakStmt:
             guard ctx.loopDepth > 0 else {
@@ -6084,8 +6202,20 @@ public enum LilaTypeChecker {
                 )
                 if containsLocalType(expectedRet, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
                     || containsLocalType(exprType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                    var effectiveRetProv = retProvenance
+                    if let expectedPK = expectedRet.pointerKind, expectedPK.isLocal,
+                       !(exprType.pointerKind?.isLocal == true) {
+                        let mode: BorrowLockMode = expectedPK.isMutable ? .exclusive : .read
+                        if let p = resolveAccessPath(for: expr, ctx: ctx) {
+                            effectiveRetProv = mergeProvenanceRoots(effectiveRetProv + [ProvenanceRoot(path: p, mode: mode)])
+                        } else if !isImmortalExpr(expr, ctx: ctx) {
+                            effectiveRetProv = mergeProvenanceRoots(effectiveRetProv + [
+                                ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: mode)
+                            ])
+                        }
+                    }
                     try verifyReturnLifetime(
-                        provenance: retProvenance,
+                        provenance: effectiveRetProv,
                         callableName: ctx.currentCallableKey ?? "<function>",
                         allowedSources: ctx.currentCallableLifetime,
                         paramScopeDepth: ctx.currentParamScopeDepth ?? (ctx.currentCallableScopeDepth ?? 1),
@@ -7153,13 +7283,194 @@ public enum LilaTypeChecker {
         "__op_\(op.mangledName)_\(arity)"
     }
 
+    private static func conformsToContiguous(_ type: LilaType, mutable: Bool, ctx: CheckContext) -> Bool {
+        var base = unwrapPointerPointee(type)
+        while case .localComposite(let inner) = base { base = inner }
+        let targetSpec = mutable ? LilaStdlibNames.mutContiguous : LilaStdlibNames.contiguous
+        if case .custom(let name) = base, let boundOpt = ctx.activeTypeParams[name], let bound = boundOpt {
+            func exprImplies(_ expr: LilaTypespecExpr) -> Bool {
+                switch expr {
+                case .named(let sName, _):
+                    if sName == targetSpec { return true }
+                    if let def = ctx.env.lookupTypespec(sName), let body = def.body {
+                        return exprImplies(body)
+                    }
+                    return false
+                case .intersection(let l, let r):
+                    return exprImplies(l) || exprImplies(r)
+                default:
+                    return false
+                }
+            }
+            return exprImplies(bound)
+        }
+        return !findConformanceTypeArgs(of: base, to: targetSpec, ctx: ctx).isEmpty
+    }
+
     private static func checkForEachLoop(
         varName: String,
+        mode: LilaForEachMode,
         collectionExpr: LilaExpr,
         body: [LilaStmt],
         ctx: inout CheckContext
     ) throws -> LilaStmt {
+        ctx.lastExprProvenance = []
         let (checkedColl, collType, collIsolation) = try checkExprFull(collectionExpr, expectedType: nil, ctx: &ctx)
+        let collProvenance = ctx.lastExprProvenance
+
+        var baseCollType = unwrapPointerPointee(collType)
+        while case .localComposite(let inner) = baseCollType { baseCollType = inner }
+        if case .generic(let rBaseName, let rArgs) = baseCollType,
+           (rBaseName == LilaStdlibNames.range || rBaseName == LilaStdlibNames.closedRange),
+           let rangeElemType = rArgs.first {
+            if mode != .value {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot use 'for \(mode == .localMutBorrow ? "local mut" : "local")' over scalar range '\(baseCollType.descriptionName)'"
+                )
+            }
+            let rangeVar = ctx.env.freshCanonicalName(for: "$__iter_range")
+            ctx.env.pushScope()
+            let outerScopeIdx = ctx.env.scopes.count - 1
+            ctx.env.scopes[outerScopeIdx].variables[rangeVar] = CheckedVarBinding(type: collType, isMutable: false)
+            let checkedStartAccess: LilaExpr
+            let checkedEndAccess: LilaExpr
+            do {
+                (checkedStartAccess, _) = try checkExpr(
+                    .memberAccess(target: .variable(rangeVar), member: "start"),
+                    expectedType: rangeElemType,
+                    ctx: &ctx
+                )
+                (checkedEndAccess, _) = try checkExpr(
+                    .memberAccess(target: .variable(rangeVar), member: "end"),
+                    expectedType: rangeElemType,
+                    ctx: &ctx
+                )
+            } catch {
+                ctx.popScope()
+                throw error
+            }
+            let beforeLoop = ctx.movedVariables
+            let savedLoopCheck = ctx.activeLoopMovedCheck
+            let beforeLoopUnexamined = ctx.strictness.unexaminedResults
+            let savedLoopBodyDepth = ctx.currentLoopBodyScopeDepth
+            let beforeInitState = ctx.initState
+            let savedLoopInitCheck = ctx.activeLoopInitCheck
+            let beforeLoopInv = snapshotInvocationVarStates(in: ctx.env)
+            if let initBefore = beforeInitState {
+                ctx.activeLoopInitCheck = (baselineMaybeLet: initBefore.maybeAssignedLetFields, baselineDefInit: initBefore.definitelyInitialized)
+            }
+            ctx.env.pushScope()
+            let bodyScopeIdx = ctx.env.scopes.count - 1
+            ctx.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: rangeElemType, isMutable: false)
+            ctx.strictness.registerLocal(
+                scopeDepth: bodyScopeIdx,
+                name: varName,
+                isMutable: false,
+                isEntryGlobal: false,
+                type: rangeElemType,
+                level: ctx.currentStrictness,
+                trackUnexaminedResult: false
+            )
+            ctx.loopDepth += 1
+            ctx.currentLoopBodyScopeDepth = bodyScopeIdx
+            ctx.activeLoopMovedCheck = (bodyScopeDepth: bodyScopeIdx, baseline: beforeLoop)
+            let loweredBody: [LilaStmt]
+            do {
+                loweredBody = try checkStatementList(body, ctx: &ctx)
+            } catch {
+                ctx.currentLoopBodyScopeDepth = savedLoopBodyDepth
+                ctx.activeLoopMovedCheck = savedLoopCheck
+                ctx.activeLoopInitCheck = savedLoopInitCheck
+                ctx.loopDepth -= 1
+                ctx.popScope()
+                ctx.popScope()
+                throw error
+            }
+            ctx.currentLoopBodyScopeDepth = savedLoopBodyDepth
+            ctx.activeLoopMovedCheck = savedLoopCheck
+            ctx.activeLoopInitCheck = savedLoopInitCheck
+            ctx.loopDepth -= 1
+            ctx.popScope()
+            ctx.popScope()
+            ctx.strictness.unexaminedResults = beforeLoopUnexamined.union(
+                ctx.strictness.unexaminedResults.filter { $0.scopeDepth < bodyScopeIdx }
+            )
+            degradeLoopInvocationStates(before: beforeLoopInv, into: &ctx.env)
+            let afterBody = ctx.movedVariables.filter { $0.scopeDepth < bodyScopeIdx }
+            let newlyMovedOuter = afterBody.subtracting(beforeLoop)
+            if let movedKey = newlyMovedOuter.sorted(by: { $0.name < $1.name }).first,
+               !branchAlwaysExits(body) {
+                throw LilaCompileError.pointerError(
+                    code: .LP001,
+                    message: "variable '\(movedKey.name)' declared outside loop cannot be moved via 'takes' inside the loop without reassignment before the end of the iteration"
+                )
+            }
+            if var initBefore = beforeInitState, let initAfter = ctx.initState {
+                let newlyAssignedLet = initAfter.maybeAssignedLetFields.subtracting(initBefore.maybeAssignedLetFields)
+                if !branchAlwaysExits(body), let letField = newlyAssignedLet.sorted().first {
+                    throw LilaCompileError.cannotAssignToImmutableField(type: initBefore.objectName, field: letField)
+                }
+                initBefore.maybeAssignedLetFields = initAfter.maybeAssignedLetFields
+                ctx.initState = initBefore
+            }
+            ctx.movedVariables = beforeLoop.union(afterBody)
+            return .ifElse(
+                cond: .boolean(true),
+                thenBranch: [
+                    .letDecl(name: rangeVar, type: ctx.env.eraseToRuntimeType(collType), value: checkedColl),
+                    .forRangeLoop(
+                        varName: varName,
+                        start: checkedStartAccess,
+                        end: checkedEndAccess,
+                        isInclusive: (rBaseName == LilaStdlibNames.closedRange),
+                        body: loweredBody
+                    )
+                ],
+                elseBranch: nil
+            )
+        }
+
+        if mode != .value {
+            if pathTraversesMultipleMutOrLocalMultiple(collectionExpr, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot derive a borrowed view through 'multiple mut ptr' or 'local multiple ptr' in 'for \(mode == .localMutBorrow ? "local mut" : "local")'"
+                )
+            }
+            guard conformsToContiguous(collType, mutable: mode == .localMutBorrow, ctx: ctx) else {
+                let reqName = (mode == .localMutBorrow) ? "MutContiguous<T>" : "Contiguous<T>"
+                var disp = unwrapPointerPointee(collType)
+                while case .localComposite(let inner) = disp { disp = inner }
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "'\(mode == .localMutBorrow ? "for local mut" : "for local")' requires explicit conformance to '\(reqName)', found '\(disp.descriptionName)'"
+                )
+            }
+        }
+        if mode == .localMutBorrow {
+            guard isAddressablePath(collectionExpr, ctx: ctx) else {
+                throw LilaCompileError.pointerError(
+                    code: .LP004,
+                    message: "cannot mutably borrow elements of a temporary expression in 'for local mut'"
+                )
+            }
+            guard isAddressablePathMutable(collectionExpr, ctx: ctx) == .ordinaryVar else {
+                throw LilaCompileError.pointerError(
+                    code: .LP004,
+                    message: "cannot mutably borrow elements of read-only '\(collType.descriptionName)' in 'for local mut'"
+                )
+            }
+        }
+
+        let iterPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
+        if let iterPath {
+            try checkBorrowLocks(accessing: iterPath, isWrite: mode == .localMutBorrow, ctx: ctx)
+        }
+        for root in collProvenance where root.path.rootScopeDepth != tempRootDepth {
+            try checkBorrowLocks(accessing: root.path, isWrite: mode == .localMutBorrow, ctx: ctx)
+        }
+
         func canBorrowInPlace(_ e: LilaExpr) -> Bool {
             switch e {
             case .variable, .selfRef:
@@ -7171,7 +7482,7 @@ public enum LilaTypeChecker {
             }
         }
         let borrowInPlace = canBorrowInPlace(collectionExpr)
-            && (collType.isPointer || isNonCopyable(collType, ctx: ctx) || collIsolation != nil)
+            && (collType.isPointer || isNonCopyable(collType, ctx: ctx) || collIsolation != nil || mode != .value)
         let finalColl: LilaExpr
         if borrowInPlace {
             finalColl = checkedColl
@@ -7198,7 +7509,11 @@ public enum LilaTypeChecker {
         ctx.env.pushScope()
         let outerScopeIdx = ctx.env.scopes.count - 1
         if !borrowInPlace {
-            ctx.env.scopes[outerScopeIdx].variables[collVar] = CheckedVarBinding(type: collType, isMutable: false)
+            ctx.env.scopes[outerScopeIdx].variables[collVar] = CheckedVarBinding(
+                type: collType,
+                isMutable: false,
+                localProvenance: collProvenance
+            )
         }
         let iterTargetExpr: LilaExpr = borrowInPlace ? collectionExpr : .variable(collVar)
 
@@ -7222,11 +7537,18 @@ public enum LilaTypeChecker {
         ctx.env.scopes[outerScopeIdx].variables[lenVar] = CheckedVarBinding(type: .int64, isMutable: false)
         ctx.env.scopes[outerScopeIdx].variables[idxVar] = CheckedVarBinding(type: .int64, isMutable: false)
 
-        let checkedGetCall: LilaExpr
+        let elemMethodName: String = {
+            switch mode {
+            case .value: return "get"
+            case .localBorrow: return "at"
+            case .localMutBorrow: return "atMut"
+            }
+        }()
+        let checkedElemCall: LilaExpr
         let elemType: LilaType
         do {
-            (checkedGetCall, elemType) = try checkExpr(
-                .methodCall(target: iterTargetExpr, method: "get", args: [LilaCallArg(expr: .variable(idxVar))]),
+            (checkedElemCall, elemType) = try checkExpr(
+                .methodCall(target: iterTargetExpr, method: elemMethodName, args: [LilaCallArg(expr: .variable(idxVar))]),
                 expectedType: nil,
                 ctx: &ctx
             )
@@ -7234,18 +7556,20 @@ public enum LilaTypeChecker {
             ctx.popScope()
             throw error
         }
-        if let origin = collIsolation, !isCopyableAndPointerFree(elemType, ctx: ctx) {
-            ctx.popScope()
-            throw LilaCompileError.isolationError(
-                "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot expose element of type '\(elemType.descriptionName)' in 'for..in'"
-            )
-        }
-        if isNonCopyable(elemType, ctx: ctx) {
-            ctx.popScope()
-            throw LilaCompileError.pointerError(
-                code: .LP011,
-                message: "cannot copy non-copyable element of type '\(elemType.descriptionName)' in 'for..in' loop"
-            )
+        if mode == .value {
+            if let origin = collIsolation, !isCopyableAndPointerFree(elemType, ctx: ctx) {
+                ctx.popScope()
+                throw LilaCompileError.isolationError(
+                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot expose element of type '\(elemType.descriptionName)' in 'for..in'"
+                )
+            }
+            if isNonCopyable(elemType, ctx: ctx) {
+                ctx.popScope()
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable element of type '\(elemType.descriptionName)' in 'for..in' loop"
+                )
+            }
         }
 
         let beforeLoop = ctx.movedVariables
@@ -7260,7 +7584,29 @@ public enum LilaTypeChecker {
         }
         ctx.env.pushScope()
         let bodyScopeIdx = ctx.env.scopes.count - 1
-        ctx.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: elemType, isMutable: false)
+        let lockMode: BorrowLockMode = (mode == .localMutBorrow) ? .exclusive : .read
+        var rawLockRoots: [ProvenanceRoot] = collProvenance.map {
+            ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read)
+        }
+        if let iterPath {
+            rawLockRoots.append(ProvenanceRoot(path: iterPath, mode: lockMode))
+        }
+        let loopLockRoots = mergeProvenanceRoots(rawLockRoots)
+        let elemProvenance: [ProvenanceRoot] = {
+            if mode == .value { return [] }
+            if borrowInPlace { return loopLockRoots }
+            if !collProvenance.isEmpty { return loopLockRoots }
+            return [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)]
+        }()
+        let elemIsolation: IsolationOrigin? = (mode != .value && collIsolation != nil && !isCopyableAndPointerFree(elemType, ctx: ctx))
+            ? collIsolation
+            : nil
+        ctx.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(
+            type: elemType,
+            isMutable: false,
+            localProvenance: elemProvenance,
+            isolationOrigin: elemIsolation
+        )
         ctx.strictness.registerLocal(
             scopeDepth: bodyScopeIdx,
             name: varName,
@@ -7273,14 +7619,22 @@ public enum LilaTypeChecker {
         ctx.loopDepth += 1
         ctx.currentLoopBodyScopeDepth = bodyScopeIdx
         ctx.activeLoopMovedCheck = (bodyScopeDepth: bodyScopeIdx, baseline: beforeLoop)
-        let iterPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
         if let iterPath {
             ctx.iteratedPaths.append(iterPath)
+        }
+        let addedLoopLock = !loopLockRoots.isEmpty
+        if addedLoopLock {
+            ctx.activeBorrowLocks.append(
+                ActiveBorrowLock(ownerScopeDepth: bodyScopeIdx, ownerVarName: varName, ownerPath: nil, roots: loopLockRoots)
+            )
         }
         let loweredBody: [LilaStmt]
         do {
             loweredBody = try checkStatementList(body, ctx: &ctx)
         } catch {
+            if addedLoopLock {
+                ctx.activeBorrowLocks.removeAll { $0.ownerScopeDepth == bodyScopeIdx && $0.ownerVarName == varName }
+            }
             if iterPath != nil {
                 ctx.iteratedPaths.removeLast()
             }
@@ -7291,6 +7645,9 @@ public enum LilaTypeChecker {
             ctx.popScope()
             ctx.popScope()
             throw error
+        }
+        if addedLoopLock {
+            ctx.activeBorrowLocks.removeAll { $0.ownerScopeDepth == bodyScopeIdx && $0.ownerVarName == varName }
         }
         if iterPath != nil {
             ctx.iteratedPaths.removeLast()
@@ -7332,7 +7689,7 @@ public enum LilaTypeChecker {
             start: .int64(0),
             end: .binary(op: .subtract, lhs: .variable(lenVar), rhs: .int64(1)),
             body: [
-                .letDecl(name: varName, type: erasedElemType, value: checkedGetCall),
+                .letDecl(name: varName, type: erasedElemType, value: checkedElemCall),
             ] + loweredBody
         )
         let guardedLoop: LilaStmt = .ifElse(
@@ -7629,6 +7986,15 @@ public enum LilaTypeChecker {
                 }
                 try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: true, ctx: ctx)
                 try noteCapturedPointerMutation(name: name, ctx: &ctx)
+                if case .pointer(let innerK, let innerPt) = pointee {
+                    guard innerK.isMutable else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP003,
+                            message: "cannot mutate through read-only nested pointer '\(name)' ('\(innerK.modifierDescription)')"
+                        )
+                    }
+                    return LValueInfo(type: innerPt, canAssignLetField: false)
+                }
                 return LValueInfo(type: pointee, canAssignLetField: false)
             }
             if ctx.closureCapturedVarNames.contains(name) {
@@ -7664,20 +8030,22 @@ public enum LilaTypeChecker {
                     if let st = try? lookupCheckedStruct(for: derefType, ctx: &ctx),
                        let f = st.fields.first(where: { $0.name == member }),
                        case .pointer(let pKind, let pointee) = f.type {
-                        if pKind == .isolated {
-                            guard ctx.isInIsolatedMutableContext else {
-                                throw LilaCompileError.pointerError(
-                                    code: .LP003,
-                                    message: "cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
-                                )
-                            }
-                        } else if !pKind.isMutable {
+                        if case .multiple(isMutable: true) = pKind {
+                            return LValueInfo(type: pointee, canAssignLetField: false)
+                        }
+                        if case .single(isMutable: true) = pKind {
+                            throw LilaCompileError.pointerError(
+                                code: .LP003,
+                                message: "cannot mutate through 'single mut ptr' field '\(member)' of read-only container"
+                            )
+                        }
+                        if !pKind.isMutable {
                             throw LilaCompileError.pointerError(
                                 code: .LP003,
                                 message: "cannot mutate through read-only pointer field '\(member)' ('\(pKind.modifierDescription)')"
                             )
                         }
-                        return LValueInfo(type: pointee, canAssignLetField: false)
+                        throw outerErr
                     }
                     if let obj = try? lookupCheckedObject(for: derefType, ctx: &ctx),
                        let f = obj.fields.first(where: { $0.name == member }),
@@ -7691,20 +8059,22 @@ public enum LilaTypeChecker {
                         } else if f.visibility == .private && ctx.currentObjectType != obj.name {
                             throw LilaCompileError.inaccessibleMember(type: derefType.descriptionName, member: member)
                         }
-                        if pKind == .isolated {
-                            guard ctx.isInIsolatedMutableContext else {
-                                throw LilaCompileError.pointerError(
-                                    code: .LP003,
-                                    message: "cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
-                                )
-                            }
-                        } else if !pKind.isMutable {
+                        if case .multiple(isMutable: true) = pKind {
+                            return LValueInfo(type: pointee, canAssignLetField: false)
+                        }
+                        if case .single(isMutable: true) = pKind {
+                            throw LilaCompileError.pointerError(
+                                code: .LP003,
+                                message: "cannot mutate through 'single mut ptr' field '\(member)' of read-only container"
+                            )
+                        }
+                        if !pKind.isMutable {
                             throw LilaCompileError.pointerError(
                                 code: .LP003,
                                 message: "cannot mutate through read-only pointer field '\(member)' ('\(pKind.modifierDescription)')"
                             )
                         }
-                        return LValueInfo(type: pointee, canAssignLetField: false)
+                        throw outerErr
                     }
                 }
                 throw outerErr
@@ -7790,15 +8160,34 @@ public enum LilaTypeChecker {
             }
 
         default:
-            if let (_, exprType) = try? checkExpr(target, expectedType: nil, ctx: &ctx),
-               case .pointer(.isolated, let pointee) = exprType {
-                guard ctx.isInIsolatedMutableContext else {
-                    throw LilaCompileError.pointerError(
-                        code: .LP003,
-                        message: "cannot mutate through 'isolated ptr' inside a non-mutating method; declare the method 'mutating fn'"
-                    )
+            if let (_, exprType) = try? checkExpr(target, expectedType: nil, ctx: &ctx) {
+                if case .pointer(.isolated, let pointee) = exprType {
+                    guard ctx.isInIsolatedMutableContext else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP003,
+                            message: "cannot mutate through 'isolated ptr' inside a non-mutating method; declare the method 'mutating fn'"
+                        )
+                    }
+                    return LValueInfo(type: pointee, canAssignLetField: false)
                 }
-                return LValueInfo(type: pointee, canAssignLetField: false)
+                if case .pointer(let pk, let pointee) = exprType, pk.isLocal {
+                    guard pk.isMutable else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP003,
+                            message: "cannot mutate through read-only '\(exprType.descriptionName)'"
+                        )
+                    }
+                    if case .pointer(let innerK, let innerPt) = pointee {
+                        guard innerK.isMutable else {
+                            throw LilaCompileError.pointerError(
+                                code: .LP003,
+                                message: "cannot mutate through read-only nested pointer '\(innerK.modifierDescription)'"
+                            )
+                        }
+                        return LValueInfo(type: innerPt, canAssignLetField: false)
+                    }
+                    return LValueInfo(type: pointee, canAssignLetField: false)
+                }
             }
             switch operation {
             case .fieldAssignment:
@@ -7931,7 +8320,8 @@ public enum LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         ctx.lastExprProvenance = []
         let result = try checkExprFullInner(expr, expectedType: expectedType, ctx: &ctx)
-        if !containsLocalType(result.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+        if !containsLocalType(result.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+            && !(ctx.lastExprContainsLocalAccess && isInvocationType(result.type)) {
             ctx.lastExprProvenance = []
         }
         return result
@@ -8105,7 +8495,9 @@ public enum LilaTypeChecker {
                     )
                 }
                 let readPath = binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: name, fields: [])
-                try checkBorrowLocks(accessing: readPath, isWrite: false, ctx: ctx)
+                if !ctx.isCheckingMemberAccessBase {
+                    try checkBorrowLocks(accessing: readPath, isWrite: false, ctx: ctx)
+                }
                 try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
                 let origin: IsolationOrigin?
                 if isCopyableAndPointerFree(binding.type, ctx: ctx) {
@@ -8492,10 +8884,135 @@ public enum LilaTypeChecker {
             let (e, t) = try checkArrayLiteral(elements, arrayInScope: false, expectedType: expectedType, ctx: &ctx)
             return (e, t, nil)
 
-        case .subscriptAccess(let targetExpr, let indexExpr):
-            return try checkExprFull(
-                .methodCall(target: targetExpr, method: "get", args: [LilaCallArg(expr: indexExpr)]),
+        case .rangeExpr(let startExpr, let endExpr, let isInclusive):
+            let targetName = isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range
+            let (e, t) = try checkCall(
+                name: targetName,
+                explicitTypeArgs: nil,
+                args: [LilaCallArg(label: "start", expr: startExpr), LilaCallArg(label: "end", expr: endExpr)],
                 expectedType: expectedType,
+                tryErrorHint: tryErrHint,
+                ctx: &ctx
+            )
+            return (e, t, nil)
+
+        case .rangeSlice(let targetExpr, let startExpr, let endExpr, let isInclusive):
+            ctx.lastExprProvenance = []
+            let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
+            let targetProv = ctx.lastExprProvenance
+            var baseTarget = unwrapPointerPointee(rawTargetType)
+            while case .localComposite(let inner) = baseTarget { baseTarget = inner }
+            if baseTarget == .string || baseTarget == .custom(LilaStdlibNames.stringSlice) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "bracket slicing is not supported on '\(baseTarget.descriptionName)'; use byte-named slicing methods"
+                )
+            }
+            let isSliceable: Bool = {
+                if case .generic(let baseName, _) = baseTarget {
+                    return [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(baseName)
+                }
+                return false
+            }()
+            guard isSliceable else {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "bracket slicing is only supported on 'Array', 'FixedArray', 'Slice', and 'MutSlice', found '\(baseTarget.descriptionName)'"
+                )
+            }
+            let sliceMethod: String
+            let sliceArgs: [LilaCallArg]
+            if let s = startExpr, let e = endExpr {
+                sliceMethod = isInclusive ? "sliceClosed" : "slice"
+                sliceArgs = [LilaCallArg(expr: s), LilaCallArg(expr: e)]
+            } else if let s = startExpr {
+                sliceMethod = "sliceFrom"
+                sliceArgs = [LilaCallArg(expr: s)]
+            } else if let e = endExpr {
+                sliceMethod = isInclusive ? "sliceClosed" : "slice"
+                sliceArgs = [LilaCallArg(expr: .int64(0)), LilaCallArg(expr: e)]
+            } else {
+                sliceMethod = "asSlice"
+                sliceArgs = []
+            }
+            return try checkMethodCallExpr(
+                targetExpr: targetExpr,
+                methodName: sliceMethod,
+                args: sliceArgs,
+                expectedType: expectedType,
+                tryErrHint: tryErrHint,
+                preCheckedTarget: (checkedTarget, rawTargetType, targetIso, targetProv),
+                ctx: &ctx
+            )
+
+        case .subscriptAccess(let targetExpr, let indexExpr):
+            ctx.lastExprProvenance = []
+            let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
+            let targetProv = ctx.lastExprProvenance
+            var baseTarget = unwrapPointerPointee(rawTargetType)
+            while case .localComposite(let inner) = baseTarget { baseTarget = inner }
+            let targetIsSliceable: Bool = {
+                if case .generic(let baseName, _) = baseTarget {
+                    return [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(baseName)
+                }
+                return false
+            }()
+            let targetIsStringOrSlice = (baseTarget == .string || baseTarget == .custom(LilaStdlibNames.stringSlice))
+            let indexIsRangeSyntax: Bool
+            if case .rangeExpr = indexExpr { indexIsRangeSyntax = true } else { indexIsRangeSyntax = false }
+            if indexIsRangeSyntax || (!isUntypedNumericExpr(indexExpr) && (targetIsSliceable || targetIsStringOrSlice)) {
+                ctx.lastExprProvenance = []
+                let (checkedIdx, idxType, idxIso) = try checkExprFull(indexExpr, expectedType: nil, ctx: &ctx)
+                let idxProv = ctx.lastExprProvenance
+                if case .generic(let idxBase, let idxArgs) = idxType,
+                   (idxBase == LilaStdlibNames.range || idxBase == LilaStdlibNames.closedRange) {
+                    guard idxArgs.first == .int64 else {
+                        throw LilaCompileError.typeMismatch(expected: "Range<Int>", actual: idxType.descriptionName)
+                    }
+                    if targetIsStringOrSlice {
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "bracket slicing is not supported on '\(baseTarget.descriptionName)'; use byte-named slicing methods"
+                        )
+                    }
+                    guard targetIsSliceable else {
+                        throw LilaCompileError.pointerError(
+                            code: .LP009,
+                            message: "bracket slicing is only supported on 'Array', 'FixedArray', 'Slice', and 'MutSlice', found '\(baseTarget.descriptionName)'"
+                        )
+                    }
+                    let methodName = (idxBase == LilaStdlibNames.closedRange) ? "sliceClosedRange" : "sliceRange"
+                    return try checkMethodCallExpr(
+                        targetExpr: targetExpr,
+                        methodName: methodName,
+                        args: [LilaCallArg(expr: checkedIdx)],
+                        expectedType: expectedType,
+                        tryErrHint: tryErrHint,
+                        preCheckedTarget: (checkedTarget, rawTargetType, targetIso, targetProv),
+                        preCheckedArgs: [(checkedIdx, idxType, idxIso)],
+                        preCheckedArgProvenances: [idxProv],
+                        ctx: &ctx
+                    )
+                }
+                return try checkMethodCallExpr(
+                    targetExpr: targetExpr,
+                    methodName: "get",
+                    args: [LilaCallArg(expr: indexExpr)],
+                    expectedType: expectedType,
+                    tryErrHint: tryErrHint,
+                    preCheckedTarget: (checkedTarget, rawTargetType, targetIso, targetProv),
+                    preCheckedArgs: [(checkedIdx, idxType, idxIso)],
+                    preCheckedArgProvenances: [idxProv],
+                    ctx: &ctx
+                )
+            }
+            return try checkMethodCallExpr(
+                targetExpr: targetExpr,
+                methodName: "get",
+                args: [LilaCallArg(expr: indexExpr)],
+                expectedType: expectedType,
+                tryErrHint: tryErrHint,
+                preCheckedTarget: (checkedTarget, rawTargetType, targetIso, targetProv),
                 ctx: &ctx
             )
 
@@ -8503,6 +9020,8 @@ public enum LilaTypeChecker {
             switch name {
             case "__bufAlloc", "__bufClear":
                 return (expr, .buffer(typeArgs[0]), nil)
+            case "__bufSetMut", "__bufClearMut", "__bufResize":
+                return (expr, .void, nil)
             case "__bufSet":
                 if let firstArg = args.first {
                     let (_, t0) = try checkExpr(firstArg, expectedType: nil, ctx: &ctx)
@@ -8511,8 +9030,18 @@ public enum LilaTypeChecker {
                     }
                 }
                 return (expr, .buffer(typeArgs[0]), nil)
-            case "__bufGet":
+            case "__bufGet", "__bufTake":
                 return (expr, typeArgs[0], nil)
+            case "__bufAt":
+                return (expr, .pointer(.local(isMultiple: false, isMutable: false), typeArgs[0]), nil)
+            case "__bufAtMut":
+                return (expr, .pointer(.local(isMultiple: false, isMutable: true), typeArgs[0]), nil)
+            case "__bufMutDup":
+                return (expr, .pointer(.local(isMultiple: false, isMutable: true), .buffer(typeArgs[0])), nil)
+            case "__bufEmpty":
+                return (expr, .pointer(.local(isMultiple: false, isMutable: false), .buffer(typeArgs[0])), nil)
+            case "__bufSwap", "__bufShiftRight", "__bufShiftLeft":
+                return (expr, .void, nil)
             case "__bufLen":
                 return (expr, .int64, nil)
             case "__formatValue":
@@ -9078,6 +9607,14 @@ public enum LilaTypeChecker {
         }
     }
 
+    private static func unwrapPointerPointee(_ t: LilaType) -> LilaType {
+        var cur = t
+        while case .pointer(_, let inner) = cur {
+            cur = inner
+        }
+        return cur
+    }
+
     private static func checkMemberAccessExpr(
         targetExpr: LilaExpr,
         member: String,
@@ -9162,12 +9699,29 @@ public enum LilaTypeChecker {
             }
         }
         ctx.lastExprProvenance = []
-        let (loweredTarget, rawTargetType, targetIsolation) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
+        let targetIsPathSegment: Bool = {
+            switch targetExpr {
+            case .variable, .memberAccess: return true
+            default: return false
+            }
+        }()
+        let savedMemberBaseFlag = ctx.isCheckingMemberAccessBase
+        ctx.isCheckingMemberAccessBase = targetIsPathSegment
+        let loweredTarget: LilaExpr
+        let rawTargetType: LilaType
+        let targetIsolation: IsolationOrigin?
+        do {
+            (loweredTarget, rawTargetType, targetIsolation) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
+            ctx.isCheckingMemberAccessBase = savedMemberBaseFlag
+        } catch {
+            ctx.isCheckingMemberAccessBase = savedMemberBaseFlag
+            throw error
+        }
         let targetProvenance = ctx.lastExprProvenance
-        if let accessPath = resolveAccessPath(for: fullExpr, ctx: ctx) {
+        if !ctx.isCheckingMemberAccessBase, let accessPath = resolveAccessPath(for: fullExpr, ctx: ctx) {
             try checkBorrowLocks(accessing: accessPath, isWrite: false, ctx: ctx)
         }
-        let targetType = rawTargetType.pointeeType ?? rawTargetType
+        let targetType = unwrapPointerPointee(rawTargetType)
         func setMemberProvenance(for fieldType: LilaType) {
             if containsLocalType(fieldType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
                 if !targetProvenance.isEmpty {
@@ -9227,9 +9781,13 @@ public enum LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrHint: LilaType?,
+        preCheckedTarget: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?, provenance: [ProvenanceRoot])? = nil,
+        preCheckedArgs: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
+        preCheckedArgProvenances: [[ProvenanceRoot]]? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
-        if case .variable(let typeName) = targetExpr,
+        if preCheckedTarget == nil,
+           case .variable(let typeName) = targetExpr,
            ctx.env.lookupVariable(typeName) == nil,
            ctx.env.lookupFunctionOrAlias(typeName) == nil,
            let (uDef, aliasTypeArgs) = resolveUnionReference(typeName, ctx: ctx) {
@@ -9260,10 +9818,21 @@ public enum LilaTypeChecker {
                 ctx: &ctx
             )
         }
-        ctx.lastExprProvenance = []
-        let (loweredTarget, rawTargetType) = try checkExpr(targetExpr, expectedType: nil, ctx: &ctx)
-        let receiverProvenance = ctx.lastExprProvenance
-        let targetType = rawTargetType.pointeeType ?? rawTargetType
+        let loweredTarget: LilaExpr
+        let rawTargetType: LilaType
+        let receiverProvenance: [ProvenanceRoot]
+        if let preT = preCheckedTarget {
+            loweredTarget = preT.expr
+            rawTargetType = preT.type
+            receiverProvenance = preT.provenance
+        } else {
+            ctx.lastExprProvenance = []
+            let (lt, rt) = try checkExpr(targetExpr, expectedType: nil, ctx: &ctx)
+            loweredTarget = lt
+            rawTargetType = rt
+            receiverProvenance = ctx.lastExprProvenance
+        }
+        let targetType = unwrapPointerPointee(rawTargetType)
 
         // 0. Compile-time reflection descriptor methods
         if case .reflectDescriptor(let rType) = targetType {
@@ -9308,6 +9877,12 @@ public enum LilaTypeChecker {
                 _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+            if pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot derive a borrowed view via '\(methodName)' through 'multiple mut ptr' or 'local multiple ptr'"
+                )
+            }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, isWrite: isMut, ctx: ctx)
                 if isMut && ctx.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
@@ -9389,6 +9964,12 @@ public enum LilaTypeChecker {
                 _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+            if pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot derive a borrowed view via '\(methodName)' through 'multiple mut ptr' or 'local multiple ptr'"
+                )
+            }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, isWrite: method.isMutating, ctx: ctx)
             }
@@ -9403,6 +9984,8 @@ public enum LilaTypeChecker {
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
                 params: method.params,
+                preChecked: preCheckedArgs,
+                preCheckedProvenances: preCheckedArgProvenances,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
                 receiverIsExclusive: method.isMutating,
@@ -9417,20 +10000,48 @@ public enum LilaTypeChecker {
                 env: ctx.env,
                 activeTypeParams: ctx.activeTypeParams
             )
+            try checkLifetimeArgsNotMultipleMut(
+                lifetimeSources: lifetimeSources,
+                params: method.params,
+                targetExpr: targetExpr,
+                args: args,
+                ctx: ctx
+            )
             let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
             ctx.lastExprProvenance = computeCallProvenance(
                 lifetimeSources: lifetimeSources,
                 params: method.params,
+                receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
+                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
                 argPaths: argPaths,
-                argProvenances: argProvenances
+                argProvenances: argProvenances,
+                targetExpr: targetExpr,
+                argExprs: args.map(\.expr),
+                ctx: ctx
             )
             return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
         }
 
         // 2. Concrete or generic object own method
         if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx), let method = objDef.methods[methodName] {
+            if case .generic(let colBase, let colArgs) = targetType,
+               [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(colBase),
+               let elemType = colArgs.first,
+               ["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"].contains(methodName),
+               isNonCopyable(elemType, ctx: ctx) {
+                if case .pointer(.single, _) = elemType {
+                    throw LilaCompileError.pointerError(
+                        code: .LP002,
+                        message: "cannot copy single pointer element of type '\(elemType.descriptionName)' via '\(methodName)'"
+                    )
+                }
+                throw LilaCompileError.pointerError(
+                    code: .LP011,
+                    message: "cannot copy non-copyable element of type '\(elemType.descriptionName)' via '\(methodName)'"
+                )
+            }
             if method.visibility == .private && ctx.currentObjectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
             }
@@ -9476,6 +10087,12 @@ public enum LilaTypeChecker {
                 _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+            if pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot derive a borrowed view via '\(methodName)' through 'multiple mut ptr' or 'local multiple ptr'"
+                )
+            }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, isWrite: method.isMutating, ctx: ctx)
             }
@@ -9490,6 +10107,8 @@ public enum LilaTypeChecker {
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
                 params: method.params,
+                preChecked: preCheckedArgs,
+                preCheckedProvenances: preCheckedArgProvenances,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
                 receiverIsExclusive: method.isMutating,
@@ -9505,14 +10124,26 @@ public enum LilaTypeChecker {
                 env: ctx.env,
                 activeTypeParams: ctx.activeTypeParams
             )
+            try checkLifetimeArgsNotMultipleMut(
+                lifetimeSources: lifetimeSources,
+                params: method.params,
+                targetExpr: targetExpr,
+                args: args,
+                ctx: ctx
+            )
             let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
             ctx.lastExprProvenance = computeCallProvenance(
                 lifetimeSources: lifetimeSources,
                 params: method.params,
+                receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
+                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
                 argPaths: argPaths,
-                argProvenances: argProvenances
+                argProvenances: argProvenances,
+                targetExpr: targetExpr,
+                argExprs: args.map(\.expr),
+                ctx: ctx
             )
             return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
         }
@@ -9590,12 +10221,20 @@ public enum LilaTypeChecker {
                 ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: calleeKey)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
+            if pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    code: .LP009,
+                    message: "cannot derive a borrowed view via '\(methodName)' through 'multiple mut ptr' or 'local multiple ptr'"
+                )
+            }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, isWrite: false, ctx: ctx)
             }
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
                 params: method.params,
+                preChecked: preCheckedArgs,
+                preCheckedProvenances: preCheckedArgProvenances,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
                 receiverIsExclusive: false,
@@ -9611,14 +10250,26 @@ public enum LilaTypeChecker {
                 env: ctx.env,
                 activeTypeParams: ctx.activeTypeParams
             )
+            try checkLifetimeArgsNotMultipleMut(
+                lifetimeSources: lifetimeSources,
+                params: method.params,
+                targetExpr: targetExpr,
+                args: args,
+                ctx: ctx
+            )
             let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
             ctx.lastExprProvenance = computeCallProvenance(
                 lifetimeSources: lifetimeSources,
                 params: method.params,
+                receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
+                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
                 argPaths: argPaths,
-                argProvenances: argProvenances
+                argProvenances: argProvenances,
+                targetExpr: targetExpr,
+                argExprs: args.map(\.expr),
+                ctx: ctx
             )
             return (.methodCall(target: loweredTarget, method: methodName, args: loweredArgs), method.returnType, nil)
         }
@@ -9996,7 +10647,7 @@ public enum LilaTypeChecker {
         }
 
         switch method {
-        case "name", "kind", "isStruct", "isObject", "isSynchronized", "isIsolated", "isUnion", "isNewtype",
+        case "name", "kind", "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal", "isUnion", "isNewtype",
              "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
              "isPointerMutable", "elementType", "underlyingType", "isVoid",
              "isConcrete", "isInvocation", "isThreadHandle", "typeOf",
@@ -10029,7 +10680,7 @@ public enum LilaTypeChecker {
             let retType: LilaType
             switch method {
             case "name", "kind", "pointerAccess": retType = .string
-            case "isStruct", "isObject", "isSynchronized", "isIsolated", "isUnion", "isNewtype",
+            case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal", "isUnion", "isNewtype",
                  "isFunction", "isPointer", "isArray", "isPointerMutable",
                  "isVoid", "isConcrete", "isInvocation", "isThreadHandle": retType = .bool
             case "pointee", "elementType", "underlyingType", "typeOf": retType = .reflectDescriptor(.typeInfo)
@@ -11363,8 +12014,31 @@ public enum LilaTypeChecker {
                         deinitOut = LilaObjectDeinit(annotations: deinitDef.annotations, body: loweredDeinitBody)
                     }
 
+                    let skipCopyMethodsForNonCopyable: Set<String> = {
+                        guard [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(baseName),
+                              let elemType = args.first,
+                              isNonCopyable(elemType, ctx: ctx) else {
+                            return []
+                        }
+                        return ["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"]
+                    }()
                     var methodsOut: [LilaObjectMethod] = []
                     for m in subMethodList {
+                        if skipCopyMethodsForNonCopyable.contains(m.name) {
+                            let erasedParams = m.params.map {
+                                LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTakes: $0.isTakes, isMutable: $0.isMutable)
+                            }
+                            methodsOut.append(LilaObjectMethod(
+                                annotations: m.annotations,
+                                visibility: m.visibility,
+                                isMutating: m.isMutating,
+                                name: m.name,
+                                params: erasedParams,
+                                returnType: ctx.env.eraseToRuntimeType(m.returnType),
+                                body: []
+                            ))
+                            continue
+                        }
                         let methodKey = "method:\(mangled).\(m.name)"
                         ctx.currentCallableKey = methodKey
                         ctx.isInsideSyncContext = objDef.isSynchronized
@@ -12106,6 +12780,7 @@ public enum LilaTypeChecker {
         let resolvedRet: LilaType
         let loweredArgs: [LilaCallArg]
         var argIsLocalTainted = false
+        var invProvenance: [ProvenanceRoot] = []
 
         let expectedInvReturn: LilaType? = {
             if let exp = expectedType {
@@ -12128,8 +12803,14 @@ public enum LilaTypeChecker {
                 rejectAllIsolation: true,
                 ctx: &ctx
             )
-            for meta in invMeta where meta.containsLocal {
-                argIsLocalTainted = true
+            for (i, meta) in invMeta.enumerated() {
+                if meta.containsLocal { argIsLocalTainted = true }
+                invProvenance.append(contentsOf: meta.provenance)
+                if i < subParams.count && i < rawArgs.count,
+                   let pk = subParams[i].type.pointerKind, pk.isLocal,
+                   let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
+                    invProvenance.append(ProvenanceRoot(path: argPath, mode: pk.isMutable ? .exclusive : .read))
+                }
             }
             switch callExpr {
             case .call(let monoName, let args):
@@ -12157,16 +12838,22 @@ public enum LilaTypeChecker {
                 }
             }
             var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = []
+            var preCheckedProvenances: [[ProvenanceRoot]] = []
             preChecked.reserveCapacity(rawArgs.count)
+            preCheckedProvenances.reserveCapacity(rawArgs.count)
             for (i, arg) in rawArgs.enumerated() {
                 let expectedArgT = sig.params[i].type.pointeeType ?? sig.params[i].type
+                ctx.lastExprProvenance = []
                 let (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedArgT, ctx: &ctx)
+                let cProv = ctx.lastExprProvenance
                 if containsIsolatedObject(cType, env: ctx.env) {
                     throw LilaCompileError.isolationError(
                         "isolated object '\(cType.descriptionName)' cannot be captured in an invocation"
                     )
                 }
-                if containsLocalType(cType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                let paramAcceptsLocal = sig.params[i].type.pointerKind?.isLocal == true
+                    || containsLocalType(sig.params[i].type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                if !paramAcceptsLocal && containsLocalType(cType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         code: .LP008,
                         message: "local type '\(cType.descriptionName)' cannot be captured in an invocation"
@@ -12178,17 +12865,30 @@ public enum LilaTypeChecker {
                         "isolated data '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to an invocation"
                     )
                 }
-                if ctx.lastExprContainsLocalAccess {
+                if ctx.lastExprContainsLocalAccess || paramAcceptsLocal || containsLocalType(cType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
                     argIsLocalTainted = true
                 }
                 preChecked.append((cExpr, cType, cIso))
+                preCheckedProvenances.append(cProv)
             }
-            loweredArgs = try checkPointerAwareCallArguments(
+            let (checkedArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 rawArgs,
                 params: sig.params,
                 preChecked: preChecked,
+                preCheckedProvenances: preCheckedProvenances,
                 ctx: &ctx
             )
+            loweredArgs = checkedArgs
+            for (i, param) in sig.params.enumerated() {
+                invProvenance.append(contentsOf: argProvenances[i])
+                if let pk = param.type.pointerKind, pk.isLocal,
+                   let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
+                    invProvenance.append(ProvenanceRoot(path: argPath, mode: pk.isMutable ? .exclusive : .read))
+                } else if param.isMutable && containsLocalType(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+                          let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
+                    invProvenance.append(ProvenanceRoot(path: argPath, mode: .exclusive))
+                }
+            }
             targetCanonical = sig.canonicalName
             resolvedParams = sig.params
             resolvedRet = sig.returnType
@@ -12202,8 +12902,14 @@ public enum LilaTypeChecker {
                 rejectAllIsolation: true,
                 ctx: &ctx
             )
-            for meta in invMeta where meta.containsLocal {
-                argIsLocalTainted = true
+            for (i, meta) in invMeta.enumerated() {
+                if meta.containsLocal { argIsLocalTainted = true }
+                invProvenance.append(contentsOf: meta.provenance)
+                if i < subParams.count && i < rawArgs.count,
+                   let pk = subParams[i].type.pointerKind, pk.isLocal,
+                   let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
+                    invProvenance.append(ProvenanceRoot(path: argPath, mode: pk.isMutable ? .exclusive : .read))
+                }
             }
             switch callExpr {
             case .call(let monoName, let args):
@@ -12271,6 +12977,7 @@ public enum LilaTypeChecker {
         ctx.lastExprInvocationOrigin = .unique(desc)
         ctx.lastExprContainsLocalAccess = containsLocal
         ctx.lastExprIsAbstractComptimeInvocation = false
+        ctx.lastExprProvenance = mergeProvenanceRoots(invProvenance)
 
         let resultType = LilaType.pointer(
             .single(isMutable: false),
@@ -12893,7 +13600,10 @@ public enum LilaTypeChecker {
     private static func isStdlibIntrinsicName(_ name: String) -> Bool {
         if stdlibIntrinsicTable[name] != nil { return true }
         switch name {
-        case "__bufAlloc", "__bufGet", "__bufSet", "__bufClear", "__bufLen", "__formatValue":
+        case "__bufAlloc", "__bufGet", "__bufSet", "__bufSetMut", "__bufClear", "__bufClearMut", "__bufLen",
+             "__bufAt", "__bufAtMut", "__bufSwap", "__bufResize", "__bufTake",
+             "__bufShiftRight", "__bufShiftLeft", "__bufMutDup", "__bufEmpty",
+             "__formatValue":
             return true
         default:
             return false
@@ -13022,6 +13732,36 @@ public enum LilaTypeChecker {
             }
             return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), expectedBuf)
 
+        case "__bufClearMut":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 2 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
+            }
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let elemType: LilaType
+            switch bufType {
+            case .buffer(let el):
+                elemType = el
+            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
+                guard pk.isMutable else {
+                    throw LilaCompileError.pointerError(code: .LP003, message: "cannot clear buffer through read-only '\(bufType.descriptionName)'")
+                }
+                elemType = el
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, elemType != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
+            guard idxType == .int64 else {
+                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
+            }
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), .void)
+
         case "__bufGet":
             if let ta = explicitTypeArgs, ta.count != 1 {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
@@ -13061,7 +13801,7 @@ public enum LilaTypeChecker {
             }
             return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), elemType)
 
-        case "__bufSet":
+        case "__bufSet", "__bufSetMut":
             if let ta = explicitTypeArgs, ta.count != 1 {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
             }
@@ -13075,7 +13815,7 @@ public enum LilaTypeChecker {
             switch bufType {
             case .buffer(let el):
                 elemType = el
-                isPointerBuf = false
+                isPointerBuf = (name == "__bufSetMut")
             case .pointer(let pk, .buffer(let el)) where pk.isLocal:
                 guard pk.isMutable else {
                     throw LilaCompileError.pointerError(
@@ -13128,6 +13868,195 @@ public enum LilaTypeChecker {
             recordVariableEscape(rawValExpr, type: valType, context: "__bufSet", ctx: &ctx)
             return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr, finalVal]), isPointerBuf ? .void : expectedBuf)
 
+        case "__bufAt", "__bufAtMut":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 2 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
+            }
+            let isMutBorrow = (name == "__bufAtMut")
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            ctx.lastExprProvenance = []
+            let (bufExpr, bufType, _) = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let bufProv = ctx.lastExprProvenance
+            let elemType: LilaType
+            switch bufType {
+            case .buffer(let el):
+                elemType = el
+            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
+                if isMutBorrow && !pk.isMutable {
+                    throw LilaCompileError.pointerError(
+                        code: .LP003,
+                        message: "cannot mutably borrow element through read-only '\(bufType.descriptionName)'"
+                    )
+                }
+                elemType = el
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, elemType != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
+            guard idxType == .int64 else {
+                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
+            }
+            let outPtrKind: LilaPointerKind = .local(isMultiple: false, isMutable: isMutBorrow)
+            var outProv: [ProvenanceRoot] = []
+            for r in bufProv {
+                outProv.append(ProvenanceRoot(path: r.path, mode: (r.mode == .exclusive || isMutBorrow) ? .exclusive : .read))
+            }
+            if let bPath = resolveAccessPath(for: args[0].expr, ctx: ctx) {
+                outProv.append(ProvenanceRoot(path: bPath, mode: isMutBorrow ? .exclusive : .read))
+            }
+            ctx.lastExprProvenance = mergeProvenanceRoots(outProv)
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), .pointer(outPtrKind, elemType))
+
+        case "__bufSwap":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 3 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
+            }
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let elemType: LilaType
+            switch bufType {
+            case .buffer(let el):
+                elemType = el
+            case .pointer(let pk, .buffer(let el)) where pk.isLocal && pk.isMutable:
+                elemType = el
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, elemType != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            let (iExpr, iType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
+            guard iType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: iType.descriptionName) }
+            let (jExpr, jType) = try checkExpr(args[2].expr, expectedType: .int64, ctx: &ctx)
+            guard jType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: jType.descriptionName) }
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, iExpr, jExpr]), .void)
+
+        case "__bufResize":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 3 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
+            }
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let elemType: LilaType
+            switch bufType {
+            case .buffer(let el):
+                elemType = el
+            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
+                guard pk.isMutable else {
+                    throw LilaCompileError.pointerError(code: .LP003, message: "cannot resize buffer through read-only '\(bufType.descriptionName)'")
+                }
+                elemType = el
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, elemType != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            let (lenExpr, lenType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
+            guard lenType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: lenType.descriptionName) }
+            let (capExpr, capType) = try checkExpr(args[2].expr, expectedType: .int64, ctx: &ctx)
+            guard capType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: capType.descriptionName) }
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, lenExpr, capExpr]), .void)
+
+        case "__bufTake":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 2 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
+            }
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let elemType: LilaType
+            switch bufType {
+            case .buffer(let el):
+                elemType = el
+            case .pointer(let pk, .buffer(let el)) where pk.isLocal && pk.isMutable:
+                elemType = el
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, elemType != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
+            guard idxType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName) }
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), elemType)
+
+        case "__bufShiftRight", "__bufShiftLeft":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 3 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
+            }
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let elemType: LilaType
+            switch bufType {
+            case .buffer(let el):
+                elemType = el
+            case .pointer(let pk, .buffer(let el)) where pk.isLocal && pk.isMutable:
+                elemType = el
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, elemType != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            let (fromExpr, fromType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
+            guard fromType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: fromType.descriptionName) }
+            let (lenExpr, lenType) = try checkExpr(args[2].expr, expectedType: .int64, ctx: &ctx)
+            guard lenType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: lenType.descriptionName) }
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, fromExpr, lenExpr]), .void)
+
+        case "__bufMutDup":
+            if let ta = explicitTypeArgs, ta.count != 1 {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+            }
+            guard args.count == 1 else {
+                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+            }
+            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            ctx.lastExprProvenance = []
+            let (bufExpr, bufType, _) = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            let el: LilaType
+            switch bufType {
+            case .buffer(let elem):
+                el = elem
+            case .pointer(let pk, .buffer(let elem)) where pk.isLocal && pk.isMutable:
+                el = elem
+            default:
+                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
+            }
+            if let ta = explicitTypeArgs, el != ta[0] {
+                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+            }
+            ctx.lastExprProvenance = []
+            return (.intrinsicCall(name: name, typeArgs: [el], args: [bufExpr]), .pointer(.local(isMultiple: false, isMutable: true), .buffer(el)))
+
+        case "__bufEmpty":
+            guard let ta = explicitTypeArgs, ta.count == 1 else {
+                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
+            }
+            guard args.isEmpty else {
+                throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+            }
+            ctx.lastExprProvenance = []
+            return (.intrinsicCall(name: name, typeArgs: [ta[0]], args: []), .pointer(.local(isMultiple: false, isMutable: false), .buffer(ta[0])))
+
         default:
             throw LilaCompileError.undefinedFunction(name)
         }
@@ -13177,13 +14106,23 @@ public enum LilaTypeChecker {
                 env: ctx.env,
                 activeTypeParams: ctx.activeTypeParams
             )
+            try checkLifetimeArgsNotMultipleMut(
+                lifetimeSources: lifetimeSources,
+                params: sig.params,
+                targetExpr: nil,
+                args: args,
+                ctx: ctx
+            )
             ctx.lastExprProvenance = computeCallProvenance(
                 lifetimeSources: lifetimeSources,
                 params: sig.params,
                 receiverPath: nil,
                 receiverProvenance: [],
+                returnIsMutable: containsLocalMutPtr(sig.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
                 argPaths: argPaths,
-                argProvenances: argProvenances
+                argProvenances: argProvenances,
+                argExprs: args.map(\.expr),
+                ctx: ctx
             )
             return (.call(name: sig.canonicalName, args: loweredArgs), sig.returnType)
         }
@@ -13239,8 +14178,11 @@ public enum LilaTypeChecker {
             params: sig.params,
             receiverPath: nil,
             receiverProvenance: [],
+            returnIsMutable: containsLocalMutPtr(specializedRet, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
             argPaths: argPaths,
-            argProvenances: argProvenances
+            argProvenances: argProvenances,
+            argExprs: args.map(\.expr),
+            ctx: ctx
         )
         return (specializedExpr, specializedRet)
     }
@@ -13500,13 +14442,23 @@ public enum LilaTypeChecker {
             env: ctx.env,
             activeTypeParams: ctx.activeTypeParams
         )
+        try checkLifetimeArgsNotMultipleMut(
+            lifetimeSources: lifetimeSources,
+            params: subParams,
+            targetExpr: nil,
+            args: args,
+            ctx: ctx
+        )
         ctx.lastExprProvenance = computeCallProvenance(
             lifetimeSources: lifetimeSources,
             params: subParams,
             receiverPath: nil,
             receiverProvenance: [],
+            returnIsMutable: containsLocalMutPtr(finalRet, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
             argPaths: argPaths,
-            argProvenances: argProvenances
+            argProvenances: argProvenances,
+            argExprs: args.map(\.expr),
+            ctx: ctx
         )
         return (callExpr, finalRet, subParams, invMeta)
     }

@@ -91,9 +91,9 @@ final class LilaVMTests: XCTestCase {
             let c3 := c1 + c2
             println(c3.value)
 
-            let holder := BoxHolder(ptrField: Counter(value: 100))
-            holder.ptrField.add(23)
-            println(holder.ptrField.value)
+            let ptrC: single mut ptr Counter := Counter(value: 100)
+            ptrC.add(23)
+            println(ptrC.value)
         }
         """
         try await assertVMOutput(source, expectedOutput: "Vec2(x: 10, y: 4)\n15\n123\n")

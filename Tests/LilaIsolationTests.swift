@@ -609,12 +609,13 @@ final class LilaIsolationTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(isolatedIntArray), "42\n")
 
-        // Array<single ptr Data> rejected at monomorphization (__bufGet LP002)
+        // Array<single ptr Data>.get() rejected (LP002) while array itself can hold single ptrs
         let arrayOfSinglePtr = """
         open std.collections
         struct Data { v: Int }
         fn main() {
             var a: Array<single mut ptr Data> := [Data(v: 1)]
+            let _ := a.get(0)
         }
         """
         await assertPointerError(arrayOfSinglePtr, code: .LP002)

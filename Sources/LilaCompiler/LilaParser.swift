@@ -1081,15 +1081,30 @@ struct AnnotationListParser: Parser {
                 while true {
                     try Spaces(includesLineBreaks: true).parse(&cursor)
                     var isMutable = false
-                    if let (w, afterW) = LilaLexicon.peekWord(cursor), w == "mut" {
-                        var afterMut = afterW
-                        let beforeSpace = afterMut.startIndex
-                        if LilaLexicon.skipSpacesNonThrowing(&afterMut, includesLineBreaks: true),
-                           afterMut.startIndex > beforeSpace,
-                           let nextCh = afterMut.first,
+                    var isCopy = false
+                    if let (w, afterW) = LilaLexicon.peekWord(cursor), w == "mut" || w == "copy" {
+                        var afterMod = afterW
+                        let beforeSpace = afterMod.startIndex
+                        if LilaLexicon.skipSpacesNonThrowing(&afterMod, includesLineBreaks: true),
+                           afterMod.startIndex > beforeSpace,
+                           let nextCh = afterMod.first,
                            LilaLexicon.isIdentifierStart(nextCh) {
-                            isMutable = true
-                            cursor = afterMut
+                            if w == "mut" {
+                                isMutable = true
+                            } else {
+                                isCopy = true
+                            }
+                            cursor = afterMod
+                            if let (w2, afterW2) = LilaLexicon.peekWord(cursor), w2 == "mut" || w2 == "copy" {
+                                var afterMod2 = afterW2
+                                let beforeSpace2 = afterMod2.startIndex
+                                if LilaLexicon.skipSpacesNonThrowing(&afterMod2, includesLineBreaks: true),
+                                   afterMod2.startIndex > beforeSpace2,
+                                   let nextCh2 = afterMod2.first,
+                                   LilaLexicon.isIdentifierStart(nextCh2) {
+                                    throw LilaSyntaxError("cannot combine '\(w)' and '\(w2)' on the same '@lifetime' source", at: cursor)
+                                }
+                            }
                         }
                     }
                     let paramName: String
@@ -1099,9 +1114,25 @@ struct AnnotationListParser: Parser {
                     } else {
                         paramName = try Name(role: "lifetime parameter").parse(&cursor)
                     }
-                    sources.append(LilaLifetimeSource(isMutable: isMutable, paramName: paramName))
+                    if paramName == "immortal" {
+                        if isMutable || isCopy {
+                            throw LilaSyntaxError("'mut' and 'copy' cannot be combined with 'immortal' in '@lifetime(...)'", at: cursor)
+                        }
+                        if !sources.isEmpty {
+                            throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
+                        }
+                        sources.append(.immortal)
+                    } else {
+                        if sources.contains(where: { $0.isImmortal }) {
+                            throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
+                        }
+                        sources.append(LilaLifetimeSource(isMutable: isMutable, isCopy: isCopy, paramName: paramName))
+                    }
                     try Spaces(includesLineBreaks: true).parse(&cursor)
                     if cursor.first == "," {
+                        if sources.contains(where: { $0.isImmortal }) {
+                            throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
+                        }
                         cursor = cursor.dropFirst()
                         try Spaces(includesLineBreaks: true).parse(&cursor)
                         if cursor.first == ")" {
@@ -2368,7 +2399,7 @@ struct PostfixParser: Parser {
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
         "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
-        "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "typeOf",
+        "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isLocal", "typeOf",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",
@@ -2458,12 +2489,43 @@ struct PostfixParser: Parser {
                 }
             } else if lookahead.first == "[" {
                 lookahead = lookahead.dropFirst()
-                let indexExpr = try ExpressionParser(multiline: true).parse(&lookahead)
                 try Spaces(includesLineBreaks: true).parse(&lookahead)
-                try Symbol("]").parse(&lookahead)
-                input = lookahead
-                expr = .subscriptAccess(target: expr, index: indexExpr)
-                continue
+                if lookahead.hasPrefix("..<") {
+                    lookahead = lookahead.dropFirst(3)
+                    let endExpr = try ExpressionParser(multiline: true).parse(&lookahead)
+                    try Spaces(includesLineBreaks: true).parse(&lookahead)
+                    try Symbol("]").parse(&lookahead)
+                    input = lookahead
+                    expr = .rangeSlice(target: expr, start: nil, end: endExpr, isInclusive: false)
+                    continue
+                } else if lookahead.hasPrefix("..") {
+                    lookahead = lookahead.dropFirst(2)
+                    try Spaces(includesLineBreaks: true).parse(&lookahead)
+                    if lookahead.first == "]" {
+                        lookahead = lookahead.dropFirst()
+                        input = lookahead
+                        expr = .rangeSlice(target: expr, start: nil, end: nil, isInclusive: true)
+                        continue
+                    } else {
+                        let endExpr = try ExpressionParser(multiline: true).parse(&lookahead)
+                        try Spaces(includesLineBreaks: true).parse(&lookahead)
+                        try Symbol("]").parse(&lookahead)
+                        input = lookahead
+                        expr = .rangeSlice(target: expr, start: nil, end: endExpr, isInclusive: true)
+                        continue
+                    }
+                } else {
+                    let indexExpr = try ExpressionParser(multiline: true, allowOpenClosedRangeBeforeBracket: true).parse(&lookahead)
+                    try Spaces(includesLineBreaks: true).parse(&lookahead)
+                    try Symbol("]").parse(&lookahead)
+                    input = lookahead
+                    if case .rangeSlice(_, let openStart, nil, true) = indexExpr {
+                        expr = .rangeSlice(target: expr, start: openStart, end: nil, isInclusive: true)
+                    } else {
+                        expr = .subscriptAccess(target: expr, index: indexExpr)
+                    }
+                    continue
+                }
             } else if lookahead.first == "<" && !lookahead.hasPrefix("<=") {
                 if let pathSegments = Self.extractDottedPath(expr), Self.looksLikePostfixGenericArgs(lookahead) {
                     let name = pathSegments.joined(separator: ".")
@@ -2619,9 +2681,10 @@ where Operand.Input == Substring, Operand.Output == LilaExpr {
     }
 }
 
-/// Non-associative comparison expressions.
-struct ComparisonParser: Parser {
+/// Range expressions (`start..end`, `start..<end`), non-associative, below `bitOr` and above comparison.
+struct RangeParser: Parser {
     var multiline = false
+    var allowOpenClosedRangeBeforeBracket = false
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
         let multiplicative = LeftAssociative(
@@ -2659,11 +2722,57 @@ struct ComparisonParser: Parser {
 
         var lookahead = input
         try Spaces(includesLineBreaks: multiline).parse(&lookahead)
+        let isInclusive: Bool
+        if lookahead.hasPrefix("..<") {
+            isInclusive = false
+            lookahead = lookahead.dropFirst(3)
+        } else if lookahead.hasPrefix("..") {
+            isInclusive = true
+            lookahead = lookahead.dropFirst(2)
+        } else {
+            return lhs
+        }
+
+        if allowOpenClosedRangeBeforeBracket && isInclusive {
+            var closeProbe = lookahead
+            try Spaces(includesLineBreaks: multiline).parse(&closeProbe)
+            if closeProbe.first == "]" {
+                input = closeProbe
+                return .rangeSlice(target: .int64(0), start: lhs, end: nil, isInclusive: true)
+            }
+        }
+
+        let rhs = try bitOr.parse(&lookahead)
+        var afterRhs = lookahead
+        try Spaces(includesLineBreaks: multiline).parse(&afterRhs)
+        if afterRhs.hasPrefix("..") {
+            throw LilaSyntaxError("range operators cannot be chained; use parentheses", at: afterRhs)
+        }
+
+        input = lookahead
+        return .rangeExpr(start: lhs, end: rhs, isInclusive: isInclusive)
+    }
+}
+
+/// Non-associative comparison expressions.
+struct ComparisonParser: Parser {
+    var multiline = false
+    var allowOpenClosedRangeBeforeBracket = false
+
+    func parse(_ input: inout Substring) throws -> LilaExpr {
+        let range = RangeParser(multiline: multiline, allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket)
+        let lhs = try range.parse(&input)
+        if case .rangeSlice = lhs {
+            return lhs
+        }
+
+        var lookahead = input
+        try Spaces(includesLineBreaks: multiline).parse(&lookahead)
         guard let match = LilaOperators.comparison.first(where: { lookahead.hasPrefix($0.symbol) }) else {
             return lhs
         }
         lookahead = lookahead.dropFirst(match.symbol.count)
-        let rhs = try bitOr.parse(&lookahead)
+        let rhs = try range.parse(&lookahead)
 
         var afterRhs = lookahead
         try Spaces(includesLineBreaks: multiline).parse(&afterRhs)
@@ -2679,13 +2788,18 @@ struct ComparisonParser: Parser {
 /// Top-level expression parser with full operator precedence hierarchy.
 public struct ExpressionParser: Parser {
     public var multiline = false
+    public var allowOpenClosedRangeBeforeBracket = false
 
-    public init(multiline: Bool = false) {
+    public init(multiline: Bool = false, allowOpenClosedRangeBeforeBracket: Bool = false) {
         self.multiline = multiline
+        self.allowOpenClosedRangeBeforeBracket = allowOpenClosedRangeBeforeBracket
     }
 
     public func parse(_ input: inout Substring) throws -> LilaExpr {
-        let comparison = ComparisonParser(multiline: multiline)
+        let comparison = ComparisonParser(
+            multiline: multiline,
+            allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket
+        )
         let logicalAnd = LeftAssociative(
             operand: comparison,
             operators: LilaOperators.logicalAnd,
@@ -2805,26 +2919,67 @@ struct WhileStatementParser: Parser {
     }
 }
 
-/// `for varName in start..end block` or `for varName in collection block`
+/// `for [local [mut]] varName in start..end` or `for [local [mut]] varName in collection block`
 struct ForStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("for").parse(&input)
         try Spaces().parse(&input)
+        var mode: LilaForEachMode = .value
+        if let (w, afterLocal) = LilaLexicon.peekWord(input), w == "local" {
+            var afterSpace = afterLocal
+            let before = afterSpace.startIndex
+            if LilaLexicon.skipSpacesNonThrowing(&afterSpace, includesLineBreaks: true),
+               afterSpace.startIndex > before,
+               let nextCh = afterSpace.first,
+               LilaLexicon.isIdentifierStart(nextCh) {
+                let probeAfterLocal = afterSpace
+                if let (w2, afterMut) = LilaLexicon.peekWord(probeAfterLocal), w2 == "mut" {
+                    var afterMutSpace = afterMut
+                    let beforeMut = afterMutSpace.startIndex
+                    if LilaLexicon.skipSpacesNonThrowing(&afterMutSpace, includesLineBreaks: true),
+                       afterMutSpace.startIndex > beforeMut,
+                       let nextCh2 = afterMutSpace.first,
+                       LilaLexicon.isIdentifierStart(nextCh2) {
+                        mode = .localMutBorrow
+                        input = afterMutSpace
+                    } else {
+                        mode = .localBorrow
+                        input = probeAfterLocal
+                    }
+                } else {
+                    mode = .localBorrow
+                    input = afterSpace
+                }
+            }
+        }
         let varName = try Name(role: "loop variable name").parse(&input)
         try Spaces().parse(&input)
         try Keyword("in").parse(&input)
         let firstExpr = try ExpressionParser().parse(&input)
+        if case .rangeExpr(let start, let end, true) = firstExpr {
+            if mode != .value {
+                throw LilaSyntaxError("cannot use 'for local' over a scalar range", at: input)
+            }
+            let body = try BlockParser().parse(&input)
+            return .forLoop(varName: varName, start: start, end: end, body: body)
+        }
+        if case .rangeExpr = firstExpr, mode != .value {
+            throw LilaSyntaxError("cannot use 'for local' over a scalar range", at: input)
+        }
         var probe = input
         try Spaces().parse(&probe)
         if probe.hasPrefix("..") {
+            if mode != .value {
+                throw LilaSyntaxError("cannot use 'for local' over a scalar range", at: probe)
+            }
             input = probe.dropFirst(2)
             let end = try ExpressionParser().parse(&input)
             let body = try BlockParser().parse(&input)
             return .forLoop(varName: varName, start: firstExpr, end: end, body: body)
         }
         let body = try BlockParser().parse(&input)
-        return .forEachLoop(varName: varName, collection: firstExpr, body: body)
+        return .forEachLoop(varName: varName, mode: mode, collection: firstExpr, body: body)
     }
 }
 
@@ -4972,6 +5127,8 @@ struct StatementParser: Parser {
                 return .memberAssignment(target: target, member: member, value: val)
             } else if case .subscriptAccess(let target, let index) = expr {
                 return .subscriptAssignment(target: target, index: index, value: val)
+            } else if case .rangeSlice = expr {
+                throw LilaSyntaxError("cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views", at: probe)
             } else if case .selfRef = expr {
                 throw LilaSyntaxError("cannot assign directly to 'self'", at: probe)
             } else {

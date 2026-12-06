@@ -1,0 +1,11 @@
+module std.ranges
+
+public struct Range<T: Integer> {
+    start: T
+    end: T
+}
+
+public struct ClosedRange<T: Integer> {
+    start: T
+    end: T
+}
