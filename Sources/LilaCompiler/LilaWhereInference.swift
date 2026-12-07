@@ -264,7 +264,7 @@ extension LilaTypeChecker {
                                 canonicalName: name,
                                 displayName: shortName,
                                 paramNames: effectiveParams.map(\.name),
-                                paramTakes: effectiveParams.map(\.isTakes),
+                                paramTakes: effectiveParams.map(\.isTake),
                                 paramExplicit: effectiveParams.map { $0.type != .inferred },
                                 returnExplicit: effectiveRet != .inferred,
                                 paramSlots: paramSlots,
@@ -402,15 +402,15 @@ extension LilaTypeChecker {
                     throw LilaCompileError.voidVariable(pName)
                 }
                 try forbidComptimeOnlyTypeAtRuntime(pType, contextDesc: "function '\(entry.displayName)'", allowComptimeOnly: entry.isComptime)
-                try validatePointerType(pType, position: .param(callable: entry.displayName, name: pName), isTakes: entry.paramTakes[i], isComptime: false, ctx: ctx)
+                try validatePointerType(pType, position: .param(callable: entry.displayName, name: pName), isTake: entry.paramTakes[i], isComptime: false, ctx: ctx)
                 try ensureTypeReady(pType, ctx: &ctx)
-                resolvedParams.append(LilaParam(name: pName, type: pType, isTakes: entry.paramTakes[i], isComptime: false))
+                resolvedParams.append(LilaParam(name: pName, type: pType, isTake: entry.paramTakes[i], isComptime: false))
             }
             guard let retType = entry.returnSlot.concreteType else {
                 throw LilaCompileError.cannotInferWhereReturnType(funcName: entry.displayName)
             }
             try forbidComptimeOnlyTypeAtRuntime(retType, contextDesc: "function '\(entry.displayName)'", allowComptimeOnly: entry.isComptime)
-            try validatePointerType(retType, position: .returnType(callable: entry.displayName), isTakes: false, ctx: ctx)
+            try validatePointerType(retType, position: .returnType(callable: entry.displayName), isTake: false, ctx: ctx)
             try ensureTypeReady(retType, ctx: &ctx)
             finalSignatures[fnName] = (params: resolvedParams, returnType: retType)
         }
@@ -683,8 +683,8 @@ extension LilaTypeChecker {
                     let elemSlotType: LilaType = {
                         switch mode {
                         case .value: return el
-                        case .localBorrow: return .pointer(.local(isMultiple: false, isMutable: false), el)
-                        case .localMutBorrow: return .pointer(.local(isMultiple: false, isMutable: true), el)
+                        case .localBorrow: return .pointer(.local(isMutable: false), el)
+                        case .localMutBorrow: return .pointer(.local(isMutable: true), el)
                         }
                     }()
                     bodyLocals[varName] = .concrete(elemSlotType)
@@ -866,7 +866,10 @@ extension LilaTypeChecker {
             _ = try inferWalkExpr(inner, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             return .concrete(resolveKnownType(target, ctx: ctx))
 
-        case .takes(let inner):
+        case .take(let inner):
+            return try inferWalkExpr(inner, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+        case .mutBorrow(let inner):
             return try inferWalkExpr(inner, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .comptimeExpr(let inner):
@@ -879,7 +882,7 @@ extension LilaTypeChecker {
             }
             let innerSlot = try inferWalkExpr(inner, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             if case .concrete(let r) = innerSlot {
-                return .concrete(.pointer(.local(isMultiple: false, isMutable: false), .invocation(returnType: r, effects: .none, isPure: false)))
+                return .concrete(.pointer(.local(isMutable: false), .invocation(returnType: r, effects: .none, isPure: false)))
             }
             return .unknown
 
@@ -933,7 +936,7 @@ extension LilaTypeChecker {
                 let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
                 let subParams = gfa.targetFunction.params.compactMap { p -> LilaParam? in
                     guard let st = try? substituteType(p.type, map: map, selfType: nil, ctx: ctx) else { return nil }
-                    return LilaParam(name: p.name, type: st, isTakes: p.isTakes, isComptime: p.isComptime, isMutable: p.isMutable)
+                    return LilaParam(name: p.name, type: st, isTake: p.isTake, isComptime: p.isComptime, isMutable: p.isMutable)
                 }
                 if subParams.count == gfa.targetFunction.params.count,
                    let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
@@ -1525,7 +1528,7 @@ extension LilaTypeChecker {
         LilaParam(
             name: param.name,
             type: rewriteWherePrefix(in: param.type, from: oldPrefix, to: newPrefix),
-            isTakes: param.isTakes,
+            isTake: param.isTake,
             isComptime: param.isComptime,
             isMutable: param.isMutable
         )
@@ -1661,7 +1664,8 @@ extension LilaTypeChecker {
                         pattern: rewriteWherePrefix(in: $0.pattern, from: oldPrefix, to: newPrefix),
                         guardExpr: $0.guardExpr.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                         body: rewriteWherePrefix(in: $0.body, from: oldPrefix, to: newPrefix),
-                        visibleModuleNames: $0.visibleModuleNames
+                        visibleModuleNames: $0.visibleModuleNames,
+                        borrowedBindings: $0.borrowedBindings
                     )
                 }
             )
@@ -1713,7 +1717,7 @@ extension LilaTypeChecker {
                 methods: methods.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 operators: ops.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
             )
-        case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops):
+        case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
             return .objectDecl(
                 visibility: vis,
                 annotations: ann,
@@ -1736,7 +1740,8 @@ extension LilaTypeChecker {
                 initializer: initDecl.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 deinitDecl: deinitDecl.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 methods: methods.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
-                operators: ops.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
+                operators: ops.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
+                whereDecls: rewriteWherePrefix(in: whereDecls, from: oldPrefix, to: newPrefix)
             )
         case .newtypeDecl(let vis, let name, let underlying, let conf):
             return .newtypeDecl(
@@ -1891,8 +1896,10 @@ extension LilaTypeChecker {
                 targetType: tType.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                 args: args.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) }
             )
-        case .takes(let inner):
-            return .takes(rewriteWherePrefix(in: inner, from: oldPrefix, to: newPrefix))
+        case .take(let inner):
+            return .take(rewriteWherePrefix(in: inner, from: oldPrefix, to: newPrefix))
+        case .mutBorrow(let inner):
+            return .mutBorrow(rewriteWherePrefix(in: inner, from: oldPrefix, to: newPrefix))
         case .allocPointer(let kind, let v):
             return .allocPointer(kind: kind, value: rewriteWherePrefix(in: v, from: oldPrefix, to: newPrefix))
         case .optionalTake(let target, let unionType):
@@ -1949,7 +1956,8 @@ extension LilaTypeChecker {
                         guardExpr: $0.guardExpr.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
                         statements: rewriteWherePrefix(in: $0.statements, from: oldPrefix, to: newPrefix),
                         valueExpr: $0.valueExpr.map { rewriteWherePrefix(in: $0, from: oldPrefix, to: newPrefix) },
-                        visibleModuleNames: $0.visibleModuleNames
+                        visibleModuleNames: $0.visibleModuleNames,
+                        borrowedBindings: $0.borrowedBindings
                     )
                 }
             )

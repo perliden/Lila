@@ -1,4 +1,4 @@
-# LILA 0.0.1 — Reader
+# LILA 0.0.1 — Readme
 
 **LILA** is an experimental programming language written in Swift, exploring different approaches to language design, with a particular interest in concurrency, memory management, compile-time computation, and controlled side effects.
 

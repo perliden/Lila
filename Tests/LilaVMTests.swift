@@ -117,7 +117,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(IO.Console)
-        fn bump(p: local mut ptr NumBox) {
+        fn bump(p: mut NumBox) {
             p.v := p.v + 5
         }
 
@@ -191,9 +191,9 @@ final class LilaVMTests: XCTestCase {
             val: Int
         }
 
-        fn makeCounter(start: Int) -> single ptr @sideEffects(none) () -> Int {
+        fn makeCounter(start: Int) -> single const ptr @sideEffects(none) () -> Int {
             let box: single mut ptr CounterBox := CounterBox(val: start)
-            return @sideEffects(none) fn [takes box] () -> Int {
+            return @sideEffects(none) fn [take box] () -> Int {
                 box.val := box.val + 1
                 return box.val
             }
@@ -262,7 +262,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         @sideEffects(none)
-        fn worker(acc: SafeSum, count: Int) -> Int {
+        fn worker(acc: sync mut ptr SafeSum, count: Int) -> Int {
             var i := 1
             while i <= count {
                 acc.add(i)
@@ -276,8 +276,8 @@ final class LilaVMTests: XCTestCase {
             let s := SafeSum()
             let h1 := launch(invocation worker(s, 10))
             let h2 := launch(invocation worker(s, 10))
-            let r1 := join(takes h1)
-            let r2 := join(takes h2)
+            let r1 := join(take h1)
+            let r2 := join(take h2)
             println(comptime square(5))
             println(r1 + r2)
             println(s.total())

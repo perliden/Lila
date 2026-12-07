@@ -4,7 +4,7 @@
 // - Exhaustive match and nested Optional<Optional<T>> pattern matching
 // - Generic unwrap helper, structural == / !=, and printing
 // - @pure and comptime evaluation with Optional<T>
-// - Ownership & deterministic deinit with Optional<single ptr Resource>
+// - Ownership & deterministic deinit with Optional<single const ptr Resource>
 
 alias MaybeInt = Optional<Int>
 
@@ -44,7 +44,7 @@ comptime fn ctLookup(flag: Bool) -> Optional<Int> {
     return None
 }
 
-fn makeResource(create: Bool, id: Int) -> Optional<single ptr Resource> {
+fn makeResource(create: Bool, id: Int) -> Optional<single const ptr Resource> {
     if not create {
         return None
     }
@@ -103,14 +103,14 @@ fn main() {
     let folded := comptime ctLookup(true)
     showOptional(folded)
 
-    // Ownership and deterministic cleanup with Optional<single ptr Resource>
+    // Ownership and deterministic cleanup with Optional<single const ptr Resource>
     match makeResource(true, 10) {
         Some(r) => { println(r.id) }
         None => { println("missing") }
     }
     if true {
         let held := makeResource(true, 20)
-        let empty: Optional<single ptr Resource> := None
+        let empty: Optional<single const ptr Resource> := None
         println("leaving block")
     }
     println("done")

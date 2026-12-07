@@ -139,7 +139,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
-        fn runClosure(c: local ptr @pure (Int) -> Int) -> Int = c(4)
+        fn runClosure(c: view @pure (Int) -> Int) -> Int = c(4)
 
         fn main() {
             let f := @pure fn(x: Int) -> Int {
@@ -375,22 +375,22 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             XCTAssertEqual(err, .typeMismatch(expected: "Bool", actual: "Int64"))
         }
 
-        let takesInGuardRejected = """
+        let takeInGuardRejected = """
         object Data { public let v: Int }
-        fn consume(takes p: single ptr Data) -> Bool = p.v > 0
+        fn consume(take p: single const ptr Data) -> Bool = p.v > 0
         fn main() {
-            var p: single ptr Data := Data(v: 1)
+            var p: single const ptr Data := Data(v: 1)
             let o := Some(4)
             let x := match o {
-                Some(_) if consume(takes p) => 1
+                Some(_) if consume(take p) => 1
                 _ => 0
             }
             println(x)
         }
         """
-        await assertCompileError(takesInGuardRejected) { err in
+        await assertCompileError(takeInGuardRejected) { err in
             guard case .pointerError = err else {
-                XCTFail("expected pointerError for takes inside match guard, got \(err)")
+                XCTFail("expected pointerError for take inside match guard, got \(err)")
                 return
             }
         }
@@ -618,7 +618,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
             // Invocation
             let inv := invocation taskAlias(66)
-            println(execute(takes inv))
+            println(execute(take inv))
 
             // Local & where generic function aliases
             alias localInt = myId<Int>
@@ -772,9 +772,9 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             XCTAssertEqual(err, .typeMismatch(expected: "printable value", actual: "() -> Void"))
         }
 
-        let printLocalPtrToFunction = """
+        let printViewToFunction = """
         @sideEffects(IO.Console)
-        fn applyAndFail(f: local ptr (Int) -> Int) {
+        fn applyAndFail(f: view (Int) -> Int) {
             println(f)
         }
         fn idInt(x: Int) -> Int = x
@@ -782,7 +782,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             applyAndFail(idInt)
         }
         """
-        await assertCompileError(printLocalPtrToFunction) { err in
+        await assertCompileError(printViewToFunction) { err in
             guard case .typeMismatch(expected: "printable value", _) = err else {
                 XCTFail("expected printable value error, got \(err)")
                 return

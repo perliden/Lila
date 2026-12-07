@@ -4,7 +4,7 @@
 // Handles:
 // - Struct, union, object, global, and function layout registration
 // - Option 4A closure capture analysis and capture-cell lowering
-// - Explicit move flags (`takes`), deterministic cleanup (`deinit`/reverse scope drops), and temp flushing
+// - Explicit move flags (`take`), deterministic cleanup (`deinit`/reverse scope drops), and temp flushing
 // - In-place mutable references (`Ref`) for `mut` args, `mutating` methods, and member assignments
 // - `try` early-return unwinding, `synchronized object` monitor lock/unlock, `match`, and loops
 // - Incremental lowering for REPL turns and comptime thunk lowering
@@ -53,6 +53,23 @@ public final class LilaIRLowerer {
         self.module = existingModule
         self.specializedInvocationParams = specializedInvocationParams
         self.comptimeInvocationLiterals = comptimeInvocationLiterals
+        registerBuiltInReflectUnions()
+    }
+
+    private func registerBuiltInReflectUnions() {
+        guard module.unionIDByName["ReflectPointerAccess"] == nil else { return }
+        let id = module.unions.count
+        let variants = ["Single", "Multiple", "Sync", "Local", "NotAPointer", "Isolated"].map {
+            IRUnionVariantLayout(name: $0, fields: [])
+        }
+        module.unions.append(IRUnionLayout(
+            id: id,
+            name: "ReflectPointerAccess",
+            variants: variants,
+            needsDrop: false,
+            methods: [:]
+        ))
+        module.unionIDByName["ReflectPointerAccess"] = id
     }
 
     public struct Snapshot {
@@ -300,7 +317,7 @@ public final class LilaIRLowerer {
                     if module.funcIDByName[name] != nil { continue }
                     let defaultEff: LilaEffectSet = (name == "main") ? .all : .none
                     let irParams = params.map {
-                        IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
+                        IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTake: $0.isTake, passMode: module.paramPassMode(for: $0))
                     }
                     let fid = allocateFunctionStub(
                         name: name,
@@ -380,7 +397,7 @@ public final class LilaIRLowerer {
                     module.unionIDByName[name] = id
                     pendingUnionDefs.append((id, name, variants, methods))
                 }
-            case .objectDecl(_, _, let isSync, let isIsolated, _, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _):
+            case .objectDecl(_, _, let isSync, let isIsolated, _, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _, _):
                 if module.objectIDByName[name] == nil {
                     let id = module.objects.count
                     module.objects.append(IRObjectLayout(
@@ -429,7 +446,7 @@ public final class LilaIRLowerer {
         case .loweredClosure(_, _, _, _, _, let body):
             scanAndRegisterTypeSkeletons(in: body)
         case .unary(_, let e), .numericConvert(_, let e), .comptimeExpr(let e),
-             .compileError(let e), .takes(let e), .allocPointer(_, let e),
+             .compileError(let e), .take(let e), .mutBorrow(let e), .allocPointer(_, let e),
              .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _),
              .optionalTake(let e, _):
             scanAndRegisterTypeSkeletons(in: e)
@@ -505,7 +522,7 @@ public final class LilaIRLowerer {
             for method in methods where module.unions[uid].methods[method.name] == nil {
                 let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: .unionType(uid), passMode: .borrowReadOnly)
                 let otherParams = method.params.map {
-                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
+                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTake: $0.isTake, passMode: module.paramPassMode(for: $0))
                 }
                 let canonicalMethodName = "\(name).\(method.name)"
                 let fid = allocateFunctionStub(
@@ -594,7 +611,7 @@ public final class LilaIRLowerer {
                 let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : .borrowMutable
                 let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: mutSelfIRType, passMode: selfPassMode)
                 let otherParams = initDef.params.map {
-                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
+                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTake: $0.isTake, passMode: module.paramPassMode(for: $0))
                 }
                 let fid = allocateFunctionStub(
                     name: "\(name).__init",
@@ -650,7 +667,7 @@ public final class LilaIRLowerer {
                 let selfPassMode: IRParamPassMode = def.isSynchronized ? .byValue : (method.isMutating ? .borrowMutable : .borrowReadOnly)
                 let selfParam = IRParam(name: "self", lilaType: .custom(name), irType: methodSelfType, passMode: selfPassMode)
                 let otherParams = method.params.map {
-                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTakes: $0.isTakes, passMode: module.paramPassMode(for: $0))
+                    IRParam(name: $0.name, lilaType: $0.type, irType: module.lowerType($0.type), isTake: $0.isTake, passMode: module.paramPassMode(for: $0))
                 }
                 let canonicalMethodName = "\(name).\(method.name)"
                 let fid = allocateFunctionStub(
@@ -934,7 +951,7 @@ private enum CaptureAnalyzer {
                 switch expr {
                 case .variable(let name):
                     recordIdent(name)
-                case .takes(let inner):
+                case .take(let inner), .mutBorrow(let inner):
                     walkExpr(inner)
                 case .numericConvert(_, let inner), .unary(_, let inner),
                      .allocPointer(_, let inner), .convertPointer(_, let inner),
@@ -1525,7 +1542,112 @@ private final class FunctionLowerer {
         switch stmt {
         case .letDecl(_, let name, let type, let valueExpr):
             pushTempFrame()
-            let (valReg, valIRType) = try lowerExpr(valueExpr)
+            let valReg: IRReg
+            let valIRType: IRType
+            if let type, case .pointer(.local(let isMut), let pointeeType) = type {
+                if case .mutBorrow(let inner) = valueExpr {
+                    if !pointeeType.isPointer && isPointerTypedExpr(inner) {
+                        let (rawReg, rawType) = try lowerExpr(inner)
+                        var baseReg = rawReg
+                        var baseType = rawType
+                        if case .pointer(_, let innerIR) = rawType, case .pointer = innerIR {
+                            let deref = allocReg(type: innerIR)
+                            emit(.derefPointer(dst: deref, ptr: rawReg))
+                            baseReg = deref
+                            baseType = innerIR
+                        }
+                        let innerPointee: IRType
+                        if case .pointer(_, let pt) = baseType {
+                            innerPointee = pt
+                        } else {
+                            innerPointee = baseType
+                        }
+                        let ptrIR: IRType = .pointer(.local(isMutable: isMut), innerPointee)
+                        let convReg = allocReg(type: ptrIR)
+                        emit(.convertPointer(dst: convReg, kind: .local(isMutable: isMut), src: baseReg))
+                        valReg = convReg
+                        valIRType = ptrIR
+                    } else if Self.isAddressableExpr(inner) {
+                        let (refReg, targetIR, _) = try resolveMutableRefTyped(inner, allowShallowPointerDeref: !pointeeType.isPointer)
+                        let ptrIR: IRType = .pointer(.local(isMutable: isMut), targetIR)
+                        let ptrReg = allocReg(type: ptrIR)
+                        emit(.makeLocalPtrFromRef(dst: ptrReg, kind: .local(isMutable: isMut), ref: refReg))
+                        valReg = ptrReg
+                        valIRType = ptrIR
+                    } else {
+                        let (rawReg, rawType) = try lowerExpr(inner)
+                        let refReg = allocReg(type: .ref(rawType))
+                        emit(.refLocal(dst: refReg, target: rawReg))
+                        let ptrIR: IRType = .pointer(.local(isMutable: isMut), rawType)
+                        let ptrReg = allocReg(type: ptrIR)
+                        emit(.makeLocalPtrFromRef(dst: ptrReg, kind: .local(isMutable: isMut), ref: refReg))
+                        valReg = ptrReg
+                        valIRType = ptrIR
+                    }
+                } else if pointeeType.isPointer && isPointerTypedExpr(valueExpr) {
+                    if Self.isAddressableExpr(valueExpr) {
+                        if case .pointer(_, let inner) = exprLilaType(valueExpr), inner.isPointer {
+                            let (rawReg, rawType) = try lowerExpr(valueExpr)
+                            let innerIR: IRType
+                            if case .pointer(_, let pt) = rawType { innerIR = pt } else { innerIR = rawType }
+                            let ptrIR: IRType = .pointer(.local(isMutable: isMut), innerIR)
+                            let convReg = allocReg(type: ptrIR)
+                            emit(.convertPointer(dst: convReg, kind: .local(isMutable: isMut), src: rawReg))
+                            valReg = convReg
+                            valIRType = ptrIR
+                        } else {
+                            let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr, allowShallowPointerDeref: false)
+                            let ptrIR: IRType = .pointer(.local(isMutable: isMut), targetIR)
+                            let ptrReg = allocReg(type: ptrIR)
+                            emit(.makeLocalPtrFromRef(dst: ptrReg, kind: .local(isMutable: isMut), ref: refReg))
+                            valReg = ptrReg
+                            valIRType = ptrIR
+                        }
+                    } else {
+                        let (rawReg, rawType) = try lowerExpr(valueExpr)
+                        if case .pointer(_, let innerIR) = rawType, case .pointer = innerIR {
+                            let ptrIR: IRType = .pointer(.local(isMutable: isMut), innerIR)
+                            let convReg = allocReg(type: ptrIR)
+                            emit(.convertPointer(dst: convReg, kind: .local(isMutable: isMut), src: rawReg))
+                            valReg = convReg
+                            valIRType = ptrIR
+                        } else {
+                            let refReg = allocReg(type: .ref(rawType))
+                            emit(.refLocal(dst: refReg, target: rawReg))
+                            let ptrIR: IRType = .pointer(.local(isMutable: isMut), rawType)
+                            let ptrReg = allocReg(type: ptrIR)
+                            emit(.makeLocalPtrFromRef(dst: ptrReg, kind: .local(isMutable: isMut), ref: refReg))
+                            valReg = ptrReg
+                            valIRType = ptrIR
+                        }
+                    }
+                } else if !isPointerTypedExpr(valueExpr) {
+                    if Self.isAddressableExpr(valueExpr) {
+                        let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr)
+                        let ptrIR: IRType = .pointer(.local(isMutable: isMut), targetIR)
+                        let ptrReg = allocReg(type: ptrIR)
+                        emit(.makeLocalPtrFromRef(dst: ptrReg, kind: .local(isMutable: isMut), ref: refReg))
+                        valReg = ptrReg
+                        valIRType = ptrIR
+                    } else {
+                        let (rawReg, rawType) = try lowerExpr(valueExpr)
+                        if needsDropForIRType(rawType) {
+                            recordTemp(rawReg, needsDrop: true)
+                        }
+                        let refReg = allocReg(type: .ref(rawType))
+                        emit(.refLocal(dst: refReg, target: rawReg))
+                        let ptrIR: IRType = .pointer(.local(isMutable: isMut), rawType)
+                        let ptrReg = allocReg(type: ptrIR)
+                        emit(.makeLocalPtrFromRef(dst: ptrReg, kind: .local(isMutable: isMut), ref: refReg))
+                        valReg = ptrReg
+                        valIRType = ptrIR
+                    }
+                } else {
+                    (valReg, valIRType) = try lowerExpr(valueExpr)
+                }
+            } else {
+                (valReg, valIRType) = try lowerExpr(valueExpr)
+            }
             flushCurrentTempFrame(excludingReg: valReg)
             let resolvedType = type ?? inferLilaType(from: valIRType)
             let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
@@ -1947,67 +2069,16 @@ private final class FunctionLowerer {
                 )
 
                 switchToBlock(armMatchBlock)
-                pushScope()
-                for b in bindings {
-                    let bDepth = scopeStack.count
-                    let isCap = capturedKeys.contains(CaptureKey(scopeDepth: bDepth, name: b.name))
-                    let needsDrop = !isCap && lowerer.module.typeNeedsDrop(b.lilaType)
-                    let storageReg: IRReg
-                    let flagReg: IRReg?
-                    if isCap {
-                        let cell = allocReg(name: "\(b.name)_cell", type: .captureCell(b.irType))
-                        emit(.allocCell(dst: cell, initial: b.reg))
-                        storageReg = cell
-                        flagReg = nil
-                    } else {
-                        storageReg = b.reg
-                        if needsDrop {
-                            let f = allocReg(name: "\(b.name)_moved", type: .bool, isMoveFlag: true)
-                            emit(.initMoveFlag(flag: f, isMoved: false))
-                            flagReg = f
-                        } else {
-                            flagReg = nil
-                        }
-                    }
-                    scopeStack[scopeStack.count - 1].vars.append(VarSlot(
-                        name: b.name,
-                        lilaType: b.lilaType,
-                        irType: b.irType,
-                        reg: storageReg,
-                        moveFlagReg: flagReg,
-                        isMutable: false,
-                        isCaptured: isCap,
-                        needsDrop: needsDrop,
-                        scopeDepth: bDepth
-                    ))
-                }
-                if let guardExpr = arm.guardExpr {
-                    let guardFailBlock = newBlock(label: "match_arm\(armIdx)_guard_fail")
-                    let armBodyBlock = newBlock(label: "match_arm\(armIdx)_body")
-                    pushTempFrame()
-                    let (guardReg, _) = try lowerExpr(guardExpr)
-                    flushCurrentTempFrame(excludingReg: guardReg)
-                    terminate(.branch(cond: guardReg, thenBlock: armBodyBlock, elseBlock: guardFailBlock))
-
-                    switchToBlock(guardFailBlock)
-                    emitScopeCleanup(scopeStack[scopeStack.count - 1], excludingReg: nil)
-                    terminate(.jump(failBlock))
-
-                    switchToBlock(armBodyBlock)
-                }
-                if bindings.isEmpty && dropUnusedRvalueSubject {
-                    scopeStack[scopeStack.count - 1].vars.append(VarSlot(
-                        name: "__match_subject_\(armIdx)",
-                        lilaType: inferLilaType(from: subjectIRType),
-                        irType: subjectIRType,
-                        reg: subjectReg,
-                        moveFlagReg: nil,
-                        isMutable: false,
-                        isCaptured: false,
-                        needsDrop: true,
-                        scopeDepth: scopeStack.count
-                    ))
-                }
+                try enterMatchArmAndBind(
+                    armIdx: armIdx,
+                    labelPrefix: "match_arm\(armIdx)",
+                    bindings: bindings,
+                    borrowedBindings: arm.borrowedBindings,
+                    guardExpr: arm.guardExpr,
+                    failBlock: failBlock,
+                    dropUnusedRvalueSubject: dropUnusedRvalueSubject,
+                    subjectReg: subjectReg
+                )
                 try lowerStatements(arm.body)
                 let armTerminated = isCurrentBlockTerminated
                 popScope(emitCleanup: !armTerminated)
@@ -2038,7 +2109,7 @@ private final class FunctionLowerer {
             let capList = capturesByNestedFuncIndex[myNestedIdx] ?? []
 
             let irParams = fnParams.map {
-                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes, passMode: lowerer.module.paramPassMode(for: $0))
+                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTake: $0.isTake, passMode: lowerer.module.paramPassMode(for: $0))
             }
             let hoistedName = "\(lowerer.module.functions[funcID].name).__nested_\(name)_\(myNestedIdx)"
             let hoistedID = lowerer.allocateFunctionStub(
@@ -2126,6 +2197,90 @@ private final class FunctionLowerer {
     }
 
     // MARK: - Pattern Matching Lowering
+
+    private func enterMatchArmAndBind(
+        armIdx: Int,
+        labelPrefix: String,
+        bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)],
+        borrowedBindings: [String: LilaType],
+        guardExpr: LilaExpr?,
+        failBlock: IRBlockID,
+        dropUnusedRvalueSubject: Bool,
+        subjectReg: IRReg
+    ) throws {
+        pushScope()
+        for b in bindings {
+            let bDepth = scopeStack.count
+            let isCap = capturedKeys.contains(CaptureKey(scopeDepth: bDepth, name: b.name))
+            let borrowedType = borrowedBindings[b.name]
+            let slotLilaType: LilaType
+            let slotIRType: IRType
+            let boundReg: IRReg
+            let needsDrop: Bool
+            if let borrowedType {
+                let borrowKind = borrowedType.pointerKind ?? .local(isMutable: false)
+                let refReg = allocReg(type: .ref(b.irType))
+                emit(.refLocal(dst: refReg, target: b.reg))
+                let ptrIR: IRType = .pointer(borrowKind, b.irType)
+                let ptrReg = allocReg(type: ptrIR)
+                emit(.makeLocalPtrFromRef(dst: ptrReg, kind: borrowKind, ref: refReg))
+                slotLilaType = borrowedType
+                slotIRType = ptrIR
+                boundReg = ptrReg
+                needsDrop = false
+            } else {
+                slotLilaType = b.lilaType
+                slotIRType = b.irType
+                boundReg = b.reg
+                needsDrop = !isCap && lowerer.module.typeNeedsDrop(b.lilaType)
+            }
+            let storageReg: IRReg
+            let flagReg: IRReg?
+            if isCap {
+                let cell = allocReg(name: "\(b.name)_cell", type: .captureCell(slotIRType))
+                emit(.allocCell(dst: cell, initial: boundReg))
+                storageReg = cell
+                flagReg = nil
+            } else {
+                storageReg = boundReg
+                if needsDrop {
+                    let f = allocReg(name: "\(b.name)_moved", type: .bool, isMoveFlag: true)
+                    emit(.initMoveFlag(flag: f, isMoved: false))
+                    flagReg = f
+                } else {
+                    flagReg = nil
+                }
+            }
+            scopeStack[scopeStack.count - 1].vars.append(VarSlot(
+                name: b.name,
+                lilaType: slotLilaType,
+                irType: slotIRType,
+                reg: storageReg,
+                moveFlagReg: flagReg,
+                isMutable: false,
+                isCaptured: isCap,
+                needsDrop: needsDrop,
+                scopeDepth: bDepth
+            ))
+        }
+        if let guardExpr {
+            let guardFailBlock = newBlock(label: "\(labelPrefix)_guard_fail")
+            let armBodyBlock = newBlock(label: "\(labelPrefix)_body")
+            pushTempFrame()
+            let (guardReg, _) = try lowerExpr(guardExpr)
+            flushCurrentTempFrame(excludingReg: guardReg)
+            terminate(.branch(cond: guardReg, thenBlock: armBodyBlock, elseBlock: guardFailBlock))
+
+            switchToBlock(guardFailBlock)
+            emitScopeCleanup(scopeStack[scopeStack.count - 1], excludingReg: nil)
+            terminate(.jump(failBlock))
+
+            switchToBlock(armBodyBlock)
+        }
+        if bindings.isEmpty && dropUnusedRvalueSubject {
+            emit(.dropValue(src: subjectReg))
+        }
+    }
 
     private func emitPatternCheck(
         pattern: LilaPattern,
@@ -2398,9 +2553,9 @@ private final class FunctionLowerer {
             emit(.binary(dst: dst, op: op, lhs: lhsReg, rhs: rhsReg))
             return (dst, resType)
 
-        case .takes(let inner):
+        case .take(let inner):
             guard case .variable(let varName) = inner else {
-                throw LilaIRLowererError.unsupportedConstruct("'takes' requires a variable")
+                throw LilaIRLowererError.unsupportedConstruct("'take' requires a variable")
             }
             if let v = lookupVar(varName) {
                 if v.isCaptured {
@@ -2422,7 +2577,37 @@ private final class FunctionLowerer {
                 emit(.takeGlobal(dst: dst, globalID: gid, name: varName))
                 return (dst, g.irType)
             }
-            throw LilaIRLowererError.unsupportedConstruct("'takes' undefined variable '\(varName)'")
+            throw LilaIRLowererError.unsupportedConstruct("'take' undefined variable '\(varName)'")
+
+        case .mutBorrow(let inner):
+            let ptrKind: LilaPointerKind = .local(isMutable: true)
+            if isPointerTypedExpr(inner) {
+                let (rawReg, rawType) = try lowerExpr(inner)
+                var baseReg = rawReg
+                var baseType = rawType
+                if case .pointer(_, let innerIR) = rawType, case .pointer = innerIR {
+                    let deref = allocReg(type: innerIR)
+                    emit(.derefPointer(dst: deref, ptr: rawReg))
+                    baseReg = deref
+                    baseType = innerIR
+                }
+                let pointeeIR: IRType
+                if case .pointer(_, let pt) = baseType {
+                    pointeeIR = pt
+                } else {
+                    pointeeIR = baseType
+                }
+                let ptrIR: IRType = .pointer(ptrKind, pointeeIR)
+                let convReg = allocReg(type: ptrIR)
+                emit(.convertPointer(dst: convReg, kind: ptrKind, src: baseReg))
+                return (convReg, ptrIR)
+            } else {
+                let (refReg, targetIR, _) = try resolveMutableRefTyped(inner)
+                let ptrIR: IRType = .pointer(ptrKind, targetIR)
+                let ptrReg = allocReg(type: ptrIR)
+                emit(.makeLocalPtrFromRef(dst: ptrReg, kind: ptrKind, ref: refReg))
+                return (ptrReg, ptrIR)
+            }
 
         case .allocPointer(let kind, let inner):
             let (innerReg, innerType) = try lowerExpr(inner)
@@ -2805,7 +2990,7 @@ private final class FunctionLowerer {
                         argRegs.append(refReg)
                         argTypes.append(.ref(.buffer(.any)))
                     } else {
-                        let ptrKind: LilaPointerKind = .local(isMultiple: false, isMutable: op != .bufAt)
+                        let ptrKind: LilaPointerKind = .local(isMutable: op != .bufAt)
                         let ptrReg = allocReg(type: .pointer(ptrKind, .any))
                         emit(.makeLocalPtrFromRef(dst: ptrReg, kind: ptrKind, ref: refReg))
                         argRegs.append(ptrReg)
@@ -2828,13 +3013,13 @@ private final class FunctionLowerer {
                  .bufSwap, .bufShiftRight, .bufShiftLeft, .bufSetMut, .bufClearMut, .bufResize:
                 resType = .void
             case .bufAt:
-                resType = .pointer(.local(isMultiple: false, isMutable: false), elemIR)
+                resType = .pointer(.local(isMutable: false), elemIR)
             case .bufAtMut:
-                resType = .pointer(.local(isMultiple: false, isMutable: true), elemIR)
+                resType = .pointer(.local(isMutable: true), elemIR)
             case .bufMutDup:
-                resType = argTypes.first ?? .pointer(.local(isMultiple: false, isMutable: true), .buffer(elemIR))
+                resType = argTypes.first ?? .pointer(.local(isMutable: true), .buffer(elemIR))
             case .bufEmpty:
-                resType = .pointer(.local(isMultiple: false, isMutable: false), .buffer(elemIR))
+                resType = .pointer(.local(isMutable: false), .buffer(elemIR))
             case .bufTake:
                 resType = elemIR
             case .bufSet:
@@ -2908,7 +3093,7 @@ private final class FunctionLowerer {
             for (idx, argExpr) in argExprs.enumerated() {
                 let (valReg, valType) = try lowerExpr(argExpr)
                 let finalReg: IRReg
-                if idx < paramTypes.count, case .pointer(let paramKind, _) = paramTypes[idx] {
+                if idx < paramTypes.count, case .pointer(let paramKind, _) = paramTypes[idx], !paramKind.isSync {
                     if case .pointer = valType {
                         let convReg = allocReg(type: .pointer(paramKind, valType))
                         emit(.convertPointer(dst: convReg, kind: paramKind, src: valReg))
@@ -2950,7 +3135,7 @@ private final class FunctionLowerer {
 
         case .loweredClosure(let name, let annotations, let captures, let params, let ret, let body):
             let irParams = params.map {
-                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTakes: $0.isTakes, passMode: lowerer.module.paramPassMode(for: $0))
+                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTake: $0.isTake, passMode: lowerer.module.paramPassMode(for: $0))
             }
             let hoistedName = "\(lowerer.module.functions[funcID].name).\(name)"
             let hoistedID = lowerer.allocateFunctionStub(
@@ -3099,9 +3284,15 @@ private final class FunctionLowerer {
             switch method {
             case "typeOf", "pointee", "elementType", "underlyingType", "returnType":
                 resType = .reflectDescriptor(.typeInfo)
-            case "name", "kind", "pointerAccess":
+            case "name", "kind":
                 resType = .string
-            case "isStruct", "isObject", "isSynchronized", "isUnion", "isNewtype",
+            case "pointerAccess":
+                guard let rpaID = lowerer.module.unionIDByName["ReflectPointerAccess"] else {
+                    throw LilaIRLowererError.unsupportedConstruct("missing ReflectPointerAccess union")
+                }
+                resType = .unionType(rpaID)
+            case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal",
+                 "hasDeinit", "isFrozen", "isUnion", "isNewtype",
                  "isFunction", "isPointer", "isArray", "isInvocation", "isThreadHandle",
                  "isVoid", "isConcrete", "isPointerMutable", "isPure",
                  "hasAnnotation", "hasSideEffect", "callerPermitsSideEffect":
@@ -3165,68 +3356,16 @@ private final class FunctionLowerer {
                 )
 
                 switchToBlock(armMatchBlock)
-                pushScope()
-                for b in bindings {
-                    let bDepth = scopeStack.count
-                    let isCap = capturedKeys.contains(CaptureKey(scopeDepth: bDepth, name: b.name))
-                    let needsDrop = !isCap && lowerer.module.typeNeedsDrop(b.lilaType)
-                    let storageReg: IRReg
-                    let flagReg: IRReg?
-                    if isCap {
-                        let cell = allocReg(name: "\(b.name)_cell", type: .captureCell(b.irType))
-                        emit(.allocCell(dst: cell, initial: b.reg))
-                        storageReg = cell
-                        flagReg = nil
-                    } else {
-                        storageReg = b.reg
-                        if needsDrop {
-                            let f = allocReg(name: "\(b.name)_moved", type: .bool, isMoveFlag: true)
-                            emit(.initMoveFlag(flag: f, isMoved: false))
-                            flagReg = f
-                        } else {
-                            flagReg = nil
-                        }
-                    }
-                    scopeStack[scopeStack.count - 1].vars.append(VarSlot(
-                        name: b.name,
-                        lilaType: b.lilaType,
-                        irType: b.irType,
-                        reg: storageReg,
-                        moveFlagReg: flagReg,
-                        isMutable: false,
-                        isCaptured: isCap,
-                        needsDrop: needsDrop,
-                        scopeDepth: bDepth
-                    ))
-                }
-                if let guardExpr = arm.guardExpr {
-                    let guardFailBlock = newBlock(label: "match_expr_arm\(armIdx)_guard_fail")
-                    let armBodyBlock = newBlock(label: "match_expr_arm\(armIdx)_body")
-                    pushTempFrame()
-                    let (guardReg, _) = try lowerExpr(guardExpr)
-                    flushCurrentTempFrame(excludingReg: guardReg)
-                    terminate(.branch(cond: guardReg, thenBlock: armBodyBlock, elseBlock: guardFailBlock))
-
-                    switchToBlock(guardFailBlock)
-                    emitScopeCleanup(scopeStack[scopeStack.count - 1], excludingReg: nil)
-                    terminate(.jump(failBlock))
-
-                    switchToBlock(armBodyBlock)
-                }
-
-                if bindings.isEmpty && dropUnusedRvalueSubject {
-                    scopeStack[scopeStack.count - 1].vars.append(VarSlot(
-                        name: "__match_subject_\(armIdx)",
-                        lilaType: inferLilaType(from: subjectIRType),
-                        irType: subjectIRType,
-                        reg: subjectReg,
-                        moveFlagReg: nil,
-                        isMutable: false,
-                        isCaptured: false,
-                        needsDrop: true,
-                        scopeDepth: scopeStack.count
-                    ))
-                }
+                try enterMatchArmAndBind(
+                    armIdx: armIdx,
+                    labelPrefix: "match_expr_arm\(armIdx)",
+                    bindings: bindings,
+                    borrowedBindings: arm.borrowedBindings,
+                    guardExpr: arm.guardExpr,
+                    failBlock: failBlock,
+                    dropUnusedRvalueSubject: dropUnusedRvalueSubject,
+                    subjectReg: subjectReg
+                )
                 try lowerStatements(arm.statements)
                 var armTerminated = isCurrentBlockTerminated
                 if !armTerminated {
@@ -3321,8 +3460,38 @@ private final class FunctionLowerer {
             return (reg, irType)
         }
 
-        if let paramType, case .pointer(let paramKind, let paramPt) = paramType {
-            if arg.marker == .mut {
+        if let paramType, case .pointer(let paramKind, let paramPt) = paramType, !paramKind.isSync {
+            if paramKind.isLocal && paramPt.isPointer && arg.marker != .take {
+                if Self.isAddressableExpr(arg.expr) {
+                    if case .pointer(_, let inner) = exprLilaType(arg.expr), inner.isPointer {
+                        let (rawReg, rawType) = try lowerExpr(arg.expr)
+                        let pointeeIR: IRType
+                        if case .pointer(_, let pt) = rawType { pointeeIR = pt } else { pointeeIR = rawType }
+                        let convReg = allocReg(type: .pointer(paramKind, pointeeIR))
+                        emit(.convertPointer(dst: convReg, kind: paramKind, src: rawReg))
+                        return convReg
+                    } else {
+                        let (refReg, targetIR, _) = try resolveMutableRefTyped(arg.expr, allowShallowPointerDeref: false)
+                        let ptrReg = allocReg(type: .pointer(paramKind, targetIR))
+                        emit(.makeLocalPtrFromRef(dst: ptrReg, kind: paramKind, ref: refReg))
+                        return ptrReg
+                    }
+                } else {
+                    let (rawReg, rawType) = try lowerExpr(arg.expr)
+                    if case .pointer(_, let innerIR) = rawType, case .pointer = innerIR {
+                        let convReg = allocReg(type: .pointer(paramKind, innerIR))
+                        emit(.convertPointer(dst: convReg, kind: paramKind, src: rawReg))
+                        return convReg
+                    } else {
+                        recordTempOrPush(rawReg, needsDrop: needsDropForIRType(rawType))
+                        let refReg = allocReg(type: .ref(rawType))
+                        emit(.refLocal(dst: refReg, target: rawReg))
+                        let ptrReg = allocReg(type: .pointer(paramKind, rawType))
+                        emit(.makeLocalPtrFromRef(dst: ptrReg, kind: paramKind, ref: refReg))
+                        return ptrReg
+                    }
+                }
+            } else if arg.marker == .mut {
                 // Direct in-place mutable reference!
                 if isPointerTypedExpr(arg.expr) {
                     let (rawReg, rawType) = try lowerExpr(arg.expr)
@@ -3339,7 +3508,7 @@ private final class FunctionLowerer {
                     emit(.makeLocalPtrFromRef(dst: ptrReg, kind: paramKind, ref: refReg))
                     return ptrReg
                 }
-            } else if arg.marker == .takes {
+            } else if arg.marker == .take {
                 let (valReg, valType) = try lowerExpr(arg.expr)
                 let finalReg: IRReg
                 if case .pointer = valType {
@@ -3646,7 +3815,7 @@ private final class FunctionLowerer {
 
         case .variable(let name):
             if let v = lookupVar(name) {
-                if case .pointer(_, var pointeeIR) = v.irType {
+                if allowShallowPointerDeref, case .pointer(_, var pointeeIR) = v.irType {
                     var ptrValReg: IRReg
                     if v.isCaptured {
                         let r = allocReg(type: v.irType)
@@ -3678,7 +3847,7 @@ private final class FunctionLowerer {
             }
             if let gid = lowerer.module.globalIDByName[name] {
                 let g = lowerer.module.globals[gid]
-                if case .pointer(_, let pointeeIR) = g.irType {
+                if allowShallowPointerDeref, case .pointer(_, let pointeeIR) = g.irType {
                     let ptrValReg = allocReg(type: g.irType)
                     emit(.loadGlobal(dst: ptrValReg, globalID: gid))
                     let refReg = allocReg(type: .ref(pointeeIR))
@@ -3809,13 +3978,13 @@ private final class FunctionLowerer {
             guard let elem = typeArgs.first else { return nil }
             switch name {
             case "__bufAt":
-                return .pointer(.local(isMultiple: false, isMutable: false), elem)
+                return .pointer(.local(isMutable: false), elem)
             case "__bufAtMut":
-                return .pointer(.local(isMultiple: false, isMutable: true), elem)
+                return .pointer(.local(isMutable: true), elem)
             case "__bufMutDup":
-                return .pointer(.local(isMultiple: false, isMutable: true), .buffer(elem))
+                return .pointer(.local(isMutable: true), .buffer(elem))
             case "__bufEmpty":
-                return .pointer(.local(isMultiple: false, isMutable: false), .buffer(elem))
+                return .pointer(.local(isMutable: false), .buffer(elem))
             default:
                 return nil
             }
@@ -3883,7 +4052,7 @@ private final class FunctionLowerer {
         switch expr {
         case .loweredClosure(_, _, _, let params, let ret, _):
             return (params.map(\.type), ret)
-        case .allocPointer(_, let inner), .convertPointer(_, let inner), .takes(let inner):
+        case .allocPointer(_, let inner), .convertPointer(_, let inner), .take(let inner), .mutBorrow(let inner):
             return inferFunctionSignature(of: inner)
         case .functionRef(let canon):
             if let fid = lowerer.module.funcIDByName[canon] {

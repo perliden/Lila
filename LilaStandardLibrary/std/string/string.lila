@@ -227,12 +227,12 @@ public fn join(parts: Array<String>, sep: String) -> String {
 }
 
 public local object StringSlice {
-    isolated let base: local ptr String
+    isolated let base: view String
     isolated let byteOffset: Int
     isolated let byteLength: Int
 
     @pure
-    public fn init(base: local ptr String, byteOffset: Int, byteLength: Int) {
+    public fn init(base: view String, byteOffset: Int, byteLength: Int) {
         self.base := base
         self.byteOffset := byteOffset
         self.byteLength := byteLength
@@ -268,13 +268,13 @@ public local object StringSlice {
 
 @lifetime(s)
 @pure
-public fn asSlice(s: local ptr String) -> local StringSlice {
+public fn asSlice(s: view String) -> local StringSlice {
     return StringSlice(s, 0, __strByteLen(s))
 }
 
 @lifetime(s)
 @pure
-public fn sliceBytes(s: local ptr String, start: Int, end: Int) -> local StringSlice {
+public fn sliceBytes(s: view String, start: Int, end: Int) -> local StringSlice {
     __strValidateUtf8Range(s, start, end)
     return StringSlice(s, start, end - start)
 }

@@ -9,13 +9,15 @@
 open std.collections
 
 fn mutateFixedCopy(f: FixedArray<Int, 3>) -> Int {
-    f[0] := 999
-    return f[0]
+    var local := f
+    local[0] := 999
+    return local[0]
 }
 
 fn mutateArrayCopy(arr: Array<Int>) -> Int {
-    arr.add(99)
-    return arr.count()
+    var local := arr
+    local.add(99)
+    return local.count()
 }
 
 fn useBlockScopedOpen() -> Int {

@@ -280,8 +280,8 @@ final class LilaWhereModuleTests: XCTestCase {
             doLog(v)
             let fib := fact(5)
             let mutual := isEven(6)
-            let boxedPtr: single ptr Box := Box(val: Int32(9))
-            let moved := consumeBox(takes boxedPtr)
+            let boxedPtr: single const ptr Box := Box(val: Int32(9))
+            let moved := consumeBox(take boxedPtr)
             return Int(b.val) + Int(scaled) + fib + (mutual ? 1 : 0) + Int(moved) + pick(flag, 10, 20) + useTwice(4)
         }
         where {
@@ -298,8 +298,8 @@ final class LilaWhereModuleTests: XCTestCase {
                 }
             }
 
-            // Explicit `takes` inferred from call site
-            fn consumeBox(takes b) = b.val
+            // Explicit `take` inferred from call site
+            fn consumeBox(take b) = b.val
 
             // Self-recursion with base case + int literal defaulting to Int
             fn fact(n) {
@@ -559,7 +559,7 @@ final class LilaWhereModuleTests: XCTestCase {
             println(adder(5))
 
             let handle := std.threads.launch(invocation worker(21))
-            println(std.threads.join(takes handle))
+            println(std.threads.join(take handle))
         }
         """
         try await assertEqualAsync(try await runOutput(source), "15\n42\n")

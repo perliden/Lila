@@ -185,8 +185,8 @@ public enum LilaReflectType: Equatable, Hashable, Sendable {
 }
 
 /// Access multiplicity, mutability, and lifetime category of a LILA pointer type.
-/// Semantic borrow kind shared by temporary `local [mut] ptr` parameters today and
-/// future explicit `borrow` / `mut borrow` syntax (including tied return borrows).
+/// Semantic borrow kind shared by temporary `view T` / `mut T` borrows today and
+/// future extensions.
 public enum LilaBorrowKind: Equatable, Hashable, Sendable {
     /// Non-owning read-only borrow (multiple simultaneous readers permitted).
     case shared
@@ -197,7 +197,8 @@ public enum LilaBorrowKind: Equatable, Hashable, Sendable {
 public enum LilaPointerKind: Equatable, Hashable, Sendable {
     case single(isMutable: Bool)
     case multiple(isMutable: Bool)
-    case local(isMultiple: Bool, isMutable: Bool)
+    case sync(isMutable: Bool)
+    case local(isMutable: Bool)
     case isolated
 
     public var isLocal: Bool {
@@ -205,8 +206,8 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         return false
     }
 
-    public var isLocalMultiple: Bool {
-        if case .local(isMultiple: true, _) = self { return true }
+    public var isSync: Bool {
+        if case .sync = self { return true }
         return false
     }
 
@@ -215,50 +216,44 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         return false
     }
 
-    /// Maps temporary `local` pointer kinds onto the unified borrow model (`nil` for persistent/isolated pointers).
+    /// Maps temporary `view` / `mut` borrow kinds onto the unified borrow model (`nil` for heap/isolated pointers).
     public var borrowKind: LilaBorrowKind? {
         switch self {
-        case .local(_, false): return .shared
-        case .local(_, true): return .exclusive
-        case .single, .multiple, .isolated: return nil
+        case .local(false): return .shared
+        case .local(true): return .exclusive
+        case .single, .multiple, .sync, .isolated: return nil
         }
     }
 
     public var isPersistent: Bool { !isLocal && !isIsolated }
 
     public var isSingle: Bool {
-        switch self {
-        case .single: return true
-        case .local(let isMultiple, _): return !isMultiple
-        case .multiple, .isolated: return false
-        }
+        if case .single = self { return true }
+        return false
     }
 
     public var isMultiple: Bool {
-        switch self {
-        case .multiple: return true
-        case .local(let isMultiple, _): return isMultiple
-        case .single, .isolated: return false
-        }
+        if case .multiple = self { return true }
+        return false
     }
 
     public var isMutable: Bool {
         switch self {
-        case .single(let m), .multiple(let m), .local(_, let m): return m
+        case .single(let m), .multiple(let m), .sync(let m), .local(let m): return m
         case .isolated: return false
         }
     }
 
     public var modifierDescription: String {
         switch self {
-        case .single(false): return "single ptr"
+        case .single(false): return "single const ptr"
         case .single(true): return "single mut ptr"
-        case .multiple(false): return "multiple ptr"
+        case .multiple(false): return "multiple const ptr"
         case .multiple(true): return "multiple mut ptr"
-        case .local(false, false): return "local ptr"
-        case .local(false, true): return "local mut ptr"
-        case .local(true, false): return "local multiple ptr"
-        case .local(true, true): return "local multiple mut ptr"
+        case .sync(false): return "sync const ptr"
+        case .sync(true): return "sync mut ptr"
+        case .local(false): return "view"
+        case .local(true): return "mut"
         case .isolated: return "isolated ptr"
         }
     }
@@ -325,7 +320,7 @@ extension LilaType {
         "UInt8", "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
-        "Invocation", "LiThreadHandle", "ReflectType",
+        "Invocation", "LiThreadHandle", "ReflectType", "ReflectPointerAccess",
         "Result", "Optional",
     ]
 
@@ -333,6 +328,7 @@ extension LilaType {
     public static let builtInTypespecNames: Set<String> = [
         "SignedInt", "UnsignedInt", "Integer", "FloatingPoint", "Number",
         "Equatable", "Comparable", "Hashable",
+        "NoDeinit", "Frozen",
     ]
 
     /// Maps a type name as written in source to its AST representation.
@@ -381,6 +377,9 @@ extension LilaType {
         case .buffer(let elem):
             return "__Buffer<\(elem.descriptionName)>"
         case .pointer(let kind, let pointee):
+            if kind.isLocal, case .pointer = pointee {
+                return "\(kind.modifierDescription) (\(pointee.descriptionName))"
+            }
             return "\(kind.modifierDescription) \(pointee.descriptionName)"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
@@ -734,11 +733,11 @@ public enum LilaIntegerOps {
     }
 }
 
-/// Explicit call-site access marker (`mut` or `takes`).
+/// Explicit call-site access marker (`mut` or `take`).
 public enum LilaArgMarker: Equatable, Hashable, Sendable {
     case none
     case mut
-    case takes
+    case take
 }
 
 public struct LilaCallArg: Equatable, Sendable {
@@ -756,20 +755,20 @@ public struct LilaCallArg: Equatable, Sendable {
 public struct LilaParam: Equatable, Hashable, Sendable {
     public let name: String
     public let type: LilaType
-    public let isTakes: Bool
+    public let isTake: Bool
     public let isComptime: Bool
     public let isMutable: Bool
 
     public init(
         name: String,
         type: LilaType,
-        isTakes: Bool = false,
+        isTake: Bool = false,
         isComptime: Bool = false,
         isMutable: Bool = false
     ) {
         self.name = name
         self.type = type
-        self.isTakes = isTakes
+        self.isTake = isTake
         self.isComptime = isComptime
         self.isMutable = isMutable
     }
@@ -820,17 +819,20 @@ public struct LilaMatchArm: Equatable, Sendable {
     public let guardExpr: LilaExpr?
     public let body: [LilaStmt]
     public let visibleModuleNames: Set<String>
+    public let borrowedBindings: [String: LilaType]
 
     public init(
         pattern: LilaPattern,
         guardExpr: LilaExpr? = nil,
         body: [LilaStmt],
-        visibleModuleNames: Set<String> = []
+        visibleModuleNames: Set<String> = [],
+        borrowedBindings: [String: LilaType] = [:]
     ) {
         self.pattern = pattern
         self.guardExpr = guardExpr
         self.body = body
         self.visibleModuleNames = visibleModuleNames
+        self.borrowedBindings = borrowedBindings
     }
 
     public static func == (lhs: LilaMatchArm, rhs: LilaMatchArm) -> Bool {
@@ -844,19 +846,22 @@ public struct LilaMatchExprArm: Equatable, Sendable {
     public let statements: [LilaStmt]
     public let valueExpr: LilaExpr?
     public let visibleModuleNames: Set<String>
+    public let borrowedBindings: [String: LilaType]
 
     public init(
         pattern: LilaPattern,
         guardExpr: LilaExpr? = nil,
         statements: [LilaStmt] = [],
         valueExpr: LilaExpr?,
-        visibleModuleNames: Set<String> = []
+        visibleModuleNames: Set<String> = [],
+        borrowedBindings: [String: LilaType] = [:]
     ) {
         self.pattern = pattern
         self.guardExpr = guardExpr
         self.statements = statements
         self.valueExpr = valueExpr
         self.visibleModuleNames = visibleModuleNames
+        self.borrowedBindings = borrowedBindings
     }
 
     public static func == (lhs: LilaMatchExprArm, rhs: LilaMatchExprArm) -> Bool {
@@ -1213,8 +1218,10 @@ public indirect enum LilaExpr: Equatable, Sendable {
     case compileError(LilaExpr)
     /// `reflect.<method>(arg0, ...)` — compile-time reflection query.
     case reflectCall(method: String, targetType: LilaType?, args: [LilaExpr])
-    /// Explicit ownership transfer prefix `takes expr` (outside calls, or lowered from `return singlePtr`).
-    case takes(LilaExpr)
+    /// Explicit ownership transfer prefix `take expr` (outside calls, or lowered from `return singlePtr`).
+    case take(LilaExpr)
+    /// Explicit mutable local borrow prefix `mut expr` on the RHS of a `let m: mut T := mut x` binding.
+    case mutBorrow(LilaExpr)
     /// Lowered heap allocation of a newly constructed value into a persistent pointer.
     case allocPointer(kind: LilaPointerKind, value: LilaExpr)
     /// Lowered pointer conversion (freeze `single -> multiple`, or drop `mut` on `single`),
@@ -1364,7 +1371,8 @@ public indirect enum LilaStmt: Equatable, Sendable {
         initializer: LilaObjectInit?,
         deinitDecl: LilaObjectDeinit?,
         methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl]
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt]
     )
     case newtypeDecl(
         visibility: LilaVisibility,
@@ -1545,7 +1553,8 @@ extension LilaStmt {
         initializer: LilaObjectInit?,
         deinitDecl: LilaObjectDeinit? = nil,
         methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl]
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
         .objectDecl(
             visibility: visibility,
@@ -1561,7 +1570,8 @@ extension LilaStmt {
             initializer: initializer,
             deinitDecl: deinitDecl,
             methods: methods,
-            operators: operators
+            operators: operators,
+            whereDecls: whereDecls
         )
     }
 
@@ -1577,7 +1587,8 @@ extension LilaStmt {
         initializer: LilaObjectInit?,
         deinitDecl: LilaObjectDeinit? = nil,
         methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl]
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
         .objectDecl(
             visibility: .private,
@@ -1593,7 +1604,8 @@ extension LilaStmt {
             initializer: initializer,
             deinitDecl: deinitDecl,
             methods: methods,
-            operators: operators
+            operators: operators,
+            whereDecls: whereDecls
         )
     }
 
@@ -1606,7 +1618,8 @@ extension LilaStmt {
         initializer: LilaObjectInit?,
         deinitDecl: LilaObjectDeinit? = nil,
         methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl]
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
         .objectDecl(
             visibility: .private,
@@ -1622,7 +1635,8 @@ extension LilaStmt {
             initializer: initializer,
             deinitDecl: deinitDecl,
             methods: methods,
-            operators: operators
+            operators: operators,
+            whereDecls: whereDecls
         )
     }
 
@@ -1647,7 +1661,8 @@ extension LilaStmt {
             initializer: initializer,
             deinitDecl: deinitDecl,
             methods: methods,
-            operators: []
+            operators: [],
+            whereDecls: []
         )
     }
 

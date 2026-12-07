@@ -50,7 +50,7 @@ object Service {
     public let name: String
 }
 
-fn takePointers(takes a: single ptr Point, b: multiple mut ptr Int, c: local ptr Meter) -> Void {}
+fn takePointers(take a: single const ptr Point, b: multiple const ptr Int, c: view Meter) -> Void {}
 
 comptime fn factorial(n: Int) -> Int {
     if n <= 1 { return 1 }
@@ -133,17 +133,32 @@ comptime {
     }
 
     let ptrParams := reflect.params(takePointers)
-    if not reflect.isPointer(ptrParams[0].type()) or reflect.pointerAccess(ptrParams[0].type()) != "single" {
-        compileError("single ptr reflection failed")
+    if not reflect.isPointer(ptrParams[0].type()) {
+        compileError("single const ptr reflection failed")
+    }
+    match reflect.pointerAccess(ptrParams[0].type()) {
+        ReflectPointerAccess.Single => {}
+        _ => { compileError("single const ptr pointerAccess failed") }
     }
     if not ptrParams[0].isTransferred() or ptrParams[0].access() != "single" {
         compileError("param transfer metadata failed")
     }
-    if reflect.pointerAccess(ptrParams[1].type()) != "multiple" or not reflect.isPointerMutable(ptrParams[1].type()) {
-        compileError("multiple mut ptr reflection failed")
+    match reflect.pointerAccess(ptrParams[1].type()) {
+        ReflectPointerAccess.Multiple => {}
+        _ => { compileError("multiple const ptr reflection failed") }
     }
-    if reflect.pointerAccess(ptrParams[2].type()) != "local" or reflect.pointee(ptrParams[2].type()).name() != "Meter" {
-        compileError("local ptr pointee reflection failed")
+    if reflect.isPointerMutable(ptrParams[1].type()) {
+        compileError("multiple const ptr should be immutable")
+    }
+    match reflect.pointerAccess(ptrParams[2].type()) {
+        ReflectPointerAccess.Local => {}
+        _ => { compileError("view pointerAccess failed") }
+    }
+    if reflect.pointee(ptrParams[2].type()).name() != "Meter" {
+        compileError("view pointee reflection failed")
+    }
+    if not reflect.isFrozen(Point) or not reflect.hasDeinit(Point) == false {
+        compileError("Point Frozen/NoDeinit reflection failed")
     }
 
     if not reflect.isPure(square) or not reflect.hasAnnotation(square, "pure") {

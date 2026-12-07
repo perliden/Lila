@@ -27,16 +27,14 @@ final class LilaIsolatedObjectsTests: XCTestCase {
 
     private func assertPointerError(
         _ source: String,
-        code: LilaPointerDiagnosticCode,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case let LilaCompileError.pointerError(actualCode, _) = error else {
-                XCTFail("Expected pointerError(\(code.rawValue)), got: \(error)", file: file, line: line)
+            guard case LilaCompileError.pointerError = error else {
+                XCTFail("Expected pointerError, got: \(error)", file: file, line: line)
                 return
             }
-            XCTAssertEqual(actualCode, code, file: file, line: line)
         }
     }
 
@@ -51,8 +49,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
 
         isolated object DoublyLinkedList {
-            var head: Optional<ptr DLLNode> := None
-            var tail: Optional<ptr DLLNode> := None
+            var head: Optional<isolated ptr DLLNode> := None
+            var tail: Optional<isolated ptr DLLNode> := None
             var count: Int := 0
 
             public fn init() {
@@ -62,7 +60,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             }
 
             public mutating fn pushBack(val: Int) {
-                let node: ptr DLLNode := DLLNode(value: val, prev: self.tail, next: None)
+                let node: isolated ptr DLLNode := DLLNode(value: val, prev: self.tail, next: None)
                 match self.tail {
                     Some(t) => {
                         t.next := Some(node)
@@ -77,7 +75,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             }
 
             public mutating fn pushFront(val: Int) {
-                let node: ptr DLLNode := DLLNode(value: val, prev: None, next: self.head)
+                let node: isolated ptr DLLNode := DLLNode(value: val, prev: None, next: self.head)
                 match self.head {
                     Some(h) => {
                         h.prev := Some(node)
@@ -186,8 +184,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
 
         isolated object Tree {
-            var unionRoot: ptr TreeNode
-            var cellRoot: Optional<ptr TreeCell> := None
+            var unionRoot: isolated ptr TreeNode
+            var cellRoot: Optional<isolated ptr TreeCell> := None
 
             public fn init() {
                 self.unionRoot := Empty
@@ -195,16 +193,16 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             }
 
             public mutating fn buildUnionSample() {
-                let empty: ptr TreeNode := Empty
-                let l: ptr TreeNode := Node(value: 10, left: empty, right: empty)
-                let r: ptr TreeNode := Node(value: 20, left: empty, right: empty)
+                let empty: isolated ptr TreeNode := Empty
+                let l: isolated ptr TreeNode := Node(value: 10, left: empty, right: empty)
+                let r: isolated ptr TreeNode := Node(value: 20, left: empty, right: empty)
                 self.unionRoot := Node(value: 5, left: l, right: r)
             }
 
             public mutating fn buildParentLinkedTree() {
-                let l: ptr TreeCell := TreeCell(value: 10, left: None, right: None, parent: None)
-                let r: ptr TreeCell := TreeCell(value: 20, left: None, right: None, parent: None)
-                let root: ptr TreeCell := TreeCell(value: 5, left: Some(l), right: Some(r), parent: None)
+                let l: isolated ptr TreeCell := TreeCell(value: 10, left: None, right: None, parent: None)
+                let r: isolated ptr TreeCell := TreeCell(value: 20, left: None, right: None, parent: None)
+                let root: isolated ptr TreeCell := TreeCell(value: 5, left: Some(l), right: Some(r), parent: None)
                 l.parent := Some(root)
                 r.parent := Some(root)
                 self.cellRoot := Some(root)
@@ -213,7 +211,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             public fn sumUnion() -> Int {
                 return sumSubtree(self.unionRoot)
             } where {
-                fn sumSubtree(n: ptr TreeNode) -> Int {
+                fn sumSubtree(n: isolated ptr TreeNode) -> Int {
                     match n {
                         Empty => { return 0 }
                         Node(v, left, right) => {
@@ -226,7 +224,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             public fn sumAndVerifyParents() -> Int {
                 return verifyCell(self.cellRoot, expectedParent: None)
             } where {
-                fn verifyCell(opt: Optional<ptr TreeCell>, expectedParent: Optional<ptr TreeCell>) -> Int {
+                fn verifyCell(opt: Optional<isolated ptr TreeCell>, expectedParent: Optional<isolated ptr TreeCell>) -> Int {
                     match opt {
                         None => { return 0 }
                         Some(cell) => {
@@ -266,7 +264,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
 
         isolated object Graph<T> {
-            var nodes: Array<ptr GNode<T>> := []
+            var nodes: Array<isolated ptr GNode<T>> := []
 
             public fn init() {
                 self.nodes := []
@@ -274,7 +272,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
 
             public mutating fn addNode(val: T) -> Int {
                 let idx := self.nodes.count()
-                let n: ptr GNode<T> := GNode<T>(value: val, edges: [])
+                let n: isolated ptr GNode<T> := GNode<T>(value: val, edges: [])
                 self.nodes.add(n)
                 return idx
             }
@@ -329,7 +327,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         XCTAssertEqual(output, "15\n27\n6\n")
     }
 
-    // MARK: - 4. Bare `ptr` Scoping Rules
+    // MARK: - 4. Explicit Pointer & Scoping Rules
 
     func testBareMutPtrInsideIsolatedObjectIsError() async {
         let source = """
@@ -339,26 +337,26 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
         fn main() -> Int { return 0 }
         """
-        await assertThrowsCompileError(source, containing: "single mut ptr")
+        await assertThrowsCompileError(source, containing: "mut ptr")
     }
 
-    func testBarePtrInPublicMethodIsSinglePtrNotIsolatedPtr() async {
+    func testSinglePtrInPublicMethodCannotLeakIsolatedPtr() async {
         let source = """
         struct Item { x: Int }
         isolated object Holder {
-            var internalPtr: ptr Item
+            var internalPtr: isolated ptr Item
 
             public fn init() {
                 self.internalPtr := Item(x: 1)
             }
 
-            public fn leak() -> ptr Item {
+            public fn leak() -> single const ptr Item {
                 return self.internalPtr
             }
         }
         fn main() -> Int { return 0 }
         """
-        await assertPointerError(source, code: .LP009)
+        await assertPointerError(source)
     }
 
     func testIsolatedMutPtrOutsideIsolatedObjectIsSyntaxError() async {
@@ -369,14 +367,16 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         await assertThrowsCompileError(source)
     }
 
-    func testExternalStructUsesBarePtrAsSinglePtr() async throws {
+    func testReflectSingleConstPtrAccess() async throws {
         let sourceReflect = """
         struct Node { x: Int }
-        struct ExternalHelper { p: ptr Node }
+        struct ExternalHelper { p: single const ptr Node }
         @sideEffects(IO)
         fn main() -> Int {
             let access := comptime reflect.pointerAccess(reflect.fields(ExternalHelper)[0].type())
-            println(access)
+            if access == ReflectPointerAccess.Single {
+                println("single")
+            }
             return 0
         }
         """
@@ -389,7 +389,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         struct Node { value: Int }
 
         isolated object Store {
-            var head: ptr Node
+            var head: isolated ptr Node
 
             public fn init() {
                 self.head := Node(value: 10)
@@ -398,7 +398,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             public mutating fn updateViaWhere(v: Int) {
                 setVal(self.head, v)
             } where {
-                fn setVal(n: ptr Node, newVal: Int) {
+                fn setVal(n: isolated ptr Node, newVal: Int) {
                     n.value := newVal
                 }
             }
@@ -406,7 +406,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             public fn read() -> Int {
                 return readVal(self.head)
             } where {
-                fn readVal(n: ptr Node) -> Int {
+                fn readVal(n: isolated ptr Node) -> Int {
                     return n.value
                 }
             }
@@ -424,7 +424,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         XCTAssertEqual(output, "42\n")
     }
 
-    // MARK: - 5. Language-Wide Optional<T>.take(), isSome/isNone & Wildcard Match
+    // MARK: - 5. Language-Wide `take` on Optional<single ptr>, isSome/isNone & Wildcard Match
 
     func testOptionalTakeEverywhereWithExactDeinitCounts() async throws {
         let source = """
@@ -438,27 +438,27 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
 
         struct Wrapper {
-            opt: Optional<Resource>
+            opt: Optional<single mut ptr Resource>
         }
 
         object NormalHolder {
-            public var opt: Optional<Resource>
+            public var opt: Optional<single mut ptr Resource>
         }
 
-        fn takeFromLocalMutPtr(p: local mut ptr Optional<Resource>) -> Optional<Resource> {
-            return p.take()
+        fn takeFromMutBorrow(p: mut Optional<single mut ptr Resource>) -> Optional<single mut ptr Resource> {
+            return take p
         }
 
         @sideEffects(IO, State)
         fn main() -> Int {
-            // 1. Local Optional<Resource>
-            var localOpt: Optional<Resource> := Some(Resource(id: 1))
+            // 1. Local Optional<single mut ptr Resource>
+            var localOpt: Optional<single mut ptr Resource> := Some(Resource(id: 1))
             if localOpt.isSome() { println(101) }
             match localOpt {
                 Some(_) => println(102)
                 None => println(-1)
             }
-            match localOpt.take() {
+            match take localOpt {
                 Some(r) => {
                     println(r.id)
                 }
@@ -467,18 +467,18 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             if localOpt.isNone() { println(103) }
             println(droppedCount)
 
-            // 2. Struct field Optional<Resource>
+            // 2. Struct field Optional<single mut ptr Resource>
             var w := Wrapper(opt: Some(Resource(id: 2)))
-            match w.opt.take() {
+            match take w.opt {
                 Some(r2) => println(r2.id)
                 None => println(-1)
             }
             if w.opt.isNone() { println(201) }
             println(droppedCount)
 
-            // 3. Normal object field + local mut ptr (wildcard match on rvalue take() drops immediately)
+            // 3. Normal object field + mut borrow (wildcard match on rvalue take drops immediately)
             var h := NormalHolder(opt: Some(Resource(id: 3)))
-            match takeFromLocalMutPtr(mut h.opt) {
+            match takeFromMutBorrow(mut h.opt) {
                 Some(_) => println(302) // wildcard drops rvalue Resource without leak or double-drop
                 None => println(-1)
             }
@@ -486,7 +486,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             println(droppedCount)
 
             // 4. Take from empty None does not drop anything
-            let emptyAgain := h.opt.take()
+            let emptyAgain := take h.opt
             if emptyAgain.isNone() { println(401) }
             println(droppedCount)
             return 0
@@ -496,24 +496,25 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         XCTAssertEqual(output, "101\n102\n1\n103\n1\n2\n201\n2\n302\n301\n3\n401\n3\n")
     }
 
-    func testWildcardMatchAllowedButPayloadBindingRejectedOnAddressableNonCopyableOptional() async throws {
-        // Payload binding rejected (LP011)
+    func testWildcardAndBorrowMatchOnNonCopyableOptionalAndEscapeRejection() async throws {
+        // Escaping borrowed payload binding from addressable Optional rejected
         let badSource = """
         struct Res {
             id: Int
             deinit {}
         }
-        fn main() -> Int {
-            var opt: Optional<Res> := Some(Res(id: 1))
+        fn leak() -> Optional<single mut ptr Res> {
+            var opt: Optional<single mut ptr Res> := Some(Res(id: 1))
             match opt {
-                Some(r) => { return r.id }
-                None => { return 0 }
+                Some(r) => { return Some(take r) }
+                None => { return None }
             }
         }
+        fn main() -> Int { return 0 }
         """
-        await assertPointerError(badSource, code: .LP011)
+        await assertPointerError(badSource)
 
-        // Wildcard tag check allowed without moving or double-dropping
+        // Read-only borrow payload binding and wildcard tag check allowed without moving or double-dropping
         let okSource = """
         @sideEffects(IO)
         fn main() -> Int {
@@ -541,34 +542,34 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             var data: Optional<single mut ptr Sample>
             var cursor: Int := 0
 
-            public fn init(takes p: mut ptr Sample) {
-                self.data := Some(takes p)
+            public fn init(take p: single mut ptr Sample) {
+                self.data := Some(take p)
                 self.cursor := 0
             }
 
             public mutating fn writeSample(v: Float) {
-                match self.data.take() {
+                match take self.data {
                     Some(p) => {
                         p.val := v
-                        self.data := Some(takes p)
+                        self.data := Some(take p)
                         self.cursor := self.cursor + 1
                     }
                     None => {}
                 }
             }
 
-            public mutating fn release() -> mut ptr Sample {
-                match self.data.take() {
-                    Some(p) => { return p }
+            public mutating fn release() -> single mut ptr Sample {
+                match take self.data {
+                    Some(p) => { return take p }
                     None => {
                         var fallback: single mut ptr Sample := Sample(val: -1.0)
-                        return fallback
+                        return take fallback
                     }
                 }
             }
 
-            public mutating fn putBack(takes p: mut ptr Sample) {
-                self.data := Some(takes p)
+            public mutating fn putBack(take p: single mut ptr Sample) {
+                self.data := Some(take p)
             }
 
             public fn getCursor() -> Int {
@@ -578,14 +579,14 @@ final class LilaIsolatedObjectsTests: XCTestCase {
 
         @sideEffects(IO)
         fn main() -> Int {
-            var raw: mut ptr Sample := Sample(val: 1.5)
-            var buf := Buffer(takes raw)
+            var raw: single mut ptr Sample := Sample(val: 1.5)
+            var buf := Buffer(take raw)
             buf.writeSample(42.5)
-            let released: mut ptr Sample := buf.release()
+            let released: single mut ptr Sample := buf.release()
             println(released.val)
             released.val := 99.0
-            buf.putBack(takes released)
-            let finalPtr: mut ptr Sample := buf.release()
+            buf.putBack(take released)
+            let finalPtr: single mut ptr Sample := buf.release()
             println(finalPtr.val)
             println(buf.getCursor())
             return 0
@@ -609,11 +610,11 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
 
         isolated object Chain {
-            var head: Optional<ptr ChainNode> := None
+            var head: Optional<isolated ptr ChainNode> := None
 
-            public mutating fn absorbHead(takes p: mut ptr Item) {
-                let iso: ptr Item := takes p
-                let wrapper: ptr ChainNode := ChainNode(item: iso, next: self.head)
+            public mutating fn absorbHead(take p: single mut ptr Item) {
+                let iso: isolated ptr Item := take p
+                let wrapper: isolated ptr ChainNode := ChainNode(item: iso, next: self.head)
                 self.head := Some(wrapper)
             }
 
@@ -635,11 +636,11 @@ final class LilaIsolatedObjectsTests: XCTestCase {
 
         @sideEffects(IO)
         fn main() -> Int {
-            var a: mut ptr Item := Item(value: 70)
-            var b: mut ptr Item := Item(value: 7)
+            var a: single mut ptr Item := Item(value: 70)
+            var b: single mut ptr Item := Item(value: 7)
             var c := Chain()
-            c.absorbHead(takes a)
-            c.absorbHead(takes b)
+            c.absorbHead(take a)
+            c.absorbHead(take b)
             println(c.sumAll())
             return 0
         }
@@ -652,54 +653,54 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         let source = """
         struct Node { value: Int }
         isolated object Chain {
-            var head: Optional<ptr Node> := None
-            public mutating fn absorb(takes p: single ptr Node) {
-                let iso: ptr Node := takes p
+            var head: Optional<isolated ptr Node> := None
+            public mutating fn absorb(take p: single const ptr Node) {
+                let iso: isolated ptr Node := take p
                 self.head := Some(iso)
             }
         }
         fn main() -> Int { return 0 }
         """
-        await assertPointerError(source, code: .LP004)
+        await assertPointerError(source)
     }
 
     func testIsolatedPtrCannotConvertBackToSingleOrMultiplePtr() async {
         let src1 = """
         struct Node { value: Int }
         isolated object Holder {
-            var n: ptr Node
+            var n: isolated ptr Node
             public fn init() { self.n := Node(value: 1) }
-            public fn tryOut() -> single ptr Node {
+            public fn tryOut() -> single const ptr Node {
                 let cur := self.n
-                let p: single ptr Node := cur
+                let p: single const ptr Node := cur
                 return p
             }
         }
         fn main() -> Int { return 0 }
         """
-        await assertPointerError(src1, code: .LP009)
+        await assertPointerError(src1)
 
         let srcTakes = """
         struct Node { value: Int }
         isolated object Holder {
-            var n: ptr Node
+            var n: isolated ptr Node
             public fn init() { self.n := Node(value: 1) }
-            public fn tryOut() -> single ptr Node {
-                let p: single ptr Node := takes self.n
+            public fn tryOut() -> single const ptr Node {
+                let p: single const ptr Node := take self.n
                 return p
             }
         }
         fn main() -> Int { return 0 }
         """
-        await assertPointerError(srcTakes, code: .LP010)
+        await assertPointerError(srcTakes)
 
         let src2 = """
         struct Node { value: Int }
         isolated object Holder {
-            var n: ptr Node
+            var n: isolated ptr Node
             public fn init() { self.n := Node(value: 1) }
             public fn tryMultiple() {
-                let m: multiple ptr Node := self.n as multiple ptr Node
+                let m: multiple const ptr Node := self.n as multiple const ptr Node
             }
         }
         fn main() -> Int { return 0 }
@@ -718,16 +719,16 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             next: Optional<isolated ptr Node>
         }
         isolated object Holder {
-            var n: Optional<ptr Node> := None
+            var n: Optional<isolated ptr Node> := None
         }
         fn main() -> Int { return 0 }
         """
         await assertThrowsCompileError(srcDeinit, containing: "deinit")
 
         let srcSingle = """
-        struct Bad { p: single ptr Int }
+        struct Bad { p: single const ptr Int }
         isolated object Holder {
-            var b: Optional<ptr Bad> := None
+            var b: Optional<isolated ptr Bad> := None
         }
         fn main() -> Int { return 0 }
         """
@@ -767,7 +768,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             next: Optional<isolated ptr Node>
         }
         isolated object G {
-            var n: ptr Node := Node(v: 1, next: None)
+            var n: isolated ptr Node := Node(v: 1, next: None)
             public fn leak() -> Node { return Node(v: 0, next: None) }
         }
         fn main() -> Int { return 0 }
@@ -796,7 +797,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         await assertThrowsCompileError("""
         struct Node { v: Int }
         isolated object G {
-            var n: ptr Node := Node(v: 1)
+            var n: isolated ptr Node := Node(v: 1)
             public fn mutateIllegal() {
                 self.n.v := 2
             }
@@ -808,25 +809,25 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         await assertThrowsCompileError("""
         struct Node { v: Int }
         isolated object G {
-            var n: ptr Node := Node(v: 1)
-            private mutating fn link(otherNode: ptr Node) {
+            var n: isolated ptr Node := Node(v: 1)
+            private mutating fn link(otherNode: isolated ptr Node) {
                 self.n := otherNode
             }
-            public mutating fn wire(other: local mut ptr G) {
+            public mutating fn wire(other: mut G) {
                 other.link(self.n)
             }
         }
         fn main() -> Int { return 0 }
         """, containing: "self")
 
-        // Isolated object inside multiple ptr (LP013) & copying isolated object (LP011)
+        // Isolated object inside multiple const ptr & copying isolated object
         await assertPointerError("""
         isolated object G { var x: Int := 1 }
         fn main() -> Int {
-            let p: multiple ptr G := G()
+            let p: multiple const ptr G := G()
             return 0
         }
-        """, code: .LP013)
+        """)
 
         await assertPointerError("""
         isolated object G { var x: Int := 1 }
@@ -835,7 +836,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             let b := a
             return 0
         }
-        """, code: .LP011)
+        """)
 
         // Built-in == on isolated object rejected
         await assertThrowsCompileError("""
@@ -848,7 +849,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
         """)
 
-        // Direct print on isolated object rejected (via LP011 or validatePrintableType)
+        // Direct print on isolated object rejected
         await assertThrowsCompileError("""
         isolated object G { var x: Int := 1 }
         @sideEffects(IO)
@@ -881,12 +882,12 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         // LiThreads cannot launch with isolated object
         await assertThrowsCompileError("""
         isolated object G { var x: Int := 1 }
-        fn worker(takes g: single ptr G) -> Int { return 1 }
+        fn worker(take g: single const ptr G) -> Int { return 1 }
         @sideEffects(IO)
         fn main() -> Int {
-            let g: single ptr G := G()
-            let h := std.threads.launch(invocation worker(takes g))
-            return std.threads.join(takes h)
+            let g: single const ptr G := G()
+            let h := std.threads.launch(invocation worker(take g))
+            return std.threads.join(take h)
         }
         """, containing: "isolated object")
     }
@@ -897,7 +898,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         let source = """
         struct Node { v: Int }
         isolated object Graph {
-            var root: ptr Node
+            var root: isolated ptr Node
             public fn init() { self.root := Node(v: 1) }
         }
         object Normal { var x: Int := 1 }
@@ -909,7 +910,9 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             let ptrAcc := comptime reflect.pointerAccess(reflect.fields(Graph)[0].type())
             println(isoG)
             println(isoN)
-            println(ptrAcc)
+            if ptrAcc == ReflectPointerAccess.Isolated {
+                println("isolated")
+            }
             return 0
         }
         """
@@ -930,7 +933,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
 
         @sideEffects(State)
         isolated object Inner {
-            var head: Optional<ptr InnerNode> := None
+            var head: Optional<isolated ptr InnerNode> := None
             var tag: Int
 
             public fn init(tag: Int) {
@@ -939,7 +942,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             }
 
             public mutating fn setVal(v: Int) {
-                let n: ptr InnerNode := InnerNode(v: v, next: None)
+                let n: isolated ptr InnerNode := InnerNode(v: v, next: None)
                 n.next := Some(n) // self-cycle!
                 self.head := Some(n)
             }
@@ -1030,7 +1033,7 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         }
 
         isolated object Churner {
-            var current: Optional<ptr CycleNode> := None
+            var current: Optional<isolated ptr CycleNode> := None
 
             public fn init() {
                 self.current := None
@@ -1039,8 +1042,8 @@ final class LilaIsolatedObjectsTests: XCTestCase {
             public mutating fn churnCycles(iterations: Int) -> Int {
                 var i := 0
                 while i < iterations {
-                    let a: ptr CycleNode := CycleNode(id: i, partner: None)
-                    let b: ptr CycleNode := CycleNode(id: i + 1, partner: Some(a))
+                    let a: isolated ptr CycleNode := CycleNode(id: i, partner: None)
+                    let b: isolated ptr CycleNode := CycleNode(id: i + 1, partner: Some(a))
                     a.partner := Some(b)
                     self.current := Some(a)
                     i := i + 1

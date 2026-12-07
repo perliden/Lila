@@ -1,5 +1,9 @@
 # LILA — Pointers, Access and Lifetime
 
+> [!NOTE]
+> **Superseded by Milestone 1 Specification:** This legacy document has been superseded by [POINTER_MODEL_AND_OWNERSHIP_V2.md](./POINTER_MODEL_AND_OWNERSHIP_V2.md) (unified `single|multiple|sync` `const|mut` `ptr T`, `view`/`mut` borrows, `take`, `NoDeinit`/`Frozen`, destructive `Optional` extraction, and object-level `where` clauses).
+
+
 **Language Specification**
 **Updated: December 2, 2026** *(revised for current LILA syntax — `fn`, `fn init`, `Optional<T>`, `std.threads.launch`, and unified `LilaVM` execution — with normative conversion tables, exclusivity/escape rules, and diagnostic codes folded in)*
 

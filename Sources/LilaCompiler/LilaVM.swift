@@ -452,7 +452,7 @@ public final class VMGlobalStorage: @unchecked Sendable {
             throw LilaRuntimeError.undefinedVariable(name)
         }
         guard !moved[id] else {
-            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'takes'")
+            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'take'")
         }
         moved[id] = true
         return val
@@ -465,7 +465,7 @@ public final class VMGlobalStorage: @unchecked Sendable {
             throw LilaRuntimeError.undefinedVariable(name)
         }
         guard !moved[id] else {
-            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'takes'")
+            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'take'")
         }
         moved[id] = true
     }
@@ -1367,7 +1367,7 @@ public final class LilaVM: @unchecked Sendable {
 
             case .makeLocalPtrFromRef(let dst, let kind, let refReg):
                 if mode.isComptime {
-                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
                 guard case .ref(let r) = frame.registers[refReg] else {
                     throw LilaRuntimeError.invalidControlFlow("expected Ref")
@@ -1376,7 +1376,7 @@ public final class LilaVM: @unchecked Sendable {
 
             case .allocPointer(let dst, let kind, let src):
                 if mode.isComptime {
-                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
                 let inner = frame.registers[src]
                 if kind.isIsolated {
@@ -1394,7 +1394,7 @@ public final class LilaVM: @unchecked Sendable {
 
             case .convertPointer(let dst, let kind, let src):
                 if mode.isComptime {
-                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
                 guard case .pointer(_, let target) = frame.registers[src] else {
                     throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[src].typeName(in: module))
@@ -1455,7 +1455,7 @@ public final class LilaVM: @unchecked Sendable {
 
             case .checkNotMoved(let flagReg, let varName):
                 if case .bool(true) = frame.registers[flagReg] {
-                    throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(varName)' after 'takes'")
+                    throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(varName)' after 'take'")
                 }
 
             case .dropValue(let src):
@@ -1545,7 +1545,7 @@ public final class LilaVM: @unchecked Sendable {
 
             case .createInvocation(let dst, let fnID, let capRegs, let argRegs):
                 if mode.isComptime {
-                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'takes', and 'invocation' cannot be evaluated at compile time")
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
                 let caps: [VMCaptureCell] = capRegs.compactMap {
                     if case .captureCell(let c) = frame.registers[$0] { return c }
@@ -1939,7 +1939,7 @@ public final class LilaVM: @unchecked Sendable {
         case .pointer(_, let target): return target
         case .ref(let r): return .ref(r)
         default:
-            throw LilaRuntimeError.typeMismatch(expected: "local mut ptr __Buffer", actual: val.typeName(in: module))
+            throw LilaRuntimeError.typeMismatch(expected: "mut __Buffer", actual: val.typeName(in: module))
         }
     }
 
@@ -2090,7 +2090,7 @@ public final class LilaVM: @unchecked Sendable {
 
         case .bufAt, .bufAtMut:
             guard case .pointer(let bufKind, let ptrTarget) = args[0] else {
-                throw LilaRuntimeError.typeMismatch(expected: "local ptr __Buffer", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "view __Buffer", actual: args[0].typeName(in: module))
             }
             let bufVal = try Self.readPointerTarget(ptrTarget)
             guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
@@ -2114,7 +2114,7 @@ public final class LilaVM: @unchecked Sendable {
             }
             let outMut = (op == .bufAtMut) && bufKind.isMutable
             frame.registers[dstReg] = .pointer(
-                kind: .local(isMultiple: false, isMutable: outMut),
+                kind: .local(isMutable: outMut),
                 target: .ref(.bufferElement(parent: parentRef, index: Int(idx)))
             )
 
@@ -2221,7 +2221,7 @@ public final class LilaVM: @unchecked Sendable {
 
         case .bufEmpty:
             frame.registers[dstReg] = .pointer(
-                kind: .local(isMultiple: false, isMutable: false),
+                kind: .local(isMutable: false),
                 target: .heapBox(VMHeapBox(.buffer(elements: [], capacity: 0)))
             )
 
@@ -2272,7 +2272,7 @@ public final class LilaVM: @unchecked Sendable {
             guard case .pointer(_, let ptrTarget) = args[0],
                   case .heapBox(let ptrBox) = ptrTarget,
                   case .invocation(let invBox) = ptrBox.value else {
-                throw LilaRuntimeError.typeMismatch(expected: "single ptr Invocation", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "single const ptr Invocation", actual: args[0].typeName(in: module))
             }
             ptrBox.isCleanedUp = true
             guard let (fnID, caps, invArgs) = invBox.consume() else {
@@ -2294,7 +2294,7 @@ public final class LilaVM: @unchecked Sendable {
             guard case .pointer(_, let ptrTarget) = args[0],
                   case .heapBox(let ptrBox) = ptrTarget,
                   case .invocation(let invBox) = ptrBox.value else {
-                throw LilaRuntimeError.typeMismatch(expected: "single ptr Invocation", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "single const ptr Invocation", actual: args[0].typeName(in: module))
             }
             ptrBox.isCleanedUp = true
             guard let (fnID, caps, invArgs) = invBox.consume() else {
@@ -2367,7 +2367,7 @@ public final class LilaVM: @unchecked Sendable {
             guard case .pointer(_, let ptrTarget) = args[0],
                   case .heapBox(let ptrBox) = ptrTarget,
                   case .threadHandle(let handleBox) = ptrBox.value else {
-                throw LilaRuntimeError.typeMismatch(expected: "single ptr LiThreadHandle", actual: args[0].typeName(in: module))
+                throw LilaRuntimeError.typeMismatch(expected: "single const ptr LiThreadHandle", actual: args[0].typeName(in: module))
             }
             ptrBox.isCleanedUp = true
             return .joinThread(handleBox, dstReg)

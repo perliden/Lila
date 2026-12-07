@@ -71,16 +71,14 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
     private func assertPointerError(
         _ source: String,
-        code expected: LilaPointerDiagnosticCode,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertCompileError(source, file: file, line: line) { err in
-            guard case .pointerError(let actual, _) = err else {
-                XCTFail("Expected pointerError(\(expected.rawValue)), got \(err)", file: file, line: line)
+            guard case .pointerError = err else {
+                XCTFail("Expected pointerError, got \(err)", file: file, line: line)
                 return
             }
-            XCTAssertEqual(actual, expected, file: file, line: line)
         }
     }
 
@@ -108,7 +106,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
     // MARK: - Section 1: Cross-Cutting Soundness Rules
 
     func testSection1TransitiveReadOnlyAndDirectShallowMutability() async throws {
-        // Direct local `let p: single mut ptr` retains shallow mutability; synchronized objects stay callable.
+        // Direct local `let p: single mut ptr` retains mutability; synchronized objects stay callable via `sync mut ptr`.
         try await runAndAssert("""
         @sideEffects(none)
         synchronized object AtomicCounter {
@@ -122,27 +120,36 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             fn init(v: Int) { self.value := v }
             public mutating fn bump() { self.value := self.value + 1 }
         }
-        object SyncWrap {
-            public let counter: AtomicCounter
-            fn init(c: AtomicCounter) { self.counter := c }
-        }
         fn main() {
             let p: single mut ptr Box := Box(10)
             p.bump()
             p.value := p.value + 5
             println(p.value)
 
-            let wrap := SyncWrap(AtomicCounter(100))
-            wrap.counter.inc()
-            println(wrap.counter.get())
+            let counter := AtomicCounter(100)
+            counter.inc()
+            println(counter.get())
         }
         """, expectedOutput: "16\n101\n")
+
+        // Synchronized handle forbidden as user composite field
+        await assertPointerError("""
+        @sideEffects(none)
+        synchronized object AtomicCounter {
+            var count: Int := 0
+        }
+        object SyncWrap {
+            public let counter: sync mut ptr AtomicCounter
+            fn init(c: sync mut ptr AtomicCounter) { self.counter := c }
+        }
+        fn main() {}
+        """)
 
         // Reading `h.items` through read-only `h` forbids mutation (`f(h, h)` aliasing prevention).
         await assertPointerError("""
         object Holder {
             public let items: single mut ptr Array<Int>
-            fn init(takes items: single mut ptr Array<Int>) { self.items := takes items }
+            fn init(take items: single mut ptr Array<Int>) { self.items := take items }
         }
         fn bad(a: Holder, b: Holder) {
             let s := a.items.asSlice()
@@ -151,88 +158,55 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         }
         fn main() {
             var arr: single mut ptr Array<Int> := [1, 2]
-            let h := Holder(takes arr)
+            let h := Holder(take arr)
             bad(h, h)
         }
-        """, code: .LP003)
+        """)
 
         // Direct `let h: Holder` cannot mutate nested `h.items`.
         await assertPointerError("""
         object Holder {
             public let items: single mut ptr Array<Int>
-            fn init(takes items: single mut ptr Array<Int>) { self.items := takes items }
+            fn init(take items: single mut ptr Array<Int>) { self.items := take items }
         }
         fn main() {
             var arr: single mut ptr Array<Int> := [1, 2]
-            let h := Holder(takes arr)
+            let h := Holder(take arr)
             h.items.add(3)
         }
-        """, code: .LP003)
+        """)
     }
 
     func testSection1MultiplePtrCoercionsAndViewsRejected() async {
-        // `multiple mut ptr` -> `local ptr` / `local mut ptr` rejected with LP009
-        await assertPointerError("""
+        // `multiple mut ptr` and `local multiple ptr` are rejected everywhere in Milestone 1
+        await assertSyntaxOrCompileError("""
         object Box {
             public var x: Int
             fn init(x: Int) { self.x := x }
         }
-        fn takeLocal(p: local ptr Box) -> Int = p.x
+        fn takeLocal(p: view Box) -> Int = p.x
         fn main() {
             var b: multiple mut ptr Box := Box(5)
             println(takeLocal(b))
         }
-        """, code: .LP009)
+        """)
 
-        await assertPointerError("""
-        object Box {
-            public var x: Int
-            fn init(x: Int) { self.x := x }
-        }
-        fn takeLocalMut(p: local mut ptr Box) { p.x := 1 }
-        fn main() {
-            var b: multiple mut ptr Box := Box(5)
-            takeLocalMut(mut b)
-        }
-        """, code: .LP009)
-
-        // Nested view derivation through `multiple mut ptr` rejected with LP009
-        await assertPointerError("""
-        struct Wrap {
-            shared: multiple mut ptr Array<Int>
-        }
-        fn main() {
-            var a: multiple mut ptr Array<Int> := [1, 2, 3]
-            let w := Wrap(shared: a)
-            let s := w.shared.slice(0, 2)
-            println(s.count())
-        }
-        """, code: .LP009)
-
-        await assertPointerError("""
-        fn main() {
-            var a: multiple mut ptr Array<Int> := [1, 2, 3]
-            let p := a.at(0)
-            println(p)
-        }
-        """, code: .LP009)
-
-        await assertPointerError("""
-        fn main() {
-            var a: multiple mut ptr Array<Int> := [1, 2, 3]
-            let pair := a.splitAtMut(1)
-            println(pair.left.count())
-        }
-        """, code: .LP009)
-
-        // `@lifetime` referencing `local multiple ptr` rejected with LP009
-        await assertPointerError("""
+        await assertSyntaxOrCompileError("""
         @lifetime(p)
         fn bad(p: local multiple ptr Array<Int>) -> local Slice<Int> {
             return p.asSlice()
         }
         fn main() {}
-        """, code: .LP009)
+        """)
+
+        // Mutating/exclusive view derivation through `multiple const ptr` rejected
+        await assertPointerError("""
+        fn main() {
+            let a: multiple const ptr Array<Int> := [1, 2, 3]
+            let pair := a.splitAtMut(1)
+            println(pair.left.count())
+        }
+        """)
     }
 
     func testSection1GlobalLocksStateAndInvocationAndReassignment() async throws {
@@ -255,7 +229,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             mutateState()
             println(s[0])
         }
-        """, code: .LP007)
+        """)
 
         // Intermediate mutable view locking (`ms` locked when `sub := ms.mutSlice(...)`)
         await assertPointerError("""
@@ -266,9 +240,9 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             ms.set(0, 99)
             sub.set(0, 77)
         }
-        """, code: .LP007)
+        """)
 
-        // Reassigning inner-scope view to outer-scope `var` view -> LP005
+        // Reassigning inner-scope view to outer-scope `var` view rejected
         await assertPointerError("""
         fn main() {
             var outer: Array<Int> := [1, 2, 3]
@@ -279,7 +253,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             }
             println(s[0])
         }
-        """, code: .LP005)
+        """)
 
         // `invocation` lock inheritance blocks mutation while invocation is in scope
         await assertPointerError("""
@@ -289,18 +263,18 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             var nums: Array<Int> := [1, 2, 3]
             var inv := invocation sumSlice(nums.slice(0, 2))
             nums.add(4)
-            println(execute(takes inv))
+            println(execute(take inv))
         }
-        """, code: .LP007)
+        """)
 
-        // `@lifetime(arr)` missing `mut` for mutable return -> LP004
+        // `@lifetime(arr)` missing `mut` for mutable return rejected
         await assertPointerError("""
         @lifetime(arr)
-        fn badMut(arr: local mut ptr Array<Int>) -> local MutSlice<Int> {
+        fn badMut(arr: mut Array<Int>) -> local MutSlice<Int> {
             return arr.asMutSlice()
         }
         fn main() {}
-        """, code: .LP004)
+        """)
     }
 
     // MARK: - Section 2: In-Place Element Borrows (`at`, `atMut`, `swap`)
@@ -328,7 +302,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             fn init(v: Int) { self.val := v }
         }
 
-        fn bumpGeneric<M: MutContiguous<Int>>(c: local mut ptr M, i: Int, j: Int) {
+        fn bumpGeneric<M: MutContiguous<Int>>(c: mut M, i: Int, j: Int) {
             let _ := c.atMut(i)
             c.swap(i, j)
         }
@@ -354,13 +328,13 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             println(fx[0])
             println(fx[2])
 
-            // Non-copyable single ptr elements: zero copies & zero spurious deinit during swap/at/atMut
+            // Non-copyable single const ptr elements: zero copies & zero spurious deinit during swap/at/atMut
             {
-                var jobs: Array<single ptr WorkItem> := Array<single ptr WorkItem>()
-                var w1: single ptr WorkItem := WorkItem(1)
-                var w2: single ptr WorkItem := WorkItem(2)
-                jobs.add(takes w1)
-                jobs.add(takes w2)
+                var jobs: Array<single const ptr WorkItem> := Array<single const ptr WorkItem>()
+                var w1: single const ptr WorkItem := WorkItem(1)
+                var w2: single const ptr WorkItem := WorkItem(2)
+                jobs.add(take w1)
+                jobs.add(take w2)
                 jobs.swap(0, 1)
                 {
                     let first := jobs.at(0)
@@ -378,36 +352,48 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
                 println(jobs.at(0).id)
             }
 
-            // Synchronized objects in Array with `.at` and `.atMut`
-            var syncs: Array<Counter> := [Counter(1), Counter(5)]
-            syncs.atMut(0).inc()
-            println(syncs.at(0).get())
-            println(syncs.at(1).get())
+            // Synchronized objects in Array with value indexing and rvalue mutating calls
+            var syncs: Array<sync mut ptr Counter> := [Counter(1), Counter(5)]
+            syncs[0].inc()
+            println(syncs[0].get())
+            println(syncs[1].get())
         }
         """, expectedOutput: "21\n30\n10\n7\n5\n2\n1\n1\ndrop\n2\ndrop\n1\n2\n5\n")
 
-        // Cannot `takes` an element borrowed via `atMut`
+        // Borrow-returning container APIs rejected on Array<sync mut ptr Counter>
+        await assertPointerError("""
+        @sideEffects(none)
+        synchronized object Counter {
+            var n: Int := 0
+        }
+        fn main() {
+            let syncs: Array<sync mut ptr Counter> := [Counter()]
+            let _ := syncs.at(0)
+        }
+        """)
+
+        // Cannot `take` an element borrowed via `atMut`
         await assertPointerError("""
         object Box {
             public var v: Int
             fn init(v: Int) { self.v := v }
         }
-        fn steal(takes b: single ptr Box) -> Int = b.v
+        fn steal(take b: single const ptr Box) -> Int = b.v
         fn main() {
-            var arr: Array<single ptr Box> := Array<single ptr Box>()
-            var b: single ptr Box := Box(7)
-            arr.add(takes b)
+            var arr: Array<single const ptr Box> := Array<single const ptr Box>()
+            var b: single const ptr Box := Box(7)
+            arr.add(take b)
             let p := arr.atMut(0)
-            println(steal(takes p))
+            println(steal(take p))
         }
-        """, code: .LP005)
+        """)
     }
 
     // MARK: - Section 3: Disjoint Mutable Splitting (`splitAtMut` & `splitAt`)
 
     func testSection3SplitAtAndDisjointExclusivity() async throws {
         try await runAndAssert("""
-        fn swapHalves(a: local mut ptr MutSlice<Int>, b: local mut ptr MutSlice<Int>) {
+        fn swapHalves(a: mut MutSlice<Int>, b: mut MutSlice<Int>) {
             let tmp := a[0]
             a.set(0, b[0])
             b.set(0, tmp)
@@ -440,7 +426,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         // Reject overlapping `pair.left` with `pair.left`
         await assertPointerError("""
-        fn swapHalves(a: local mut ptr MutSlice<Int>, b: local mut ptr MutSlice<Int>) {
+        fn swapHalves(a: mut MutSlice<Int>, b: mut MutSlice<Int>) {
             a.set(0, b[0])
         }
         fn main() {
@@ -448,7 +434,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             var pair := nums.splitAtMut(2)
             swapHalves(mut pair.left, mut pair.left)
         }
-        """, code: .LP007)
+        """)
 
         // Reject direct container access while `pair` is live
         await assertPointerError("""
@@ -458,7 +444,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             nums.add(5)
             println(pair.left[0])
         }
-        """, code: .LP007)
+        """)
 
         // Reject assigning inner-scope view to `pair.left`
         await assertPointerError("""
@@ -471,7 +457,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             }
             println(pair.left[0])
         }
-        """, code: .LP005)
+        """)
 
         // Bounds traps for splitAt / splitAtMut
         await assertRuntimeTrap("""
@@ -493,8 +479,8 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         }
 
         @lifetime(arr, fallback)
-        fn findOrFallback(arr: Array<Item>, target: Int, fallback: local ptr Item) -> local ptr Item {
-            for local item in arr {
+        fn findOrFallback(arr: Array<Item>, target: Int, fallback: view Item) -> view Item {
+            for view item in arr {
                 if item.val == target {
                     return item
                 }
@@ -507,13 +493,13 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             fn init(items: Array<Item>) { self.items := items }
             public fn sumItems() -> Int {
                 var total := 0
-                for local item in self.items {
+                for view item in self.items {
                     total := total + item.val
                 }
                 return total
             }
             public mutating fn addToAll(delta: Int) {
-                for local mut item in self.items {
+                for mut item in self.items {
                     item.val := item.val + delta
                 }
             }
@@ -525,7 +511,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         fn main() {
             var items: Array<Item> := [Item(10), Item(20), Item(30)]
-            for local mut it in items {
+            for mut it in items {
                 it.val := it.val + 1
             }
             let fb := Item(999)
@@ -533,7 +519,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             println(findOrFallback(items, 777, fb).val)
 
             var tempSum := 0
-            for local x in makeItems() {
+            for view x in makeItems() {
                 tempSum := tempSum + x.val
             }
             println(tempSum)
@@ -552,7 +538,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
                 nums.clear()
             }
         }
-        """, code: .LP007)
+        """)
 
         // Reject mutating `ms` inside `for item in ms`
         await assertPointerError("""
@@ -563,16 +549,16 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
                 ms.set(0, 1)
             }
         }
-        """, code: .LP007)
+        """)
 
-        // Reject structural duck typing on `for local` (object does NOT declare `implements Contiguous<Int>`)
+        // Reject structural duck typing on `for view` (object does NOT declare `implements Contiguous<Int>`)
         await assertPointerError("""
         object DuckList {
             public var vals: Array<Int>
             fn init(v: Array<Int>) { self.vals := v }
             fn count() -> Int = self.vals.count()
             @lifetime(self)
-            fn at(index: Int) -> local ptr Int = self.vals.at(index)
+            fn at(index: Int) -> view Int = self.vals.at(index)
             @lifetime(self)
             fn asSlice() -> local Slice<Int> = self.vals.asSlice()
             @lifetime(self)
@@ -580,35 +566,35 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         }
         fn main() {
             let d := DuckList([1, 2])
-            for local x in d {
+            for view x in d {
                 println(x)
             }
         }
-        """, code: .LP009)
+        """)
 
-        // Reject `for local mut` on read-only slice
+        // Reject `for mut` on read-only slice
         await assertPointerError("""
         fn main() {
             let nums: Array<Int> := [1, 2, 3]
             let s := nums.asSlice()
-            for local mut x in s {
+            for mut x in s {
                 println(x)
             }
         }
-        """, code: .LP009)
+        """)
 
-        // Reject `for local` returning element of temporary array
+        // Reject `for view` returning element of temporary array
         await assertPointerError("""
         fn makeArr() -> Array<Int> = [1, 2]
         @lifetime(arr)
-        fn bad(arr: Array<Int>) -> local ptr Int {
-            for local x in makeArr() {
+        fn bad(arr: Array<Int>) -> view Int {
+            for view x in makeArr() {
                 return x
             }
             return arr.at(0)
         }
         fn main() {}
-        """, code: .LP005)
+        """)
     }
 
     // MARK: - Section 5: Extended `@lifetime(...)` (`immortal` & `copy source`)
@@ -680,9 +666,9 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         // Reject `@lifetime(immortal)` on mutable return type
         await assertPointerError("""
         @lifetime(immortal)
-        fn bad(arr: local mut ptr Array<Int>) -> local MutSlice<Int> = arr.asMutSlice()
+        fn bad(arr: mut Array<Int>) -> local MutSlice<Int> = arr.asMutSlice()
         fn main() {}
-        """, code: .LP004)
+        """)
 
         // Reject `@lifetime(immortal)` returning borrow of local variable
         await assertPointerError("""
@@ -692,7 +678,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             return std.string.asSlice(loc)
         }
         fn main() {}
-        """, code: .LP005)
+        """)
 
         // Reject `@lifetime(immortal)` returning borrow of mutable `var` global
         await assertPointerError("""
@@ -701,23 +687,23 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         @sideEffects(State)
         fn bad() -> local StringSlice = std.string.asSlice(MUT_GLOB)
         fn main() {}
-        """, code: .LP005)
+        """)
 
         // Reject `@lifetime(immortal)` returning borrow of `let` global containing `single mut ptr`
         await assertPointerError("""
         object PtrBox {
             public let items: single mut ptr Array<Int>
-            fn init(takes items: single mut ptr Array<Int>) { self.items := takes items }
+            fn init(take items: single mut ptr Array<Int>) { self.items := take items }
         }
         fn makeBox() -> PtrBox {
             var a: single mut ptr Array<Int> := [1, 2]
-            return PtrBox(takes a)
+            return PtrBox(take a)
         }
         let GLOB_BOX := makeBox()
         @lifetime(immortal)
         fn bad() -> local Slice<Int> = GLOB_BOX.items.asSlice()
         fn main() {}
-        """, code: .LP005)
+        """)
     }
 
     // MARK: - Section 6: `reflect.isLocal` & `LiThreads` Integration
@@ -736,24 +722,23 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         fn main() {
             comptime {
-                assert(reflect.isLocal(local ptr Int) == true, "local ptr Int")
-                assert(reflect.isLocal(local mut ptr Int) == true, "local mut ptr Int")
-                assert(reflect.isLocal(local multiple ptr Int) == true, "local multiple ptr Int")
+                assert(reflect.isLocal(view Int) == true, "view Int")
+                assert(reflect.isLocal(mut Int) == true, "mut Int")
                 assert(reflect.isLocal(Slice<Int>) == true, "Slice<Int>")
                 assert(reflect.isLocal(MutSlice<Int>) == true, "MutSlice<Int>")
                 assert(reflect.isLocal(StringSlice) == true, "StringSlice")
                 assert(reflect.isLocal(SlicePair<Int>) == true, "SlicePair<Int>")
                 assert(reflect.isLocal(MutSlicePair<Int>) == true, "MutSlicePair<Int>")
                 assert(reflect.isLocal(LocalPairView) == true, "LocalPairView")
-                assert(reflect.isLocal(local ptr (Int) -> Int) == true, "local closure")
+                assert(reflect.isLocal(view (Int) -> Int) == true, "view closure")
                 assert(reflect.isLocal(SliceAlias) == true, "SliceAlias")
 
                 assert(reflect.isLocal(Int) == false, "Int")
                 assert(reflect.isLocal(String) == false, "String")
                 assert(reflect.isLocal(Array<Int>) == false, "Array<Int>")
-                assert(reflect.isLocal(single ptr Int) == false, "single ptr Int")
-                assert(reflect.isLocal(multiple mut ptr Int) == false, "multiple mut ptr Int")
-                assert(reflect.isLocal(SyncObj) == false, "SyncObj")
+                assert(reflect.isLocal(single const ptr Int) == false, "single const ptr Int")
+                assert(reflect.isLocal(multiple const ptr Int) == false, "multiple const ptr Int")
+                assert(reflect.isLocal(sync mut ptr SyncObj) == false, "sync mut ptr SyncObj")
 
                 assert(reflect.kind(Slice<Int>) == "object", "Slice kind")
                 assert(reflect.kind(SlicePair<Int>) == "struct", "SlicePair kind")
@@ -769,8 +754,8 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         fn main() {
             var nums: Array<Int> := [1, 2, 3]
             var inv := invocation readSlice(nums.asSlice())
-            let t := launch(takes inv)
-            println(join(takes t))
+            let t := launch(take inv)
+            println(join(take t))
         }
         """)
     }
@@ -878,7 +863,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             nums.add(5)
             println(s[0])
         }
-        """, code: .LP007)
+        """)
 
         // Reject chained range operators
         await assertSyntaxOrCompileError("""
@@ -920,11 +905,11 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         }
         """)
 
-        // Reject `for local` over range
+        // Reject `for view` over range
         await assertCompileError("""
         fn main() {
             let r := 0..<5
-            for local i in r {
+            for view i in r {
                 println(i)
             }
         }

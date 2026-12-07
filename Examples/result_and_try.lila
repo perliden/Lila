@@ -127,8 +127,8 @@ fn guardTag(n: Int) -> String {
 }
 
 fn failWithGuards(shouldFail: Bool) -> Result<Int, String> {
-    let g1: single ptr Guard := Guard(id: 1)
-    let g2: single ptr Guard := Guard(id: 2)
+    let g1: single const ptr Guard := Guard(id: 1)
+    let g2: single const ptr Guard := Guard(id: 2)
     if shouldFail {
         let _v := try errInt() // cleans up g2 then g1 in reverse order
     }

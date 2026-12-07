@@ -1,14 +1,15 @@
-// Example demonstrating pointers, ownership (takes), deterministic cleanup (deinit), and local borrows in LILA:
-// - single ptr T / single mut ptr T and shorthand ptr T / mut ptr T
-// - takes ownership transfer (passing, returning, fresh temporary without takes, reassigning after takes)
+// Example demonstrating pointers, ownership (take), deterministic cleanup (deinit), and local borrows in LILA:
+// - Explicit pointer grammar: single const ptr T, single mut ptr T, multiple const ptr T
+// - take ownership transfer (passing, returning, fresh temporary without take, reassigning after take)
 // - Deterministic deinit on struct and @sideEffects(IO.Console) object:
 //   - Reverse-order cleanup at scope exit
 //   - Immediate cleanup on reassignment
-//   - Callee cleanup after takes
+//   - Callee cleanup after take
 //   - Composite cleanup order (own deinit first, then fields in reverse declaration order)
-// - Pointer conversions via takes: freeze (single mut -> multiple), share (single mut -> multiple mut), drop mut (single mut -> single)
-// - multiple ptr T and multiple mut ptr T aliasing and shared mutation
-// - Temporary local access: local ptr, local mut ptr (with mut marker and forwarding), local multiple ptr
+// - Pointer conversions via take: freeze (single mut -> multiple const), drop mut (single mut -> single const)
+// - multiple const ptr T shared immutable aliasing (deep immutability)
+// - Local borrows: view T and mut T (parameters, mut marker forwarding, and direct local aliases)
+// - Destructive take on Optional<single mut ptr Resource>
 
 struct Data {
     value: Int
@@ -35,101 +36,107 @@ struct Pair {
 }
 
 @sideEffects(IO.Console)
-fn inspectReadOnly(d: local ptr Data) {
+fn inspectReadOnly(d: view Data) {
     println(d.value)
 }
 
-fn setValue(d: local mut ptr Data, v: Int) {
+fn setValue(d: mut Data, v: Int) {
     d.value := v
 }
 
-fn forwardMutate(d: local mut ptr Data, v: Int) {
+fn forwardMutate(d: mut Data, v: Int) {
     setValue(mut d, v)
 }
 
 @sideEffects(IO.Console)
-fn sumTwice(a: local ptr Data, b: local ptr Data) -> Int {
+fn sumTwice(a: view Data, b: view Data) -> Int {
     return a.value + b.value
 }
 
 @sideEffects(IO.Console)
-fn showAliasedLocal(d: local multiple ptr Data) {
+fn showAliasedLocal(d: view Data) {
     let alias1 := d
     let alias2 := d
     println(alias1.value + alias2.value)
 }
 
 @sideEffects(IO.Console)
-fn consumeResource(takes r: single ptr Resource) {
+fn consumeResource(take r: single const ptr Resource) {
     println(100 + r.id)
 }
 
-fn makeResource(id: Int) -> single ptr Resource {
-    let r: single ptr Resource := Resource(id: id)
-    return r
+fn makeResource(id: Int) -> single const ptr Resource {
+    let r: single const ptr Resource := Resource(id: id)
+    return take r
 }
 
-fn takeShorthand(takes p: ptr Data) -> Int = p.value
+fn takeExplicit(take p: single const ptr Data) -> Int = p.value
 
 fn main() {
-    // Local read-only and mutable access
+    // Local read-only and mutable access (params & local view/mut aliases)
     var x := Data(value: 1)
     inspectReadOnly(x)
     setValue(mut x, 5)
     forwardMutate(mut x, 9)
     println(sumTwice(x, x))
     showAliasedLocal(x)
+    if true {
+        let m: mut Data := mut x
+        m.value := 14
+    }
+    let v: view Data := x
+    println(v.value)
 
-    // Shorthand ptr / mut ptr (defaults to single)
-    var shortMut: mut ptr Data := Data(value: 8)
-    shortMut.value := 12
-    inspectReadOnly(shortMut)
-    let shortRead: ptr Data := Data(value: 4)
-    println(takeShorthand(takes shortRead))
+    // Explicit single mut ptr and single const ptr
+    let explicitMut: single mut ptr Data := Data(value: 8)
+    explicitMut.value := 12
+    inspectReadOnly(explicitMut)
+    let explicitConst: single const ptr Data := Data(value: 4)
+    println(takeExplicit(take explicitConst))
 
-    // Single ownership, takes transfer, reassignment cleanup, and fresh temporaries
+    // Single ownership, take transfer, reassignment cleanup, and fresh temporaries
     var r1: single mut ptr Resource := Resource(id: 1)
-    consumeResource(takes r1) // prints 101 then deinits 1
+    consumeResource(take r1) // prints 101 then deinits 1
     r1 := Resource(id: 2)
     r1 := Resource(id: 3)     // deinits old 2 immediately on reassignment
-    consumeResource(Resource(id: 4)) // fresh temporary needs no `takes`
+    consumeResource(Resource(id: 4)) // fresh temporary needs no `take`
 
     let returned := makeResource(5)
     println(returned.id)
 
+    // Destructive take on Optional<single mut ptr Resource>
+    var optRes: Optional<single mut ptr Resource> := Some(Resource(id: 6))
+    match take optRes {
+        Some(r) => { println(r.id) }
+        None => { println(-1) }
+    }
+    println(optRes.isNone())
+
     // Scope-exit reverse cleanup order on nested block
     if true {
-        let g1: single ptr Guard := Guard(id: 10)
-        let g2: single ptr Guard := Guard(id: 20)
-        let pair: single ptr Pair := Pair(a: Guard(id: 31), b: Guard(id: 32))
+        let g1: single const ptr Guard := Guard(id: 10)
+        let g2: single const ptr Guard := Guard(id: 20)
+        let pair: single const ptr Pair := Pair(a: Guard(id: 31), b: Guard(id: 32))
         println(0)
         // Exiting block cleans up pair (32 then 31), then g2 (20), then g1 (10)
     }
 
-    // Multiple pointers (aliasing and shared mutation) + viewing as local multiple ptr
-    var m1: multiple mut ptr Data := Data(value: 1)
-    var m2 := m1
-    m2.value := 42
-    println(m1.value)
+    // Multiple const pointers (deeply immutable shared aliasing) + viewing as local view
+    let m1: multiple const ptr Data := Data(value: 42)
+    let m2 := m1
+    println(m1.value + m2.value)
     showAliasedLocal(m1)
 
-    // Pointer conversions via `takes`:
-    // 1) Drop mutability: single mut ptr -> single ptr
+    // Pointer conversions via `take`:
+    // 1) Drop mutability: single mut ptr -> single const ptr
     var pDrop: single mut ptr Data := Data(value: 11)
     pDrop.value := 15
-    let pRead: single ptr Data := takes pDrop
+    let pRead: single const ptr Data := take pDrop
     println(pRead.value)
 
-    // 2) Freeze: single mut ptr -> multiple ptr
+    // 2) Freeze: single mut ptr -> multiple const ptr (requires T: Frozen)
     var pFreeze: single mut ptr Data := Data(value: 20)
     pFreeze.value := 25
-    let sharedFrozen: multiple ptr Data := takes pFreeze
+    let sharedFrozen: multiple const ptr Data := take pFreeze
     println(sharedFrozen.value)
-
-    // 3) Share mutably: single mut ptr -> multiple mut ptr
-    var pShare: single mut ptr Data := Data(value: 30)
-    var sharedMut1: multiple mut ptr Data := takes pShare
-    let sharedMut2 := sharedMut1
-    sharedMut2.value := 35
-    println(sharedMut1.value)
 }

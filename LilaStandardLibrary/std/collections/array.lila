@@ -139,7 +139,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
 
     @lifetime(self)
     @pure
-    public fn at(index: Int) -> local ptr T {
+    public fn at(index: Int) -> view T {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
         }
@@ -148,7 +148,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
 
     @lifetime(mut self)
     @sideEffects(none)
-    public mutating fn atMut(index: Int) -> local mut ptr T {
+    public mutating fn atMut(index: Int) -> mut T {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
         }

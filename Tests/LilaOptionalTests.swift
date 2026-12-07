@@ -490,7 +490,7 @@ final class LilaOptionalTests: XCTestCase {
             }
         }
 
-        fn makeResource(create: Bool) -> Optional<single ptr Resource> {
+        fn makeResource(create: Bool) -> Optional<single const ptr Resource> {
             if not create {
                 return None
             }
@@ -508,49 +508,75 @@ final class LilaOptionalTests: XCTestCase {
             }
             if true {
                 let held := makeResource(true)
-                let empty1: Optional<single ptr Resource> := None
-                let empty2: Optional<single ptr Resource> := Optional.None
+                let empty1: Optional<single const ptr Resource> := None
+                let empty2: Optional<single const ptr Resource> := Optional.None
             }
             println("after")
         }
         """
         try await assertEqualAsync(try await run(deinitSource), "10\nfreed\nnone\nfreed\nafter\n")
 
-        // Cannot match by value on addressable non-copyable Optional<single ptr Resource>
-        await assertCompileError("""
-        struct Resource { id: Int }
-        fn makeResource() -> Optional<single ptr Resource> = Some(Resource(id: 1))
+        // Read-only borrow match on addressable non-copyable Optional<single const ptr Resource> succeeds without freeing early
+        let borrowMatchSource = """
+        struct Resource {
+            id: Int
+            deinit {
+                println("freed")
+            }
+        }
+        fn makeResource() -> Optional<single const ptr Resource> = Some(Resource(id: 1))
         fn main() {
             let a := makeResource()
             match a {
                 Some(p) => { println(p.id) }
                 None => { println("none") }
             }
+            println("after")
         }
-        """) { err in
-            guard case .pointerError(let code, _) = err else {
-                XCTFail("expected pointerError, got \(err)")
-                return
-            }
-            XCTAssertEqual(code, .LP011)
-        }
+        """
+        try await assertEqualAsync(try await run(borrowMatchSource), "1\nafter\nfreed\n")
 
-        // Isolated field cannot hold Optional<multiple ptr Node>
+        // Cannot escape borrowed payload from match on addressable non-copyable Optional<single const ptr Resource>
         await assertCompileError("""
-        struct Node { v: Int }
-        object Holder {
-            isolated var opt: Optional<multiple ptr Node>
+        struct Resource { id: Int }
+        fn makeResource() -> Optional<single const ptr Resource> = Some(Resource(id: 1))
+        fn leak() -> Optional<single const ptr Resource> {
+            let a := makeResource()
+            match a {
+                Some(p) => { return Some(take p) }
+                None => { return None }
+            }
         }
         fn main() {}
         """) { err in
-            guard case .isolationError = err else {
-                XCTFail("expected isolationError, got \(err)")
+            guard case .pointerError = err else {
+                XCTFail("expected pointerError, got \(err)")
                 return
             }
         }
 
-        // Cannot match by value on isolated non-copyable Optional<single mut ptr Data>
-        await assertCompileError("""
+        // Isolated field can hold Optional<multiple const ptr Node> (Frozen allowed in V2 §4.3)
+        let isoOptMultipleOk = """
+        struct Node { v: Int }
+        object Holder {
+            isolated var opt: Optional<multiple const ptr Node>
+            public fn read() -> Int {
+                match self.opt {
+                    Some(n) => { return n.v }
+                    None => { return 0 }
+                }
+            }
+        }
+        fn main() {
+            let n: multiple const ptr Node := Node(v: 12)
+            let h := Holder(opt: Some(n))
+            println(h.read())
+        }
+        """
+        try await assertEqualAsync(try await run(isoOptMultipleOk), "12\n")
+
+        // Read-only borrow match on isolated Optional<single mut ptr Data> succeeds for copying out Int; escaping fails
+        let isoOptMatchOk = """
         struct Data { v: Int }
         object Holder {
             isolated var opt: Optional<single mut ptr Data>
@@ -561,10 +587,28 @@ final class LilaOptionalTests: XCTestCase {
                 }
             }
         }
+        fn main() {
+            let h := Holder(opt: Some(Data(v: 33)))
+            println(h.read())
+        }
+        """
+        try await assertEqualAsync(try await run(isoOptMatchOk), "33\n")
+
+        await assertCompileError("""
+        struct Data { v: Int }
+        object Holder {
+            isolated var opt: Optional<single mut ptr Data>
+            public fn leak() -> single mut ptr Data {
+                match self.opt {
+                    None => { return Data(v: 0) }
+                    Some(p) => { return take p }
+                }
+            }
+        }
         fn main() {}
         """) { err in
-            guard case .isolationError = err else {
-                XCTFail("expected isolationError, got \(err)")
+            guard case .pointerError = err else {
+                XCTFail("expected pointerError, got \(err)")
                 return
             }
         }
@@ -581,11 +625,11 @@ final class LilaOptionalTests: XCTestCase {
         fn main() {
             let h1 := std.threads.launch(invocation computeOpt(true))
             let h2 := std.threads.launch(invocation computeOpt(false))
-            match std.threads.join(takes h1) {
+            match std.threads.join(take h1) {
                 Some(v) => { println(v) }
                 None => { println("none") }
             }
-            match std.threads.join(takes h2) {
+            match std.threads.join(take h2) {
                 Some(v) => { println(v) }
                 None => { println("none") }
             }

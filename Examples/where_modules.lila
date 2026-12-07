@@ -1,6 +1,6 @@
 // Example demonstrating function-associated `where` modules in LILA:
 // - Syntax forms: braced `where { ... }`, braceless next-line `where <decl>`, braceless same-line `= expr where ...`, empty `where {}`
-// - Parameter and return type inference on non-generic `where` helpers (expr-bodied, block-bodied, chained, recursive, `takes`)
+// - Parameter and return type inference on non-generic `where` helpers (expr-bodied, block-bodied, chained, recursive, `take`)
 // - Permitted declarations: out-of-order compile-time `let` constants, struct, union, object, newtype, alias, typespec, comptime fn, comptime {}, scoped `open`
 // - Nested `where` clauses
 // - `where` attached to generic functions, object methods, `fn init`, `deinit`, and `operator`
@@ -91,17 +91,17 @@ fn scaleTwice<T: Number>(value: T, factor: T) -> T {
 where
     fn step(v, f) = v * f
 
-// `where` inferring a `takes` parameter
+// `where` inferring a `take` parameter
 struct Token {
     value: Int
 }
 
 fn useAndConsume(t: Int) -> Int {
-    let tok: single ptr Token := Token(value: t)
-    return consumeToken(takes tok)
+    let tok: single const ptr Token := Token(value: t)
+    return consumeToken(take tok)
 }
 where
-    fn consumeToken(takes tok) = tok.value + 1
+    fn consumeToken(take tok) = tok.value + 1
 
 // `where` with purity/effect inheritance and first-class function return
 @pure

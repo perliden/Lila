@@ -15,6 +15,8 @@ extension LilaTypeChecker {
         var isNumeric = false
         var isString = false
         var isBool = false
+        var isNoDeinit = false
+        var isFrozen = false
         var methods: [String: [LilaObjectMethod]] = [:]
         var fields: [String: (isMutable: Bool, type: LilaType)] = [:]
         var operators: [OperatorKey: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)]] = [:]
@@ -55,14 +57,14 @@ extension LilaTypeChecker {
         case .pointer(let kind, let pointee):
             let kindTag: String
             switch kind {
-            case .single(false): kindTag = "SinglePtr"
+            case .single(false): kindTag = "SingleConstPtr"
             case .single(true): kindTag = "SingleMutPtr"
-            case .multiple(false): kindTag = "MultiplePtr"
+            case .multiple(false): kindTag = "MultipleConstPtr"
             case .multiple(true): kindTag = "MultipleMutPtr"
-            case .local(false, false): kindTag = "LocalPtr"
-            case .local(false, true): kindTag = "LocalMutPtr"
-            case .local(true, false): kindTag = "LocalMultiplePtr"
-            case .local(true, true): kindTag = "LocalMultipleMutPtr"
+            case .sync(false): kindTag = "SyncConstPtr"
+            case .sync(true): kindTag = "SyncMutPtr"
+            case .local(false): kindTag = "View"
+            case .local(true): kindTag = "Mut"
             case .isolated: kindTag = "IsolatedPtr"
             }
             return "\(kindTag)<\(mangleType(pointee))>"
@@ -224,6 +226,222 @@ extension LilaTypeChecker {
         }
     }
 
+    // MARK: - Built-In Semantic Typespecs (`NoDeinit` & `Frozen`)
+
+    static func satisfiesNoDeinit(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        var visited = Set<LilaType>()
+        return satisfiesNoDeinit(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+    }
+
+    private static func satisfiesNoDeinit(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?],
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .constant, .reflectDescriptor, .function:
+            return true
+        case .invocation, .threadHandle, .inferred:
+            return false
+        case .pointer(let kind, let inner):
+            switch kind {
+            case .sync:
+                return true
+            case .single:
+                return satisfiesNoDeinit(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            case .multiple(isMutable: false):
+                if case .function = inner { return false }
+                return satisfiesNoDeinit(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            case .local(isMutable: false):
+                if case .function = inner { return true }
+                return false
+            case .multiple(isMutable: true), .local(isMutable: true), .isolated:
+                return false
+            }
+        case .buffer(let elem), .localComposite(let elem):
+            return satisfiesNoDeinit(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+        case .custom(let name):
+            if let paramBoundOpt = activeTypeParams[name] {
+                guard let paramBound = paramBoundOpt else { return false }
+                return constraintImplies(paramBound, .named(name: "NoDeinit", typeArgs: []), env: env)
+            }
+            guard visited.insert(type).inserted else { return true }
+            if let aliasT = env.lookupTypeAlias(name) {
+                return satisfiesNoDeinit(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            }
+            if let nt = env.lookupNewtype(name) {
+                return satisfiesNoDeinit(nt.immediateUnderlying, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            }
+            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
+                if st.deinitBody != nil { return false }
+                return st.fields.allSatisfy { satisfiesNoDeinit($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                if obj.isSynchronized { return true }
+                if obj.deinitDecl != nil { return false }
+                return obj.fields.allSatisfy { satisfiesNoDeinit($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+            }
+            if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy { satisfiesNoDeinit($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+                }
+            }
+            return true
+        case .generic(let baseName, let args):
+            guard visited.insert(type).inserted else { return true }
+            let nonConstArgs = args.filter { if case .constant = $0 { return false }; return true }
+            if baseName == LilaStdlibNames.array
+                || baseName == LilaStdlibNames.fixedArray
+                || baseName == "Optional"
+                || baseName == "Result"
+                || baseName == "std.ranges.Range"
+                || baseName == "std.ranges.ClosedRange" {
+                return nonConstArgs.allSatisfy { satisfiesNoDeinit($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+            }
+            let mangled = mangleType(type)
+            if let st = env.instantiatedStructs[mangled] ?? env.lookupStruct(baseName) {
+                if st.deinitBody != nil { return false }
+                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
+                return st.fields.allSatisfy {
+                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
+                    return satisfiesNoDeinit(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                }
+            }
+            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
+                if obj.isSynchronized { return true }
+                if obj.deinitDecl != nil { return false }
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                return obj.fields.allSatisfy {
+                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
+                    return satisfiesNoDeinit(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                }
+            }
+            if let u = env.instantiatedUnions[mangled] ?? env.lookupUnion(baseName) {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy {
+                        let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
+                        return satisfiesNoDeinit(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                    }
+                }
+            }
+            return nonConstArgs.allSatisfy { satisfiesNoDeinit($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+        case .associated, .selfType:
+            return false
+        }
+    }
+
+    static func isFrozenType(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        var visited = Set<LilaType>()
+        return isFrozenType(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+    }
+
+    private static func isFrozenType(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?],
+        visited: inout Set<LilaType>
+    ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .constant:
+            return true
+        case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred:
+            return false
+        case .function(_, _, let effects, _):
+            return effects.isEmpty
+        case .pointer(let kind, let inner):
+            switch kind {
+            case .single(isMutable: false), .multiple(isMutable: false):
+                if case .function = inner { return false }
+                return isFrozenType(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            case .single(isMutable: true), .multiple(isMutable: true), .sync, .local, .isolated:
+                return false
+            }
+        case .buffer(let elem):
+            return isFrozenType(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+        case .custom(let name):
+            if let paramBoundOpt = activeTypeParams[name] {
+                guard let paramBound = paramBoundOpt else { return false }
+                return constraintImplies(paramBound, .named(name: "Frozen", typeArgs: []), env: env)
+            }
+            guard visited.insert(type).inserted else { return true }
+            if let aliasT = env.lookupTypeAlias(name) {
+                return isFrozenType(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            }
+            if let nt = env.lookupNewtype(name) {
+                return isFrozenType(nt.immediateUnderlying, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            }
+            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
+                if st.isLocal || st.deinitBody != nil { return false }
+                return st.fields.allSatisfy { isFrozenType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+            }
+            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
+                if obj.isLocal || obj.isSynchronized || obj.isIsolated || obj.deinitDecl != nil { return false }
+                return obj.fields.allSatisfy { isFrozenType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+            }
+            if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy { isFrozenType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+                }
+            }
+            return false
+        case .generic(let baseName, let args):
+            guard visited.insert(type).inserted else { return true }
+            let nonConstArgs = args.filter { if case .constant = $0 { return false }; return true }
+            if baseName == LilaStdlibNames.array
+                || baseName == LilaStdlibNames.fixedArray
+                || baseName == "Optional"
+                || baseName == "Result"
+                || baseName == "std.ranges.Range"
+                || baseName == "std.ranges.ClosedRange" {
+                return nonConstArgs.allSatisfy { isFrozenType($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+            }
+            let mangled = mangleType(type)
+            if let st = env.instantiatedStructs[mangled] ?? env.lookupStruct(baseName) {
+                if st.isLocal || st.deinitBody != nil { return false }
+                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
+                return st.fields.allSatisfy {
+                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
+                    return isFrozenType(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                }
+            }
+            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
+                if obj.isLocal || obj.isSynchronized || obj.isIsolated || obj.deinitDecl != nil { return false }
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                return obj.fields.allSatisfy {
+                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
+                    return isFrozenType(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                }
+            }
+            if let u = env.instantiatedUnions[mangled] ?? env.lookupUnion(baseName) {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy {
+                        let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
+                        return isFrozenType(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                    }
+                }
+            }
+            return false
+        case .associated, .selfType:
+            return false
+        }
+    }
+
     // MARK: - Typespec Expression Structural Helpers
 
     static func containsBehavioral(_ expr: LilaTypespecExpr, env: LilaTypeEnv, visited: Set<String> = []) -> Bool {
@@ -298,7 +516,7 @@ extension LilaTypeChecker {
             nextVisited.insert("H:\(haveName)")
 
             // Built-in numeric hierarchy: SignedInt / UnsignedInt -> Integer -> Number, FloatingPoint -> Number,
-            // and Number -> Equatable, Comparable, Hashable.
+            // Number -> Equatable, Comparable, Hashable, Frozen; Frozen -> NoDeinit.
             if haveName == "SignedInt" || haveName == "UnsignedInt" {
                 let integerExpr = LilaTypespecExpr.named(name: "Integer", typeArgs: [])
                 if constraintImplies(integerExpr, need, env: env, visited: nextVisited) {
@@ -310,11 +528,16 @@ extension LilaTypeChecker {
                     return true
                 }
             } else if haveName == "Number" {
-                for builtinSpec in ["Equatable", "Comparable", "Hashable"] {
+                for builtinSpec in ["Equatable", "Comparable", "Hashable", "Frozen"] {
                     let specExpr = LilaTypespecExpr.named(name: builtinSpec, typeArgs: [])
                     if constraintImplies(specExpr, need, env: env, visited: nextVisited) {
                         return true
                     }
+                }
+            } else if haveName == "Frozen" {
+                let noDeinitExpr = LilaTypespecExpr.named(name: "NoDeinit", typeArgs: [])
+                if constraintImplies(noDeinitExpr, need, env: env, visited: nextVisited) {
+                    return true
                 }
             }
 
@@ -409,7 +632,7 @@ extension LilaTypeChecker {
     ) -> [[LilaType]] {
         var results: [[LilaType]] = []
 
-        // Built-in numeric sealed category memberships and built-in value conformances
+        // Built-in numeric sealed category memberships and built-in value/capability conformances
         switch typespecName {
         case "SignedInt" where type.isSignedInteger:
             results.append([])
@@ -425,8 +648,17 @@ extension LilaTypeChecker {
              "Comparable" where type.isBuiltInValueType,
              "Hashable" where type.isBuiltInValueType:
             results.append([])
+        case "NoDeinit" where satisfiesNoDeinit(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams):
+            results.append([])
+        case "Frozen" where isFrozenType(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams):
+            results.append([])
         default:
             break
+        }
+
+        if case .pointer(.sync(isMutable: true), let inner) = type,
+           !LilaType.builtInTypespecNames.contains(typespecName) {
+            return findConformanceTypeArgs(of: inner, to: typespecName, ctx: ctx)
         }
 
         // Direct conformances declared on `type`
@@ -547,6 +779,17 @@ extension LilaTypeChecker {
     ) -> TypeCapabilities {
         switch expr {
         case .named(let name, let args):
+            if name == "NoDeinit" {
+                var caps = TypeCapabilities()
+                caps.isNoDeinit = true
+                return caps
+            }
+            if name == "Frozen" {
+                var caps = TypeCapabilities()
+                caps.isNoDeinit = true
+                caps.isFrozen = true
+                return caps
+            }
             if name == "SignedInt" {
                 return builtInNumericCapabilities(signedInt: true, unsignedInt: false, float: false, selfType: selfType)
             }
@@ -578,7 +821,7 @@ extension LilaTypeChecker {
                     caps.fields[name] = (isMutable, subType)
                 case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
                     }
                     let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
                     let method = LilaObjectMethod(
@@ -628,6 +871,8 @@ extension LilaTypeChecker {
         caps.isInteger = signedInt || unsignedInt
         caps.isFloat = float
         caps.isNumeric = caps.isInteger || float
+        caps.isNoDeinit = true
+        caps.isFrozen = true
         let pureAnn = LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: true)
         for op in [LilaOperatorSymbol.add, .subtract, .multiply] {
             caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], selfType, pureAnn)]
@@ -681,6 +926,8 @@ extension LilaTypeChecker {
         res.isNumeric = a.isNumeric || b.isNumeric
         res.isString = a.isString || b.isString
         res.isBool = a.isBool || b.isBool
+        res.isNoDeinit = a.isNoDeinit || b.isNoDeinit
+        res.isFrozen = a.isFrozen || b.isFrozen
         for (name, methods) in b.methods {
             res.methods[name, default: []].append(contentsOf: methods)
         }
@@ -722,6 +969,8 @@ extension LilaTypeChecker {
         res.isNumeric = a.isNumeric && b.isNumeric
         res.isString = a.isString && b.isString
         res.isBool = a.isBool && b.isBool
+        res.isNoDeinit = a.isNoDeinit && b.isNoDeinit
+        res.isFrozen = a.isFrozen && b.isFrozen
 
         for (name, aMethods) in a.methods {
             if let bMethods = b.methods[name] {
@@ -1065,11 +1314,11 @@ extension LilaTypeChecker {
                 )
             }
             for (i, reqP) in methodReq.params.enumerated() {
-                if impl.params[i].isTakes != reqP.isTakes {
+                if impl.params[i].isTake != reqP.isTake {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
                         typespec: typespecDisplay,
-                        reason: "parameter \(i + 1) of method '\(methodReq.name)' 'takes' modifier does not match requirement"
+                        reason: "parameter \(i + 1) of method '\(methodReq.name)' 'take' modifier does not match requirement"
                     )
                 }
                 if impl.params[i].isMutable != reqP.isMutable {
@@ -1193,7 +1442,7 @@ extension LilaTypeChecker {
                         reason: "operator '\(opReq.op.rawValue)' must be 'public'"
                     )
                 }
-                if impl.params.map(\.type) != reqParamTypes || impl.params.map(\.isTakes) != opReq.params.map(\.isTakes) {
+                if impl.params.map(\.type) != reqParamTypes || impl.params.map(\.isTake) != opReq.params.map(\.isTake) {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
                         typespec: typespecDisplay,
@@ -1265,11 +1514,11 @@ extension LilaTypeChecker {
                 case .field(let isMutable, let name, let type):
                     reqs.fields.append((isMutable, name, resolveReqType(type)))
                 case .method(let annotations, let isMutating, let name, let params, let ret):
-                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable) }
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
                     let resolvedRet = resolveReqType(ret)
                     reqs.methods.append((annotations, isMutating, name, resolvedParams, resolvedRet))
                 case .operatorReq(let annotations, let op, let params, let ret):
-                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTakes: $0.isTakes) }
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake) }
                     let resolvedRet = resolveReqType(ret)
                     reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
                 }
@@ -1458,7 +1707,7 @@ extension LilaTypeChecker {
             if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
                 }
                 let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
                 let subM = LilaObjectMethod(
@@ -1476,7 +1725,7 @@ extension LilaTypeChecker {
             if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
                 let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 let subParams = m.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
                 }
                 let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
                 let subM = LilaObjectMethod(
@@ -1516,7 +1765,7 @@ extension LilaTypeChecker {
             if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = opDecl.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake)
                 }
                 let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
                 let subOp = LilaOperatorDecl(
@@ -1533,7 +1782,7 @@ extension LilaTypeChecker {
             if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
                 let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 let subParams = opDecl.params.map {
-                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTakes: $0.isTakes)
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake)
                 }
                 let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
                 let subOp = LilaOperatorDecl(
@@ -1767,13 +2016,13 @@ extension LilaTypeChecker {
                     return .field(isMutable: isMutable, name: name, type: substituteTypeRaw(type, map: map, selfType: selfType))
                 case .method(let annotations, let isMutating, let name, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .method(annotations: annotations, isMutating: isMutating, name: name, params: subParams, returnType: subRet)
                 case .operatorReq(let annotations, let op, let params, let ret):
                     let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTakes: $0.isTakes)
+                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTake: $0.isTake)
                     }
                     let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
                     return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet)
@@ -1908,7 +2157,7 @@ extension LilaTypeChecker {
     ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
         let subMethods = try methods.map { m in
             let subParams = try m.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = try substituteType(m.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try m.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -1926,7 +2175,7 @@ extension LilaTypeChecker {
         }
         let subOps = try operators.map { op in
             let subParams = try op.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = try substituteType(op.returnType, map: map, selfType: selfType, ctx: ctx)
             let subBody = try op.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -2028,7 +2277,7 @@ extension LilaTypeChecker {
         case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let body, let whereDecls):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTakes: $0.isTakes, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
             }
             let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
             let subBody = try body.map { try substituteStmt($0, map: innerMap, selfType: selfType, ctx: ctx) }
@@ -2052,7 +2301,8 @@ extension LilaTypeChecker {
                     pattern: arm.pattern,
                     guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
                     body: try arm.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
-                    visibleModuleNames: arm.visibleModuleNames
+                    visibleModuleNames: arm.visibleModuleNames,
+                    borrowedBindings: arm.borrowedBindings
                 )
             }
             return .matchStmt(subject: subSubject, arms: subArms)
@@ -2111,7 +2361,7 @@ extension LilaTypeChecker {
                 operators: subOps
             )
 
-        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let isLocal, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators):
+        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let isLocal, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators, let whereDecls):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
             let subConf = conformances.map {
                 LilaTypespecRef(name: $0.name, typeArgs: $0.typeArgs.map { substituteTypeRaw($0, map: innerMap, selfType: nil) })
@@ -2130,7 +2380,7 @@ extension LilaTypeChecker {
             }
             let subInit: LilaObjectInit? = try initializer.map { initDef in
                 let p = try initDef.params.map {
-                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx), isTakes: $0.isTakes, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx), isTake: $0.isTake, isMutable: $0.isMutable)
                 }
                 let b = try initDef.body.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
                 let w = try initDef.whereDecls.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
@@ -2148,6 +2398,7 @@ extension LilaTypeChecker {
                 selfType: nil,
                 ctx: ctx
             )
+            let subWhere = try whereDecls.map { try substituteStmt($0, map: innerMap, selfType: nil, ctx: ctx) }
             return .objectDecl(
                 visibility: vis,
                 annotations: annotations,
@@ -2162,7 +2413,8 @@ extension LilaTypeChecker {
                 initializer: subInit,
                 deinitDecl: subDeinit,
                 methods: subMethods,
-                operators: subOps
+                operators: subOps,
+                whereDecls: subWhere
             )
 
         case .newtypeDecl(let vis, let name, let underlyingType, let conformances):
@@ -2210,7 +2462,7 @@ extension LilaTypeChecker {
         case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
             let subParams = try params.map { p in
                 let subT: LilaType = (p.type == .inferred) ? .inferred : try substituteType(p.type, map: map, selfType: selfType, ctx: ctx)
-                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime, isMutable: p.isMutable)
+                return LilaParam(name: p.name, type: subT, isTake: p.isTake, isComptime: p.isComptime, isMutable: p.isMutable)
             }
             let subRet: LilaType? = try ret.map { rt in
                 rt == .inferred ? .inferred : try substituteType(rt, map: map, selfType: selfType, ctx: ctx)
@@ -2396,8 +2648,11 @@ extension LilaTypeChecker {
             let subArgs = try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
             return .reflectCall(method: method, targetType: subTarget, args: subArgs)
 
-        case .takes(let inner):
-            return .takes(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
+        case .take(let inner):
+            return .take(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
+
+        case .mutBorrow(let inner):
+            return .mutBorrow(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
 
         case .allocPointer(let kind, let value):
             return .allocPointer(kind: kind, value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
@@ -2427,7 +2682,7 @@ extension LilaTypeChecker {
         case .closureExpr(let ann, let captures, let params, let ret, let isSingle, let body):
             let subParams = try params.map { p in
                 let subT: LilaType = (p.type == .inferred) ? .inferred : try substituteType(p.type, map: map, selfType: selfType, ctx: ctx)
-                return LilaParam(name: p.name, type: subT, isTakes: p.isTakes, isComptime: p.isComptime, isMutable: p.isMutable)
+                return LilaParam(name: p.name, type: subT, isTake: p.isTake, isComptime: p.isComptime, isMutable: p.isMutable)
             }
             let subRet: LilaType? = try ret.map { rt in
                 rt == .inferred ? .inferred : try substituteType(rt, map: map, selfType: selfType, ctx: ctx)
@@ -2455,7 +2710,7 @@ extension LilaTypeChecker {
                 LilaParam(
                     name: p.name,
                     type: try substituteType(p.type, map: map, selfType: selfType, ctx: ctx),
-                    isTakes: p.isTakes,
+                    isTake: p.isTake,
                     isComptime: p.isComptime,
                     isMutable: p.isMutable
                 )
@@ -2479,7 +2734,8 @@ extension LilaTypeChecker {
                     guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
                     statements: try arm.statements.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
                     valueExpr: try arm.valueExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                    visibleModuleNames: arm.visibleModuleNames
+                    visibleModuleNames: arm.visibleModuleNames,
+                    borrowedBindings: arm.borrowedBindings
                 )
             }
             return .matchExpr(subject: subSubject, arms: subArms)

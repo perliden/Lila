@@ -1,11 +1,11 @@
 // Example demonstrating object isolation (`isolated` fields) in LILA:
 // - Explicit `isolated var` / `isolated let` and implicit default `isolated` visibility vs `private` and `public`
 // - Exclusively owned pointer-bearing state (`single mut ptr`, struct wrapping `single mut ptr`, `Array`) in `isolated` fields
-// - Acquisition via fresh allocation and `takes` (explicit `fn init` and automatic constructor)
+// - Acquisition via fresh allocation and `take` (explicit `fn init` and automatic constructor)
 // - Per-instance `self`-only boundary (interacting with other instances via public methods)
-// - Scoped in-place local borrows (`local ptr`, `local mut ptr`, `local multiple ptr`) without escaping
-// - Pointer-free values (Rule 0) copying/returning freely from `isolated` fields
-// - Shared `multiple ptr` in `private` fields contrasted with `isolated`
+// - Scoped in-place local borrows (`view`, `mut`) without escaping
+// - Pointer-free values copying/returning freely from `isolated` fields
+// - Shared `multiple const ptr` in `private` fields contrasted with `isolated`
 // - Generic `object` with an `isolated` field
 
 open std.collections
@@ -18,14 +18,14 @@ struct HolderPair {
     buf: single mut ptr Buffer
 }
 
-fn readBufferSize(b: local ptr Buffer) -> Int = b.size
+fn readBufferSize(b: view Buffer) -> Int = b.size
 
-fn growBuffer(b: local mut ptr Buffer, delta: Int) {
+fn growBuffer(b: mut Buffer, delta: Int) {
     b.size := b.size + delta
 }
 
 @sideEffects(IO.Console)
-fn logAliasSize(a: local multiple ptr Buffer, b: local multiple ptr Buffer) {
+fn logAliasSize(a: view Buffer, b: view Buffer) {
     let c := a
     println(c.size + b.size)
 }
@@ -39,9 +39,9 @@ object IsolatedWorker {
     isolated var history: Array<Int> := []
     public let name: String
 
-    public fn init(name: String, takes primary: single mut ptr Buffer, initialSize: Int) {
+    public fn init(name: String, take primary: single mut ptr Buffer, initialSize: Int) {
         self.name := name
-        self.primary := takes primary
+        self.primary := take primary
         self.extra := HolderPair(buf: Buffer(size: initialSize))
         self.history.add(self.primary.size)
         self.labelCount := 1
@@ -55,7 +55,7 @@ object IsolatedWorker {
         return readBufferSize(self.extra.buf)
     }
 
-    // Pointer-free values (Rule 0) may be copied and returned freely from isolated fields
+    // Pointer-free values may be copied and returned freely from isolated fields
     public fn getHistory() -> Array<Int> {
         return self.history
     }
@@ -68,8 +68,8 @@ object IsolatedWorker {
         self.labelCount := self.labelCount + 1
     }
 
-    public mutating fn replacePrimary(takes next: single mut ptr Buffer) {
-        self.primary := takes next
+    public mutating fn replacePrimary(take next: single mut ptr Buffer) {
+        self.primary := take next
         self.history.add(self.primary.size)
     }
 
@@ -79,24 +79,24 @@ object IsolatedWorker {
     }
 
     // Interacting with another instance of the same object goes through public methods
-    public fn combinedSize(other: local ptr IsolatedWorker) -> Int {
+    public fn combinedSize(other: view IsolatedWorker) -> Int {
         return self.getPrimarySize() + other.getPrimarySize()
     }
 }
 
-// Auto-generated constructor with `takes` and fresh rvalue for isolated fields
+// Auto-generated constructor with `take` and fresh rvalue for isolated fields
 object AutoIsolatedBox {
     isolated var buf: single mut ptr Buffer
     public fn size() -> Int = self.buf.size
 }
 
-// Shared `multiple ptr` cannot be `isolated`, so it is declared `private`
+// Shared `multiple const ptr` cannot be `isolated`, so it is declared `private`
 struct Node {
     value: Int
 }
 
 object SharedView {
-    private var node: multiple ptr Node
+    private var node: multiple const ptr Node
     public fn value() -> Int = self.node.value
 }
 
@@ -108,7 +108,7 @@ object Vault<T> {
 
 fn main() {
     var initBuf: single mut ptr Buffer := Buffer(size: 20)
-    var w1 := IsolatedWorker("alpha", takes initBuf, 5)
+    var w1 := IsolatedWorker("alpha", take initBuf, 5)
     println(w1.name)
     println(w1.getPrimarySize())
     println(w1.getExtraSize())
@@ -120,18 +120,18 @@ fn main() {
     w1.inspectAliased()
 
     var nextBuf: single mut ptr Buffer := Buffer(size: 50)
-    w1.replacePrimary(takes nextBuf)
+    w1.replacePrimary(take nextBuf)
     println(w1.getPrimarySize())
 
     var w2Buf: single mut ptr Buffer := Buffer(size: 12)
-    let w2 := IsolatedWorker("beta", takes w2Buf, 4)
+    let w2 := IsolatedWorker("beta", take w2Buf, 4)
     println(w1.combinedSize(w2))
 
     var autoBuf: single mut ptr Buffer := Buffer(size: 77)
-    let autoBox := AutoIsolatedBox(buf: takes autoBuf)
+    let autoBox := AutoIsolatedBox(buf: take autoBuf)
     println(autoBox.size())
 
-    let sharedNode: multiple ptr Node := Node(value: 99)
+    let sharedNode: multiple const ptr Node := Node(value: 99)
     let view := SharedView(node: sharedNode)
     println(view.value())
 

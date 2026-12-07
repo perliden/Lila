@@ -24,16 +24,14 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
 
     private func assertPointerError(
         _ source: String,
-        code expected: LilaPointerDiagnosticCode,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertCompileError(source, file: file, line: line) { err in
-            guard case .pointerError(let actual, _) = err else {
-                XCTFail("Expected pointerError(\(expected.rawValue)), got \(err)", file: file, line: line)
+            guard case .pointerError = err else {
+                XCTFail("Expected pointerError, got \(err)", file: file, line: line)
                 return
             }
-            XCTAssertEqual(actual, expected, file: file, line: line)
         }
     }
 
@@ -160,13 +158,13 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             XCTAssertEqual(err, .cannotAssignToImmutableVariable("x"))
         }
 
-        // 10. Passing immutable value parameter to `local mut ptr` -> LP004
+        // 10. Passing immutable value parameter to `mut` borrow
         await assertPointerError("""
         struct Data { v: Int }
-        fn mutate(d: local mut ptr Data) { d.v := 9 }
+        fn mutate(d: mut Data) { d.v := 9 }
         fn wrapper(d: Data) { mutate(mut d) }
         fn main() { wrapper(Data(v: 1)) }
-        """, code: .LP004)
+        """)
     }
 
     // MARK: - 2. Explicit Local Mutable Copy & Pointer Parameters Still Work
@@ -181,15 +179,11 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             return copy
         }
 
-        fn bumpLocalMut(d: local mut ptr Data) {
+        fn bumpMutBorrow(d: mut Data) {
             d.v := d.v + 10
         }
 
-        fn bumpMultipleMut(d: multiple mut ptr Data) {
-            d.v := d.v + 20
-        }
-
-        fn consumeAndMutate(takes d: single mut ptr Data) -> Int {
+        fn consumeAndMutate(take d: single mut ptr Data) -> Int {
             d.v := d.v + 30
             return d.v
         }
@@ -201,23 +195,19 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             println(modified.count())
 
             var d := Data(v: 1)
-            bumpLocalMut(mut d)
+            bumpMutBorrow(mut d)
             println(d.v)
 
-            var mp: multiple mut ptr Data := Data(v: 2)
-            bumpMultipleMut(mut mp)
-            println(mp.v)
-
             var sp: single mut ptr Data := Data(v: 3)
-            println(consumeAndMutate(takes sp))
+            println(consumeAndMutate(take sp))
         }
         """
-        try await assertEqualAsync(try await run(source), "2\n3\n11\n22\n33\n")
+        try await assertEqualAsync(try await run(source), "2\n3\n11\n33\n")
 
         // Rebinding a pointer parameter itself is still rejected
         await assertCompileError("""
         struct Data { v: Int }
-        fn rebind(takes d: single mut ptr Data) {
+        fn rebind(take d: single mut ptr Data) {
             d := Data(v: 9)
         }
         fn main() {}
@@ -226,7 +216,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         }
     }
 
-    // MARK: - 3. Automatic Read-Only Borrowing & Exclusivity (LP007)
+    // MARK: - 3. Automatic Read-Only Borrowing & Exclusivity
 
     func testMultipleSimultaneousReadOnlyBorrowsAllowed() async throws {
         let source = """
@@ -262,7 +252,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         try await assertEqualAsync(try await run(source), "12\nhi-hi\n4\ntrue\n")
     }
 
-    func testConflictingBorrowedAccessRejectedWithLP007() async throws {
+    func testConflictingBorrowedAccessRejected() async throws {
         // 1. Mutating receiver overlaps addressable borrowed argument (`arr.appendAll(arr)`)
         await assertPointerError("""
         object List {
@@ -277,7 +267,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             var a := List(items: [1, 2])
             a.appendAll(a)
         }
-        """, code: .LP007)
+        """)
 
         // 2. Mutating receiver overlaps borrowed field of itself (`box.appendFrom(box.items)`)
         await assertPointerError("""
@@ -293,18 +283,18 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             var h := Holder(items: [1, 2])
             h.appendFrom(h.items)
         }
-        """, code: .LP007)
+        """)
 
         // 3. Exclusive `mut` argument overlaps read-only borrowed argument (`foo(mut arr, arr)`)
         await assertPointerError("""
-        fn merge(dst: local mut ptr Array<Int>, src: Array<Int>) {
+        fn merge(dst: mut Array<Int>, src: Array<Int>) {
             for x in src { dst.add(x) }
         }
         fn main() {
             var a := [1, 2]
             merge(mut a, a)
         }
-        """, code: .LP007)
+        """)
 
         // 4. Scalar field of mutating receiver AND temporary subscript are ALLOWED (not overlapping live borrows)
         let allowed = """
@@ -331,7 +321,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
     // MARK: - 4. Mutable Global + @sideEffects(State) Guard
 
     func testMutableGlobalAliasingGuardWithStateEffect() async throws {
-        // Borrowing a mutable global in an @sideEffects(State) call is rejected with LP007
+        // Borrowing a mutable global in an @sideEffects(State) call is rejected
         await assertPointerError("""
         var gItems: Array<Int> := [1, 2, 3]
 
@@ -344,15 +334,15 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         fn main() {
             println(inspectAndMutate(gItems))
         }
-        """, code: .LP007)
+        """)
 
-        // Borrowing a mutable global via `local ptr` in an @sideEffects(State) call is also rejected with LP007
+        // Borrowing a mutable global via `view` in an @sideEffects(State) call is also rejected
         await assertPointerError("""
         struct Data { v: Int }
         var gData: Data := Data(v: 1)
 
         @sideEffects(State)
-        fn inspectPtrAndMutate(d: local ptr Data) -> Int {
+        fn inspectPtrAndMutate(d: view Data) -> Int {
             gData.v := 99
             return d.v
         }
@@ -360,7 +350,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         fn main() {
             println(inspectPtrAndMutate(gData))
         }
-        """, code: .LP007)
+        """)
 
         // Safe cases all succeed:
         // - mutable global passed to @pure / @sideEffects(none) / @sideEffects(IO.Console)
@@ -426,11 +416,11 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             p: Pair,
             b: Box,
             u: Opt2,
-            sb: SyncBox,
-            lp: local ptr Pair,
-            lmp: local mut ptr Pair,
-            takes sp: single ptr Pair,
-            mp: multiple ptr Pair
+            sb: sync mut ptr SyncBox,
+            lp: view Pair,
+            lmp: mut Pair,
+            take sp: single const ptr Pair,
+            mp: multiple const ptr Pair
         ) -> Int {
             lmp.a := lmp.a + 1
             return n + xs.count() + p.a + b.v + sb.get() + lp.b + sp.a + mp.b
@@ -439,12 +429,12 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         fn main() {
             let p := Pair(1, 2)
             var p2 := Pair(3, 4)
-            let sp: single ptr Pair := Pair(5, 6)
-            let mp: multiple ptr Pair := Pair(7, 8)
+            let sp: single const ptr Pair := Pair(5, 6)
+            let mp: multiple const ptr Pair := Pair(7, 8)
             var b := Box(v: 3)
             b.bump(1)
             let sb := SyncBox()
-            println(inspect(0, "ok", [10], p, b, Opt2.Empty, sb, p, mut p2, takes sp, mp) + b.read())
+            println(inspect(0, "ok", [10], p, b, Opt2.Empty, sb, p, mut p2, take sp, mp) + b.read())
         }
         """
         let parsed = try parseLila(source: source)
@@ -464,11 +454,11 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             .borrowReadOnly, // p: Pair
             .borrowReadOnly, // b: Box
             .borrowReadOnly, // u: Opt2
-            .byValue,        // sb: SyncBox (synchronized object)
-            .borrowReadOnly, // lp: local ptr Pair (unified with read-only borrows)
-            .borrowMutable,  // lmp: local mut ptr Pair (unified with mutable borrows)
-            .ownedTransfer,  // takes sp: single ptr Pair
-            .sharedPointer,  // mp: multiple ptr Pair
+            .sharedPointer,  // sb: sync mut ptr SyncBox
+            .borrowReadOnly, // lp: view Pair (unified with read-only borrows)
+            .borrowMutable,  // lmp: mut Pair (unified with mutable borrows)
+            .ownedTransfer,  // take sp: single const ptr Pair
+            .sharedPointer,  // mp: multiple const ptr Pair
         ])
 
         // Verify object method `self` aligns onto the same borrow pass modes
@@ -481,19 +471,19 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             XCTFail("Expected Box.read and Box.bump in IR module")
         }
 
-        // Verify `inspect` emits a drop ONLY for `takes sp` (ownedTransfer) and NOT for borrowed parameters.
+        // Verify `inspect` emits a drop ONLY for `take sp` (ownedTransfer) and NOT for borrowed parameters.
         let dropRegs: [IRReg] = fn.blocks.flatMap(\.instructions).compactMap { inst in
             switch inst {
             case .dropValue(let reg), .dropIfLive(let reg, _): return reg
             default: return nil
             }
         }
-        XCTAssertEqual(dropRegs.count, 1, "Only the owned `takes sp` parameter should be dropped inside `inspect`")
+        XCTAssertEqual(dropRegs.count, 1, "Only the owned `take sp` parameter should be dropped inside `inspect`")
         let dumped = ir.dump()
         XCTAssertTrue(dumped.contains("borrow xs:"), "IR dump should annotate read-only borrowed value params")
-        XCTAssertTrue(dumped.contains("borrow lp:"), "IR dump should annotate local ptr as read-only borrow")
-        XCTAssertTrue(dumped.contains("mut borrow lmp:"), "IR dump should annotate local mut ptr as mutable borrow")
-        XCTAssertTrue(dumped.contains("takes sp:"), "IR dump should annotate single ptr as owned transfer")
+        XCTAssertTrue(dumped.contains("borrow lp:"), "IR dump should annotate view as read-only borrow")
+        XCTAssertTrue(dumped.contains("mut borrow lmp:"), "IR dump should annotate mut as mutable borrow")
+        XCTAssertTrue(dumped.contains("take sp:"), "IR dump should annotate single const ptr as owned transfer")
     }
 
     // MARK: - 6. Deterministic `deinit` for Temporary Arguments & Comptime Consistency
@@ -529,7 +519,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
 
             let inv := invocation peek(Res(id: 2))
             println("beforeExec")
-            let b := execute(takes inv)
+            let b := execute(take inv)
             print("after2:")
             println(b)
 

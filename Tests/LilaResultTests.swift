@@ -629,23 +629,23 @@ final class LilaResultTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(cleanupSource), expectedCleanup)
 
-        // Cannot copy non-copyable Result<single ptr, E> from an addressable variable via `try r`
+        // Cannot copy non-copyable Result<single const ptr, E> from an addressable variable via `try r`
         await assertCompileError("""
         struct Data { x: Int }
-        fn consume(r: Result<single ptr Data, String>) -> Result<Int, String> {
+        fn consume(r: Result<single const ptr Data, String>) -> Result<Int, String> {
             let p := try r
             return Ok(1)
         }
         fn main() {}
         """) { err in
-            guard case .pointerError(let code, _) = err else {
+            guard case .pointerError(let msg) = err else {
                 XCTFail("expected pointerError, got \(err)")
                 return
             }
-            XCTAssertEqual(code, .LP011)
+            XCTAssertFalse(msg.isEmpty)
         }
 
-        // Moving single ptr out of a Result returned by a non-addressable call succeeds
+        // Moving single const ptr out of a Result returned by a non-addressable call succeeds
         let singlePtrSuccess = """
         struct Data {
             x: Int
@@ -653,7 +653,7 @@ final class LilaResultTests: XCTestCase {
                 println("freed")
             }
         }
-        fn makeOkPtr() -> Result<single ptr Data, String> {
+        fn makeOkPtr() -> Result<single const ptr Data, String> {
             return Ok(Data(x: 55))
         }
         fn extract() -> Result<Int, String> {
@@ -672,11 +672,11 @@ final class LilaResultTests: XCTestCase {
         // Isolated field cannot escape via `try`
         await assertCompileError("""
         object Vault {
-            isolated let secret: Result<single ptr Int, String> := Ok(42)
+            isolated let secret: Result<single const ptr Int, String> := Ok(42)
 
-            public fn leak() -> Result<single ptr Int, String> {
+            public fn leak() -> Result<single const ptr Int, String> {
                 let r := try self.secret
-                return Ok(takes r)
+                return Ok(take r)
             }
         }
         fn main() {}

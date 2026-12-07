@@ -279,7 +279,7 @@ final class LilaSideEffectsTests: XCTestCase {
         await assertCompileError("""
         struct Pt { x: Int }
         @pure
-        fn p(pt: local mut ptr Pt) -> Int {
+        fn p(pt: mut Pt) -> Int {
             pt.x := 2
             return pt.x
         }

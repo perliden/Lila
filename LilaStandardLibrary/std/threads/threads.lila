@@ -31,14 +31,23 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
     }
     if reflect.isPointer(t) {
         let acc := reflect.pointerAccess(t)
-        if acc == "local" {
-            compileError("type '" ++ tName ++ "' cannot cross threads: local access cannot cross threads")
-        }
-        if acc == "isolated" {
-            compileError("type '" ++ tName ++ "' cannot cross threads: isolated ptr cannot cross threads")
-        }
-        if acc == "multiple" and reflect.isPointerMutable(t) {
-            compileError("type '" ++ tName ++ "' cannot cross threads: mutable multiple ptr cannot cross threads")
+        match acc {
+            ReflectPointerAccess.Local => {
+                compileError("type '" ++ tName ++ "' cannot cross threads: local borrow cannot cross threads")
+            }
+            ReflectPointerAccess.Isolated => {
+                compileError("type '" ++ tName ++ "' cannot cross threads: isolated ptr cannot cross threads")
+            }
+            ReflectPointerAccess.Multiple => {
+                if reflect.isPointerMutable(t) {
+                    compileError("type '" ++ tName ++ "' cannot cross threads: mutable multiple ptr cannot cross threads")
+                }
+            }
+            ReflectPointerAccess.Sync => {
+                return
+            }
+            ReflectPointerAccess.Single => {}
+            ReflectPointerAccess.NotAPointer => {}
         }
         let nextVisited := cloneAndAppend(visited, tName)
         checkTypeTransferable(reflect.pointee(t), nextVisited)
@@ -88,8 +97,8 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
 }
 
 public fn launch<R>(
-    takes comptime function: single ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>
-) -> single ptr LiThreadHandle<R> {
+    take comptime function: single const ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>
+) -> single const ptr LiThreadHandle<R> {
     comptime {
         let effs := reflect.sideEffects(function)
         var i := 0
@@ -108,9 +117,9 @@ public fn launch<R>(
         }
         checkTypeTransferable(reflect.returnType(function), Array<String>())
     }
-    return __spawnUnchecked(takes function)
+    return __spawnUnchecked(take function)
 }
 
-public fn join<R>(takes handle: single ptr LiThreadHandle<R>) -> R {
-    return __joinThread(takes handle)
+public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R {
+    return __joinThread(take handle)
 }

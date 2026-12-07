@@ -19,10 +19,6 @@
 
 import Parsing
 
-private enum ParserContext {
-    @TaskLocal static var barePtrIsIsolated: Bool = false
-}
-
 // MARK: - Errors
 
 /// Internal error carrying the exact position of the problem.
@@ -73,8 +69,15 @@ enum LilaLexicon {
         "newtype", "alias", "typespec", "implements", "sealed", "operator", "comptime",
         "union", "match", "compileError", "module", "open", "invocation", "try", "where",
         "synchronized",
+        "single", "multiple", "ptr", "mut",
         "div", "mod", "and", "or", "xor", "not",
         "bitAnd", "bitOr", "bitXor", "bitNot", "shl", "shr",
+    ]
+
+    /// Contextual keywords valid as value/parameter/field/method identifiers,
+    /// but disallowed as user-defined type names (`struct view`, `alias const`, etc.).
+    static let contextualTypeKeywords: Set<String> = [
+        "take", "view", "const", "sync",
     ]
 
     static let blockOpen: Character = "{"
@@ -822,6 +825,7 @@ struct Word: Parser {
 /// An identifier that must not be a reserved keyword.
 struct Name: Parser {
     var role = "identifier"
+    var disallowContextualTypeKeywords = false
 
     func parse(_ input: inout Substring) throws -> String {
         var probe = input
@@ -831,6 +835,9 @@ struct Name: Parser {
         let word = try Word().parse(&probe)
         guard !LilaLexicon.keywords.contains(word) else {
             throw LilaSyntaxError("'\(word)' is a reserved keyword and cannot be used as \(role)", at: input)
+        }
+        if disallowContextualTypeKeywords && LilaLexicon.contextualTypeKeywords.contains(word) {
+            throw LilaSyntaxError("'\(word)' cannot be used as \(role)", at: input)
         }
         input = probe
         return word
@@ -1171,59 +1178,78 @@ struct AnnotationListParser: Parser {
 
 /// Parses concrete, generic, pointer, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
-    static let pointerModifierWords: Set<String> = ["local", "single", "multiple", "isolated", "mut", "ptr"]
+    static let pointerModifierWords: Set<String> = [
+        "local", "single", "multiple", "sync", "const", "mut", "view", "isolated", "ptr"
+    ]
+
+    private static func isFunctionTypeAfterParen(_ input: Substring) -> Bool {
+        guard input.first == "(" else { return false }
+        var idx = input.index(after: input.startIndex)
+        var depth = 1
+        while idx < input.endIndex && depth > 0 {
+            let ch = input[idx]
+            if ch == "(" { depth += 1 }
+            else if ch == ")" { depth -= 1 }
+            idx = input.index(after: idx)
+        }
+        guard depth == 0 else { return false }
+        var tail = input[idx...]
+        _ = LilaLexicon.skipSpacesNonThrowing(&tail)
+        return tail.hasPrefix("->")
+    }
 
     private static func parsePointerModifiers(
         _ modifiers: [(word: String, pos: Substring)]
     ) throws -> LilaPointerKind {
-        let canonical = "local, single|multiple, mut, ptr (or 'isolated ptr')"
+        let canonical = "(single | multiple | sync) (const | mut) ptr T"
+        let words = modifiers.map(\.word)
+        if words.first == "local" {
+            throw LilaSyntaxError(
+                "'local ... ptr' syntax has been replaced by 'view T' and 'mut T'",
+                at: modifiers[0].pos
+            )
+        }
         guard modifiers.last?.word == "ptr" else {
-            if modifiers.map(\.word) == ["mut"] {
-                throw LilaSyntaxError(
-                    "'mut' cannot be used on a by-value type; pointer modifiers use canonical order: \(canonical)",
-                    at: modifiers[0].pos
-                )
-            }
             throw LilaSyntaxError(
-                "invalid pointer modifier sequence '\(modifiers.map(\.word).joined(separator: " "))'; canonical order is: \(canonical)",
+                "invalid pointer modifier sequence '\(words.joined(separator: " "))'; expected \(canonical)",
                 at: modifiers[0].pos
             )
         }
-        let prefix = modifiers.dropLast()
-        let words = prefix.map(\.word)
-        // Implementer's Addendum 3.2.5: accept non-canonical `local mut multiple ptr` so checker emits LP006.
-        if words == ["local", "mut", "multiple"] {
-            return .local(isMultiple: true, isMutable: true)
+        let prefix = words.dropLast()
+        if prefix == ["isolated"] {
+            return .isolated
         }
-        if words == ["isolated", "mut"] || words == ["mut", "isolated"] {
+        if prefix.contains("isolated") {
             throw LilaSyntaxError(
-                "'isolated ptr' does not take 'mut'; mutability follows the enclosing method ('mutating fn' vs 'fn')",
+                "'isolated ptr' does not take extra modifiers; write 'isolated ptr T'",
                 at: modifiers[0].pos
             )
         }
-        switch words {
-        case []:
-            return ParserContext.barePtrIsIsolated ? .isolated : .single(isMutable: false)
-        case ["mut"]:
-            if ParserContext.barePtrIsIsolated {
-                throw LilaSyntaxError(
-                    "inside an 'isolated object', bare 'ptr' means 'isolated ptr'; write 'single mut ptr' for an extractable mutable unique pointer, or 'ptr' for an internal isolated pointer",
-                    at: modifiers[0].pos
-                )
-            }
-            return .single(isMutable: true)
-        case ["isolated"]: return .isolated
-        case ["single"]: return .single(isMutable: false)
-        case ["single", "mut"]: return .single(isMutable: true)
-        case ["multiple"]: return .multiple(isMutable: false)
-        case ["multiple", "mut"]: return .multiple(isMutable: true)
-        case ["local"]: return .local(isMultiple: false, isMutable: false)
-        case ["local", "mut"]: return .local(isMultiple: false, isMutable: true)
-        case ["local", "multiple"]: return .local(isMultiple: true, isMutable: false)
-        case ["local", "multiple", "mut"]: return .local(isMultiple: true, isMutable: true)
+        guard prefix.count == 2 else {
+            throw LilaSyntaxError(
+                "pointer type '\(words.joined(separator: " "))' must specify both aliasing ('single', 'multiple', or 'sync') and mutability ('const' or 'mut'): \(canonical)",
+                at: modifiers[0].pos
+            )
+        }
+        let aliasing = prefix[0]
+        let mutability = prefix[1]
+        guard mutability == "const" || mutability == "mut" else {
+            throw LilaSyntaxError(
+                "expected 'const' or 'mut' before 'ptr' in '\(words.joined(separator: " "))'; expected \(canonical)",
+                at: modifiers[1].pos
+            )
+        }
+        let isMut = (mutability == "mut")
+        switch aliasing {
+        case "single":
+            return .single(isMutable: isMut)
+        case "multiple":
+            return .multiple(isMutable: isMut)
+        case "sync":
+            return .sync(isMutable: isMut)
         default:
             throw LilaSyntaxError(
-                "invalid pointer modifier order '\(modifiers.map(\.word).joined(separator: " "))'; canonical order is: \(canonical)",
+                "invalid pointer aliasing modifier '\(aliasing)'; expected 'single', 'multiple', or 'sync'",
                 at: modifiers[0].pos
             )
         }
@@ -1260,7 +1286,45 @@ struct TypeAnnotation: Parser {
         if input.first == "(" {
             return try parseFunctionType(&input, annotations: .empty)
         }
-        if let (firstWord, _) = LilaLexicon.peekWord(input), Self.pointerModifierWords.contains(String(firstWord)) {
+        if let (firstWord, afterFirst) = LilaLexicon.peekWord(input), Self.pointerModifierWords.contains(String(firstWord)) {
+            if firstWord == "view" || firstWord == "mut" {
+                var afterBorrow = afterFirst
+                let beforeSpace = afterBorrow.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&afterBorrow),
+                   afterBorrow.startIndex > beforeSpace,
+                   let nextCh = afterBorrow.first,
+                   LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
+                    if firstWord == "mut", let (secondWord, _) = LilaLexicon.peekWord(afterBorrow), secondWord == "ptr" {
+                        throw LilaSyntaxError(
+                            "'mut ptr' is not allowed; specify aliasing and mutability, e.g. 'single mut ptr T' or 'sync mut ptr T' (or 'mut T' for a mutable borrow)",
+                            at: input
+                        )
+                    }
+                    let isMut = (firstWord == "mut")
+                    input = afterBorrow
+                    if input.first == "(" {
+                        if Self.isFunctionTypeAfterParen(input) {
+                            if isMut {
+                                throw LilaSyntaxError(
+                                    "'mut' cannot be applied to a local closure type; use 'view (...) -> R'",
+                                    at: input
+                                )
+                            }
+                            let fnType = try parseFunctionType(&input, annotations: .empty)
+                            return .pointer(.local(isMutable: false), fnType)
+                        }
+                        input = input.dropFirst()
+                        try Spaces(includesLineBreaks: true).parse(&input)
+                        let inner = try TypeAnnotation().parse(&input)
+                        try Spaces(includesLineBreaks: true).parse(&input)
+                        try Symbol(")").parse(&input)
+                        return .pointer(.local(isMutable: isMut), inner)
+                    }
+                    let pointee = try TypeAnnotation().parse(&input)
+                    return .pointer(.local(isMutable: isMut), pointee)
+                }
+            }
+
             var scan = input
             var modifiers: [(word: String, pos: Substring)] = []
             while let (w, afterW) = LilaLexicon.peekWord(scan), Self.pointerModifierWords.contains(String(w)) {
@@ -1714,7 +1778,10 @@ struct GenericParamListParser: Parser {
             }
 
             let namePos = input
-            let name = try Name(role: isComptime ? "compile-time parameter name" : "type parameter name").parse(&input)
+            let name = try Name(
+                role: isComptime ? "compile-time parameter name" : "type parameter name",
+                disallowContextualTypeKeywords: !isComptime
+            ).parse(&input)
             guard !seen.contains(name) else {
                 throw LilaSyntaxError("duplicate type parameter '\(name)'", at: namePos)
             }
@@ -1816,7 +1883,7 @@ struct TypespecBodyParser: Parser {
                 input = kwProbe
                 try Spaces().parse(&input)
                 let pos = input
-                let assocName = try Name(role: "associated type name").parse(&input)
+                let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
                 guard !seenNames.contains(assocName) else {
                     throw LilaSyntaxError("duplicate requirement '\(assocName)' in typespec", at: pos)
                 }
@@ -2048,7 +2115,7 @@ private func parseCapturePath(_ input: inout Substring) throws -> [String] {
     return segments
 }
 
-/// `[x, takes p, alias := obj.field]` explicit closure capture list.
+/// `[x, take p, alias := obj.field]` explicit closure capture list.
 struct CaptureListParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaCaptureSpec] {
         try Spaces(includesLineBreaks: true).parse(&input)
@@ -2064,25 +2131,35 @@ struct CaptureListParser: Parser {
                 input = input.dropFirst()
                 break
             }
-            let itemPos = input
-            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
-                var afterTakes = afterWord
-                let beforeSpace = afterTakes.startIndex
-                if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
-                   afterTakes.startIndex > beforeSpace,
-                   let nextCh = afterTakes.first,
+            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "take" {
+                var afterTake = afterWord
+                let beforeSpace = afterTake.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&afterTake, includesLineBreaks: true),
+                   afterTake.startIndex > beforeSpace,
+                   let nextCh = afterTake.first,
                    LilaLexicon.isIdentifierStart(nextCh) {
-                    input = afterTakes
+                    input = afterTake
                     let path = try parseCapturePath(&input)
                     if path.count > 1 || path[0] == "self" {
                         throw LilaCompileError.pointerError(
-                            code: .LP010,
-                            message: "'takes' in capture list can only move a bare variable, not '\(path.joined(separator: "."))'"
+                            "'take' in capture list can only move a bare variable, not '\(path.joined(separator: "."))'"
                         )
                     }
                     captures.append(.moveVar(path[0]))
                 } else {
-                    throw LilaSyntaxError("expected variable name after 'takes' in capture list", at: itemPos)
+                    var aliasProbe = input
+                    let aliasName = try Name(role: "capture alias").parse(&aliasProbe)
+                    var afterAlias = aliasProbe
+                    try Spaces(includesLineBreaks: false).parse(&afterAlias)
+                    if afterAlias.hasPrefix(":=") {
+                        input = afterAlias.dropFirst(2)
+                        try Spaces(includesLineBreaks: true).parse(&input)
+                        let path = try parseCapturePath(&input)
+                        captures.append(.aliasPath(alias: aliasName, path: path))
+                    } else {
+                        let path = try parseCapturePath(&input)
+                        captures.append(.copyPath(path))
+                    }
                 }
             } else {
                 var aliasProbe = input
@@ -2285,15 +2362,20 @@ struct CallArgsParser: Parser {
                 }
             }
             var marker: LilaArgMarker = .none
-            if let (wordSlice, afterWord) = LilaLexicon.peekWord(input), wordSlice == "mut" || wordSlice == "takes" {
+            if let (wordSlice, afterWord) = LilaLexicon.peekWord(input), wordSlice == "mut" || wordSlice == "take" {
                 var afterMarker = afterWord
                 let beforeSpace = afterMarker.startIndex
                 if LilaLexicon.skipSpacesNonThrowing(&afterMarker),
                    afterMarker.startIndex > beforeSpace,
-                   let nextChar = afterMarker.first,
-                   LilaLexicon.isIdentifierStart(nextChar) || LilaLexicon.isDigit(nextChar) || nextChar == "\"" || nextChar == "(" || nextChar == "[" || nextChar == "@" {
-                    marker = (wordSlice == "mut") ? .mut : .takes
-                    input = afterMarker
+                   let nextChar = afterMarker.first {
+                    if wordSlice == "mut",
+                       LilaLexicon.isIdentifierStart(nextChar) || LilaLexicon.isDigit(nextChar) || nextChar == "\"" || nextChar == "(" || nextChar == "[" || nextChar == "@" {
+                        marker = .mut
+                        input = afterMarker
+                    } else if wordSlice == "take", LilaLexicon.isIdentifierStart(nextChar) {
+                        marker = .take
+                        input = afterMarker
+                    }
                 }
             }
             let expr = try ExpressionParser(multiline: true).parse(&input)
@@ -2399,7 +2481,8 @@ struct PostfixParser: Parser {
         "name", "kind", "isStruct", "isObject", "isUnion", "isNewtype",
         "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
-        "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isLocal", "typeOf",
+        "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isLocal",
+        "hasDeinit", "isFrozen", "typeOf",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",
@@ -2570,7 +2653,7 @@ struct PostfixParser: Parser {
     }
 }
 
-/// Unary operators: `not`, `bitNot`, `-`, `comptime`, `try`, `invocation`, and `takes`.
+/// Unary operators: `not`, `bitNot`, `-`, `comptime`, `try`, `invocation`, `take`, and `mut`.
 struct UnaryParser: Parser {
     var multiline = false
 
@@ -2629,16 +2712,28 @@ struct UnaryParser: Parser {
                 input = invCursor
                 return .invocation(operand)
             }
-            if word == "takes" {
-                var takesCursor = afterWord
-                let beforeSpace = takesCursor.startIndex
-                if LilaLexicon.skipSpacesNonThrowing(&takesCursor),
-                   takesCursor.startIndex > beforeSpace,
-                   let nextCh = takesCursor.first,
-                   LilaLexicon.isIdentifierStart(nextCh) || LilaLexicon.isDigit(nextCh) || nextCh == "\"" || nextCh == "(" || nextCh == "[" || nextCh == "@" {
-                    let operand = try UnaryParser(multiline: multiline).parse(&takesCursor)
-                    input = takesCursor
-                    return .takes(operand)
+            if word == "take" {
+                var takeCursor = afterWord
+                let beforeSpace = takeCursor.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&takeCursor),
+                   takeCursor.startIndex > beforeSpace,
+                   let nextCh = takeCursor.first,
+                   LilaLexicon.isIdentifierStart(nextCh) {
+                    let operand = try UnaryParser(multiline: multiline).parse(&takeCursor)
+                    input = takeCursor
+                    return .take(operand)
+                }
+            }
+            if word == "mut" {
+                var mutCursor = afterWord
+                let beforeSpace = mutCursor.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&mutCursor),
+                   mutCursor.startIndex > beforeSpace,
+                   let nextCh = mutCursor.first,
+                   LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" {
+                    let operand = try UnaryParser(multiline: multiline).parse(&mutCursor)
+                    input = mutCursor
+                    return .mutBorrow(operand)
                 }
             }
         }
@@ -2919,36 +3014,46 @@ struct WhileStatementParser: Parser {
     }
 }
 
-/// `for [local [mut]] varName in start..end` or `for [local [mut]] varName in collection block`
+/// `for [view | mut] varName in start..end` or `for [view | mut] varName in collection block`
 struct ForStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("for").parse(&input)
         try Spaces().parse(&input)
         var mode: LilaForEachMode = .value
-        if let (w, afterLocal) = LilaLexicon.peekWord(input), w == "local" {
-            var afterSpace = afterLocal
-            let before = afterSpace.startIndex
-            if LilaLexicon.skipSpacesNonThrowing(&afterSpace, includesLineBreaks: true),
-               afterSpace.startIndex > before,
-               let nextCh = afterSpace.first,
-               LilaLexicon.isIdentifierStart(nextCh) {
-                let probeAfterLocal = afterSpace
-                if let (w2, afterMut) = LilaLexicon.peekWord(probeAfterLocal), w2 == "mut" {
-                    var afterMutSpace = afterMut
-                    let beforeMut = afterMutSpace.startIndex
-                    if LilaLexicon.skipSpacesNonThrowing(&afterMutSpace, includesLineBreaks: true),
-                       afterMutSpace.startIndex > beforeMut,
-                       let nextCh2 = afterMutSpace.first,
-                       LilaLexicon.isIdentifierStart(nextCh2) {
-                        mode = .localMutBorrow
-                        input = afterMutSpace
-                    } else {
-                        mode = .localBorrow
-                        input = probeAfterLocal
-                    }
-                } else {
+        if let (w, afterW) = LilaLexicon.peekWord(input) {
+            if w == "local" {
+                var afterSpace = afterW
+                let before = afterSpace.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&afterSpace, includesLineBreaks: true),
+                   afterSpace.startIndex > before,
+                   let nextCh = afterSpace.first,
+                   LilaLexicon.isIdentifierStart(nextCh),
+                   LilaLexicon.peekWord(afterSpace)?.word != "in" {
+                    throw LilaSyntaxError(
+                        "'for local' has been replaced by 'for view' and 'for mut'",
+                        at: input
+                    )
+                }
+            } else if w == "view" {
+                var afterSpace = afterW
+                let before = afterSpace.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&afterSpace, includesLineBreaks: true),
+                   afterSpace.startIndex > before,
+                   let nextCh = afterSpace.first,
+                   LilaLexicon.isIdentifierStart(nextCh),
+                   LilaLexicon.peekWord(afterSpace)?.word != "in" {
                     mode = .localBorrow
+                    input = afterSpace
+                }
+            } else if w == "mut" {
+                var afterSpace = afterW
+                let before = afterSpace.startIndex
+                if LilaLexicon.skipSpacesNonThrowing(&afterSpace, includesLineBreaks: true),
+                   afterSpace.startIndex > before,
+                   let nextCh = afterSpace.first,
+                   LilaLexicon.isIdentifierStart(nextCh) {
+                    mode = .localMutBorrow
                     input = afterSpace
                 }
             }
@@ -2959,19 +3064,19 @@ struct ForStatementParser: Parser {
         let firstExpr = try ExpressionParser().parse(&input)
         if case .rangeExpr(let start, let end, true) = firstExpr {
             if mode != .value {
-                throw LilaSyntaxError("cannot use 'for local' over a scalar range", at: input)
+                throw LilaSyntaxError("cannot use '\(mode == .localMutBorrow ? "for mut" : "for view")' over a scalar range", at: input)
             }
             let body = try BlockParser().parse(&input)
             return .forLoop(varName: varName, start: start, end: end, body: body)
         }
         if case .rangeExpr = firstExpr, mode != .value {
-            throw LilaSyntaxError("cannot use 'for local' over a scalar range", at: input)
+            throw LilaSyntaxError("cannot use '\(mode == .localMutBorrow ? "for mut" : "for view")' over a scalar range", at: input)
         }
         var probe = input
         try Spaces().parse(&probe)
         if probe.hasPrefix("..") {
             if mode != .value {
-                throw LilaSyntaxError("cannot use 'for local' over a scalar range", at: probe)
+                throw LilaSyntaxError("cannot use '\(mode == .localMutBorrow ? "for mut" : "for view")' over a scalar range", at: probe)
             }
             input = probe.dropFirst(2)
             let end = try ExpressionParser().parse(&input)
@@ -3161,16 +3266,16 @@ struct ParamListParser: Parser {
         if input.first != ")" {
             while true {
                 try Spaces(includesLineBreaks: true).parse(&input)
-                var isTakes = false
-                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
-                    var afterTakes = afterWord
-                    let beforeSpace = afterTakes.startIndex
-                    if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
-                       afterTakes.startIndex > beforeSpace,
-                       let nextCh = afterTakes.first,
+                var isTake = false
+                if let (word, afterWord) = LilaLexicon.peekWord(input), word == "take" {
+                    var afterTake = afterWord
+                    let beforeSpace = afterTake.startIndex
+                    if LilaLexicon.skipSpacesNonThrowing(&afterTake, includesLineBreaks: true),
+                       afterTake.startIndex > beforeSpace,
+                       let nextCh = afterTake.first,
                        LilaLexicon.isIdentifierStart(nextCh) {
-                        isTakes = true
-                        input = afterTakes
+                        isTake = true
+                        input = afterTake
                     }
                 }
                 var isComptime = false
@@ -3181,9 +3286,9 @@ struct ParamListParser: Parser {
                        afterComptime.startIndex > beforeSpace,
                        let nextCh = afterComptime.first,
                        LilaLexicon.isIdentifierStart(nextCh) {
-                        if !isTakes, let (nextWord, _) = LilaLexicon.peekWord(afterComptime), nextWord == "takes" {
+                        if !isTake, let (nextWord, _) = LilaLexicon.peekWord(afterComptime), nextWord == "take" {
                             throw LilaSyntaxError(
-                                "'comptime' must appear after 'takes' (use 'takes comptime <name>: <type>')",
+                                "'comptime' must appear after 'take' (use 'take comptime <name>: <type>')",
                                 at: input
                             )
                         }
@@ -3199,8 +3304,8 @@ struct ParamListParser: Parser {
                        afterVar.startIndex > beforeSpace,
                        let nextCh = afterVar.first,
                        LilaLexicon.isIdentifierStart(nextCh) {
-                        if isTakes {
-                            throw LilaSyntaxError("'var' cannot be combined with 'takes' on a parameter", at: input)
+                        if isTake {
+                            throw LilaSyntaxError("'var' cannot be combined with 'take' on a parameter", at: input)
                         }
                         if isComptime {
                             throw LilaSyntaxError("'var' cannot be combined with 'comptime' on a parameter", at: input)
@@ -3220,15 +3325,15 @@ struct ParamListParser: Parser {
                 if input.first == ":" {
                     input = input.dropFirst()
                     try Spaces(includesLineBreaks: true).parse(&input)
-                    if let (word, afterWord) = LilaLexicon.peekWord(input), word == "takes" {
-                        var afterTakes = afterWord
-                        let beforeSpace = afterTakes.startIndex
-                        if LilaLexicon.skipSpacesNonThrowing(&afterTakes, includesLineBreaks: true),
-                           afterTakes.startIndex > beforeSpace,
-                           let nextCh = afterTakes.first,
+                    if let (word, afterWord) = LilaLexicon.peekWord(input), word == "take" {
+                        var afterTake = afterWord
+                        let beforeSpace = afterTake.startIndex
+                        if LilaLexicon.skipSpacesNonThrowing(&afterTake, includesLineBreaks: true),
+                           afterTake.startIndex > beforeSpace,
+                           let nextCh = afterTake.first,
                            LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
                             throw LilaSyntaxError(
-                                "'takes' must appear before the parameter name (use 'takes \(pName): <type>', form: takes name: type)",
+                                "'take' must appear before the parameter name (use 'take \(pName): <type>', form: take name: type)",
                                 at: input
                             )
                         }
@@ -3239,7 +3344,7 @@ struct ParamListParser: Parser {
                 } else {
                     throw LilaSyntaxError("expected ':'", at: input)
                 }
-                params.append(LilaParam(name: pName, type: pType, isTakes: isTakes, isComptime: isComptime, isMutable: isVar))
+                params.append(LilaParam(name: pName, type: pType, isTake: isTake, isComptime: isComptime, isMutable: isVar))
                 try Spaces(includesLineBreaks: true).parse(&input)
                 if input.first == "," {
                     input = input.dropFirst()
@@ -3296,7 +3401,7 @@ private func parseOptionalWhereClause(_ input: inout Substring) throws -> [LilaS
     var secondProbe = input
     try Spaces(includesLineBreaks: true).parse(&secondProbe)
     if let (nextWord, _) = LilaLexicon.peekWord(secondProbe), nextWord == "where" {
-        throw LilaSyntaxError("a callable declaration may have at most one 'where' clause", at: secondProbe)
+        throw LilaSyntaxError("a declaration may have at most one 'where' clause", at: secondProbe)
     }
     return decls
 }
@@ -3338,6 +3443,8 @@ struct WhereDeclarationParser: Parser {
                 return try FuncDeclarationParser(annotations: annotations, isComptime: true, inWhereModule: true).parse(&input)
             case "object":
                 return try ObjectDeclarationParser(annotations: annotations).parse(&input)
+            case "local":
+                return try parseAfterLocalKeyword(visibility: .private, annotations: annotations, input: &input)
             case "synchronized":
                 return try parseAfterSynchronizedKeyword(visibility: .private, annotations: annotations, input: &input)
             case "isolated":
@@ -3577,16 +3684,14 @@ struct StructDeclarationParser: Parser {
     var isLocal: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
-        return try ParserContext.$barePtrIsIsolated.withValue(false) {
-            try parseStruct(&input)
-        }
+        try parseStruct(&input)
     }
 
     private func parseStruct(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("struct").parse(&input)
         try Spaces().parse(&input)
-        let name = try Name(role: "struct name").parse(&input)
+        let name = try Name(role: "struct name", disallowContextualTypeKeywords: true).parse(&input)
         let typeParams = try parseOptionalGenericParams(&input)
         let conformances = try parseOptionalConformances(&input)
 
@@ -3687,16 +3792,14 @@ struct ObjectDeclarationParser: Parser {
     var isLocal: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
-        return try ParserContext.$barePtrIsIsolated.withValue(false) {
-            try parseObject(&input)
-        }
+        try parseObject(&input)
     }
 
     private func parseObject(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("object").parse(&input)
         try Spaces().parse(&input)
-        let name = try Name(role: "object name").parse(&input)
+        let name = try Name(role: "object name", disallowContextualTypeKeywords: true).parse(&input)
         let typeParams = try parseOptionalGenericParams(&input)
         let conformances = try parseOptionalConformances(&input)
 
@@ -3768,7 +3871,7 @@ struct ObjectDeclarationParser: Parser {
                 input = kwProbe
                 try Spaces().parse(&input)
                 let assocPos = input
-                let assocName = try Name(role: "associated type name").parse(&input)
+                let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
                 guard !seenAssocTypes.contains(assocName) else {
                     throw LilaSyntaxError("duplicate associated type '\(assocName)' in object '\(name)'", at: assocPos)
                 }
@@ -3798,9 +3901,7 @@ struct ObjectDeclarationParser: Parser {
                 try Spaces().parse(&input)
                 try Symbol(":").parse(&input)
                 try Spaces().parse(&input)
-                let fieldType = try ParserContext.$barePtrIsIsolated.withValue(isIsolated) {
-                    try TypeAnnotation().parse(&input)
-                }
+                let fieldType = try TypeAnnotation().parse(&input)
 
                 var defaultValue: LilaExpr? = nil
                 var defaultProbe = input
@@ -3808,9 +3909,7 @@ struct ObjectDeclarationParser: Parser {
                 if defaultProbe.hasPrefix(":=") {
                     defaultProbe = defaultProbe.dropFirst(2)
                     input = defaultProbe
-                    defaultValue = try ParserContext.$barePtrIsIsolated.withValue(isIsolated) {
-                        try ExpressionParser().parse(&input)
-                    }
+                    defaultValue = try ExpressionParser().parse(&input)
                 }
 
                 fields.append(LilaObjectField(
@@ -3854,19 +3953,14 @@ struct ObjectDeclarationParser: Parser {
                         throw LilaSyntaxError("duplicate 'init' in object '\(name)'", at: memberPos)
                     }
                     input = restAfterInit
-                    let params = try ParserContext.$barePtrIsIsolated.withValue(false) {
-                        try ParamListParser().parse(&input)
-                    }
+                    let params = try ParamListParser().parse(&input)
                     var retProbe = input
                     try Spaces().parse(&retProbe)
                     if retProbe.hasPrefix("->") {
                         throw LilaSyntaxError("'init' cannot specify a return type", at: retProbe)
                     }
-                    let (body, whereDecls) = try ParserContext.$barePtrIsIsolated.withValue(isIsolated) {
-                        let b = try BlockParser().parse(&input)
-                        let w = try parseOptionalWhereClause(&input)
-                        return (b, w)
-                    }
+                    let body = try BlockParser().parse(&input)
+                    let whereDecls = try parseOptionalWhereClause(&input)
                     initializer = LilaObjectInit(
                         annotations: memberAnnotations,
                         visibility: explicitVisibility ?? .public,
@@ -3882,16 +3976,10 @@ struct ObjectDeclarationParser: Parser {
                     }
                     seenMembers.insert(methodName)
                     let methodVis = explicitVisibility ?? .private
-                    let (params, returnType, hasExplicitReturnType) = try ParserContext.$barePtrIsIsolated.withValue(isIsolated && methodVis == .private) {
-                        let p = try ParamListParser().parse(&input)
-                        let (rt, hasRt) = try parseOptionalReturnTypeWithFlag(&input)
-                        return (p, rt, hasRt)
-                    }
-                    let (body, whereDecls) = try ParserContext.$barePtrIsIsolated.withValue(isIsolated) {
-                        let b = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
-                        let w = try parseOptionalWhereClause(&input)
-                        return (b, w)
-                    }
+                    let params = try ParamListParser().parse(&input)
+                    let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
+                    let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
+                    let whereDecls = try parseOptionalWhereClause(&input)
                     methods.append(LilaObjectMethod(
                         annotations: memberAnnotations,
                         visibility: methodVis,
@@ -3923,11 +4011,8 @@ struct ObjectDeclarationParser: Parser {
                 if input.hasPrefix("->") {
                     throw LilaSyntaxError("'deinit' cannot specify a return type", at: input)
                 }
-                let (body, whereDecls) = try ParserContext.$barePtrIsIsolated.withValue(isIsolated) {
-                    let b = try BlockParser().parse(&input)
-                    let w = try parseOptionalWhereClause(&input)
-                    return (b, w)
-                }
+                let body = try BlockParser().parse(&input)
+                let whereDecls = try parseOptionalWhereClause(&input)
                 deinitDecl = LilaObjectDeinit(annotations: memberAnnotations, body: body, whereDecls: whereDecls)
 
             case "operator":
@@ -3937,9 +4022,7 @@ struct ObjectDeclarationParser: Parser {
                 input = kwProbe
                 let opPos = input
                 let op = try OperatorSymbolParser().parse(&input)
-                let params = try ParserContext.$barePtrIsIsolated.withValue(false) {
-                    try ParamListParser().parse(&input)
-                }
+                let params = try ParamListParser().parse(&input)
                 try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
                 let key = ParserOperatorKey(op: op, arity: params.count)
                 guard !seenOperators.contains(key) else {
@@ -3947,17 +4030,12 @@ struct ObjectDeclarationParser: Parser {
                 }
                 seenOperators.insert(key)
 
-                let returnType = try ParserContext.$barePtrIsIsolated.withValue(false) {
-                    try parseRequiredOperatorReturnType(
-                        &input,
-                        missingArrowMessage: "expected '->' and return type in operator declaration"
-                    )
-                }
-                let (body, whereDecls) = try ParserContext.$barePtrIsIsolated.withValue(isIsolated) {
-                    let b = try parseFunctionBody(&input, hasExplicitReturnType: true)
-                    let w = try parseOptionalWhereClause(&input)
-                    return (b, w)
-                }
+                let returnType = try parseRequiredOperatorReturnType(
+                    &input,
+                    missingArrowMessage: "expected '->' and return type in operator declaration"
+                )
+                let body = try parseFunctionBody(&input, hasExplicitReturnType: true)
+                let whereDecls = try parseOptionalWhereClause(&input)
                 operators.append(LilaOperatorDecl(
                     annotations: memberAnnotations,
                     visibility: explicitVisibility ?? .private,
@@ -3988,6 +4066,7 @@ struct ObjectDeclarationParser: Parser {
         }
 
         try BlockClose().parse(&input)
+        let whereDecls = try parseOptionalWhereClause(&input)
         return .objectDecl(
             visibility: visibility,
             annotations: annotations,
@@ -4002,7 +4081,8 @@ struct ObjectDeclarationParser: Parser {
             initializer: initializer,
             deinitDecl: deinitDecl,
             methods: methods,
-            operators: operators
+            operators: operators,
+            whereDecls: whereDecls
         )
     }
 }
@@ -4015,7 +4095,7 @@ struct NewtypeDeclarationParser: Parser {
         try Spaces().parse(&input)
         try Keyword("newtype").parse(&input)
         try Spaces().parse(&input)
-        let name = try Name(role: "newtype name").parse(&input)
+        let name = try Name(role: "newtype name", disallowContextualTypeKeywords: true).parse(&input)
         try Spaces().parse(&input)
         guard input.first == "=" && !input.hasPrefix("==") else {
             throw LilaSyntaxError("expected '=' in newtype declaration", at: input)
@@ -4037,7 +4117,7 @@ struct AliasDeclarationParser: Parser {
         try Spaces().parse(&input)
         try Keyword("alias").parse(&input)
         try Spaces().parse(&input)
-        let name = try Name(role: "alias name").parse(&input)
+        let name = try Name(role: "alias name", disallowContextualTypeKeywords: true).parse(&input)
         let aliasParams = try parseOptionalGenericParams(&input, allowComptime: true, allowConstraints: false)
         try Spaces().parse(&input)
         guard input.first == "=" && !input.hasPrefix("==") else {
@@ -4058,7 +4138,7 @@ struct AliasDeclarationParser: Parser {
            TypeAnnotation.pointerModifierWords.contains(String(firstWord)) {
             var afterMod = afterWord
             let beforeSpace = afterMod.startIndex
-            if LilaLexicon.skipSpacesNonThrowing(&afterMod),
+            if LilaLexicon.skipSpacesNonThrowing(&afterMod, includesLineBreaks: false),
                afterMod.startIndex > beforeSpace,
                let nextCh = afterMod.first,
                LilaLexicon.isIdentifierStart(nextCh) || nextCh == "(" || nextCh == "@" {
@@ -4104,7 +4184,7 @@ struct TypespecDeclarationParser: Parser {
         try Spaces().parse(&input)
         try Keyword("typespec").parse(&input)
         try Spaces().parse(&input)
-        let name = try Name(role: "typespec name").parse(&input)
+        let name = try Name(role: "typespec name", disallowContextualTypeKeywords: true).parse(&input)
 
         let typeParams = try parseOptionalGenericParams(&input, allowComptime: false)
 
@@ -4169,16 +4249,14 @@ struct UnionDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations: LilaAnnotations = .empty
     func parse(_ input: inout Substring) throws -> LilaStmt {
-        return try ParserContext.$barePtrIsIsolated.withValue(false) {
-            try parseUnion(&input)
-        }
+        try parseUnion(&input)
     }
 
     private func parseUnion(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("union").parse(&input)
         try Spaces().parse(&input)
-        let name = try Name(role: "union name").parse(&input)
+        let name = try Name(role: "union name", disallowContextualTypeKeywords: true).parse(&input)
         let typeParams = try parseOptionalGenericParams(&input)
         let conformances = try parseOptionalConformances(&input)
 
@@ -4327,7 +4405,7 @@ struct UnionDeclarationParser: Parser {
                 input = kwProbe
                 try Spaces().parse(&input)
                 let assocPos = input
-                let assocName = try Name(role: "associated type name").parse(&input)
+                let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
                 guard !seenAssocTypes.contains(assocName) else {
                     throw LilaSyntaxError("duplicate associated type '\(assocName)' in union '\(unionName)'", at: assocPos)
                 }
@@ -5106,7 +5184,7 @@ struct StatementParser: Parser {
                 )
             case "where":
                 throw LilaSyntaxError(
-                    "'where' must immediately follow a callable declaration ('fn', 'init', 'deinit', or 'operator')",
+                    "'where' must immediately follow a callable or object declaration",
                     at: probe
                 )
             default:

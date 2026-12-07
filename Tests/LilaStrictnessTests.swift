@@ -353,7 +353,7 @@ final class LilaStrictnessTests: XCTestCase {
             }
             public fn value() -> Int = self.v
         }
-        fn addOne(p: local mut ptr Point) {
+        fn addOne(p: mut Point) {
             p.x := p.x + 1
         }
         @sideEffects(IO.Console)
@@ -1218,17 +1218,17 @@ final class LilaStrictnessTests: XCTestCase {
             XCTAssertTrue(err.description.contains("isolated"), "got: \(err.description)")
         }
 
-        let singlePtrTakesRequired = """
+        let singlePtrTakeRequired = """
         struct Item { v: Int }
-        newtype OwnedItem = single ptr Item
-        fn consume(takes p: single ptr Item) {}
+        newtype OwnedItem = single const ptr Item
+        fn consume(take p: single const ptr Item) {}
         fn main() {
             let wrapped := OwnedItem(Item(v: 1))
             consume(wrapped)
         }
         """
-        await assertCompileError(singlePtrTakesRequired, strictness: .easy) { err in
-            XCTAssertTrue(err.description.contains("takes"), "got: \(err.description)")
+        await assertCompileError(singlePtrTakeRequired, strictness: .easy) { err in
+            XCTAssertTrue(err.description.contains("take"), "got: \(err.description)")
         }
     }
 }

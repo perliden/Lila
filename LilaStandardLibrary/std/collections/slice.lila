@@ -7,7 +7,7 @@ public typespec Contiguous<T> = object {
     @lifetime(self)
     fn asSlice() -> local Slice<T>
     @lifetime(self)
-    fn at(index: Int) -> local ptr T
+    fn at(index: Int) -> view T
     @lifetime(self)
     fn splitAt(mid: Int) -> local SlicePair<T>
 }
@@ -16,7 +16,7 @@ public typespec MutContiguous<T> = Contiguous<T> & object {
     @lifetime(mut self)
     mutating fn asMutSlice() -> local MutSlice<T>
     @lifetime(mut self)
-    mutating fn atMut(index: Int) -> local mut ptr T
+    mutating fn atMut(index: Int) -> mut T
     mutating fn swap(i: Int, j: Int)
     @lifetime(mut self)
     mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>
@@ -33,12 +33,12 @@ public local struct MutSlicePair<T> {
 }
 
 public local object Slice<T> implements Contiguous<T> {
-    isolated let buf: local ptr __Buffer<T>
+    isolated let buf: view __Buffer<T>
     isolated let offset: Int
     isolated let len: Int
 
     @pure
-    public fn init(buf: local ptr __Buffer<T>, offset: Int, len: Int) {
+    public fn init(buf: view __Buffer<T>, offset: Int, len: Int) {
         self.buf := buf
         self.offset := offset
         self.len := len
@@ -64,7 +64,7 @@ public local object Slice<T> implements Contiguous<T> {
 
     @lifetime(self)
     @pure
-    public fn at(index: Int) -> local ptr T {
+    public fn at(index: Int) -> view T {
         if index < 0 or index >= self.len {
             __trap("Slice index out of bounds")
         }
@@ -139,12 +139,12 @@ public local object Slice<T> implements Contiguous<T> {
 }
 
 public local object MutSlice<T> implements MutContiguous<T> {
-    isolated let buf: local mut ptr __Buffer<T>
+    isolated let buf: mut __Buffer<T>
     isolated let offset: Int
     isolated let len: Int
 
     @pure
-    public fn init(buf: local mut ptr __Buffer<T>, offset: Int, len: Int) {
+    public fn init(buf: mut __Buffer<T>, offset: Int, len: Int) {
         self.buf := buf
         self.offset := offset
         self.len := len
@@ -178,7 +178,7 @@ public local object MutSlice<T> implements MutContiguous<T> {
 
     @lifetime(self)
     @pure
-    public fn at(index: Int) -> local ptr T {
+    public fn at(index: Int) -> view T {
         if index < 0 or index >= self.len {
             __trap("MutSlice index out of bounds")
         }
@@ -187,7 +187,7 @@ public local object MutSlice<T> implements MutContiguous<T> {
 
     @lifetime(mut self)
     @sideEffects(none)
-    public mutating fn atMut(index: Int) -> local mut ptr T {
+    public mutating fn atMut(index: Int) -> mut T {
         if index < 0 or index >= self.len {
             __trap("MutSlice index out of bounds")
         }

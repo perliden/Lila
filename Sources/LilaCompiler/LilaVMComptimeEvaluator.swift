@@ -125,6 +125,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             switch p.type.pointerKind {
             case .single?: accessStr = "single"
             case .multiple?: accessStr = "multiple"
+            case .sync?: accessStr = "sync"
             case .local?: accessStr = "local"
             case .isolated?: accessStr = "isolated"
             case nil: accessStr = "value"
@@ -135,7 +136,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 paramType: p.type,
                 access: accessStr,
                 isMutable: p.type.pointerKind?.isMutable ?? false,
-                isTransferred: p.isTakes
+                isTransferred: p.isTake
             )
         }
 
@@ -144,6 +145,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             switch p.lilaType.pointerKind {
             case .single?: accessStr = "single"
             case .multiple?: accessStr = "multiple"
+            case .sync?: accessStr = "sync"
             case .local?: accessStr = "local"
             case .isolated?: accessStr = "isolated"
             case nil: accessStr = "value"
@@ -154,7 +156,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 paramType: p.lilaType,
                 access: accessStr,
                 isMutable: p.lilaType.pointerKind?.isMutable ?? false,
-                isTransferred: p.isTakes
+                isTransferred: p.isTake
             )
         }
 
@@ -259,6 +261,10 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isIsolated == true)
         case "isLocal":
             return .bool(LilaTypeChecker.containsLocalType(try resolveReflectTypeValue(), env: typeEnv))
+        case "hasDeinit":
+            return .bool(!LilaTypeChecker.satisfiesNoDeinit(try resolveReflectTypeValue(), env: typeEnv))
+        case "isFrozen":
+            return .bool(LilaTypeChecker.isFrozenType(try resolveReflectTypeValue(), env: typeEnv))
         case "isUnion":
             return .bool(lookupUnionMeta(try resolveReflectTypeValue()) != nil)
         case "isNewtype":
@@ -293,15 +299,22 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "pointerAccess":
             let t = try resolveReflectTypeValue()
-            guard case .pointer(let kind, _) = t else {
-                throw LilaCompileError.comptimeError("reflect.pointerAccess requires a pointer type, found '\(t.descriptionName)'")
+            let variantIdx: Int
+            if case .pointer(let kind, _) = t {
+                switch kind {
+                case .single: variantIdx = 0
+                case .multiple: variantIdx = 1
+                case .sync: variantIdx = 2
+                case .local: variantIdx = 3
+                case .isolated: variantIdx = 5
+                }
+            } else {
+                variantIdx = 4
             }
-            switch kind {
-            case .single: return .string("single")
-            case .multiple: return .string("multiple")
-            case .local: return .string("local")
-            case .isolated: return .string("isolated")
+            guard let rpaID = module.unionIDByName["ReflectPointerAccess"] else {
+                throw LilaCompileError.comptimeError("internal error: missing ReflectPointerAccess union in IR module")
             }
+            return .unionVal(typeID: rpaID, variantIndex: variantIdx, fields: [])
 
         case "isPointerMutable":
             let t = try resolveReflectTypeValue()
@@ -679,7 +692,8 @@ public enum LilaVMComptimeEvaluator {
                         pattern: arm.pattern,
                         guardExpr: try arm.guardExpr.map { try lowerExpr($0) },
                         body: try lowerStmts(arm.body),
-                        visibleModuleNames: arm.visibleModuleNames
+                        visibleModuleNames: arm.visibleModuleNames,
+                        borrowedBindings: arm.borrowedBindings
                     )
                 }
                 return .matchStmt(subject: loweredSub, arms: loweredArms)
@@ -709,7 +723,7 @@ public enum LilaVMComptimeEvaluator {
                     whereDecls: loweredWhere
                 )
 
-            case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops):
+            case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops, let whereDecls):
                 let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
                     methods.contains(where: {
                         LilaTypeChecker.containsComptimeOnlyType($0.returnType) ||
@@ -770,6 +784,7 @@ public enum LilaVMComptimeEvaluator {
                         body: try lowerStmts(op.body)
                     )
                 }
+                let loweredWhere = try lowerStmts(whereDecls)
                 return .objectDecl(
                     visibility: vis,
                     annotations: ann,
@@ -784,7 +799,8 @@ public enum LilaVMComptimeEvaluator {
                     initializer: loweredInit,
                     deinitDecl: loweredDeinit,
                     methods: loweredMethods,
-                    operators: loweredOps
+                    operators: loweredOps,
+                    whereDecls: loweredWhere
                 )
 
             case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
@@ -956,8 +972,11 @@ public enum LilaVMComptimeEvaluator {
             case .reflectCall(let method, let targetType, let args):
                 return .reflectCall(method: method, targetType: targetType, args: try args.map { try lowerExpr($0) })
 
-            case .takes(let inner):
-                return .takes(try lowerExpr(inner))
+            case .take(let inner):
+                return .take(try lowerExpr(inner))
+
+            case .mutBorrow(let inner):
+                return .mutBorrow(try lowerExpr(inner))
 
             case .allocPointer(let kind, let value):
                 return .allocPointer(kind: kind, value: try lowerExpr(value))
@@ -1004,7 +1023,8 @@ public enum LilaVMComptimeEvaluator {
                         guardExpr: try arm.guardExpr.map { try lowerExpr($0) },
                         statements: try lowerStmts(arm.statements),
                         valueExpr: try arm.valueExpr.map { try lowerExpr($0) },
-                        visibleModuleNames: arm.visibleModuleNames
+                        visibleModuleNames: arm.visibleModuleNames,
+                        borrowedBindings: arm.borrowedBindings
                     )
                 }
                 return .matchExpr(subject: loweredSub, arms: loweredArms)

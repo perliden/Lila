@@ -37,13 +37,13 @@ synchronized object Counter implements Incrementable {
 
     public fn getValue() -> Int = self.value
 
-    public fn sharedHandle() -> Counter {
+    public fn sharedHandle() -> sync mut ptr Counter {
         return self
     }
 }
 
 @sideEffects(none)
-public synchronized object BoundedQueue<T> {
+public synchronized object BoundedQueue<T: NoDeinit> {
     public let name: String
     public let capacity: Int
     isolated var items: Array<T> := []
@@ -89,12 +89,13 @@ public synchronized object BoundedQueue<T> {
 fn plusTen(x: Int) -> Int = x + 10
 
 fn stepTwice<T: Incrementable>(target: T) -> Int {
-    target.increment()
-    target.increment()
-    return target.getValue()
+    var local := target
+    local.increment()
+    local.increment()
+    return local.getValue()
 }
 
-fn bumpMany(counter: Counter, times: Int) {
+fn bumpMany(counter: sync mut ptr Counter, times: Int) {
     var i := 0
     while i < times {
         counter.increment()
@@ -124,8 +125,8 @@ fn main() {
     // Concurrent updates across std.threads
     let h1 := std.threads.launch(invocation bumpMany(counter, 50))
     let h2 := std.threads.launch(invocation bumpMany(counter, 50))
-    std.threads.join(takes h1)
-    std.threads.join(takes h2)
+    std.threads.join(take h1)
+    std.threads.join(take h2)
     println(counter.getValue()) // 12 + 50 + 50 = 112
 
     // Generic synchronized object BoundedQueue<T>

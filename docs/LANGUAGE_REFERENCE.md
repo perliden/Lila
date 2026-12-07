@@ -35,7 +35,7 @@ fn main() {
 }
 ```
 
-- **Parameters & Generics**: `main` must not be generic and takes no parameters (`fn main()`).
+- **Parameters & Generics**: `main` must not be generic and accepts no parameters (`fn main()`).
 - **Return Type & Exit Codes**:
   - `main` may omit the return type or return `Void`: the program exits with code `0`.
   - `main` may return `Int32` or `Int` (`Int64`): the returned value becomes the process exit code (an `Int64` value outside `Int32` range produces a runtime conversion overflow error). Note that POSIX operating systems and shells observe process exit statuses modulo 256 (`0..255`).
@@ -398,11 +398,11 @@ object Person {
 - **Constructors (`fn init` vs. Automatic Constructor)**:
   - An object may declare at most one explicit initializer (`[public | private] fn init(...) { ... }`), which cannot be marked `mutating` and cannot specify a `-> ReturnType`.
   - Default field initializers are evaluated before the `init` body. Inside `init`, the compiler enforces **compile-time definite initialization** across all control-flow paths: an individual field `self.f` cannot be read or borrowed until definitely initialized, a `let` field (including one with a default initializer) can be assigned at most once along any path, `self` as a whole cannot be used or used to call `self.method(...)` until every field is definitely initialized (`self.init(...)` is not supported), and every field must be initialized before `init` returns.
-  - When no explicit `fn init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single [mut] ptr` fields, the automatic constructor requires a fresh allocation or `takes <var>`; for non-copyable composite fields, it requires a fresh rvalue expression, because a non-copyable value cannot be copied from an existing variable. Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `fn init` when internal fields should not be caller-supplied.
+  - When no explicit `fn init` is declared, an automatic `public` constructor is generated. It evaluates default field initializers first and accepts **either** all-labeled arguments (in any order, overriding defaults) **or** all-positional arguments (in field declaration order, with trailing defaulted fields optional); mixing labeled and positional arguments is an error. For `single (const | mut) ptr` fields, the automatic constructor requires a fresh allocation or `take <place>`; for non-copyable composite fields, it requires a fresh rvalue expression, because a non-copyable value cannot be copied from an existing variable. Note that the auto-generated constructor exposes all declared fields, including `isolated` and `private` fields; declare an explicit `fn init` when internal fields should not be caller-supplied.
 - **Deinitializers (`deinit { ... }`)**:
   - An object (or `struct`) may declare at most one `deinit { ... }` block (no parameters, no `-> ReturnType`, no `mutating`, no visibility modifier; objects may annotate `@sideEffects(...)` within the object's effect bound; `deinit` cannot be marked `@pure`).
   - Inside `init` and `deinit`, `self` has temporary local mutable access (`self` cannot escape via return, storage, or capture).
-  - Types declaring `deinit` are non-copyable (they can be moved with `takes` but never copied), cannot be owned by `multiple [mut] ptr` (shared ownership would make the time of destruction unpredictable), and clean up by running `deinit` first followed by fields in reverse declaration order.
+  - Types declaring `deinit` are non-copyable (and do not satisfy `NoDeinit`), cannot be owned by `multiple const ptr` (shared ownership would make the time of destruction unpredictable), and clean up by running `deinit` first followed by fields in reverse declaration order. To transfer ownership of a `deinit` type across functions, slots, or threads, heap-allocate it as `single (const | mut) ptr T` and move the pointer with `take`.
 - **`self` & Methods**:
   - All member methods inside `object` require `fn`.
   - Inside methods, `init`, and `deinit`, fields and sibling methods must always be accessed explicitly via `self.field` and `self.method(...)`.
@@ -413,19 +413,19 @@ object Person {
   - Overloadable unary operators: `-`, `not`, `bitNot` (require 1 parameter of type `Self`, non-`Void` return type).
   - Operators cannot be marked `mutating` or `isolated`, and `self` is not used directly inside operator bodies; access parameters explicitly instead (e.g., `a.x + b.x`). Because `isolated` fields are per-instance (`self` only), operator bodies cannot access `isolated` fields directly on their parameters (access them through methods or declare the field `private`), and invoking a custom operator on a non-copyable operand is rejected (the operand would have to be copied into the operator).
 - **Mutating Methods & Value Semantics**:
-  - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single [mut] ptr` or a `deinit` struct/object), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type without custom equality).
-  - Declaring `let p: Person := ...` makes the entire object immutable: neither `p.publicVar := ...` nor calling a `mutating fn` on `p` is allowed (except shallow mutability through a nested mutable pointer field).
-  - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating fn`. Calling a `mutating fn` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time.
+  - Objects use **value semantics**: assignment and parameter passing copy the value (unless non-copyable, e.g. containing a `single (const | mut) ptr` or a `deinit` struct/object), and `==` / `!=` compare structurally (unless overridden by a custom `operator ==` / `!=`, or if a field contains a function type or `sync mut ptr` without custom equality).
+  - Declaring `let p: Person := ...` makes a value binding deeply immutable: neither `p.publicVar := ...` nor calling a `mutating fn` on `p` is allowed. Only direct `let p: single mut ptr Person` and `let s: sync mut ptr MySync` bindings permit mutation through the heap handle.
+  - Methods that modify `self` fields or call `self.mutatingMethod()` must be marked with `mutating fn`. Calling a `mutating fn` on an immutable binding or temporary value (e.g. `Person("A", 1).setAge(2)`) fails at compile time (except mutating calls on `sync mut ptr T` rvalues, which refer to a live shared monitor).
 
 #### Object Isolation (`isolated` fields)
 
 `isolated` establishes a per-instance exclusive-ownership boundary around an object's internal data, enforced statically with zero runtime overhead:
 
-- **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned. A `multiple ptr` or `multiple mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single [mut] ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error; declare such fields `private` or `public`.
-- **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving a `single [mut] ptr` via `takes`.
+- **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned. A `multiple const ptr` or `sync mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single (const | mut) ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error; declare such fields `private` or `public`.
+- **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving ownership via `take`.
 - **Pointer-Free / Copyable Values**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
-- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `local [mut|multiple] ptr` parameters, passed to built-in `print`/`println`, borrowed in-place by `for..in` (when elements are copyable and pointer-free, enforcing the exclusivity rule: no overlapping mutable and other access to the same data), or aliased via an inferred `let`/`var` binding of a `local multiple ptr`. It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `fn`, moved out of fields via `takes` (not supported yet; see *Planned: Taking a Pointer Out of a Field* in Section 5.6), or stripped via `newtype` wrapping/unwrapping, composite construction, `match`, or custom `operator`s.
-- **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a `local` receiver (mutating method calls also enforce exclusivity between the receiver and the arguments: an argument rooted at `self` may not overlap the data the method modifies).
+- **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `view` / `mut` borrow parameters, bound to a local `let alias: view T := self.<isolatedField>`, inspected in-place by a read-only borrow `match` arm, passed to built-in `print`/`println`, or borrowed in-place by `for..in` / `for view` / `for mut` (enforcing exclusivity). It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `fn`, or stripped via `newtype` wrapping/unwrapping, composite construction, or custom `operator`s. When a field is declared as `isolated var slot: Optional<single (const | mut) ptr T>`, ownership of its pointer **can** be moved out via destructive `take self.slot`, leaving `None` behind (`self.slot := None`).
+- **Transitive Path Isolation**: Any member access `e.f` rooted at an `isolated` field remains isolated regardless of `f`'s declared visibility, and `self` inside a method is treated as a local receiver (mutating method calls also enforce exclusivity between the receiver and the arguments: an argument rooted at `self` may not overlap the data the method modifies).
 - **Non-Copyable Buffers & `deinit`**: `__Buffer<T>` (and thus `Array<T>` / `FixedArray<T, N>`) is non-copyable when `T` is non-copyable, by-value element extraction (`__bufGet` / `get` / `a[i]` / `for..in`) is rejected for non-copyable `T`, and `struct` / `object` `deinit` blocks cannot leak references to `self` or non-copyable/pointer fields, since `self` is only temporarily accessible while the value is being destroyed.
 
 ### Functions
@@ -443,8 +443,8 @@ fn greet(name: String) {
 
 - **No Overloading**: Functions cannot be overloaded; function names must be unique within their scope.
 - **Parameters (Immutable by Default & Automatic Read-Only Borrows)**:
-  - All function, method, operator, `init`, `where`-helper, and closure parameters are **immutable bindings by default** (`let` semantics): reassigning a parameter (`x := ...`) or mutating fields/calling `mutating` methods on an ordinary value parameter (`xs.add(...)`, `p.x := ...`) is rejected at compile time. To obtain a local mutable copy, explicitly declare a `var` binding (e.g., `var copy := xs`). Mutating *through* mutable pointer parameters (`local mut ptr`, `multiple mut ptr`, `takes single mut ptr`) remains allowed.
-  - Non-pointer aggregate, buffer, string, and generic value parameters (`String`, `Array`, `FixedArray`, `Map`, `Set`, `Deque`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are **automatically read-only borrowed** under the hood (zero copy and zero callee drop overhead), while scalars and handles (`Int*`, `UInt*`, `Float*`, `Bool`, `Void`, functions, `synchronized object`) pass by value.
+  - All function, method, operator, `init`, `where`-helper, and closure parameters are **immutable bindings by default** (`let` semantics): reassigning a parameter (`x := ...`) or mutating fields/calling `mutating` methods on an ordinary value parameter (`xs.add(...)`, `p.x := ...`) is rejected at compile time. To obtain a local mutable copy, explicitly declare a `var` binding (e.g., `var copy := xs`). Mutating *through* mutable borrow/pointer parameters (`mut T`, `sync mut ptr T`, or owned `take single mut ptr T` transferred into a mutable slot) remains allowed.
+  - Non-pointer aggregate, buffer, string, and generic value parameters (`String`, `Array`, `FixedArray`, `Map`, `Set`, `Deque`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are **automatically read-only borrowed** under the hood (zero copy and zero callee drop overhead), while scalars, closures, `multiple const ptr`, `sync mut ptr`, and value containers containing `sync mut ptr` (O(N) atomic refcount copy) pass by value.
   - Static exclusivity (see Section 5.6) rejects overlapping mutating/exclusive and addressable borrowed paths (such as `arr.appendAll(arr)`, `box.appendFrom(box.items)`, or `merge(mut a, a)`), as well as borrowing a mutable global into a call with `@sideEffects(State)`. Multiple simultaneous read-only borrows of the same variable (`sum(xs, xs)`) are always permitted.
   - Parameters belong to the function body's scope: declaring a local variable with the same name directly in the function body raises a compile-time duplicate declaration error, while inner blocks (`if`, `while`, `for`, `match`) may shadow parameters.
 - **Return Type**:
@@ -493,17 +493,17 @@ for item in [10, 20, 30] {
     println(item)
 }
 
-for local item in items {
+for view item in items {
     println(item.val)
 }
 
-for local mut item in items {
+for mut item in items {
     item.val := item.val + 1
 }
 ```
-- **Integer Ranges (`start..end`, `start..<end`, `Range<T>`, `ClosedRange<T>`)**: Bounds are evaluated once before iteration begins and must share an `Integer` type (defaulting to `Int` / `Int64`). If `start > end` (for `ClosedRange`) or `start >= end` (for `Range`), the loop executes 0 times. Both closed and half-open loops handle type limits such as `Int.max` and `Int.min` natively without overflow. `for local [mut]` over a scalar range is a compile-time error.
-- **By-Value Collection Iteration (`for item in collection`)**: Iterates sequentially over elements of any collection providing `count() -> Int` and `get(Int) -> T`. Places a lexical **Read lock** on the iterated collection and its root provenance (`LP007`) for the duration of the loop body (forbidding mutations such as `nums.clear()` or `ms.set(...)`, while rejecting non-copyable elements with `LP011`).
-- **Borrowed Iteration (`for local item in c` and `for local mut item in c`)**: Zero-copy iteration binding `item` as `local ptr T` (via `at(i)`) or `local mut ptr T` (via `atMut(i)`). Requires explicit conformance to `Contiguous<T>` (`for local`) or `MutContiguous<T>` (`for local mut`)—structural duck typing is rejected (`LP009`). Places a Read lock (`for local`) or Exclusive lock (`for local mut`) on `c` and its root provenance; `for local mut` additionally requires a mutable, addressable collection (`LP004`). Returning the loop variable from a `@lifetime(...)`-annotated function is permitted when provenance traces to a listed parameter, and rejected for temporary collections (`LP005`). Supports `isolated` fields in `self`.
+- **Integer Ranges (`start..end`, `start..<end`, `Range<T>`, `ClosedRange<T>`)**: Bounds are evaluated once before iteration begins and must share an `Integer` type (defaulting to `Int` / `Int64`). If `start > end` (for `ClosedRange`) or `start >= end` (for `Range`), the loop executes 0 times. Both closed and half-open loops handle type limits such as `Int.max` and `Int.min` natively without overflow. `for view` / `for mut` over a scalar range is a compile-time error.
+- **By-Value Collection Iteration (`for item in collection`)**: Iterates sequentially over elements of any collection providing `count() -> Int` and `get(Int) -> T`. Places a lexical **Read lock** on the iterated collection and its root provenance for the duration of the loop body (forbidding mutations such as `nums.clear()` or `ms.set(...)`, while rejecting non-copyable elements). Supported on collections holding copyable handles such as `multiple const ptr T` and `sync mut ptr T`.
+- **Borrowed Iteration (`for view item in c` and `for mut item in c`)**: Zero-copy iteration binding `item` as `view T` (via `at(i)`) or `mut T` (via `atMut(i)`). Requires explicit conformance to `Contiguous<T>` (`for view`) or `MutContiguous<T>` (`for mut`)—structural duck typing is rejected. Places a Read lock (`for view`) or Exclusive lock (`for mut`) on `c` and its root provenance; `for mut` additionally requires a mutable, addressable collection. Returning the loop variable from a `@lifetime(...)`-annotated function is permitted when provenance traces to a listed parameter, and rejected for temporary collections. Disallowed on containers holding `sync mut ptr T`. Supports `isolated` fields in `self`.
 - In all forms, the loop variable binding itself is immutable (`let`) and scoped to each iteration.
 
 #### Loop Control (`break` and `continue`)
@@ -593,14 +593,14 @@ numbers.clear()
 ### Zero-Copy Scoped Views (`Slice<T>`, `MutSlice<T>`, `SlicePair<T>`, `MutSlicePair<T>`, `StringSlice`), `std.ranges` & Contiguous Typespecs
 Both `Array<T>` and `FixedArray<T, comptime N: Int>` support scoped zero-copy views tied lexically to their backing container (see [Local Access, Scoped Views & `@lifetime(...)`](#local-access-scoped-views-local-object--local-struct--lifetime)):
 
-- **Callback Slicing (`withSlice` / `withMutSlice`)**: Invokes a non-escaping callback directly with a `local Slice<T>` (`withSlice(start, end, body)`) or `local MutSlice<T>` (`withMutSlice(start, end, body)`), locking the container for the duration of the callback and forbidding the view from returning (`LP005`) or capturing into escaping closures (`LP008`).
+- **Callback Slicing (`withSlice` / `withMutSlice`)**: Invokes a non-escaping callback directly with a `local Slice<T>` (`withSlice(start, end, body)`) or `local MutSlice<T>` (`withMutSlice(start, end, body)`), locking the container for the duration of the callback and forbidding the view from returning or capturing into escaping closures.
 - **`Contiguous<T>` and `MutContiguous<T>`**: Behavioral typespecs in `std.collections` (implemented explicitly by `Array<T>`, `FixedArray<T, N>`, `Slice<T>`, and `MutSlice<T>`):
-  - `Contiguous<T>` requires `count() -> Int`, `@lifetime(self) fn asSlice() -> local Slice<T>`, `@lifetime(self) fn at(index: Int) -> local ptr T`, and `@lifetime(self) fn splitAt(mid: Int) -> local SlicePair<T>`.
-  - `MutContiguous<T>` refines `Contiguous<T>` and adds `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) mutating fn atMut(index: Int) -> local mut ptr T`, `mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>`.
-- **Zero-Copy Element Borrowing & Swapping (`at`, `atMut`, `swap`)**: `at(i)` returns a read-locked `local ptr T`, `atMut(i)` returns an exclusively locked `local mut ptr T` (forbidding `takes` on the borrowed element), and `swap(i, j)` exchanges slots directly in place with zero copies or `deinit` calls—enabling `Array` and `MutSlice` of non-copyable elements (`single ptr WorkItem`, `deinit` types, and `synchronized object`s). Calling value-copying methods (`get`, `tryGet`, `first`, `last`, `clone`, `appendAll`, `toArray`) on collections of non-copyable elements remains rejected (`LP002` / `LP011`).
+  - `Contiguous<T>` requires `count() -> Int`, `@lifetime(self) fn asSlice() -> local Slice<T>`, `@lifetime(self) fn at(index: Int) -> view T`, and `@lifetime(self) fn splitAt(mid: Int) -> local SlicePair<T>`.
+  - `MutContiguous<T>` refines `Contiguous<T>` and adds `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`, `mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>`.
+- **Zero-Copy Element Borrowing & Swapping (`at`, `atMut`, `swap`)**: `at(i)` returns a read-locked `view T`, `atMut(i)` returns an exclusively locked `mut T` (forbidding `take` on the borrowed element), and `swap(i, j)` exchanges slots directly in place with zero copies or `deinit` calls—enabling `Array` and `MutSlice` of non-copyable elements (`single const ptr WorkItem`, `deinit` types). Borrow APIs (`at`, `atMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`) are disallowed on containers holding `sync mut ptr T`. Calling value-copying methods (`get`, `tryGet`, `first`, `last`, `clone`, `appendAll`, `toArray`) on collections of non-copyable elements remains rejected.
 - **Disjoint Splitting (`splitAt` / `splitAtMut`, `SlicePair<T>`, `MutSlicePair<T>`)**: Splits `[0, len)` into `[0, mid)` (`left`) and `[mid, len)` (`right`) (trapping if `mid < 0` or `mid > len`). `SlicePair<T>` and `MutSlicePair<T>` are `local struct`s exported from `std.collections` and `std.prelude`. While `pair` locks the whole backing container, LILA tracks field-path-disjoint exclusivity so `pair.left` and `pair.right` can be passed, mutated simultaneously (e.g., `swapHalves(mut pair.left, mut pair.right)`), and recursively split (`pair.left.splitAtMut(k)` alongside `pair.right`).
-- **`Slice<T>`** (`local object Slice<T>`): Copyable, read-only contiguous window over `Array<T>` or `FixedArray<T, N>`. Provides `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T` (`win[i]`), `at(index)`, `@lifetime(copy self) fn slice(start: Int, end: Int) -> local Slice<T>`, `splitAt(mid)`, and `toArray() -> Array<T>`. Holding a `Slice<T>` places a **Read lock** on its backing container (`LP007`). `emptySlice<T>() -> local Slice<T>` (`@lifetime(immortal)`) produces an empty slice without locking any container.
-- **`MutSlice<T>`** (`local object MutSlice<T>`): Non-copyable (`LP011`), exclusive mutable contiguous window over `Array<T>` or `FixedArray<T, N>`. Provides `count()`, `isEmpty()`, `get(index)` (`win[i]`), `mutating fn set(index, value)` (`win[i] := v`), `at(index)`, `atMut(index)`, `swap(i, j)`, `@lifetime(copy self) fn slice(start, end) -> local Slice<T>`, `@lifetime(copy self) mutating fn mutSlice(start, end) -> local MutSlice<T>`, `splitAt(mid)`, `splitAtMut(mid)`, and `toArray() -> Array<T>`. Functions taking a mutable slice declare `var param: local MutSlice<T>` (or `local mut ptr MutSlice<T>` with `mut` at the call site). Holding a `MutSlice<T>` places an **Exclusive lock** on its backing container (`LP007`).
+- **`Slice<T>`** (`local object Slice<T>`): Copyable, read-only contiguous window over `Array<T>` or `FixedArray<T, N>`. Provides `count() -> Int`, `isEmpty() -> Bool`, `get(index: Int) -> T` (`win[i]`), `at(index)`, `@lifetime(copy self) fn slice(start: Int, end: Int) -> local Slice<T>`, `splitAt(mid)`, and `toArray() -> Array<T>`. Holding a `Slice<T>` places a **Read lock** on its backing container. `emptySlice<T>() -> local Slice<T>` (`@lifetime(immortal)`) produces an empty slice without locking any container.
+- **`MutSlice<T>`** (`local object MutSlice<T>`): Non-copyable, exclusive mutable contiguous window over `Array<T>` or `FixedArray<T, N>`. Provides `count()`, `isEmpty()`, `get(index)` (`win[i]`), `mutating fn set(index, value)` (`win[i] := v`), `at(index)`, `atMut(index)`, `swap(i, j)`, `@lifetime(copy self) fn slice(start, end) -> local Slice<T>`, `@lifetime(copy self) mutating fn mutSlice(start, end) -> local MutSlice<T>`, `splitAt(mid)`, `splitAtMut(mid)`, and `toArray() -> Array<T>`. Functions taking a mutable slice declare `param: local MutSlice<T>` or `param: mut MutSlice<T>`. Holding a `MutSlice<T>` places an **Exclusive lock** on its backing container.
 - **`StringSlice`** (`local object StringSlice`, exported by `std.string` and `std.prelude`): Zero-copy, read-only UTF-8 byte window over a `String`. Created via `std.string.asSlice(s)`, `std.string.sliceBytes(s, start, end)`, or `@lifetime(immortal) emptyStringSlice()`. Exposes `byteCount() -> Int`, `isEmpty() -> Bool`, `@lifetime(copy self) fn subslice(startByte: Int, endByte: Int) -> local StringSlice`, and `toString() -> String`. Byte ranges are runtime-validated against string bounds and UTF-8 scalar boundaries (`__trap` on invalid range or mid-code-point split).
 - **`Range<T: Integer>`, `ClosedRange<T: Integer>` (`std.ranges`, re-exported by `std.prelude`), & Bracket Slicing Sugar**: Value structs created by `start..<end` and `start..end`, supporting `==`/`!=`, `comptime`, and custom formatting (`0..<5`, `1..5`). `Array`, `FixedArray`, `Slice`, and `MutSlice` support read-only bracket slicing (`c[start..<end]`, `c[start..end]`, `c[r]` where `r` is `Range<Int>` / `ClosedRange<Int>`, `c[start..]`, `c[..<end]`, `c[..end]`, and `c[..]`), returning `local Slice<T>` and Read-locking `c`. Non-`Int` ranges (e.g. `Range<Int32>`), assigning to a bracket slice (`c[1..<3] := ...`), and bracket slicing on `String` / `StringSlice` (kept strictly on byte-named helpers) are rejected at compile time.
 
@@ -615,7 +615,7 @@ fn sumSlice(s: local Slice<Int>) -> Int {
     return total
 }
 
-fn scaleInPlace(var data: local MutSlice<Int>, factor: Int) {
+fn scaleInPlace(data: mut MutSlice<Int>, factor: Int) {
     var i := 0
     while i < data.count() {
         data[i] := data[i] * factor
@@ -626,8 +626,8 @@ fn scaleInPlace(var data: local MutSlice<Int>, factor: Int) {
 fn main() {
     var nums: Array<Int> := [10, 20, 30, 40]
     {
-        var win := nums.mutSlice(1, 3)   // Exclusive lock on `nums` (LP007)
-        scaleInPlace(win, 2)             // Modifies nums[1..3] in place -> [40, 60]
+        var win := nums.mutSlice(1, 3)   // Exclusive lock on `nums`
+        scaleInPlace(mut win, 2)         // Modifies nums[1..3] in place -> [40, 60]
     }                                    // `win` drops out of scope -> lock released
     let ro := nums.asSlice()             // Read lock on `nums`
     println(sumSlice(ro))                // 150
@@ -638,32 +638,35 @@ fn main() {
 
 ## 5.6 Pointers, Access Modes & Ownership
 
-Ordinary values (numbers, `String`, `struct`, `object`, `union`, `Array`) are copied or read-only borrowed as described elsewhere in this reference. A **pointer** is an explicit, typed handle to a value allocated on the heap. Pointers add two things to the language: control over **who owns a value** (and therefore when it is cleaned up) and control over **who may change it**.
+Ordinary values (numbers, `String`, `struct`, `object`, `union`, `Array`) are copied or read-only borrowed as described elsewhere in this reference. A **pointer** is an explicit, typed handle to a value allocated on the heap. Pointers provide explicit control over **who owns a value** (and therefore when it is cleaned up) and **who may change it**.
 
 ### Pointer Types
 
-A pointer type is written `[local] [single | multiple] [mut] ptr T`, always in this modifier order.
+All explicit heap pointer types follow a single grammar with required aliasing and mutability modifiers:
 
-| Pointer Type | Owners | Pointee Access | Cleanup |
+```
+(single | multiple | sync) (const | mut) ptr T
+```
+
+Borrowed references use `view T` (read-only) and `mut T` (exclusive read-write).
+
+| Surface Syntax | Owners / Sharing | Pointee Access | Cleanup & Notes |
 |---|---|---|---|
-| `single ptr T` (or `ptr T`) | Exactly one | Read-only | Deterministic: the value is destroyed (running `deinit`, if any) when its owner goes away |
-| `single mut ptr T` (or `mut ptr T`) | Exactly one | Read and write | Same as above |
-| `multiple ptr T` | Any number | Read-only for every holder | Garbage collected (tracing) |
-| `multiple mut ptr T` | Any number | Read and write through every holder | Garbage collected (tracing) |
-| `local ptr T`, `local mut ptr T`, `local multiple ptr T` | Borrowed from the caller | See [Local Access, Scoped Views & `@lifetime(...)`](#local-access-scoped-views-local-object--local-struct--lifetime) | None: the caller keeps ownership |
+| `single const ptr T` | Exactly one (unique) | Deeply immutable | Deterministic `deinit` / free; moved via `take`; no reachable `sync mut ptr` |
+| `single mut ptr T` | Exactly one (unique) | Mutable | Deterministic `deinit` / free; moved via `take`; one-way freeze to `single const ptr T` |
+| `multiple const ptr T` | Multiple (shared, atomic refcount) | Deeply immutable | Copyable; requires `T: Frozen`; thread-safe |
+| `sync mut ptr T` | Multiple (monitor-guarded) | Monitor-guarded mutable | Copyable (atomic refcount); `T` must be `synchronized object`; unborrowable; allowed in `Array`/`FixedArray`/`Optional`/`Result` (not user composites) |
+| `view T` | Stack-borrowed | Deeply immutable (transitive, copyable in scope) | Non-owning, second-class borrow; cannot escape unless `@lifetime`-tied |
+| `mut T` | Stack-borrowed (exclusive) | Read and write (non-copyable) | Non-owning, second-class exclusive borrow; caller writes `mut` |
 
-- **`single`** is the default kind: `ptr T` means `single ptr T` and `mut ptr T` means `single mut ptr T`. `multiple` is never inferred and must always be written.
-- **Read-only by default**: without `mut`, nothing can modify the pointee through that pointer. `mut` is part of the pointer type and is independent of `let` / `var`: `let` / `var` decide whether the *variable* can be reassigned, while `mut` decides whether the *pointee* can be changed.
-- **`single` pointers need no garbage collector**: ownership is unique, so the value's lifetime is known at compile time. **`multiple` pointers** behave like ordinary garbage-collected references in languages such as C#, Go, and Kotlin.
-- **`multiple ptr` (read-only) is a promise about the data, not just about one pointer**: while a `multiple ptr` to a value exists, no mutable pointer to that same value can exist anywhere. This guarantee is **shallow**: only the pointee itself is frozen, not the values reachable through its fields.
-- **`multiple mut ptr` allows shared mutation on purpose.** Any number of holders may modify the same value; LILA does not prevent structural changes made through one holder from affecting the others, which is the programmer's responsibility.
-- **There is no null pointer.** Every pointer variable and field always refers to a live value.
-- **No pointers to parts of a value**: a pointer cannot refer to a field or an array element of another value, only to a whole allocated value.
-- **No raw pointers**: unchecked, address-level pointers are not part of the language.
+- **Both modifiers are required**: `const` and `mut` must always be spelled explicitly; bare `ptr T`, `mut ptr T`, `const ptr T`, `single ptr T`, `multiple ptr T`, and `sync ptr T` are compile-time errors everywhere.
+- **`multiple mut ptr T` is removed in Milestone 1** (compile-time error everywhere; planned for reintroduction strictly inside `isolated object` in Part 2). `sync const ptr T` is reserved for future use and rejected at compile time. All `local ... ptr T` forms are removed in favor of `view T` and `mut T`.
+- **Deep immutability**: `single const ptr T`, `multiple const ptr T`, and `view T` are deeply immutable—reaching a nested `single mut ptr` field through any read-only pointer or borrow treats that nested pointer as read-only as well. Direct `let p: single mut ptr T` and `let s: sync mut ptr SyncObj` bindings allow mutation through the heap handle.
+- **No null pointers, interior pointers, or raw pointers**: Every pointer always refers to a live heap allocation (use `Optional<single (const | mut) ptr T>` for nullable unique slots).
 
 ### Allocation
 
-There is no `new` operator. Initializing or assigning a fresh value expression `T(...)` to a variable or field whose declared type is a pointer type allocates the value on the heap and stores the pointer. Declarations without a pointer type stay ordinary values: `let p := Person(name: "Ann", age: 30)` is an ordinary `Person` value, not a pointer.
+There is no `new` operator. Initializing or assigning a fresh value expression `T(...)` to a variable or field whose declared type is a pointer type allocates the value on the heap and stores the pointer. Constructing a `synchronized object` (`Counter()`) always produces a `sync mut ptr Counter` handle directly (bare `Counter` has no standalone value type). Declarations without a pointer type stay ordinary values: `let p := Person(name: "Ann", age: 30)` is an ordinary `Person` value.
 
 ```lila
 struct Person {
@@ -672,61 +675,67 @@ struct Person {
 }
 
 fn main() {
-    let a: single ptr Person := Person(name: "Ann", age: 30)       // allocates; read-only
-    let b: single mut ptr Person := Person(name: "Bob", age: 41)   // allocates; read-write
-    b.age := 42                                                    // OK: mutable pointee
-    // a.age := 31                                                 // compile-time error: read-only pointer
+    let a: single const ptr Person := Person(name: "Ann", age: 30)  // allocates; deeply immutable
+    let b: single mut ptr Person := Person(name: "Bob", age: 41)    // allocates; read-write
+    b.age := 42                                                     // OK: mutable pointee
+    // a.age := 31                                                  // compile-time error: deeply immutable
 }
 ```
 
-### Transferring Ownership (`takes`)
+### Transferring Ownership (`take`)
 
-`takes` moves a `single` pointer to a new owner. It applies **only to `single [mut] ptr` values**, never to ordinary values, `multiple` pointers, or `local` access.
+Ownership transfer uses `take` and applies strictly to `single (const | mut) ptr T` and `Optional<single (const | mut) ptr T>`:
 
-- **Parameters**: a parameter that receives ownership is declared with `takes` before its name: `fn process(takes data: single ptr Person)`. The caller writes `takes` at the call site: `process(takes person)`.
-- **After a transfer**, the source variable no longer holds a pointer and cannot be used again (unless it is assigned a new pointer, if it is a `var`).
-- **The operand of `takes` must be an existing variable.** Temporaries (a fresh allocation such as `Person(...)`, or the result of a function call) are already unowned and are passed to a `takes` parameter directly, without writing `takes`.
-- **Fields cannot be taken from.** Because a field can never be left empty (there is no null pointer), `takes` on a field path such as `box.item` is a compile-time error. See [Planned: Taking a Pointer Out of a Field](#planned-taking-a-pointer-out-of-a-field).
-- **Returning** a `single` pointer from a function transfers it implicitly (`return data`); `return takes data` is also allowed. Returning a pointer to a value owned by someone else (for example `local` access) is not allowed.
-- **Closures** may capture a `single` pointer only by transfer (`[takes data]`); after that, the closure owns it, and the closure body itself cannot use `takes` on it.
-- **Call-site markers are required**: passing something for mutable access is written `mut x`, and handing over ownership is written `takes x`, so a reader can see at the call site what the callee may do.
+- **Static moved-from tracking (`single (const | mut) ptr T` variables & parameters)**:
+  - Parameter prefixes (`fn process(take data: single const ptr Person)`), call sites (`process(take person)`), closure captures (`[take person]`), invocations (`invocation f(take person)`), `std.threads.launch`, `take comptime`, and explicit returns (`return take person`) transfer ownership with `take`.
+  - After `take p`, `p` is statically marked moved-from and cannot be read until reassigned (if `p` is a `var`).
+  - Fresh rvalue expressions (`Person(...)`, function call results) construct directly into their destination without writing `take`.
+- **No value moves on ordinary non-copyable types**: Ordinary non-copyable variables (`deinit` structs/objects or composites holding `single (const | mut) ptr`) never use `take` and remain pinned to their declaring scope. To transfer ownership across functions, return a local value, store in an `Optional` slot, or send across threads, allocate it as `single (const | mut) ptr T` and move with `take`.
+- **Destructive `take` on `Optional<single (const | mut) ptr T>` (`Optional.take()` removed)**:
+  - Extracting an `Optional<single (const | mut) ptr T>` from a mutable `Optional` place (`var` binding, `take opt` parameter, `mut` borrow, mutable field path including through `let single mut ptr` or `self.<isolated var>`) atomically extracts the current `Optional` value and writes `None` back in place, without marking the place moved-from.
+  - Disallowed inside `@pure` functions, on array indexing (`a[i]`), under active borrow locks / `for..in` iteration locks, and requires `@sideEffects(State)` where state mutation applies. `take` on a `mut (single ... ptr U)` place suggests wrapping in `Optional<single ... ptr U>`.
+- **Contextual keywords**: `take`, `view`, `const`, and `sync` are contextual keywords (usable as value/member/method names like `list.take(5)`, `let view := 1`, `let sync := true`, `for view in views`, while disallowed as user type names; `mut`, `single`, `multiple`, and `ptr` remain reserved).
 
 ```lila
-fn send(takes data: single ptr Person) { /* owns data until the function ends */ }
+fn send(take data: single const ptr Person) { /* owns data until the function ends */ }
 
 fn main() {
-    let p: single ptr Person := Person(name: "Ann", age: 30)
-    send(takes p)
-    // println(p.name)            // compile-time error: p was transferred
-    send(Person(name: "Bob", age: 41))   // temporary: no `takes` needed
+    let p: single const ptr Person := Person(name: "Ann", age: 30)
+    send(take p)
+    // println(p.name)                  // compile-time error: p was moved by take
+    send(Person(name: "Bob", age: 41))  // temporary: no `take` needed
+
+    var slot: Optional<single mut ptr Person> := Some(Person(name: "Cal", age: 25))
+    match take slot {
+        Some(cal) => { println(cal.name) }
+        None => {}
+    }
+    println(slot.isNone())              // true: destructive take replaced slot with None
 }
 ```
 
-### Local Access, Scoped Views (`local object` / `local struct`) & `@lifetime(...)`
+### Local Borrows (`view T` / `mut T`), Scoped Views (`local object` / `local struct`) & `@lifetime(...)`
 
-`local` values are second-class, stack-scoped borrows: the caller retains ownership, and the value cannot outlive the scope or parameter provenance from which it was borrowed.
+`view T` and `mut T` are second-class, stack-scoped borrows: the caller retains ownership, and borrowed values cannot outlive the scope or parameter provenance from which they were derived.
 
-- **Local pointer modes**:
-  - `local ptr T`: read-only temporary access.
-  - `local mut ptr T`: read-write temporary access (non-copyable). The caller writes `mut` at the call site.
-  - `local multiple ptr T`: a **read-only view** that accepts any pointer to `T`, including a mutable one (`multiple mut ptr T` coerces only to `local multiple ptr T`, never `local ptr T` or `local mut ptr T` — `LP009`). Borrowing views (`slice`, `mutSlice`, `at`, `atMut`, `splitAt`, `splitAtMut`, `for local [mut]`) and `@lifetime(...)` provenance along any path traversing `multiple mut ptr` or `local multiple ptr` are rejected (`LP009`).
-  - `local mut multiple ptr T` (temporary mutable access to shared data) is **not allowed** (`LP006`).
-  - **2-level nested pointers & `synchronized object` local slots**: `local [mut] ptr (single [mut] ptr U)` and `local [mut] ptr (multiple [mut] ptr U)` are valid types for container element borrows (`at`, `atMut`, `for local [mut]`), auto-dereferencing on field access, method calls, and call arguments. Heap pointers (`single` / `multiple`) cannot point to a `synchronized object`, while stack-scoped `local [mut] ptr MySyncObj` slots are permitted.
-- **General transitive read-only rule on read-only borrows**: Reaching a nested `single mut ptr` field through any read-only borrow (such as `local ptr T`, an automatic read-only value parameter, read-only `self`, `at(i)`, `for local`, or a top-level `let` global) treats that nested pointer as read-only (`LP003` / `LP004`). Direct local `let p: single mut ptr T` bindings retain shallow mutability. (`synchronized object` fields reached through read-only paths remain callable.)
-- **Stack-bound `local [mut] ptr` bindings**: Non-multiple `local ptr T` and fresh `local mut ptr T` views returned by calls (such as `at(i)` / `atMut(i)`) may be bound in local `let` / `var` variables, governed by lexical borrow locks and non-escape checks.
-- **`local object` and `local struct` composite views**: Composite declarations prefixed with `local` (`local object Slice<T>`, `local struct SlicePair<T>`, `local struct MutSlicePair<T>`) may store `local [mut|multiple] ptr` fields and other `local` composite fields. Type annotations on parameters, local bindings, and `@lifetime`-bound returns write `local TypeName` (e.g., `local Slice<Int>`, `var win: local MutSlice<Int>`). Ordinary non-`local` `object`s, `struct`s, and `union`s cannot store `local` fields (`LP008`).
-- **Non-escape invariants (`LP005`, `LP008`)**: Any `local` pointer or `local` composite value cannot be assigned to globals, stored in fields of non-`local` types, captured by escaping closures (`LP008`), transferred across `LiThreads.launch` (enforced via `reflect.isLocal(T)`), or returned upward unless governed by `@lifetime(...)`. Assigning a `local` view into a `var` view or `local struct` field requires every provenance root to live in the same or an enclosing scope (`LP005`). `invocation f(args...)` inherits borrow locks for any `local` views it captures and keeps them active for the lifetime of the `invocation` binding. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
-- **Copyability is orthogonal to locality**: A `local` composite whose fields are copyable (such as `Slice<T>`, `SlicePair<T>`, or `StringSlice`, which contain only `local ptr` and scalar fields) can be copied freely within its lexical scope. Any `local` composite containing a `local mut ptr` (such as `MutSlice<T>` or `MutSlicePair<T>`) is **non-copyable** (`LP011`) to preserve exclusive write access; mutable view parameters are written `var param: local View` (or `local mut ptr View` with `mut`).
-- **Declaration-local `@lifetime(...)` provenance**: Functions and methods returning a `local` view tie the returned view's lifetime directly to input parameter provenance using `@lifetime(...)`—without generic lifetime parameters:
-  - **Method defaults**: Non-mutating `object` methods returning a `local` view default implicitly to `@lifetime(self)`; `mutating fn` methods returning a `local` view default implicitly to `@lifetime(mut self)`. Returning a mutable `local` view requires `@lifetime(mut ...)` or `@lifetime(copy ...)` on a mutable `local` source (`LP004`).
-  - **Free functions**: Must explicitly declare `@lifetime(...)` listing every parameter from which the returned view may originate (`LP005`), unless `@lifetime(immortal)` applies.
-  - **`@lifetime(immortal)`**: Permits returning a read-only `local` view backed solely by an empty view (`__bufEmpty`, `emptySlice<T>()`, `emptyStringSlice()`), a string literal, an immutable top-level `let` global without `single mut ptr` / `multiple mut ptr`, or another `@lifetime(immortal)` call, without locking any caller argument. Forbidden on mutable return types (`LP004`) and local / `var`-global sources (`LP005`).
-  - **`@lifetime(copy source)`**: Copies/inherits root provenance from a non-multiple `local` parameter `source` (including `self`) without locking immutable view bindings (`Slice`, `StringSlice`, `local ptr`), enabling slice-narrowing loops (`s := s.slice(1, s.count())`, `ms := ms.mutSlice(1, ms.count())`) via atomic self-reassignment. May be freely mixed with standard dependencies (e.g., `@lifetime(copy a, b)`).
-  - **Multi-parameter union & transitivity**: `@lifetime(a, b)` unions provenance from both parameters so the caller keeps both locked; derived views propagate provenance transitively back to their intermediate mutable views (`MutSlice`) and root containers (`nums`), and `for local [mut]` loops permit early provenanced returns under `@lifetime(...)`.
+- **Borrow forms**:
+  - `view T`: deeply immutable read-only borrow (copyable within scope). Accepts ordinary values, `single (const | mut) ptr T`, `multiple const ptr T`, `mut T`, `view T`, and `isolated ptr T`. Cannot borrow `synchronized object` or `sync mut ptr T` (including containers holding `sync mut ptr T`).
+  - `mut T`: exclusive mutable borrow (non-copyable). Caller passes `mut <place>` at call sites, or binds directly via `let m: mut T := mut <place>`.
+  - **Direct local borrow aliases**: `let v: view T := <place>` and `let m: mut T := mut <place>` (plus temporary `mut T` returns like `let m: mut T := arr.atMut(0)`) create stack-scoped aliases protected by lexical borrow locks for the remainder of the `let` block. Using `var` on local borrow bindings is rejected.
+  - **2-level nested borrows**: `view (single (const | mut) ptr U)`, `view (multiple const ptr U)`, `mut (single (const | mut) ptr U)`, `mut (multiple const ptr U)` are valid (and disambiguated from local closure types `view (P) -> R` via `->` lookahead), auto-dereferencing cleanly on member access and method calls.
+- **`local object` and `local struct` composite views**: Composite declarations prefixed with `local` (`local object Slice<T>`, `local struct SlicePair<T>`, `local struct MutSlicePair<T>`) may store `view` / `mut` fields and other `local` composite fields. Type annotations write `local TypeName` (e.g., `local Slice<Int>`, `let win: local MutSlice<Int>`). Ordinary non-`local` `object`s, `struct`s, and `union`s cannot store `local` views or `view`/`mut` fields.
+- **Non-escape invariants**: Any `view` / `mut` borrow or `local` composite value cannot be assigned to globals, stored in fields of non-`local` types, captured by escaping closures (`view (...) -> R`), transferred across `std.threads.launch` (enforced via `reflect.isLocal(T)`), or returned upward unless governed by `@lifetime(...)`. `invocation f(args...)` inherits borrow locks for any local borrows it captures and keeps them active for the lifetime of the `invocation` binding. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
+- **Copyability is orthogonal to locality**: A `local` composite whose fields are copyable (such as `Slice<T>`, `SlicePair<T>`, or `StringSlice`, which contain only `view` and scalar fields) can be copied freely within its lexical scope. Any `local` composite containing a `mut` borrow (such as `MutSlice<T>` or `MutSlicePair<T>`) is **non-copyable** to preserve exclusive write access.
+- **Declaration-local `@lifetime(...)` provenance**: Functions and methods returning a local view tie the returned view's lifetime directly to input parameter provenance using `@lifetime(...)`:
+  - **Method defaults**: Non-mutating `object` methods returning a local view default implicitly to `@lifetime(self)`; `mutating fn` methods returning a local view default implicitly to `@lifetime(mut self)`. Returning a mutable local view requires `@lifetime(mut ...)` or `@lifetime(copy ...)` on a mutable local source.
+  - **Free functions**: Must explicitly declare `@lifetime(...)` listing every parameter from which the returned view may originate, unless `@lifetime(immortal)` applies.
+  - **`@lifetime(immortal)`**: Permits returning a read-only local view backed solely by an empty view (`__bufEmpty`, `emptySlice<T>()`, `emptyStringSlice()`), a string literal, an immutable top-level `let` global without `single mut ptr`, or another `@lifetime(immortal)` call, without locking any caller argument. Forbidden on mutable return types and local / `var`-global sources.
+  - **`@lifetime(copy source)`**: Copies/inherits root provenance from a local view/borrow parameter `source` (including `self`) without locking immutable view bindings (`Slice`, `StringSlice`, `view`), enabling slice-narrowing loops (`s := s.slice(1, s.count())`, `ms := ms.mutSlice(1, ms.count())`) via atomic self-reassignment. May be freely mixed with standard dependencies (e.g., `@lifetime(copy a, b)`).
+  - **Multi-parameter union & transitivity**: `@lifetime(a, b)` unions provenance from both parameters so the caller keeps both locked; derived views propagate provenance transitively back to their intermediate mutable views (`MutSlice`) and root containers (`nums`), and `for view` / `for mut` loops permit early provenanced returns under `@lifetime(...)`.
 
 ```lila
 @lifetime(a, b)
-fn pickSlice(a: local ptr Array<Int>, b: local ptr Array<Int>, useFirst: Bool) -> local Slice<Int> {
+fn pickSlice(a: view Array<Int>, b: view Array<Int>, useFirst: Bool) -> local Slice<Int> {
     if useFirst {
         return a.asSlice()
     }
@@ -736,66 +745,54 @@ fn pickSlice(a: local ptr Array<Int>, b: local ptr Array<Int>, useFirst: Bool) -
 
 ### Converting Between Pointer Types
 
-Conversions that give up ownership use `takes`. A `single` to `multiple` conversion happens only in a declaration, assignment, or result; it is not performed directly on a call argument (convert first, then pass the `multiple` pointer).
+Ownership-transferring conversions use `take`:
 
 | From | To | Allowed? |
 |---|---|---|
-| `single mut ptr T` | `single ptr T` | Yes, with `takes` (write access is given up permanently) |
-| `single ptr T` | `single mut ptr T` | No: copy the value instead |
-| `single ptr T` | `multiple ptr T` | Yes, with `takes` |
-| `single mut ptr T` | `multiple ptr T` | Yes, with `takes` (the value is frozen) |
-| `single mut ptr T` | `multiple mut ptr T` | Yes, with `takes` |
-| `single ptr T` | `multiple mut ptr T` | No: this would grant write access that did not exist |
-| `multiple [mut] ptr T` | `single [mut] ptr T` | No: other owners may still exist |
-| `multiple mut ptr T` | `multiple ptr T` (stored) | No: mutable aliases may still exist, which would break the read-only guarantee |
-| `single` or `multiple` pointer | `local ptr T` / `local multiple ptr T` parameter | Yes: temporary read-only access, no `takes` |
-
-A converted `single` pointer must point to a type that is allowed behind `multiple` pointers (next section), and `local` access cannot be converted to `multiple`.
+| `single mut ptr T` | `single const ptr T` | Yes, with `take` (write access is given up permanently) |
+| `single const ptr T` | `single mut ptr T` | No: deeply immutable cannot become mutable |
+| `single const ptr T` | `multiple const ptr T` | Yes, with `take` when `T: Frozen` |
+| `single mut ptr T` | `multiple const ptr T` | Yes, with `take` when `T: Frozen` (the value is frozen) |
+| `Optional<single mut ptr T>` | `Optional<single const ptr T>` | Yes, with destructive `take` or expected-type `Some(take p)` |
+| `multiple const ptr T` | `single (const \| mut) ptr T` | No: other owners may still exist |
+| `single (const \| mut) ptr T` / `multiple const ptr T` | `view T` | Yes: temporary read-only borrow, no `take` |
+| `single mut ptr T` | `mut T` | Yes, with `mut <place>` |
+| `sync mut ptr T` | `view T` / `mut T` | No: `sync mut ptr` cannot be borrowed directly |
 
 ```lila
 let p: single mut ptr Person := Person(name: "Ann", age: 30)
-let shared: multiple ptr Person := takes p   // p is frozen and shared; p is no longer usable
+let shared: multiple const ptr Person := take p   // p is frozen & shared (Person: Frozen); p is moved
 ```
 
 ### Which Types May Sit Behind Which Pointers
 
-| Type behind the pointer | `single [mut] ptr` | `multiple [mut] ptr` |
-|---|---|---|
-| Copyable, pointer-free values (primitives, `String`, `Array`, `struct`, `object`, `union` built from such values) | Yes | Yes |
-| `struct` / `object` with a `deinit`, or containing one | Yes | **No**: see below |
-| `struct` / `object` with a `single [mut] ptr` field | Yes | **No** |
-| Values containing `multiple` pointers | Yes | Yes (but never inside an `isolated` field) |
-| `Invocation<R>`, `LiThreadHandle<R>` | Yes (`single` only) | **No** |
-| `synchronized object` | **No** pointers at all: it is already a shared handle | **No** |
-| `Void` | No | No |
-
-The reasons behind the "No" entries: a type with `deinit` must be destroyed at a known moment, and shared ownership makes that moment unknowable; a value holding a `single` pointer is itself uniquely owned, so it cannot have several owners; invocations are single-use and need exactly one owner.
+| Type behind the pointer | `single mut ptr` | `single const ptr` | `multiple const ptr` | `sync mut ptr` |
+|---|---|---|---|---|
+| `Frozen` value types (primitives, `String`, `Array<T: Frozen>`, `struct`/`object`/`union` with no `deinit` and deeply immutable fields) | Yes | Yes | Yes | No (`T` must be `synchronized object`) |
+| `single const ptr U` inside `Frozen` struct (when `U` has no `sync mut ptr`) | Yes | Yes | No (`single` is not `NoDeinit`/`Frozen`) | No |
+| `struct` / `object` with `deinit`, or containing `single` ptrs | Yes | Yes | **No** (`T: Frozen` required) | No |
+| `Array<sync mut ptr C>`, `FixedArray<sync mut ptr C, N>`, `Optional<sync mut ptr C>`, `Result<sync mut ptr C, E>` | **Yes** | **No** (no reachable `sync mut ptr` behind `single const ptr`) | **No** (`sync mut ptr` is not `Frozen`) | No |
+| `Invocation<R>`, `LiThreadHandle<R>` | Yes (`single`) | Yes (`single`) | **No** | No |
+| `synchronized object` | **No** | **No** | **No** | **Yes** (exclusive handle form) |
+| `Void` | No | No | No | No |
 
 ### Non-Copyable Values
 
-A value is **non-copyable** if it has a `deinit`, holds a `single [mut] ptr` or `local mut ptr`, or contains a non-copyable value (such as `local object MutSlice<T>`). Non-copyable values cannot be duplicated by assignment, by passing them as ordinary arguments, by element extraction from collections (`get`, `a[i]`, `for..in`), or as operands of custom operators. They can only be moved with `takes` (for owned `single` pointers), constructed in place from a fresh expression, or accessed through `local` access / `var` view parameters (`LP011`). A collection (`__Buffer<T>`, `Array<T>`, `FixedArray<T, N>`) of non-copyable elements is itself non-copyable.
+A value is **non-copyable** if it has a `deinit`, holds a `single (const | mut) ptr` or `mut` borrow, or contains a non-copyable value (such as `local object MutSlice<T>`). Non-copyable values cannot be duplicated by assignment, by passing them as ordinary value arguments, by element extraction from collections (`get`, `a[i]`, `for..in`), or as operands of custom operators. To move a value across functions or store it in movable slots, heap-allocate it behind `single (const | mut) ptr T` (or `Optional<single (const | mut) ptr T>`) and transfer via `take`. A collection (`__Buffer<T>`, `Array<T>`, `FixedArray<T, N>`) of non-copyable elements is itself non-copyable.
 
-### Exclusivity & Lexical Borrow Locks (`LP007`)
+### Exclusivity & Lexical Borrow Locks
 
-LILA enforces exclusivity both within individual call expressions and across the lexical lifetime of any bound `local` view:
+LILA enforces exclusivity both within individual call expressions and across the lexical lifetime of any bound `view`, `mut`, or `local` slice:
 
-- **Within-call exclusivity**: A mutable access (`mut x`, a `mutating` method receiver, a `local mut ptr` argument, or a `var` mutable view parameter) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
+- **Within-call exclusivity**: A mutable access (`mut x`, a `mutating` method receiver, a `mut` argument, or a `var` mutable view parameter) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
 - **Method receiver vs. arguments**: A mutating method call checks its receiver against its arguments: arguments rooted at `self` may not overlap the data the method modifies.
 - **Mutable globals & `@sideEffects(State)`**: A mutable global may not be passed into a call whose effects include `@sideEffects(State)`, because the callee could reach the same global through a second route.
-- **Lexical borrow locks (`LP007`)**: Binding a `local` view returned under `@lifetime(...)` locks its root container(s) (and intermediate mutable views such as `MutSlice`) for the remainder of the view's lexical scope (`{ ... }` blocks release locks when exited):
-  - **Read lock** (e.g., `let win := nums.slice(1, 3)`, `nums[1..<3]`, `nums.at(0)`, `let ss := asSlice(s)`, or `for [local] item in c`): multiple concurrent reads and additional read-only views are allowed, while any mutation (`nums.add(4)`), `mutSlice`, `atMut`, `splitAtMut`, or ownership transfer (`takes`) fails with `LP007`.
-  - **Exclusive lock** (e.g., `var win := nums.mutSlice(1, 3)`, `nums.atMut(0)`, `var p := nums.splitAtMut(2)`, or `for local mut item in c`): both direct reads (`nums[0]`) and mutations on the locked root fail with `LP007` until the mutable view leaves scope.
-  - **Field-path-disjoint exclusivity**: Accessing distinct non-overlapping fields of a `local struct` (such as `pair.left` and `pair.right` produced by `splitAtMut`) in the same call or alongside recursive sub-splits (`var sub := pair.left.splitAtMut(k)`) is allowed, while overlapping paths (`pair.left` with `pair.left` or whole `pair`) remain rejected (`LP007`).
-  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read or Exclusive borrow lock, calling any function whose effective side effects include `@sideEffects(State)` fails (`LP007`); `@pure` calls and calls with non-`State` effects (such as `@sideEffects(IO.Console)`) remain allowed.
-- Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed. Exclusivity does not restrict `multiple mut ptr`, whose purpose is shared mutation.
-
-### Planned: Taking a Pointer Out of a Field
-
-*This feature is planned and is not implemented yet.*
-
-Today a `single` pointer cannot be moved out of an object field: fields can never be empty, and an `isolated` field may never give its pointer away. A pointer can therefore enter an object but not leave it again.
-
-The planned solution is to declare the field as `Optional<single ptr T>`. A take-out operation moves the pointer out of the field and leaves `None` behind, so the object stays valid at every moment. This also gives `isolated` objects a deliberate, visible way to hand over ownership of their internal data, without relaxing the rule that isolated access cannot leak any other way. Until this is implemented, `takes` on a field remains a compile-time error.
+- **Lexical borrow locks**: Binding a `view`, `mut`, or `local` slice returned under `@lifetime(...)` (or via direct `let v: view T := ...` / `let m: mut T := mut ...`) locks its root provenance for the remainder of the binding's lexical scope:
+  - **Read lock** (e.g., `let v: view T := x`, `let win := nums.slice(1, 3)`, `nums[1..<3]`, `nums.at(0)`, `let ss := asSlice(s)`, `for view item in c`, or a read-only borrow `match` arm): multiple concurrent reads and additional read-only views are allowed, while any mutation (`nums.add(4)`), `mutSlice`, `atMut`, `splitAtMut`, or ownership transfer (`take`) is rejected.
+  - **Exclusive lock** (e.g., `let m: mut Data := mut x`, `let win := nums.mutSlice(1, 3)`, `nums.atMut(0)`, `let p := nums.splitAtMut(2)`, or `for mut item in c`): direct reads and mutations on the locked root fail while the exclusive borrow is in scope (access proceeds solely through the exclusive borrow or a nested reborrow).
+  - **Field-path-disjoint exclusivity**: Accessing distinct non-overlapping fields of a `local struct` (such as `pair.left` and `pair.right` produced by `splitAtMut`) in the same call or alongside recursive sub-splits is allowed, while overlapping paths (`pair.left` with `pair.left` or whole `pair`) remain rejected.
+  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read or Exclusive borrow lock, calling any function whose effective side effects include `@sideEffects(State)` fails; `@pure` calls and calls with non-`State` effects (such as `@sideEffects(IO.Console)`) remain allowed.
+- Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed.
 
 ---
 
@@ -822,17 +819,19 @@ typespec Describable = object {
 - Typespec requirements are satisfied by `public` members of a conforming type. A `var` field requirement requires a `var` field, while a `let` field requirement is satisfied by either `let` or `var`. A non-`mutating` method requirement requires a non-`mutating` method, while a `mutating` method requirement is satisfied by either `mutating` or non-`mutating`.
 
 ### Built-In Typespecs & Built-In Type Conformances
-LILA pre-defines five **sealed** numeric category typespecs:
+LILA pre-defines seven **sealed** built-in typespecs (`NoDeinit`, `Frozen`, and five numeric categories):
 
 | Built-In Typespec | Meaning / Membership |
 |---|---|
+| `NoDeinit` | Structural capability satisfied by types with no deterministic `deinit` (excludes `deinit` types, `single (const \| mut) ptr`, `view`/`mut`/`local` types, `Invocation`, `LiThreadHandle`) |
+| `Frozen` | Structural capability satisfied by deeply immutable, thread-transferable types (implies `NoDeinit`; permits primitives, `String`, `Array`/`FixedArray`/`Optional`/`Result` of `Frozen`, `multiple const ptr T`, deeply immutable value composites; excludes `single mut ptr`, `sync mut ptr`, `local`, `isolated`) |
 | `SignedInt` | `Int8 \| Int16 \| Int32 \| Int64` |
 | `UnsignedInt` | `UInt8 \| UInt16 \| UInt32 \| UInt64` |
 | `Integer` | `SignedInt \| UnsignedInt` |
 | `FloatingPoint` | `Float32 \| Float64` |
 | `Number` | `Integer \| FloatingPoint` |
 
-Built-in numeric typespecs cannot be redefined or manually implemented by user types.
+Built-in sealed typespecs cannot be redefined or manually implemented by user types (`Frozen => NoDeinit`, and `Number => Frozen => NoDeinit`).
 
 LILA also pre-defines three **behavioral** typespecs (which cannot be redefined, and may be implemented inline by user-defined types):
 
@@ -978,12 +977,12 @@ fn main() {
 }
 ```
 
-- **Closure Syntax & Explicit Captures**: Anonymous closures (`fn [captures...] (params...) -> R = expr` or `{ ... }`) and named local closures (`fn name [captures...] (...) ...`) omit `[]` when non-capturing (`fn (x) = x + 1`; empty `[]` is a syntax error). All captures of enclosing parameters, locals, and `self` must be listed explicitly in `[...]`: value/read-only path captures (`[x]`, `[cfg.scale]`, `[alias := cfg.limit]`), `multiple ptr` / read-only `local [multiple] ptr` shares, or ownership transfers of `single [mut] ptr` variables via `[takes ptrVar]`.
+- **Closure Syntax & Explicit Captures**: Anonymous closures (`fn [captures...] (params...) -> R = expr` or `{ ... }`) and named local closures (`fn name [captures...] (...) ...`) omit `[]` when non-capturing (`fn (x) = x + 1`; empty `[]` is a syntax error). All captures of enclosing parameters, locals, and `self` must be listed explicitly in `[...]`: value/read-only path captures (`[x]`, `[cfg.scale]`, `[alias := cfg.limit]`), `multiple const ptr` / `view` shares, ownership transfers of `single (const | mut) ptr` variables via `[take ptrVar]`, or destructive extraction via `[take optVar]` on `Optional<single (const | mut) ptr T>`.
 - **Closure Categories via Existing Pointer Types**:
-  - Non-capturing closures and `@pure` closures capturing only copyable values / `multiple ptr` have ordinary copyable function type (`[@pure | @sideEffects(none)] (P...) -> R`).
-  - `@sideEffects(none)` closures with captures and `@pure` closures capturing a `single [mut] ptr` have `single ptr (...) -> R` ownership (`takes` to transfer, borrowable as `local ptr`).
-  - Strictly local closures capturing `local [multiple] ptr` have `local ptr (...) -> R` and cannot escape their call site (local access cannot be returned, stored, or captured beyond the call).
-- **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and `@sideEffects(none)` only. Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or via statement-level `where` on an expression-bearing statement) infer parameter types, return type, and purity from context; standalone closures require explicit `@pure`/`@sideEffects(none)`, explicit parameter types, and `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object`, `isolated` fields, `local mut ptr`, `multiple mut ptr`, bare non-copyable composites, mutating captured value copies, `takes` on captured pointers inside the body, and using closures with `invocation` / `LiThreads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
+  - Non-capturing closures and `@pure` closures capturing only copyable `Frozen` values / `multiple const ptr` have ordinary copyable function type (`[@pure | @sideEffects(none)] (P...) -> R`).
+  - `@sideEffects(none)` closures with captures and `@pure` closures capturing a `single (const | mut) ptr` have `single const ptr (...) -> R` ownership (`take` to transfer, borrowable as `view`).
+  - Strictly local closures capturing `view` borrows have `view (...) -> R` and cannot escape their call site (local access cannot be returned, stored, or captured beyond the call).
+- **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and `@sideEffects(none)` only. Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or via statement-level `where` on an expression-bearing statement) infer parameter types, return type, and purity from context; standalone closures require explicit `@pure`/`@sideEffects(none)`, explicit parameter types, and `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object` / `sync mut ptr` (or containers holding `sync mut ptr`), `isolated` fields, `mut` borrows, bare non-copyable composites, mutating captured value copies, `take` on captured `single` pointers inside the body, and using closures with `invocation` / `std.threads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
 - **Representation & Lifetime**: Named functions and copyable closures act as value-typed function references (equality `==`/`!=`, printing `print`/`println`, and uninstantiated generic function values remain unsupported). Nested non-capturing `fn` declarations inside function bodies should live in function-level `where` clauses (warned under `moderate` and `laborious` profiles). See [Specifications/CLOSURES.md](../Specifications/CLOSURES.md).
 
 ---
@@ -1035,7 +1034,8 @@ union List<T> =
   }
   ```
   - Subpatterns bind variant fields **positionally** in declaration order; individual fields can be ignored with `_` or matched against integer, boolean, or string literals.
-  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and do not allow `takes`. Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
+  - When `match` inspects an addressable place of non-copyable union type (e.g., `match opt` on `var opt: Optional<single mut ptr T>`), it acts as a **read-only borrow `match`**: non-copyable payload bindings are bound as `view` borrows scoped to the arm under a Read lock. When matching an rvalue or `take opt`, it acts as a **consuming `match`**: payload bindings receive ownership, empty wildcard arms like `Some(_)` drop immediately, and `if` guards are rejected on consuming arms that bind owned non-copyable values.
+  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and do not allow `take`. Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
   - Expression `match` arms accept either a single expression (`pattern => expr`), a `{ ... }` block whose last item is a value expression, or a `{ ... }` block that diverges on all paths (`return`, `__trap`, `panic`, `compileError`, infinite loop). All value-producing arms must agree on a compatible type.
   - In nested patterns, an identifier matching a variant name of the expected union is treated as a variant pattern (so omitting `(...)` on a variant that carries fields produces an arity mismatch error rather than binding a variable).
   - Bound variables are **immutable** (`let`) and scoped to their matching branch.
@@ -1106,7 +1106,7 @@ LILA executes compile-time code in **Pass 5**, after static type checking and ge
 
 ### `comptime` Constructs
 - **`comptime fn`**: Functions marked `comptime fn` execute only at compile time, cannot declare runtime side effects or be called/referenced at runtime, and are stripped from the lowered runtime AST.
-- **`takes comptime` Parameters**: A runtime function or generic function may declare a `takes comptime` parameter of type `single ptr Invocation<R>` (e.g. `fn run<R>(takes comptime job: single ptr Invocation<R>) -> R`). Each call site with a statically unique invocation is specialized at compile time, allowing `comptime { ... }` blocks and `comptime <expr>` inside the function body to inspect the concrete invocation via `reflect.*`. Calling `reflect.invocation` requires the passed `Invocation<R>` variable to have a statically unique origin along the control-flow path.
+- **`take comptime` Parameters**: A runtime function or generic function may declare a `take comptime` parameter of type `single const ptr Invocation<R>` (e.g. `fn run<R>(take comptime job: single const ptr Invocation<R>) -> R`). Each call site with a statically unique invocation is specialized at compile time, allowing `comptime { ... }` blocks and `comptime <expr>` inside the function body to inspect the concrete invocation via `reflect.*`. Calling `reflect.invocation` requires the passed `Invocation<R>` variable to have a statically unique origin along the control-flow path.
 - **`comptime <expr>`**: Prefix unary expression that evaluates `<expr>` at compile time (returning primitives, `struct`s, `object`s without a custom `fn init`, `union`s, or non-`comptime` function references) and folds the result directly into a constant expression.
 - **`comptime { ... }`**: Compile-time block (at top level or inside functions/objects) that executes statements at compile time (e.g., to validate invariants with `compileError`) and is removed before runtime execution.
 - **`compileError(msg)`**: Valid only in `comptime` contexts; halts compilation with a user-defined `String` error message if executed.
@@ -1117,15 +1117,15 @@ LILA executes compile-time code in **Pass 5**, after static type checking and ge
 - Reflection descriptor values (`ReflectType`, `ReflectFieldInfo`, `ReflectVariantInfo`, `ReflectParamInfo`) cannot escape a `comptime` context to runtime variables, fields, parameters, or return values.
 
 ### Read-Only Reflection (`reflect.*`)
-Inside `comptime` contexts (and abstractly inside generic functions or `takes comptime` functions, where they evaluate after specialization), `reflect.*` provides read-only inspection. Type handles use the built-in compile-time type `ReflectType` (supporting `==`, `!=`, and `.name() -> String`):
+Inside `comptime` contexts (and abstractly inside generic functions or `take comptime` functions, where they evaluate after specialization), `reflect.*` provides read-only inspection. Type handles use the built-in compile-time type `ReflectType` (supporting `==`, `!=`, and `.name() -> String`):
 
 | Call | Return Type / Value |
 |---|---|
 | `reflect.name(T)` | `String` canonical display name of type `T` |
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, `"invocation"`, `"threadHandle"`, or `"primitive"`) |
 | `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isSynchronized(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` |
-| `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isLocal(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` (`reflect.isLocal(T)` returns `true` for any `local` pointer, `local object`/`local struct`, local closure, or alias resolving to a `local` type; used by `std.threads.launch` to reject non-transferable `local` views) |
-| `reflect.pointerAccess(T)` | `String` (`"single"`, `"multiple"`, `"local"`, or `""`) |
+| `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isLocal(T)`, `reflect.hasDeinit(T)`, `reflect.isFrozen(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` (`reflect.isLocal(T)` returns `true` for `view`/`mut`, `local object`/`local struct`, local closures; `reflect.hasDeinit(T)` and `reflect.isFrozen(T)` check `!NoDeinit` and `Frozen`) |
+| `reflect.pointerAccess(T)` | `ReflectPointerAccess` (`Single`, `Multiple`, `Sync`, `Local`, `NotAPointer`, `Isolated`) |
 | `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner/element/underlying type handle |
 | `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
 | `reflect.variants(T)` | `Array<ReflectVariantInfo>` (`.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`, `.fieldTypeHandle(i) -> ReflectType`) |
@@ -1354,22 +1354,22 @@ fn main() {
 LILA provides built-in deferred call invocations (`invocation`, `Invocation<R>`, `execute`) and task-backed structured concurrency via the `LiThreads` standard library module (`LiThreads.launch`, `LiThreads.join`, or `launch` / `join` after `open LiThreads`):
 
 ### Invocations (`invocation`, `Invocation<R>`, `execute`)
-- **`invocation f(args...)`**: Evaluates `args...` eagerly left-to-right (before any `takes` ownership transfer commits) and packages `f` with its bound arguments into a single-use `single ptr Invocation<R>` value.
+- **`invocation f(args...)`**: Evaluates `args...` eagerly left-to-right (before any `take` ownership transfer commits) and packages `f` with its bound arguments into a single-use `single const ptr Invocation<R>` value.
   - Passing `isolated` fields or isolated object state into an `invocation` is rejected at compile time.
-  - Capturing `local ptr` arguments taints the invocation so it cannot escape the local scope.
-  - If an `Invocation<R>` is dropped without being consumed by `execute` or `LiThreads.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
+  - Capturing `view` arguments taints the invocation so it cannot escape the local scope.
+  - If an `Invocation<R>` is dropped without being consumed by `execute` or `std.threads.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
 - **Effect Annotations on `Invocation<R>`**: Effect annotations attach directly to `Invocation<R>` (never to pointer modifiers):
-  - `single ptr @pure Invocation<Int>`
-  - `single ptr @sideEffects(IO.Console) Invocation<Void>`
+  - `single const ptr @pure Invocation<Int>`
+  - `single const ptr @sideEffects(IO.Console) Invocation<Void>`
   - Subtyping permits passing a narrower-effect or `@pure` invocation where a wider `@sideEffects(...)` invocation is expected.
-  - `multiple ptr Invocation<R>` is rejected (an invocation is single-use and must have exactly one owner), and `Invocation<R>` cannot be compared with `==` or printed.
-- **`execute(takes inv)`**: Consumes a `single ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
+  - `multiple const ptr Invocation<R>` is rejected (an invocation is single-use and must have exactly one owner), and `Invocation<R>` cannot be compared with `==` or printed.
+- **`execute(take inv)`**: Consumes a `single const ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
 
-### Launching & Joining Threads (`LiThreads.launch`, `LiThreadHandle<R>`, `LiThreads.join`)
-- **`LiThreads.launch(takes inv) -> single ptr LiThreadHandle<R>`**: Consumes a `single ptr Invocation<R>` and runs it concurrently, returning a unique `single ptr LiThreadHandle<R>`.
-  - **Transferability**: Compile-time `comptime` reflection checks in `LiThreads` reject `@sideEffects(State)` invocations, `local ptr` arguments, un-transferred `single ptr` arguments, mutable `multiple mut ptr` arguments, `Invocation` / `LiThreadHandle` values crossing threads, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members.
-  - **Effects**: Callers must be permitted the invocation's side effects (checked in `LiThreads` via `reflect.callerPermitsSideEffect`, and `@pure` callers cannot call `LiThreads.launch`).
-- **`LiThreads.join(takes handle) -> R`**: Consumes a `single ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
+### Launching & Joining Threads (`std.threads.launch`, `LiThreadHandle<R>`, `std.threads.join`)
+- **`std.threads.launch(take inv) -> single const ptr LiThreadHandle<R>`**: Consumes a `single const ptr Invocation<R>` and runs it concurrently, returning a unique `single const ptr LiThreadHandle<R>`.
+  - **Transferability**: Compile-time `comptime` reflection checks in `std.threads` reject `@sideEffects(State)` invocations, `view`/`mut`/`local` arguments, `Invocation` / `LiThreadHandle` values crossing threads, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members (`single (const | mut) ptr`, `multiple const ptr` of `Frozen`, and `sync mut ptr` handles transfer cleanly).
+  - **Effects**: Callers must be permitted the invocation's side effects (checked via `reflect.callerPermitsSideEffect`, and `@pure` callers cannot call `std.threads.launch`).
+- **`std.threads.join(take handle) -> R`**: Consumes a `single const ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
 - **Detachment & Thread Errors**: Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is cleaned up automatically when the thread completes. An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker thread (`LiThread-N`).
 
 ```lila
@@ -1378,38 +1378,43 @@ struct WorkItem {
     deinit { println("cleaned") }
 }
 
-@pure fn process(takes item: single ptr WorkItem) -> Int {
+@pure fn process(take item: single const ptr WorkItem) -> Int {
     return item.value * 2
 }
 
 fn main() {
-    let item: single ptr WorkItem := WorkItem(value: 21)
-    let handle := LiThreads.launch(invocation process(takes item))
-    let result := LiThreads.join(takes handle)
+    let item: single const ptr WorkItem := WorkItem(value: 21)
+    let handle := std.threads.launch(invocation process(take item))
+    let result := std.threads.join(take handle)
     println(result) // Prints 42
 }
 ```
 
-### Synchronized Objects (`synchronized object`)
-A `synchronized object` provides implicitly shared, heap-allocated mutable state protected by a per-instance reentrant monitor across `LiThreads`:
+### Synchronized Objects (`synchronized object` and `sync mut ptr T`)
+A `synchronized object` provides shared, heap-allocated mutable state protected by a per-instance reentrant monitor across threads:
 
 - **Declaration & Mandatory Effect Discipline**: Declared with `@sideEffects(none) [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Non-empty `@sideEffects(...)` and `@pure` on the header or methods are rejected.
-- **Shared-Reference Semantics & Interior Mutability**: Instantiation allocates on the shared heap; assignments, parameters, and `LiThreads` transfers share the same instance. `mutating fn` may be called on `let` and `var` bindings externally, while internal `self` mutation remains gated on `mutating fn`. Explicit pointers directly to synchronized objects are rejected (a synchronized object is already a shared handle, so a pointer adds nothing), built-in `==`/`!=`, and direct `print`/`println` are disallowed.
-- **Fields & Members**: Mutable `var` fields must be `isolated`; `private let` and `public let` fields must be deeply immutable and thread-transferable (and are read lock-free). `deinit`, `deinit`-bearing/`Invocation`/`LiThreadHandle` fields, and `operator` declarations are disallowed.
-- **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` calls succeed, contending `LiThreads` wait asynchronously in FIFO order, and monitors release on every exit path. Calling methods on any other synchronized object (including another instance of the same type) or `LiThreads.launch`/`join` is rejected directly and transitively at compile time.
+- **Explicit `sync mut ptr T` Handle Form**: There is no bare value form for `synchronized object` (except as the pointee of `sync mut ptr T`, `reflect.*` targets, and `self` inside the object's own methods). Instantiating `Counter()` returns `sync mut ptr Counter` (`sync const ptr T` is reserved and rejected).
+- **Containers, Borrowing & Operations**:
+  - Forbidden directly or transitively as a field or variant payload of any user-defined `struct`, `union`, `object`, `local struct`, `local object`, or `synchronized object`.
+  - Allowed as type arguments to `Array<T>`, `FixedArray<T, N>`, `Optional<T>`, and `Result<T, E>` (atomic refcounted handle semantics). Built-in `==`/`!=` are rejected on `sync mut ptr T` and containers holding it. Passing containers holding `sync mut ptr T` to value parameters copies O(N).
+  - Any `view` or `mut` targeting `sync mut ptr T` or containers holding it, as well as borrow-returning container APIs (`at`, `atMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`), are rejected. Calling mutating methods on `sync mut ptr` rvalues (`counters[i].increment()`, `getCounter().increment()`) is permitted.
+- **Fields & Members**: Mutable `var` fields must be `isolated`; all fields must satisfy `NoDeinit`, and `private let` / `public let` fields must satisfy `Frozen`. `deinit`, `sync mut ptr` fields, and `operator` declarations are disallowed.
+- **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` calls succeed, contending threads wait asynchronously in FIFO order, and monitors release on every exit path. Calling methods on any other synchronized object (including another instance of the same type) or `std.threads.launch`/`join` is rejected directly and transitively at compile time.
 
-See the complete specification in [Specifications/SYNCHRONIZED_OBJECTS.md](../Specifications/SYNCHRONIZED_OBJECTS.md).
+See [Specifications/SYNCHRONIZED_OBJECTS.md](../Specifications/SYNCHRONIZED_OBJECTS.md) and [Specifications/POINTER_MODEL_AND_OWNERSHIP_V2.md](../Specifications/POINTER_MODEL_AND_OWNERSHIP_V2.md).
 
 ---
 
-## 14. Function-Associated Modules (`where`)
+## 14. Declaration-Associated Modules (`where`)
 
-A `where` clause attaches a private, compile-time local module directly to the immediately preceding callable declaration (`fn`, `comptime fn`, or `object` `init` / `deinit` / methods / operators):
+A `where` clause attaches a private, compile-time local module directly to the immediately preceding declaration (`fn`, `comptime fn`, `object` header/block, or `object` `init` / `deinit` / methods / operators):
 
 - **Syntax**: Braced `where { ... }` (with `{` on the same line as `where`) or braceless single-declaration `where <decl>`.
-- **Permitted Declarations**: `fn`, `comptime fn`, compile-time `let` constants, `struct`, `union`, `object`, `newtype`, `alias`, `typespec`/`sealed typespec`, `comptime { ... }`, and module-scoped `open` directives. Mutable `var` declarations, visibility modifiers, nested `module` declarations, and executable statements directly inside `where` are disallowed.
-- **No Capture & Privacy**: `where` modules do not capture enclosing parameters, local variables, or `self`, and their declarations cannot be referenced outside the enclosing callable or in its signature. Shadowing an outer declaration emits a compile-time warning, while colliding with the enclosing callable name, its parameter names, or a visible module name is a compile error.
-- **Type Inference & Effects**: Non-generic `where` functions may omit parameter and return types when unambiguously determinable by monomorphic inference, and inherit the enclosing callable's effective `@sideEffects`/`@pure` bound unless narrowed explicitly.
+- **Permitted Declarations**: `fn`, `comptime fn`, compile-time `let` constants, `struct`, `union`, `object`, `local struct`, `local object`, `newtype`, `alias`, `typespec`/`sealed typespec`, `comptime { ... }`, and module-scoped `open` directives. Mutable `var` declarations, visibility modifiers, nested `module` declarations, and executable statements directly inside `where` are disallowed.
+- **Object-Level `where` Clauses**: An `object` declaration may attach one `where { ... }` / `where <decl>` block. Types and helpers declared in the object's `where` clause are private to the object: `public` fields, `init`, `fn`, and `operator` signatures may not expose them, while internal/private members may use them freely. Object `where` items inherit the enclosing object's `@sideEffects`/`@pure` bound and are checked once without duplicating symbols during generic monomorphization.
+- **No Capture & Privacy**: `where` modules do not capture enclosing parameters, local variables, or `self`, and their declarations cannot be referenced outside the enclosing callable or object. Shadowing an outer declaration emits a compile-time warning, while colliding with the enclosing declaration name, its parameter/field/method names, or a visible module name is a compile error.
+- **Type Inference & Effects**: Non-generic `where` functions on callables may omit parameter and return types when unambiguously determinable by monomorphic inference, and inherit the enclosing declaration's effective `@sideEffects`/`@pure` bound unless narrowed explicitly.
 
 See the complete specification in [Specifications/WHERE_MODULES.md](../Specifications/WHERE_MODULES.md).
 
@@ -1418,10 +1423,6 @@ See the complete specification in [Specifications/WHERE_MODULES.md](../Specifica
 ## 15. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
-1. **Additional Standard Library Collections**: `Map<K, V>`, `Set<T>`, string utilities, math functions, and higher-level I/O are not yet implemented.
-2. **Additional Concurrency & Isolation Extensions**: Channels/message passing, manual locking, and moving out of `isolated` fields (planned via `Optional<single ptr T>`, see Section 5.6) are planned future features not yet implemented (`invocation`, `Invocation<R>`, `execute`, `LiThread.launch`, `LiThreadHandle<R>`, `join`, `synchronized object`, and Phase 1–2 scoped views `local object` / `local struct`, `@lifetime(...)`, `Slice<T>`, `MutSlice<T>`, `StringSlice` are implemented).
-3. **References & Reference Semantics**: Objects, structs, and unions currently operate with value/copy semantics (persistent/local pointers exist for explicit ownership and access control).
-4. **Runtime Polymorphism / Dynamic Dispatch**: Typespecs are strictly compile-time constraints; existential/interface values and virtual dispatch are not supported.
-5. **Packages & User-Project Multi-File Modules**: `import` currently loads standard-library modules; package management and multi-file user-project dependency graphs are not yet implemented.
-6. **Value-Constrained Newtypes**: Value range refinements (e.g., `newtype Percent = Int 0..100`) are not yet supported.
-7. **Planned Extensions (Locality Polymorphism & Future Syntax)**: Stage 3B locality-polymorphic generics (`<local? T>`, fallible borrowed lookups on `Optional`/`Result`), static type members (e.g., `Int32.max`), future closure extensions (`deinit`/`isolated`/`@sideEffects(...)` captures), and alternative borrow/COW designs noted in [Specifications/READ_ONLY_BORROWS_PLAN.md](../Specifications/READ_ONLY_BORROWS_PLAN.md).
+1. **Part 2 Isolation & `multiple mut ptr T`**: Whole-object `isolated object` isolation and reintroducing `multiple mut ptr T` strictly inside `isolated object` boundaries.
+2. **Additional Future Pointer & Ownership Extensions**: `sync const ptr T`, storing `sync mut ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, `take self` method receivers, locality-polymorphic generics (`Optional<view T>`), `@allocator(arena)`, and `@threadlocal`.
+3. **Additional Standard Library Collections & Features**: `Map<K, V>`, `Set<T>`, channels/message passing, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.

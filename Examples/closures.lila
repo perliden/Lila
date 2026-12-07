@@ -9,9 +9,9 @@ struct CounterBox {
     count: Int
 }
 
-fn makeCounter(start: Int, step: Int) -> single ptr @sideEffects(none) () -> Int {
+fn makeCounter(start: Int, step: Int) -> single const ptr @sideEffects(none) () -> Int {
     let box: single mut ptr CounterBox := CounterBox(count: start)
-    return @sideEffects(none) fn [takes box, step] () -> Int {
+    return @sideEffects(none) fn [take box, step] () -> Int {
         box.count := box.count + step
         return box.count
     }

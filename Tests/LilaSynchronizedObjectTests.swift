@@ -40,16 +40,14 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
     private func assertPointerError(
         _ source: String,
-        code: LilaPointerDiagnosticCode,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case let LilaCompileError.pointerError(actualCode, _) = error else {
-                XCTFail("Expected pointerError(\(code.rawValue)), got \(error)", file: file, line: line)
+            guard case LilaCompileError.pointerError = error else {
+                XCTFail("Expected pointerError, got \(error)", file: file, line: line)
                 return
             }
-            XCTAssertEqual(actualCode, code, file: file, line: line)
         }
     }
 
@@ -171,7 +169,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             isolated var v: Int := 0
             public fn get() -> Int { return self.v }
         }
-        @pure fn read(c: Counter) -> Int { return c.get() }
+        @pure fn read(c: sync mut ptr Counter) -> Int { return c.get() }
         fn main() {}
         """
         await assertCompileError(pureCallerMethodRejected, containing: "@pure")
@@ -181,7 +179,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         synchronized object Counter {
             isolated var v: Int := 0
         }
-        @pure fn make() -> Counter { return Counter() }
+        @pure fn make() -> sync mut ptr Counter { return Counter() }
         fn main() {}
         """
         await assertCompileError(pureCallerConstructRejected, containing: "@pure")
@@ -215,7 +213,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         @pure fn double(n: Int) -> Int = n * 2
-        @pure fn readTag(b: Box) -> String = b.tag
+        @pure fn readTag(b: sync mut ptr Box) -> String = b.tag
 
         fn main() {
             let b := Box()
@@ -241,12 +239,12 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
             public fn get() -> Int = self.v
 
-            public fn selfHandle() -> Counter {
+            public fn selfHandle() -> sync mut ptr Counter {
                 return self
             }
         }
 
-        fn bumpParam(c: Counter) {
+        fn bumpParam(c: sync mut ptr Counter) {
             c.inc()
         }
 
@@ -286,13 +284,18 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertPointerError(initEscapeRejected, code: .LP005)
+        await assertPointerError(initEscapeRejected)
 
         for ptrKind in [
-            "single ptr Counter",
+            "single const ptr Counter",
             "single mut ptr Counter",
-            "multiple ptr Counter",
+            "multiple const ptr Counter",
             "multiple mut ptr Counter",
+            "sync const ptr Counter",
+            "view Counter",
+            "mut Counter",
+            "view (sync mut ptr Counter)",
+            "mut (sync mut ptr Counter)",
         ] {
             let badPtr = """
             @sideEffects(none)
@@ -302,24 +305,19 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             fn f(p: \(ptrKind)) {}
             fn main() {}
             """
-            await assertPointerError(badPtr, code: .LP009)
+            await assertPointerError(badPtr)
         }
 
-        // Phase 3: local pointers to synchronized objects are permitted for scoped container borrows (e.g. `at` / `atMut`).
-        for localKind in [
-            "local ptr Counter",
-            "local mut ptr Counter",
-        ] {
-            let okLocalPtr = """
-            @sideEffects(none)
-            synchronized object Counter {
-                isolated var v: Int := 0
-            }
-            fn f(p: \(localKind)) {}
-            fn main() {}
-            """
-            _ = try await run(okLocalPtr)
+        // `sync mut ptr Counter` is the valid handle type for a synchronized object.
+        let okSyncPtr = """
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
         }
+        fn f(p: sync mut ptr Counter) {}
+        fn main() {}
+        """
+        _ = try await run(okSyncPtr)
 
         let eqRejected = """
         @sideEffects(none)
@@ -335,10 +333,9 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         let compositeEqRejected = """
         @sideEffects(none)
         synchronized object Counter { isolated var v: Int := 0 }
-        struct Wrapper { c: Counter }
         fn main() {
-            let a := Wrapper(c: Counter())
-            let b := Wrapper(c: Counter())
+            let a := [Counter()]
+            let b := [Counter()]
             println(a == b)
         }
         """
@@ -383,7 +380,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
             public fn summary() -> Int = self.items.count() + self.ptrBox.val
 
-            public fn sameTag(other: Store) -> Bool {
+            public fn sameTag(other: sync mut ptr Store) -> Bool {
                 // Reading private let on another instance of same type is lock-free and allowed
                 return self.tag.code == other.tag.code
             }
@@ -421,20 +418,20 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         let publicLetMutablePtrRejected = """
         @sideEffects(none)
         synchronized object Bad {
-            public let p: multiple mut ptr Int := 0
+            public let p: single mut ptr Int := 0
         }
         fn main() {}
         """
         await assertCompileError(publicLetMutablePtrRejected, containing: "public let")
 
-        let privateLetSinglePtrRejected = """
+        let privateLetMutablePtrRejected = """
         @sideEffects(none)
         synchronized object Bad {
-            private let p: single ptr Int := 0
+            private let p: single mut ptr Int := 0
         }
         fn main() {}
         """
-        await assertCompileError(privateLetSinglePtrRejected, containing: "private let")
+        await assertCompileError(privateLetMutablePtrRejected, containing: "private let")
 
         let deinitBanned = """
         @sideEffects(none)
@@ -463,17 +460,17 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         @sideEffects(none)
         synchronized object Bad {
-            isolated var r: single ptr Res := Res(x: 1)
+            isolated var r: single const ptr Res := Res(x: 1)
         }
         fn main() {}
         """
-        await assertCompileError(deinitFieldBanned, containing: "deinit")
+        await assertCompileError(deinitFieldBanned, containing: "NoDeinit")
 
         let threadHandleFieldBanned = """
         @sideEffects(none)
         synchronized object Bad {
-            isolated var h: single ptr LiThreadHandle<Int>
-            public fn init(takes h: single ptr LiThreadHandle<Int>) { self.h := takes h }
+            isolated var h: single const ptr LiThreadHandle<Int>
+            public fn init(take h: single const ptr LiThreadHandle<Int>) { self.h := take h }
         }
         fn main() {}
         """
@@ -495,7 +492,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             public fn get() -> Int = self.total
         }
 
-        fn worker(c: Counter, iterations: Int) {
+        fn worker(c: sync mut ptr Counter, iterations: Int) {
             var i := 0
             while i < iterations {
                 c.increment()
@@ -510,10 +507,10 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             let h2 := std.threads.launch(invocation worker(c1, 250))
             let h3 := std.threads.launch(invocation worker(c1, 250))
             let h4 := std.threads.launch(invocation worker(c2, 100))
-            std.threads.join(takes h1)
-            std.threads.join(takes h2)
-            std.threads.join(takes h3)
-            std.threads.join(takes h4)
+            std.threads.join(take h1)
+            std.threads.join(take h2)
+            std.threads.join(take h3)
+            std.threads.join(take h4)
             println(c1.get())
             println(c2.get())
         }
@@ -551,7 +548,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             public fn get() -> Int = self.total
         }
 
-        fn makeAndBump() -> Accumulator {
+        fn makeAndBump() -> sync mut ptr Accumulator {
             let a := Accumulator(seed: 5)
             a.add(10)
             return a
@@ -559,7 +556,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
         fn main() {
             let h := std.threads.launch(invocation makeAndBump())
-            let acc := std.threads.join(takes h)
+            let acc := std.threads.join(take h)
             let other := Accumulator(seed: 20)
             // Evaluates `other.get()` and releases `other`'s monitor BEFORE locking `acc`
             acc.add(other.get())
@@ -587,14 +584,14 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             public fn get() -> Int = self.val
         }
 
-        fn failOnWorker(box: SafeBox) {
+        fn failOnWorker(box: sync mut ptr SafeBox) {
             let _ := box.maybeTrap(true)
         }
 
         fn main() {
             let box := SafeBox()
             let h := std.threads.launch(invocation failOnWorker(box))
-            std.threads.join(takes h)
+            std.threads.join(take h)
         }
         """
         await assertThrowsAsync(try await run(source)) { error in
@@ -630,9 +627,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         @sideEffects(none)
         synchronized object A {
-            isolated var b: B
-            public fn init(b: B) { self.b := b }
-            public fn readB() -> Int { return self.b.get() }
+            isolated var v: Int := 0
+            public fn readB(b: sync mut ptr B) -> Int { return b.get() }
         }
         fn main() {}
         """
@@ -643,7 +639,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         synchronized object Node {
             isolated var v: Int := 1
             public fn get() -> Int = self.v
-            public fn sumWith(other: Node) -> Int {
+            public fn sumWith(other: sync mut ptr Node) -> Int {
                 return self.v + other.get()
             }
         }
@@ -656,9 +652,9 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         synchronized object S {
             isolated var v: Int := 1
             public fn get() -> Int = self.v
-            public fn viaWhere(other: S) -> Int = peek(other)
+            public fn viaWhere(other: sync mut ptr S) -> Int = peek(other)
             where
-                fn peek(target: S) -> Int = target.get()
+                fn peek(target: sync mut ptr S) -> Int = target.get()
         }
         fn main() {}
         """
@@ -672,15 +668,15 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         object Relay {
-            public fn forward(t: Target) -> Int = t.read()
+            public fn forward(t: sync mut ptr Target) -> Int = t.read()
         }
 
-        fn hop(r: Relay, t: Target) -> Int = r.forward(t)
+        fn hop(r: Relay, t: sync mut ptr Target) -> Int = r.forward(t)
 
         @sideEffects(none)
         synchronized object Caller {
             isolated var v: Int := 0
-            public fn run(t: Target) -> Int {
+            public fn run(t: sync mut ptr Target) -> Int {
                 let r := Relay()
                 return hop(r, t)
             }
@@ -696,7 +692,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             isolated var v: Int := 0
             public fn go() -> Int {
                 let h := std.threads.launch(invocation work())
-                return std.threads.join(takes h)
+                return std.threads.join(take h)
             }
         }
         fn main() {}
@@ -719,8 +715,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         @sideEffects(none)
         synchronized object Runner {
             isolated var v: Int := 0
-            public fn run(takes inv: single ptr Invocation<Int>) -> Int {
-                return execute(takes inv)
+            public fn run(take inv: single const ptr Invocation<Int>) -> Int {
+                return execute(take inv)
             }
         }
         fn main() {}
@@ -746,7 +742,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         fn main() {
-            let h := Holder<SyncItem>(item: SyncItem())
+            let h := Holder<sync mut ptr SyncItem>(item: SyncItem())
             println(h.readItem())
         }
         """
@@ -765,7 +761,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         @sideEffects(none)
-        public synchronized object BoundedQueue<T> {
+        public synchronized object BoundedQueue<T: NoDeinit> {
             public let name: String
             public let capacity: Int
             isolated var items: Array<T> := []
@@ -828,17 +824,54 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
 
         fn main() {
-            let q := BoundedQueue<AtomicCounter>(name: "counters", capacity: 2)
+            let q := BoundedQueue<Int>(name: "ints", capacity: 2)
+            let _ := q.tryPush(7)
             let c := AtomicCounter()
-            let _ := q.tryPush(c)
             println(stepTwice(c))
             match q.tryPop() {
-                Some(popped) => { println(popped.getValue()) }
+                Some(popped) => { println(popped) }
                 None => { println(-1) }
             }
         }
         """
-        try await assertEqualAsync(try await run(genericAndTypespecAndReflect), "2\n2\n")
+        try await assertEqualAsync(try await run(genericAndTypespecAndReflect), "2\n7\n")
+
+        let syncInUserCompositeRejected = """
+        open std.collections
+
+        @sideEffects(none)
+        synchronized object AtomicCounter {
+            isolated var count: Int := 0
+        }
+
+        @sideEffects(none)
+        synchronized object BoundedQueue<T: NoDeinit> {
+            isolated var items: Array<T> := []
+        }
+
+        fn main() {
+            let _ := BoundedQueue<sync mut ptr AtomicCounter>()
+        }
+        """
+        await assertCompileError(syncInUserCompositeRejected)
+
+        let syncArrayInMain = """
+        open std.collections
+
+        @sideEffects(none)
+        synchronized object AtomicCounter {
+            isolated var count: Int := 0
+            public mutating fn increment() { self.count := self.count + 1 }
+            public fn getValue() -> Int = self.count
+        }
+
+        fn main() {
+            var arr: Array<sync mut ptr AtomicCounter> := [AtomicCounter()]
+            arr[0].increment()
+            println(arr[0].getValue())
+        }
+        """
+        try await assertEqualAsync(try await run(syncArrayInMain), "1\n")
 
         let equatableRejected = """
         @sideEffects(none)
@@ -875,8 +908,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {
             let h1 := std.threads.launch(invocation workerBump())
             let h2 := std.threads.launch(invocation workerBump())
-            std.threads.join(takes h1)
-            std.threads.join(takes h2)
+            std.threads.join(take h1)
+            std.threads.join(take h2)
             println(globalCounter.get())
         }
         """

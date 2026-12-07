@@ -458,20 +458,20 @@ public struct IRParam: Equatable, Sendable {
     public let name: String
     public let lilaType: LilaType
     public let irType: IRType
-    public let isTakes: Bool
+    public let isTake: Bool
     public let passMode: IRParamPassMode
 
     public init(
         name: String,
         lilaType: LilaType,
         irType: IRType,
-        isTakes: Bool = false,
+        isTake: Bool = false,
         passMode: IRParamPassMode = .byValue
     ) {
         self.name = name
         self.lilaType = lilaType
         self.irType = irType
-        self.isTakes = isTakes
+        self.isTake = isTake
         self.passMode = passMode
     }
 }
@@ -713,7 +713,23 @@ public struct IRModule: Equatable, Sendable {
         }
     }
 
+    private static func lilaTypeContainsSyncPtr(_ type: LilaType) -> Bool {
+        switch type {
+        case .pointer(let kind, let inner):
+            return kind.isSync || lilaTypeContainsSyncPtr(inner)
+        case .buffer(let elem), .localComposite(let elem):
+            return lilaTypeContainsSyncPtr(elem)
+        case .generic(_, let args):
+            return args.contains(where: lilaTypeContainsSyncPtr)
+        default:
+            return false
+        }
+    }
+
     public func isBorrowedValueType(_ lilaType: LilaType) -> Bool {
+        if Self.lilaTypeContainsSyncPtr(lilaType) {
+            return false
+        }
         switch lilaType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .bool, .void,
@@ -749,14 +765,14 @@ public struct IRModule: Equatable, Sendable {
     public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
         if case .pointer(let kind, _) = param.type {
             switch kind {
-            case .local(_, false): return .borrowReadOnly
-            case .local(_, true): return .borrowMutable
+            case .local(false): return .borrowReadOnly
+            case .local(true): return .borrowMutable
             case .single: return .ownedTransfer
-            case .multiple: return .sharedPointer
+            case .multiple, .sync: return .sharedPointer
             case .isolated: return .byValue
             }
         }
-        if param.isTakes {
+        if param.isTake {
             return .ownedTransfer
         }
         if param.isMutable {
@@ -798,6 +814,9 @@ public struct IRModule: Equatable, Sendable {
         case .buffer(let elem):
             return .buffer(lowerType(elem))
         case .pointer(let kind, let pointee):
+            if kind.isSync {
+                return lowerType(pointee)
+            }
             return .pointer(kind, lowerType(pointee))
         case .function:
             return .function
@@ -876,7 +895,7 @@ extension IRModule {
                 switch $0.passMode {
                 case .borrowReadOnly: modePrefix = "borrow "
                 case .borrowMutable: modePrefix = "mut borrow "
-                case .ownedTransfer: modePrefix = "takes "
+                case .ownedTransfer: modePrefix = "take "
                 case .byValue, .sharedPointer: modePrefix = ""
                 }
                 return "\(modePrefix)\($0.name): \($0.irType.displayName)"
