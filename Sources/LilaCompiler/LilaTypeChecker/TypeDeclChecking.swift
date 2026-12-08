@@ -255,8 +255,9 @@ extension LilaTypeChecker {
                     let expectedDefaultType = field.type.pointeeType ?? field.type
                     let (checkedDefault, defaultType, defaultIsolation) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
                     if let origin = defaultIsolation {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be used as default initializer for field '\(name).\(field.name)'"
+                        throw DiagnosticBuilder.isolatedEscape(
+                            origin: origin,
+                            action: "cannot be used as default initializer for field '\(name).\(field.name)'"
                         )
                     }
                     let (finalDefault, _, _) = try checkAndLowerPointerValueTransfer(

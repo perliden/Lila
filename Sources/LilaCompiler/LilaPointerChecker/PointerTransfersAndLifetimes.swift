@@ -793,30 +793,13 @@ extension LilaTypeChecker {
         isWrite: Bool,
         ctx: CheckContext
     ) throws {
-        let rootKey = explicitKey ?? expr.flatMap { syntacticRootVarKey($0, env: ctx.program.env) }
-        let startIdx: Int
-        if let k = rootKey,
-           let ownerIdx = ctx.flow.activeBorrowLocks.lastIndex(where: { $0.ownerScopeDepth == k.scopeDepth && $0.ownerVarName == k.name }) {
-            startIdx = ownerIdx + 1
-        } else {
-            startIdx = 0
-        }
-        for lock in ctx.flow.activeBorrowLocks.dropFirst(startIdx) {
-            for root in lock.roots {
-                guard root.path.rootScopeDepth != tempRootDepth else { continue }
-                if root.path.overlaps(path) {
-                    if root.mode == .exclusive {
-                        throw LilaCompileError.pointerError(
-                            "cannot \(isWrite ? "mutate" : "read") '\(path.rootName)' while exclusive mutable borrow '\(lock.ownerVarName)' is in scope"
-                        )
-                    } else if isWrite {
-                        throw LilaCompileError.pointerError(
-                            "cannot mutate '\(path.rootName)' while read-only borrow '\(lock.ownerVarName)' is in scope"
-                        )
-                    }
-                }
-            }
-        }
+        try BorrowLockValidator.checkAccess(
+            to: path,
+            through: expr,
+            throughKey: explicitKey,
+            isWrite: isWrite,
+            ctx: ctx
+        )
     }
 
     // MARK: - Control Flow Helpers

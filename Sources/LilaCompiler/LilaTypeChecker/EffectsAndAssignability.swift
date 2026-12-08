@@ -368,38 +368,15 @@ extension LilaTypeChecker {
         isMutating: Bool = false,
         allowLifetime: Bool = false
     ) throws -> (effects: LilaEffectSet, isPure: Bool) {
-        try validateAnnotations(
-            annotations,
-            context: "\(objectName).\(memberName)",
-            isMutating: isMutating || (objectIsPure && isMutating),
+        try EffectContractValidator.validateMemberEffects(
+            annotations: annotations,
+            objectName: objectName,
+            memberName: memberName,
+            objectDefault: objectDefault,
+            objectIsPure: objectIsPure,
+            isMutating: isMutating,
             allowLifetime: allowLifetime
         )
-        if objectIsPure && isMutating {
-            throw LilaCompileError.pureViolation(reason: "mutating method '\(objectName).\(memberName)' is not allowed on '@pure' object")
-        }
-        if annotations.isPure || objectIsPure {
-            if let explicit = annotations.sideEffects, explicit != .none {
-                throw LilaCompileError.methodExceedsObjectEffects(
-                    object: objectName,
-                    member: memberName,
-                    memberEffects: explicit.description,
-                    objectEffects: objectDefault.description
-                )
-            }
-            return (.none, true)
-        }
-        if let explicit = annotations.sideEffects {
-            guard explicit.isSubset(of: objectDefault) else {
-                throw LilaCompileError.methodExceedsObjectEffects(
-                    object: objectName,
-                    member: memberName,
-                    memberEffects: explicit.description,
-                    objectEffects: objectDefault.description
-                )
-            }
-            return (explicit, false)
-        }
-        return (objectDefault, false)
     }
 
     static func requireEffects(
@@ -408,36 +385,16 @@ extension LilaTypeChecker {
         enforceGlobalBorrowLocks: Bool = true,
         ctx: CheckContext
     ) throws {
-        if ctx.callable.isInComptimeContext {
-            if required != .none {
-                throw LilaCompileError.comptimeUnsupportedOperation(
-                    "\(operation) performs '\(required.description)' which is not allowed at compile time"
-                )
-            }
-            return
-        }
-        if ctx.callable.isPure && required != .none {
-            throw LilaCompileError.pureViolation(reason: "cannot perform '\(required.description)' via \(operation)")
-        }
-        guard required.isSubset(of: ctx.callable.allowedEffects) else {
-            throw LilaCompileError.sideEffectNotPermitted(
-                operation: operation,
-                required: required.description,
-                allowed: ctx.callable.allowedEffects.description
-            )
-        }
-        if enforceGlobalBorrowLocks {
-            try checkMutableGlobalLocksForCall(calleeEffects: required, ctx: ctx)
-        }
+        try EffectContractValidator.requireEffects(
+            required,
+            operation: operation,
+            enforceGlobalBorrowLocks: enforceGlobalBorrowLocks,
+            ctx: ctx
+        )
     }
 
     static func requirePureCall(calleeIsPure: Bool, operation: String, ctx: inout CheckContext) throws {
-        if ctx.callable.isPure && !calleeIsPure {
-            throw LilaCompileError.pureViolation(reason: "pure function cannot call non-pure \(operation)")
-        }
-        if !calleeIsPure {
-            ctx.closureInferredImpure = true
-        }
+        try EffectContractValidator.requirePureCall(calleeIsPure: calleeIsPure, operation: operation, ctx: &ctx)
     }
 
     static func noteCapturedPointerMutation(name: String, ctx: inout CheckContext) throws {
@@ -456,31 +413,13 @@ extension LilaTypeChecker {
         isWrite: Bool,
         ctx: CheckContext
     ) throws {
-        if depth == 0 && binding.isMutable {
-            let verb = isWrite ? "modify" : "read"
-            if ctx.callable.isInComptimeContext {
-                throw LilaCompileError.comptimeUnsupportedOperation(
-                    "cannot \(verb) mutable global variable '\(name)' at compile time"
-                )
-            }
-            if ctx.callable.returnType != nil {
-                try requireEffects(
-                    LilaEffectSet(effects: [.state]),
-                    operation: "\(isWrite ? "modifying" : "reading") mutable global variable '\(name)'",
-                    enforceGlobalBorrowLocks: false,
-                    ctx: ctx
-                )
-            }
-        }
-        if isWrite && ctx.callable.isPure,
-           let paramDepth = ctx.callable.paramScopeDepth,
-           depth == paramDepth,
-           ctx.callable.paramNames.contains(name) {
-            throw LilaCompileError.pureViolation(reason: "pure function cannot modify parameter '\(name)'")
-        }
-        if isWrite && ctx.callable.isPure && ctx.closureCapturedVarNames.contains(name) {
-            throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
-        }
+        try EffectContractValidator.checkVariableAccess(
+            name: name,
+            depth: depth,
+            binding: binding,
+            isWrite: isWrite,
+            ctx: ctx
+        )
     }
 
     // MARK: Multi-Pass Scope Resolution
@@ -564,14 +503,7 @@ extension LilaTypeChecker {
         contextDesc: String,
         ctx: CheckContext
     ) throws {
-        guard ctx.callable.isolatedObjectName == nil && !ctx.callable.isCheckingConfinedGenericContainer && ctx.callable.activeTypeParams.isEmpty else {
-            return
-        }
-        if let hit = containsIsolatedPtr(type, ctx: ctx) {
-            throw LilaCompileError.isolationError(
-                "'\(type.descriptionName)' (containing '\(hit)') is confined to an 'isolated object' and cannot be used in \(contextDesc)"
-            )
-        }
+        try IsolationTransferValidator.checkNoIsolatedPtrInContext(type, contextDesc: contextDesc, ctx: ctx)
     }
 
     static func forbidIsolatedPtrEverywhere(
@@ -579,11 +511,7 @@ extension LilaTypeChecker {
         contextDesc: String,
         ctx: CheckContext
     ) throws {
-        if let hit = containsIsolatedPtr(type, ctx: ctx) {
-            throw LilaCompileError.isolationError(
-                "'\(type.descriptionName)' (containing '\(hit)') is confined to an 'isolated object' and cannot cross \(contextDesc)"
-            )
-        }
+        try IsolationTransferValidator.forbidIsolatedPtrEverywhere(type, contextDesc: contextDesc, ctx: ctx)
     }
 
     static func validateSynchronizedObjectFields(

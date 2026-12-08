@@ -1,0 +1,718 @@
+// LoweringBuilders.swift
+//
+// Isolated AST lowering builders (`OperatorRewriter`, `RangeAndLoopDesugarer`, `ClosureLifter`)
+// separating AST desugaring and lowered-node assembly from type-checking traversal.
+
+import Foundation
+
+extension LilaTypeChecker {
+    enum OperatorRewriter {
+        private struct OperatorOwner {
+            let name: String
+            let callGraphID: String
+            let annotations: LilaAnnotations
+            let operators: [OperatorKey: LilaOperatorDecl]
+        }
+
+        private static func lookupOwner(for type: LilaType, ctx: inout CheckContext) throws -> OperatorOwner? {
+            if let objDef = try lookupCheckedObject(for: type, ctx: &ctx) {
+                return OperatorOwner(
+                    name: objDef.name,
+                    callGraphID: objDef.callGraphID,
+                    annotations: objDef.annotations,
+                    operators: objDef.operators
+                )
+            }
+            if let uInfo = try lookupCheckedUnionInfo(for: type, ctx: &ctx) {
+                return OperatorOwner(
+                    name: uInfo.def.name,
+                    callGraphID: uInfo.def.callGraphID,
+                    annotations: uInfo.def.annotations,
+                    operators: uInfo.def.operators
+                )
+            }
+            return nil
+        }
+
+        private static func lowerOperatorCall(
+            op: LilaOperatorSymbol,
+            arity: Int,
+            owner: OperatorOwner,
+            ownerType: LilaType,
+            opDecl: LilaOperatorDecl,
+            operands: [(raw: LilaExpr, lowered: LilaExpr, type: LilaType, isolation: IsolationOrigin?)],
+            targetIndex: Int,
+            ctx: inout CheckContext
+        ) throws -> (LilaExpr, LilaType) {
+            if opDecl.visibility == .private && ctx.callable.objectType != owner.name {
+                throw LilaCompileError.inaccessibleMember(type: ownerType.descriptionName, member: "operator \(op.rawValue)")
+            }
+            let objDefault = owner.annotations.effectiveEffects(default: .none)
+            let opEff: LilaEffectSet
+            let opPure: Bool
+            if opDecl.annotations.isPure || owner.annotations.isPure {
+                opEff = .none
+                opPure = true
+            } else if let explicit = opDecl.annotations.sideEffects {
+                opEff = explicit
+                opPure = false
+            } else {
+                opEff = objDefault
+                opPure = false
+            }
+            try EffectContractValidator.checkCallContract(
+                effects: opEff,
+                isPure: opPure,
+                operation: "operator '\(op.rawValue)' on '\(ownerType.descriptionName)'",
+                pureOperation: "operator '\(op.rawValue)'",
+                ctx: &ctx
+            )
+            for operand in operands {
+                try IsolationTransferValidator.checkNoEscape(
+                    origin: operand.isolation,
+                    action: "cannot be passed to custom operator '\(op.rawValue)'"
+                )
+            }
+            var finalOperands: [LilaExpr] = []
+            finalOperands.reserveCapacity(operands.count)
+            for (idx, operand) in operands.enumerated() {
+                let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: operand.raw,
+                    loweredValue: operand.lowered,
+                    inferredType: operand.type,
+                    targetType: opDecl.params[idx].type,
+                    isMutableBinding: false,
+                    contextDesc: "operator '\(op.rawValue)'",
+                    ctx: &ctx
+                )
+                finalOperands.append(finalExpr)
+            }
+            for operand in operands {
+                recordVariableEscape(operand.raw, type: operand.type, context: "operator '\(op.rawValue)'", ctx: &ctx)
+            }
+            if ctx.callable.activeTypeParams.isEmpty {
+                let opKey = "op:\(owner.callGraphID).\(op.mangledName)"
+                ctx.program.env.syncCallGraph.setDisplayName("\(owner.name).operator \(op.rawValue)", for: opKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
+            }
+            let methodName = objectOperatorMethodName(op: op, arity: arity)
+            let args: [LilaCallArg] = finalOperands.enumerated().compactMap { idx, expr in
+                idx == targetIndex ? nil : LilaCallArg(expr: expr)
+            }
+            return (.methodCall(target: finalOperands[targetIndex], method: methodName, args: args), opDecl.returnType)
+        }
+
+        static func resolveUnary(
+            op: LilaOperatorSymbol,
+            rawOperand: LilaExpr,
+            operandExpr: LilaExpr,
+            operandType: LilaType,
+            operandIsolation: IsolationOrigin?,
+            ctx: inout CheckContext
+        ) throws -> (LilaExpr, LilaType)? {
+            let key = OperatorKey(op: op, arity: 1)
+
+            if isAbstractType(operandType, ctx: ctx) {
+                let caps = capabilities(for: operandType, ctx: ctx)
+                if let sigs = caps.operators[key] {
+                    for sig in sigs where sig.params == [operandType] {
+                        let reqEffects = sig.annotations.effectiveEffects(default: .none)
+                        try EffectContractValidator.checkCallContract(
+                            effects: reqEffects,
+                            isPure: sig.annotations.isPure,
+                            operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
+                            pureOperation: "operator '\(op.rawValue)'",
+                            ctx: &ctx
+                        )
+                        return (.unary(op: op.unaryOp!, expr: operandExpr), sig.returnType)
+                    }
+                }
+                return nil
+            }
+
+            if let owner = try lookupOwner(for: operandType, ctx: &ctx),
+               let opDecl = owner.operators[key] {
+                return try lowerOperatorCall(
+                    op: op,
+                    arity: 1,
+                    owner: owner,
+                    ownerType: operandType,
+                    opDecl: opDecl,
+                    operands: [(rawOperand, operandExpr, operandType, operandIsolation)],
+                    targetIndex: 0,
+                    ctx: &ctx
+                )
+            }
+
+            return nil
+        }
+
+        static func resolveBinary(
+            op: LilaOperatorSymbol,
+            rawLhs: LilaExpr,
+            lhs: LilaExpr,
+            lhsType: LilaType,
+            lhsIsolation: IsolationOrigin?,
+            rawRhs: LilaExpr,
+            rhs: LilaExpr,
+            rhsType: LilaType,
+            rhsIsolation: IsolationOrigin?,
+            ctx: inout CheckContext
+        ) throws -> (LilaExpr, LilaType)? {
+            let key = OperatorKey(op: op, arity: 2)
+
+            if isAbstractType(lhsType, ctx: ctx) || isAbstractType(rhsType, ctx: ctx) {
+                for absType in [lhsType, rhsType] where isAbstractType(absType, ctx: ctx) {
+                    let caps = capabilities(for: absType, ctx: ctx)
+                    if let sigs = caps.operators[key] {
+                        for sig in sigs where sig.params == [lhsType, rhsType] {
+                            let reqEffects = sig.annotations.effectiveEffects(default: .none)
+                            try EffectContractValidator.checkCallContract(
+                                effects: reqEffects,
+                                isPure: sig.annotations.isPure,
+                                operation: "operator '\(op.rawValue)'",
+                                ctx: &ctx
+                            )
+                            return (.binary(op: op.binaryOp!, lhs: lhs, rhs: rhs), sig.returnType)
+                        }
+                    }
+                }
+                return nil
+            }
+
+            let candidates: [(type: LilaType, targetIndex: Int)] = [
+                (lhsType, 0),
+                (rhsType, 1),
+            ]
+            for (ownerType, targetIndex) in candidates {
+                if let owner = try lookupOwner(for: ownerType, ctx: &ctx),
+                   let opDecl = owner.operators[key],
+                   opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType {
+                    return try lowerOperatorCall(
+                        op: op,
+                        arity: 2,
+                        owner: owner,
+                        ownerType: ownerType,
+                        opDecl: opDecl,
+                        operands: [
+                            (rawLhs, lhs, lhsType, lhsIsolation),
+                            (rawRhs, rhs, rhsType, rhsIsolation),
+                        ],
+                        targetIndex: targetIndex,
+                        ctx: &ctx
+                    )
+                }
+            }
+
+            return nil
+        }
+    }
+
+    enum RangeAndLoopDesugarer {
+        static func desugarSubscriptAssignment(
+            targetExpr: LilaExpr,
+            indexExpr: LilaExpr,
+            valueExpr: LilaExpr,
+            ctx: inout CheckContext
+        ) throws -> LilaStmt {
+            if case .rangeExpr = indexExpr {
+                throw LilaCompileError.pointerError(
+                    "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
+                )
+            }
+            if !isUntypedNumericExpr(indexExpr),
+               let knownIdx = inferredPathType(indexExpr, ctx: ctx),
+               case .generic(let idxBase, _) = knownIdx,
+               (idxBase == LilaStdlibNames.range || idxBase == LilaStdlibNames.closedRange) {
+                throw LilaCompileError.pointerError(
+                    "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
+                )
+            }
+            _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod("set"), ctx: &ctx)
+            let (loweredCall, _) = try checkExpr(
+                .methodCall(target: targetExpr, method: "set", args: [LilaCallArg(expr: indexExpr), LilaCallArg(expr: valueExpr)]),
+                expectedType: nil,
+                ctx: &ctx
+            )
+            return .expr(loweredCall)
+        }
+
+        static func desugarRangeExpr(
+            startExpr: LilaExpr,
+            endExpr: LilaExpr,
+            isInclusive: Bool,
+            expectedType: LilaType?,
+            tryErrHint: LilaType?,
+            ctx: inout CheckContext
+        ) throws -> (LilaExpr, LilaType, IsolationOrigin?) {
+            let targetName = isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range
+            let (e, t) = try checkCall(
+                name: targetName,
+                explicitTypeArgs: nil,
+                args: [LilaCallArg(label: "start", expr: startExpr), LilaCallArg(label: "end", expr: endExpr)],
+                expectedType: expectedType,
+                tryErrorHint: tryErrHint,
+                ctx: &ctx
+            )
+            return (e, t, nil)
+        }
+
+        static func desugarRangeSlice(
+            targetExpr: LilaExpr,
+            startExpr: LilaExpr?,
+            endExpr: LilaExpr?,
+            isInclusive: Bool,
+            expectedType: LilaType?,
+            tryErrHint: LilaType?,
+            ctx: inout CheckContext
+        ) throws -> (LilaExpr, LilaType, IsolationOrigin?) {
+            ctx.lastExprProvenance = []
+            let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
+            let targetProv = ctx.lastExprProvenance
+            var baseTarget = unwrapPointerPointee(rawTargetType)
+            while case .localComposite(let inner) = baseTarget { baseTarget = inner }
+            if baseTarget == .string || baseTarget == .custom(LilaStdlibNames.stringSlice) {
+                throw LilaCompileError.pointerError(
+                    "bracket slicing is not supported on '\(baseTarget.descriptionName)'; use byte-named slicing methods"
+                )
+            }
+            let isSliceable: Bool = {
+                if case .generic(let baseName, _) = baseTarget {
+                    return [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(baseName)
+                }
+                return false
+            }()
+            guard isSliceable else {
+                throw LilaCompileError.pointerError(
+                    "bracket slicing is only supported on 'Array', 'FixedArray', 'Slice', and 'MutSlice', found '\(baseTarget.descriptionName)'"
+                )
+            }
+            let sliceMethod: String
+            let sliceArgs: [LilaCallArg]
+            if let s = startExpr, let e = endExpr {
+                sliceMethod = isInclusive ? "sliceClosed" : "slice"
+                sliceArgs = [LilaCallArg(expr: s), LilaCallArg(expr: e)]
+            } else if let s = startExpr {
+                sliceMethod = "sliceFrom"
+                sliceArgs = [LilaCallArg(expr: s)]
+            } else if let e = endExpr {
+                sliceMethod = isInclusive ? "sliceClosed" : "slice"
+                sliceArgs = [LilaCallArg(expr: .int64(0)), LilaCallArg(expr: e)]
+            } else {
+                sliceMethod = "asSlice"
+                sliceArgs = []
+            }
+            return try checkMethodCallExpr(
+                targetExpr: targetExpr,
+                methodName: sliceMethod,
+                args: sliceArgs,
+                expectedType: expectedType,
+                tryErrHint: tryErrHint,
+                preCheckedTarget: (checkedTarget, rawTargetType, targetIso, targetProv),
+                ctx: &ctx
+            )
+        }
+
+        static func desugarForEachLoop(
+            varName: String,
+            mode: LilaForEachMode,
+            collectionExpr: LilaExpr,
+            body: [LilaStmt],
+            ctx: inout CheckContext
+        ) throws -> LilaStmt {
+            ctx.lastExprProvenance = []
+            let (checkedColl, collType, collIsolation) = try checkExprFull(collectionExpr, expectedType: nil, ctx: &ctx)
+            let collProvenance = ctx.lastExprProvenance
+
+            var baseCollType = unwrapPointerPointee(collType)
+            while case .localComposite(let inner) = baseCollType { baseCollType = inner }
+            if case .generic(let rBaseName, let rArgs) = baseCollType,
+               (rBaseName == LilaStdlibNames.range || rBaseName == LilaStdlibNames.closedRange),
+               let rangeElemType = rArgs.first {
+                if mode != .value {
+                    throw LilaCompileError.pointerError(
+                        "cannot use 'for \(mode == .localMutBorrow ? "local mut" : "local")' over scalar range '\(baseCollType.descriptionName)'"
+                    )
+                }
+                let rangeVar = ctx.program.env.freshCanonicalName(for: "$__iter_range")
+                ctx.program.env.pushScope()
+                let outerScopeIdx = ctx.program.env.scopes.count - 1
+                ctx.program.env.scopes[outerScopeIdx].variables[rangeVar] = CheckedVarBinding(type: collType, isMutable: false)
+                let checkedStartAccess: LilaExpr
+                let checkedEndAccess: LilaExpr
+                do {
+                    (checkedStartAccess, _) = try checkExpr(
+                        .memberAccess(target: .variable(rangeVar), member: "start"),
+                        expectedType: rangeElemType,
+                        ctx: &ctx
+                    )
+                    (checkedEndAccess, _) = try checkExpr(
+                        .memberAccess(target: .variable(rangeVar), member: "end"),
+                        expectedType: rangeElemType,
+                        ctx: &ctx
+                    )
+                } catch {
+                    ctx.popScope()
+                    throw error
+                }
+                let loweredBody: [LilaStmt]
+                do {
+                    loweredBody = try checkLoopBody(body: body, ctx: &ctx) { ctx, bodyScopeIdx in
+                        ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: rangeElemType, isMutable: false)
+                        ctx.program.strictness.registerLocal(
+                            scopeDepth: bodyScopeIdx,
+                            name: varName,
+                            isMutable: false,
+                            isEntryGlobal: false,
+                            type: rangeElemType,
+                            level: ctx.callable.strictness,
+                            trackUnexaminedResult: false
+                        )
+                    }
+                } catch {
+                    ctx.popScope()
+                    throw error
+                }
+                ctx.popScope()
+                return .ifElse(
+                    cond: .boolean(true),
+                    thenBranch: [
+                        .letDecl(name: rangeVar, type: ctx.program.env.eraseToRuntimeType(collType), value: checkedColl),
+                        .forRangeLoop(
+                            varName: varName,
+                            start: checkedStartAccess,
+                            end: checkedEndAccess,
+                            isInclusive: (rBaseName == LilaStdlibNames.closedRange),
+                            body: loweredBody
+                        )
+                    ],
+                    elseBranch: nil
+                )
+            }
+
+            if mode != .value {
+                if let syncHit = containsSyncPtr(collType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
+                        type: collType,
+                        syncHit: syncHit,
+                        context: "in '\(mode == .localMutBorrow ? "for mut" : "for view")'"
+                    )
+                }
+                if pathTraversesMultipleMutOrLocalMultiple(collectionExpr, ctx: ctx) {
+                    throw LilaCompileError.pointerError(
+                        "cannot derive a borrowed view through read-only pointer in '\(mode == .localMutBorrow ? "for mut" : "for view")'"
+                    )
+                }
+                guard conformsToContiguous(collType, mutable: mode == .localMutBorrow, ctx: ctx) else {
+                    let reqName = (mode == .localMutBorrow) ? "MutContiguous<T>" : "Contiguous<T>"
+                    var disp = unwrapPointerPointee(collType)
+                    while case .localComposite(let inner) = disp { disp = inner }
+                    throw LilaCompileError.pointerError(
+                        "'\(mode == .localMutBorrow ? "for mut" : "for view")' requires explicit conformance to '\(reqName)', found '\(disp.descriptionName)'"
+                    )
+                }
+            }
+            if mode == .localMutBorrow {
+                guard isAddressablePath(collectionExpr, ctx: ctx) else {
+                    throw LilaCompileError.pointerError("cannot mutably borrow elements of a temporary expression in 'for mut'")
+                }
+                guard isAddressablePathMutable(collectionExpr, ctx: ctx) == .ordinaryVar else {
+                    throw LilaCompileError.pointerError(
+                        "cannot mutably borrow elements of read-only '\(collType.descriptionName)' in 'for mut'"
+                    )
+                }
+            }
+
+            let iterPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
+            if let iterPath {
+                try BorrowLockValidator.checkAccess(to: iterPath, through: collectionExpr, isWrite: mode == .localMutBorrow, ctx: ctx)
+            }
+            try BorrowLockValidator.checkProvenancePaths(collProvenance, through: collectionExpr, isWrite: mode == .localMutBorrow, ctx: ctx)
+
+            func canBorrowInPlace(_ e: LilaExpr) -> Bool {
+                switch e {
+                case .variable, .selfRef:
+                    return true
+                case .memberAccess(let inner, _):
+                    return canBorrowInPlace(inner)
+                default:
+                    return false
+                }
+            }
+            let borrowInPlace = canBorrowInPlace(collectionExpr)
+                && (collType.isPointer || isNonCopyable(collType, ctx: ctx) || collIsolation != nil || mode != .value)
+            let finalColl: LilaExpr
+            if borrowInPlace {
+                finalColl = checkedColl
+            } else {
+                try IsolationTransferValidator.checkNoEscape(
+                    origin: collIsolation,
+                    action: "cannot be copied into a 'for..in' loop"
+                )
+                (finalColl, _, _) = try checkAndLowerPointerValueTransfer(
+                    rawValueExpr: collectionExpr,
+                    loweredValue: checkedColl,
+                    inferredType: collType,
+                    targetType: nil,
+                    isMutableBinding: false,
+                    contextDesc: "for..in collection",
+                    ctx: &ctx
+                )
+            }
+            let collVar = ctx.program.env.freshCanonicalName(for: "$__iter_coll")
+            let lenVar = ctx.program.env.freshCanonicalName(for: "$__iter_len")
+            let idxVar = ctx.program.env.freshCanonicalName(for: "$__iter_idx")
+
+            ctx.program.env.pushScope()
+            let outerScopeIdx = ctx.program.env.scopes.count - 1
+            if !borrowInPlace {
+                ctx.program.env.scopes[outerScopeIdx].variables[collVar] = CheckedVarBinding(
+                    type: collType,
+                    isMutable: false,
+                    localProvenance: collProvenance
+                )
+            }
+            let iterTargetExpr: LilaExpr = borrowInPlace ? collectionExpr : .variable(collVar)
+
+            let checkedCountCall: LilaExpr
+            let countType: LilaType
+            do {
+                (checkedCountCall, countType) = try checkExpr(
+                    .methodCall(target: iterTargetExpr, method: "count", args: []),
+                    expectedType: .int64,
+                    ctx: &ctx
+                )
+            } catch {
+                ctx.popScope()
+                throw error
+            }
+            guard countType == .int64 else {
+                ctx.popScope()
+                throw LilaCompileError.typeMismatch(expected: "Int64", actual: countType.descriptionName)
+            }
+
+            ctx.program.env.scopes[outerScopeIdx].variables[lenVar] = CheckedVarBinding(type: .int64, isMutable: false)
+            ctx.program.env.scopes[outerScopeIdx].variables[idxVar] = CheckedVarBinding(type: .int64, isMutable: false)
+
+            let elemMethodName: String = {
+                switch mode {
+                case .value: return "get"
+                case .localBorrow: return "at"
+                case .localMutBorrow: return "atMut"
+                }
+            }()
+            let checkedElemCall: LilaExpr
+            let elemType: LilaType
+            do {
+                (checkedElemCall, elemType) = try checkExpr(
+                    .methodCall(target: iterTargetExpr, method: elemMethodName, args: [LilaCallArg(expr: .variable(idxVar))]),
+                    expectedType: nil,
+                    ctx: &ctx
+                )
+            } catch {
+                ctx.popScope()
+                throw error
+            }
+            if mode == .value {
+                if let origin = collIsolation, !isCopyableAndPointerFree(elemType, ctx: ctx) {
+                    ctx.popScope()
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot expose element of type '\(elemType.descriptionName)' in 'for..in'"
+                    )
+                }
+                if isNonCopyable(elemType, ctx: ctx) {
+                    ctx.popScope()
+                    throw LilaCompileError.pointerError(
+                        "cannot copy non-copyable element of type '\(elemType.descriptionName)' in 'for..in' loop"
+                    )
+                }
+            }
+
+            let lockMode: BorrowLockMode = (mode == .localMutBorrow) ? .exclusive : .read
+            var rawLockRoots: [ProvenanceRoot] = collProvenance.map {
+                ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read)
+            }
+            if let iterPath {
+                rawLockRoots.append(ProvenanceRoot(path: iterPath, mode: lockMode))
+            }
+            let loopLockRoots = mergeProvenanceRoots(rawLockRoots)
+            let elemProvenance: [ProvenanceRoot] = {
+                if mode == .value { return [] }
+                if borrowInPlace { return loopLockRoots }
+                if !collProvenance.isEmpty { return loopLockRoots }
+                return [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)]
+            }()
+            let elemIsolation: IsolationOrigin? = (mode != .value && collIsolation != nil && !isCopyableAndPointerFree(elemType, ctx: ctx))
+                ? collIsolation
+                : nil
+            let addedLoopLock = !loopLockRoots.isEmpty
+
+            let loweredBody: [LilaStmt]
+            do {
+                loweredBody = try checkLoopBody(
+                    body: body,
+                    ctx: &ctx,
+                    setupScope: { ctx, bodyScopeIdx in
+                        ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(
+                            type: elemType,
+                            isMutable: false,
+                            localProvenance: elemProvenance,
+                            isolationOrigin: elemIsolation
+                        )
+                        ctx.program.strictness.registerLocal(
+                            scopeDepth: bodyScopeIdx,
+                            name: varName,
+                            isMutable: false,
+                            isEntryGlobal: false,
+                            type: elemType,
+                            level: ctx.callable.strictness,
+                            trackUnexaminedResult: false
+                        )
+                        if let iterPath {
+                            ctx.flow.iteratedPaths.append(iterPath)
+                        }
+                        if addedLoopLock {
+                            BorrowLockValidator.recordLock(
+                                ownerScopeDepth: bodyScopeIdx,
+                                ownerVarName: varName,
+                                roots: loopLockRoots,
+                                ctx: &ctx
+                            )
+                        }
+                    },
+                    cleanupScope: { ctx, bodyScopeIdx in
+                        if addedLoopLock {
+                            ctx.flow.activeBorrowLocks.removeAll { $0.ownerScopeDepth == bodyScopeIdx && $0.ownerVarName == varName }
+                        }
+                        if iterPath != nil {
+                            ctx.flow.iteratedPaths.removeLast()
+                        }
+                    }
+                )
+            } catch {
+                ctx.popScope()
+                throw error
+            }
+            ctx.popScope()
+
+            let erasedCollType = ctx.program.env.eraseToRuntimeType(collType)
+            let erasedElemType = ctx.program.env.eraseToRuntimeType(elemType)
+            let loopStmt: LilaStmt = .forRangeLoop(
+                varName: idxVar,
+                start: .int64(0),
+                end: .binary(op: .subtract, lhs: .variable(lenVar), rhs: .int64(1)),
+                isInclusive: true,
+                body: [
+                    .letDecl(name: varName, type: erasedElemType, value: checkedElemCall),
+                ] + loweredBody
+            )
+            let guardedLoop: LilaStmt = .ifElse(
+                cond: .binary(op: .greaterThan, lhs: .variable(lenVar), rhs: .int64(0)),
+                thenBranch: [loopStmt],
+                elseBranch: nil
+            )
+            let thenStmts: [LilaStmt] = borrowInPlace
+                ? [.letDecl(name: lenVar, type: .int64, value: checkedCountCall), guardedLoop]
+                : [
+                    .letDecl(name: collVar, type: erasedCollType, value: finalColl),
+                    .letDecl(name: lenVar, type: .int64, value: checkedCountCall),
+                    guardedLoop,
+                ]
+            return .ifElse(
+                cond: .boolean(true),
+                thenBranch: thenStmts,
+                elseBranch: nil
+            )
+        }
+    }
+
+    enum ClosureLifter {
+        static func buildLoweredClosure(
+            name: String,
+            isPure: Bool,
+            captures: [LilaLoweredCapture],
+            params: [LilaParam],
+            returnType: LilaType,
+            body: [LilaStmt],
+            capturesLocalPtr: Bool,
+            capturesSinglePtr: Bool,
+            env: LilaTypeEnv
+        ) -> (expr: LilaExpr, type: LilaType) {
+            let closureAnnotations = LilaAnnotations(
+                sideEffects: isPure ? nil : LilaEffectSet.none,
+                isPure: isPure
+            )
+            let fnType = LilaType.function(
+                params: params.map(\.type),
+                returnType: returnType,
+                effects: .none,
+                isPure: isPure
+            )
+            let erasedParams = params.map {
+                LilaParam(
+                    name: $0.name,
+                    type: env.eraseToRuntimeType($0.type),
+                    isTake: $0.isTake,
+                    isComptime: $0.isComptime,
+                    isMutable: $0.isMutable
+                )
+            }
+            let erasedReturn = env.eraseToRuntimeType(returnType)
+            let rawClosureExpr: LilaExpr = .loweredClosure(
+                name: name,
+                annotations: closureAnnotations,
+                captures: captures,
+                params: erasedParams,
+                returnType: erasedReturn,
+                body: body
+            )
+
+            // Closure value type follows CLOSURES.md Section 5 pointer matrix:
+            // - captures local ptr -> local ptr FnType
+            // - captures single [mut] ptr, OR (!isPure && !captures.isEmpty) -> single ptr FnType
+            // - otherwise -> copyable FnType
+            if capturesLocalPtr {
+                let localPtrType = LilaType.pointer(.local(isMutable: false), fnType)
+                return (.allocPointer(kind: .local(isMutable: false), value: rawClosureExpr), localPtrType)
+            } else if capturesSinglePtr || (!isPure && !captures.isEmpty) {
+                let singlePtrType = LilaType.pointer(.single(isMutable: false), fnType)
+                return (.allocPointer(kind: .single(isMutable: false), value: rawClosureExpr), singlePtrType)
+            } else {
+                return (rawClosureExpr, fnType)
+            }
+        }
+
+        static func lowerClosureDeclBinding(
+            name: String,
+            loweredClosure: LilaExpr,
+            closureType: LilaType,
+            ctx: inout CheckContext
+        ) throws -> LilaStmt {
+            let scopeIdx = ctx.program.env.scopes.count - 1
+            if closureType.pointerKind?.isLocal == true {
+                throw LilaCompileError.pointerError("local closure '\(name)' cannot escape into variable binding")
+            }
+            try forbidComptimeOnlyTypeAtRuntime(
+                closureType,
+                contextDesc: "closure '\(name)'",
+                allowComptimeOnly: ctx.callable.isInComptimeContext
+            )
+            ctx.program.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
+                type: closureType,
+                isMutable: false
+            )
+            ctx.program.strictness.registerLocal(
+                scopeDepth: scopeIdx,
+                name: name,
+                isMutable: false,
+                isEntryGlobal: (scopeIdx == 0),
+                type: closureType,
+                level: ctx.callable.strictness,
+                trackUnexaminedResult: false
+            )
+            let erasedType = ctx.program.env.eraseToRuntimeType(closureType)
+            return .letDecl(name: name, type: erasedType, value: loweredClosure)
+        }
+    }
+}

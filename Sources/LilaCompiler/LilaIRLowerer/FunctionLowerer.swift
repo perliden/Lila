@@ -126,7 +126,7 @@ final class FunctionLowerer {
 
     // MARK: - Body Lowering Entry Points
 
-    func lowerFunctionBody(_ body: [LilaStmt]) throws {
+    func lowerFunctionBody(_ body: [LoweredStmt]) throws {
         setupPrologue(body: body)
         try lowerStatements(body)
         if !isCurrentBlockTerminated {
@@ -142,7 +142,7 @@ final class FunctionLowerer {
         finish(terminator: nil)
     }
 
-    func lowerExprReturnBody(_ expr: LilaExpr) throws {
+    func lowerExprReturnBody(_ expr: LoweredExpr) throws {
         setupPrologue(body: [])
         pushTempFrame()
         let (valReg, _) = try lowerExpr(expr)
@@ -152,7 +152,7 @@ final class FunctionLowerer {
         finish(terminator: nil)
     }
 
-    func lowerInteractiveBody(_ stmts: [LilaStmt], initGlobalIDs: [IRGlobalID] = []) throws -> IRReg? {
+    func lowerInteractiveBody(_ stmts: [LoweredStmt], initGlobalIDs: [IRGlobalID] = []) throws -> IRReg? {
         setupPrologue(body: stmts)
         for gid in initGlobalIDs {
             if let initFn = lowerer.module.globals[gid].initFunc {
@@ -197,7 +197,7 @@ final class FunctionLowerer {
         lowerer.module.functions[funcID].blocks = blocks
     }
 
-    func setupPrologue(body: [LilaStmt]) {
+    func setupPrologue(body: [LoweredStmt]) {
         // Analyze captures
         let analysis = CaptureAnalyzer.analyze(params: params, body: body)
         self.capturedKeys = analysis.capturedKeys

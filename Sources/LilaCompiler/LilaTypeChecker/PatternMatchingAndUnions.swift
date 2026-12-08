@@ -234,18 +234,18 @@ extension LilaTypeChecker {
             var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
             for i in 0..<args.count {
                 if args[i].marker == .mut {
-                    throw LilaCompileError.pointerError("unexpected 'mut' marker in union variant '\(unionDef.name).\(variant.name)'")
+                    throw DiagnosticBuilder.unexpectedMutInVariant(union: unionDef.name, variant: variant.name)
                 }
                 let fieldType = argFieldTypes[i]
                 let rawExpr: LilaExpr = (args[i].marker == .take) ? .take(args[i].expr) : args[i].expr
                 let (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
                 if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if let origin = valIso {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
                     )
                 }
                 try checkNoLocalInvocationEscape(rawExpr, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
@@ -267,7 +267,10 @@ extension LilaTypeChecker {
                 for j in (i + 1)..<argPaths.count {
                     guard let pathJ = argPaths[j].path else { continue }
                     if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
-                        throw LilaCompileError.pointerError("conflicting access to overlapping path '\(pathI.rootName)' in union variant '\(unionDef.name).\(variant.name)'"
+                        throw DiagnosticBuilder.overlappingPathInVariant(
+                            rootName: pathI.rootName,
+                            union: unionDef.name,
+                            variant: variant.name
                         )
                     }
                 }
@@ -308,7 +311,7 @@ extension LilaTypeChecker {
         var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
         for i in 0..<args.count {
             if args[i].marker == .mut {
-                throw LilaCompileError.pointerError("unexpected 'mut' marker in union variant '\(unionDef.name).\(variant.name)'")
+                throw DiagnosticBuilder.unexpectedMutInVariant(union: unionDef.name, variant: variant.name)
             }
             let subFieldType = try substituteType(argFieldTypes[i], map: bindings, selfType: instantiatedType, ctx: ctx)
             let rawExpr: LilaExpr = (args[i].marker == .take) ? .take(args[i].expr) : args[i].expr
@@ -319,12 +322,12 @@ extension LilaTypeChecker {
                 (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: subFieldType.pointeeType ?? subFieldType, ctx: &ctx)
             }
             if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                )
+                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }
             if let origin = valIso {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
+                throw DiagnosticBuilder.isolatedEscape(
+                    origin: origin,
+                    action: "cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
                 )
             }
             try checkNoLocalInvocationEscape(rawExpr, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
@@ -346,7 +349,10 @@ extension LilaTypeChecker {
             for j in (i + 1)..<argPaths.count {
                 guard let pathJ = argPaths[j].path else { continue }
                 if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
-                    throw LilaCompileError.pointerError("conflicting access to overlapping path '\(pathI.rootName)' in union variant '\(unionDef.name).\(variant.name)'"
+                    throw DiagnosticBuilder.overlappingPathInVariant(
+                        rootName: pathI.rootName,
+                        union: unionDef.name,
+                        variant: variant.name
                     )
                 }
             }
@@ -506,8 +512,7 @@ extension LilaTypeChecker {
                 }
                 if ctx.flow.movedVariables != preGuardMoved {
                     ctx.popScope()
-                    throw LilaCompileError.pointerError("cannot move variable via 'take' inside a 'match' guard"
-                    )
+                    throw DiagnosticBuilder.cannotMoveInMatchGuard()
                 }
                 loweredGuard = checkedG
             }
@@ -617,8 +622,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: gType.descriptionName)
                 }
                 if ctx.flow.movedVariables != preGuardMoved {
-                    throw LilaCompileError.pointerError("cannot move variable via 'take' inside a 'match' guard"
-                    )
+                    throw DiagnosticBuilder.cannotMoveInMatchGuard()
                 }
                 loweredGuard = checkedG
             }
@@ -641,9 +645,7 @@ extension LilaTypeChecker {
                     loweredValExpr = checkedVal
                 } else {
                     if let origin = valIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot escape a 'match' expression"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot escape a 'match' expression")
                     }
                     if valType.pointerKind?.isLocal == true {
                         throw LilaCompileError.pointerError("local access '\(valType.descriptionName)' cannot escape a 'match' expression"

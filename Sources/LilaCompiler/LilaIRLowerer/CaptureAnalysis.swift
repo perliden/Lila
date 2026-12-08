@@ -22,7 +22,7 @@ struct CaptureDescriptor {
 enum CaptureAnalyzer {
     private typealias VarEntry = (depth: Int, type: LilaType, irType: IRType, isMutable: Bool)
 
-    private struct CaptureVisitor: LilaASTVisitor {
+    private struct CaptureVisitor: LoweredASTVisitor {
         var capturedKeys = Set<CaptureKey>()
         var capturesByNestedFuncIndex: [Int: [CaptureDescriptor]] = [:]
         var nextNestedIndex = 0
@@ -68,8 +68,8 @@ enum CaptureAnalyzer {
             }
         }
 
-        mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
-            switch expr {
+        mutating func visitExpr(_ expr: LoweredExpr) throws -> Bool {
+            switch expr.kind {
             case .variable(let name):
                 recordIdent(name)
                 return false
@@ -99,17 +99,17 @@ enum CaptureAnalyzer {
             }
         }
 
-        mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+        mutating func visitStmt(_ stmt: LoweredStmt) throws -> Bool {
             switch stmt {
             case .letDecl(_, let name, let type, let value):
                 try walk(value)
                 let depth = scopes.count - 1
-                scopes[depth][name] = (depth, type ?? .void, .any, false)
+                scopes[depth][name] = (depth, type, .any, false)
                 return false
             case .varDecl(let name, let type, let value):
                 try walk(value)
                 let depth = scopes.count - 1
-                scopes[depth][name] = (depth, type ?? .void, .any, true)
+                scopes[depth][name] = (depth, type, .any, true)
                 return false
             case .assignment(let name, let value):
                 recordIdent(name)
@@ -132,8 +132,7 @@ enum CaptureAnalyzer {
                 try walk(body)
                 scopes.removeLast()
                 return false
-            case .forLoop(let varName, let start, let end, let body),
-                 .forRangeLoop(let varName, let start, let end, _, let body):
+            case .forRangeLoop(let varName, let start, let end, _, let body):
                 try walk(start)
                 try walk(end)
                 let depth = scopes.count
@@ -158,7 +157,7 @@ enum CaptureAnalyzer {
                 try walk(body)
                 scopes.removeLast()
                 return false
-            case .funcDecl(_, _, _, let fnName, _, let fnParams, let fnRet, let fnBody, _):
+            case .funcDecl(_, _, _, let fnName, let fnParams, let fnRet, let fnBody):
                 let myIdx = nextNestedIndex
                 nextNestedIndex += 1
                 let fnDepth = scopes.count
@@ -194,7 +193,7 @@ enum CaptureAnalyzer {
                 let outerDepth = scopes.count - 1
                 scopes[outerDepth][fnName] = (outerDepth, .function(params: fnParams.map(\.type), returnType: fnRet), .function, false)
                 return false
-            case .structDecl, .unionDecl, .objectDecl, .closureDecl, .moduleDecl:
+            case .structDecl, .unionDecl, .objectDecl:
                 return false
             default:
                 return true
@@ -207,7 +206,7 @@ enum CaptureAnalyzer {
     /// 2. `nestedCaptures`: for each nested `funcDecl` (keyed by pre-order visit index).
     static func analyze(
         params: [LilaParam],
-        body: [LilaStmt]
+        body: [LoweredStmt]
     ) -> (capturedKeys: Set<CaptureKey>, capturesByNestedFuncIndex: [Int: [CaptureDescriptor]]) {
         var visitor = CaptureVisitor(params: params)
         try! visitor.walk(body)

@@ -853,17 +853,13 @@ extension LilaTypeChecker {
             let rawValExpr: LilaExpr = (args[2].marker == .take) ? .take(args[2].expr) : args[2].expr
             let (valExpr, valType, valIso) = try checkExprFull(rawValExpr, expectedType: elemType.pointeeType ?? elemType, ctx: &ctx)
             if case .selfRef = rawValExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                )
+                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }
             if let origin = valIso {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in buffer"
-                )
+                throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in buffer")
             }
             if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in buffer"
-                )
+                throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "buffer")
             }
             try checkNoLocalInvocationEscape(rawValExpr, context: "buffer", ctx: ctx)
             let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(

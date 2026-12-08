@@ -244,14 +244,14 @@ public final class LilaRunner: Sendable {
     /// - Returns: The integer exit code returned by `main()` (or 0 if `main()` returns `Void`).
     @discardableResult
     public func run(statements: [LilaStmt]) async throws -> Int32 {
-        let checked = try LilaTypeChecker.checkProgramWithWarnings(
+        let checked = try LilaTypeChecker.checkAndLowerProgram(
             statements,
             defaultStrictness: strictness
         )
         for warning in checked.warnings {
             warningHandler(warning)
         }
-        return try await executeCheckedProgram(statements: checked.statements, mainName: checked.mainName)
+        return try await executeCheckedProgram(checked.lowered)
     }
 
     /// Parses, type-checks, lowers, and executes a multi-file LILA program.
@@ -262,7 +262,7 @@ public final class LilaRunner: Sendable {
         sourceRoot: String? = nil
     ) async throws -> Int32 {
         let parsedFiles = try Self.parseSourceFiles(files)
-        let checked = try LilaTypeChecker.checkProgramWithWarnings(
+        let checked = try LilaTypeChecker.checkAndLowerProgram(
             files: parsedFiles,
             requireEntryFile: true,
             stdlibPath: stdlibPath,
@@ -272,10 +272,10 @@ public final class LilaRunner: Sendable {
         for warning in checked.warnings {
             warningHandler(warning)
         }
-        guard let mainName = checked.mainName else {
+        guard checked.mainName != nil else {
             throw LilaCompileError.missingEntryPoint("main")
         }
-        return try await executeCheckedProgram(statements: checked.statements, mainName: mainName)
+        return try await executeCheckedProgram(checked.lowered)
     }
 
     /// Parses and executes a LILA program.
@@ -286,15 +286,14 @@ public final class LilaRunner: Sendable {
     }
 
     private func executeCheckedProgram(
-        statements: [LilaStmt],
-        mainName: String
+        _ loweredProgram: LoweredProgram
     ) async throws -> Int32 {
         let coordinator = LilaThreadCoordinator()
         return try await LilaTaskContext.$coordinator.withValue(coordinator) {
             try await LilaTaskContext.$threadName.withValue("main") {
                 defer { coordinator.cancelAllRemaining() }
 
-                let irModule = try LilaIRLowerer.lowerProgram(statements: statements, mainName: mainName)
+                let irModule = try LilaIRLowerer.lowerProgram(loweredProgram)
                 let bcModule = LilaBytecodeCompiler.compile(irModule)
                 let vm = LilaVM(module: bcModule, mode: .runtime(output: outputHandler), runtimeHost: runtimeHost)
                 return try await vm.runProgram()
@@ -310,12 +309,12 @@ public final class LilaRunner: Sendable {
         strictness: LilaStrictnessLevel? = nil
     ) async throws -> VMValue? {
         let statements = try parseLila(source: source)
-        let (checkedStmts, nextTypeEnv, warnings) = try LilaTypeChecker.checkInteractiveWithWarnings(
+        let checked = try LilaTypeChecker.checkAndLowerInteractive(
             statements,
             in: session.typeEnv,
             defaultStrictness: strictness ?? self.strictness
         )
-        for warning in warnings {
+        for warning in checked.warnings {
             warningHandler(warning)
         }
         let coordinator = LilaThreadCoordinator()
@@ -327,7 +326,10 @@ public final class LilaRunner: Sendable {
                 let snap = state.snapshot()
                 var lastValue: VMValue? = nil
                 do {
-                    let turn = try state.lowerer.lowerInteractiveTurn(statements: checkedStmts)
+                    let turn = try state.lowerer.lowerInteractiveTurn(
+                        statements: checked.lowered,
+                        exprTypes: checked.exprTypes
+                    )
                     LilaBytecodeCompiler.sync(from: turn.module, into: &state.bytecode)
                     state.globals.ensureCapacity(state.bytecode.globals.count)
                     if let entryID = turn.entryFuncID {
@@ -353,7 +355,7 @@ public final class LilaRunner: Sendable {
                     state.restore(snap)
                     throw error
                 }
-                session.typeEnv = nextTypeEnv
+                session.typeEnv = checked.nextTypeEnv
                 return lastValue
             }
         }
@@ -404,14 +406,14 @@ public final class LilaRunner: Sendable {
         strictness: LilaStrictnessLevel = .easy
     ) throws -> String {
         let parsedFiles = try Self.parseSourceFiles(files)
-        let checked = try LilaTypeChecker.checkProgramWithWarnings(
+        let checked = try LilaTypeChecker.checkAndLowerProgram(
             files: parsedFiles,
             requireEntryFile: false,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
             defaultStrictness: strictness
         )
-        let irModule = try LilaIRLowerer.lowerProgram(statements: checked.statements, mainName: checked.mainName)
+        let irModule = try LilaIRLowerer.lowerProgram(checked.lowered)
         if includeBytecode {
             let bc = LilaBytecodeCompiler.compile(irModule)
             return irModule.dump() + "\n\n" + bc.disassemble()

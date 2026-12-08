@@ -287,6 +287,32 @@ public enum LilaTypeChecker {
 
     // MARK: Public Entry Points
 
+    public struct CheckedProgram: Sendable {
+        public let lowered: LoweredProgram
+        public let statements: [LilaStmt]
+        public let mainName: String?
+        public let mainReturnType: LilaType
+        public let warnings: [LilaCompileWarning]
+    }
+
+    /// Type-checks and lowers a complete single-file LILA program, returning `CheckedProgram` with `LoweredProgram` and `CheckedExprTypeTable`.
+    public static func checkAndLowerProgram(
+        _ statements: [LilaStmt],
+        stdlibPath: String? = nil,
+        defaultStrictness: LilaStrictnessLevel = .easy
+    ) throws -> CheckedProgram {
+        let checked = try checkAndLowerProgram(
+            files: [LilaParsedFile(name: "main.lila", statements: statements)],
+            requireEntryFile: true,
+            stdlibPath: stdlibPath,
+            defaultStrictness: defaultStrictness
+        )
+        guard checked.mainName != nil else {
+            throw LilaCompileError.missingEntryPoint("main")
+        }
+        return checked
+    }
+
     /// Type-checks and lowers a complete single-file LILA program, validating top-level declarations and `main()`.
     public static func checkProgram(
         _ statements: [LilaStmt],
@@ -306,9 +332,8 @@ public enum LilaTypeChecker {
         stdlibPath: String? = nil,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
-        let checked = try checkProgramWithWarnings(
-            files: [LilaParsedFile(name: "main.lila", statements: statements)],
-            requireEntryFile: true,
+        let checked = try checkAndLowerProgram(
+            statements,
             stdlibPath: stdlibPath,
             defaultStrictness: defaultStrictness
         )
@@ -343,6 +368,24 @@ public enum LilaTypeChecker {
         sourceRoot: String? = nil,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
+        let checked = try checkAndLowerProgram(
+            files: files,
+            requireEntryFile: requireEntryFile,
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
+            defaultStrictness: defaultStrictness
+        )
+        return (checked.statements, checked.mainName, checked.mainReturnType, checked.warnings)
+    }
+
+    /// Type-checks and lowers a multi-file LILA program into a strictly lowered `LoweredProgram` + `CheckedExprTypeTable`.
+    public static func checkAndLowerProgram(
+        files: [LilaParsedFile],
+        requireEntryFile: Bool = true,
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
+        defaultStrictness: LilaStrictnessLevel = .easy
+    ) throws -> CheckedProgram {
         let resolved = try LilaModuleSystem.compileFiles(
             files,
             requireEntryFile: requireEntryFile,
@@ -369,18 +412,12 @@ public enum LilaTypeChecker {
             isTopLevelProgram: true,
             ctx: &ctx
         )
-        ctx.program.strictness.finalizeScopes(atOrAbove: 0, suppress: false)
-
-        try verifyPublicSignatures(
+        try PostCheckAudits.runProgramAudits(
             tree: resolved.moduleTree,
             env: ctx.program.env,
-            canonicalAliasTargets: resolved.canonicalAliasTargets
+            canonicalAliasTargets: resolved.canonicalAliasTargets,
+            strictness: &ctx.program.strictness
         )
-        try verifySynchronizedDeadlockFreedom(env: ctx.program.env)
-
-        if let strictErr = ctx.program.strictness.errors.first {
-            throw strictErr
-        }
 
         var mainName: String? = nil
         var mainReturnType: LilaType = .void
@@ -415,7 +452,20 @@ public enum LilaTypeChecker {
         }
 
         lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.program.env)
-        return (lowered, mainName, mainReturnType, resolved.warnings + ctx.program.strictness.warnings)
+        let loweredProgram = try LoweredASTBuilder.lowerProgram(
+            statements: lowered,
+            mainName: mainName,
+            mainReturnType: mainReturnType,
+            typeEnv: ctx.program.env,
+            allowComptimeNodes: false
+        )
+        return CheckedProgram(
+            lowered: loweredProgram,
+            statements: lowered,
+            mainName: mainName,
+            mainReturnType: mainReturnType,
+            warnings: resolved.warnings + ctx.program.strictness.warnings
+        )
     }
 
     /// Type-checks and lowers interactive REPL statements against an existing `LilaTypeEnv`.
@@ -440,6 +490,27 @@ public enum LilaTypeChecker {
         stdlibPath: String? = nil,
         defaultStrictness: LilaStrictnessLevel = .easy
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv, warnings: [LilaCompileWarning]) {
+        let checked = try checkAndLowerInteractive(
+            statements,
+            in: typeEnv,
+            stdlibPath: stdlibPath,
+            defaultStrictness: defaultStrictness
+        )
+        return (checked.statements, checked.nextTypeEnv, checked.warnings)
+    }
+
+    public static func checkAndLowerInteractive(
+        _ statements: [LilaStmt],
+        in typeEnv: LilaTypeEnv,
+        stdlibPath: String? = nil,
+        defaultStrictness: LilaStrictnessLevel = .easy
+    ) throws -> (
+        lowered: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable,
+        statements: [LilaStmt],
+        nextTypeEnv: LilaTypeEnv,
+        warnings: [LilaCompileWarning]
+    ) {
         let (preludeProg, turnProg) = try LilaModuleSystem.compileInteractiveTurn(
             statements,
             into: typeEnv.moduleTree,
@@ -467,10 +538,12 @@ public enum LilaTypeChecker {
                 isInteractiveRoot: true,
                 ctx: &ctx
             )
-            try verifyPublicSignatures(
+            try PostCheckAudits.runInteractiveAudits(
                 tree: preludeProg.moduleTree,
                 env: ctx.program.env,
-                canonicalAliasTargets: preludeProg.canonicalAliasTargets
+                canonicalAliasTargets: preludeProg.canonicalAliasTargets,
+                strictness: ctx.program.strictness,
+                checkDeadlocksAndStrictness: false
             )
         }
 
@@ -486,15 +559,13 @@ public enum LilaTypeChecker {
         )
         let turnAll = turnProg.moduleConstStmts + turnProg.entryGlobalStmts + turnProg.otherDeclStmts
         var lowered = try checkStatementList(turnAll, isInteractiveRoot: true, ctx: &ctx)
-        try verifyPublicSignatures(
+        try PostCheckAudits.runInteractiveAudits(
             tree: turnProg.moduleTree,
             env: ctx.program.env,
-            canonicalAliasTargets: turnProg.canonicalAliasTargets
+            canonicalAliasTargets: turnProg.canonicalAliasTargets,
+            strictness: ctx.program.strictness,
+            checkDeadlocksAndStrictness: true
         )
-        try verifySynchronizedDeadlockFreedom(env: ctx.program.env)
-        if let strictErr = ctx.program.strictness.errors.first {
-            throw strictErr
-        }
         lowered = preludeLowered + lowered
         for stmt in lowered {
             if case .funcDecl(_, _, isComptime: true, _, _, _, _, _, _) = stmt {
@@ -510,7 +581,18 @@ public enum LilaTypeChecker {
                 break
             }
         }
-        return (lowered, ctx.program.env, warnings + ctx.program.strictness.warnings)
+        let loweredResult = try LoweredASTBuilder.lowerStatements(
+            lowered,
+            typeEnv: ctx.program.env,
+            allowComptimeNodes: false
+        )
+        return (
+            loweredResult.statements,
+            loweredResult.exprTypes,
+            lowered,
+            ctx.program.env,
+            warnings + ctx.program.strictness.warnings
+        )
     }
 
 }

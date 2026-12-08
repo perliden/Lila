@@ -286,23 +286,11 @@ extension LilaTypeChecker {
         fieldName: String,
         ctx: CheckContext
     ) -> LilaCompileError {
-        if ctx.callable.objectType == objName {
-            if ctx.callable.selfMode == nil {
-                if case .variable(let paramName) = target {
-                    return .isolationError(
-                        "'isolated' field '\(fieldName)' can only be accessed on 'self', not on parameter '\(paramName)'. Access it through a method or declare '\(fieldName)' as 'private'."
-                    )
-                }
-                return .isolationError(
-                    "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self'. Access it through a method or declare '\(fieldName)' as 'private'."
-                )
-            }
-            return .isolationError(
-                "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self', not on another instance. Access it through a method or declare '\(fieldName)' as 'private'."
-            )
-        }
-        return .isolationError(
-            "field '\(fieldName)' of object '\(objName)' is 'isolated' and can only be accessed on 'self' inside '\(objName)'"
+        IsolationTransferValidator.isolatedFieldAccessError(
+            target: target,
+            objName: objName,
+            fieldName: fieldName,
+            ctx: ctx
         )
     }
 
@@ -377,14 +365,14 @@ extension LilaTypeChecker {
                 )
             }
             if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                )
+                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }
             let isLocalMultipleTarget = (binding.type.pointerKind == .local(isMutable: false))
             if let origin = valIsolation {
                 if depth == 0 {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in global variable '\(name)'"
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot be stored in global variable '\(name)'"
                     )
                 }
                 if let escapeCtx = ctx.flow.escapedVariables[targetKey] {
@@ -393,8 +381,9 @@ extension LilaTypeChecker {
                     )
                 }
                 if !isLocalMultipleTarget {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be assigned to variable '\(name)'"
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot be assigned to variable '\(name)'"
                     )
                 }
             }
@@ -414,8 +403,9 @@ extension LilaTypeChecker {
             )
             if let origin = valIsolation,
                finalType.pointerKind != .local(isMutable: false) {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be assigned to variable '\(name)'"
+                throw DiagnosticBuilder.isolatedEscape(
+                    origin: origin,
+                    action: "cannot be assigned to variable '\(name)'"
                 )
             }
             if isLocalMultipleTarget && depth == ctx.program.env.scopes.count - 1 {
@@ -507,16 +497,18 @@ extension LilaTypeChecker {
                 }
                 let (loweredVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: fieldCap.type, ctx: &ctx)
                 if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if let origin = valIsolation {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in field '\(targetType.descriptionName).\(member)'"
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot be stored in field '\(targetType.descriptionName).\(member)'"
                     )
                 }
                 if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in field '\(targetType.descriptionName).\(member)'"
+                    throw DiagnosticBuilder.localTypeCannotBeStored(
+                        type: valType,
+                        container: "field '\(targetType.descriptionName).\(member)'"
                     )
                 }
                 try checkNoLocalInvocationEscape(valueExpr, context: "field '\(targetType.descriptionName).\(member)'", ctx: ctx)
@@ -540,16 +532,18 @@ extension LilaTypeChecker {
                 let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
                 let valProvenance = ctx.lastExprProvenance
                 if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if !structDef.isLocal, let origin = valIsolation {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in field '\(structDef.name).\(member)'"
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot be stored in field '\(structDef.name).\(member)'"
                     )
                 }
                 if !structDef.isLocal && containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in non-local struct field '\(structDef.name).\(member)'"
+                    throw DiagnosticBuilder.localTypeCannotBeStored(
+                        type: valType,
+                        container: "non-local struct field '\(structDef.name).\(member)'"
                     )
                 }
                 if structDef.isLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
@@ -612,16 +606,18 @@ extension LilaTypeChecker {
                 let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
                 let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
                 if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if !objDef.isLocal, let origin = valIsolation {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in field '\(objDef.name).\(member)'"
+                    throw DiagnosticBuilder.isolatedEscape(
+                        origin: origin,
+                        action: "cannot be stored in field '\(objDef.name).\(member)'"
                     )
                 }
                 if !objDef.isLocal && containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in non-local object field '\(objDef.name).\(member)'"
+                    throw DiagnosticBuilder.localTypeCannotBeStored(
+                        type: valType,
+                        container: "non-local object field '\(objDef.name).\(member)'"
                     )
                 }
                 try checkNoLocalInvocationEscape(valueExpr, context: "field '\(objDef.name).\(member)'", ctx: ctx)
@@ -656,24 +652,12 @@ extension LilaTypeChecker {
             }
 
         case .subscriptAssignment(let targetExpr, let indexExpr, let valueExpr):
-            if case .rangeExpr = indexExpr {
-                throw LilaCompileError.pointerError("cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
-                )
-            }
-            if !isUntypedNumericExpr(indexExpr),
-               let knownIdx = inferredPathType(indexExpr, ctx: ctx),
-               case .generic(let idxBase, _) = knownIdx,
-               (idxBase == LilaStdlibNames.range || idxBase == LilaStdlibNames.closedRange) {
-                throw LilaCompileError.pointerError("cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
-                )
-            }
-            _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod("set"), ctx: &ctx)
-            let (loweredCall, _) = try checkExpr(
-                .methodCall(target: targetExpr, method: "set", args: [LilaCallArg(expr: indexExpr), LilaCallArg(expr: valueExpr)]),
-                expectedType: nil,
+            return try RangeAndLoopDesugarer.desugarSubscriptAssignment(
+                targetExpr: targetExpr,
+                indexExpr: indexExpr,
+                valueExpr: valueExpr,
                 ctx: &ctx
             )
-            return .expr(loweredCall)
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
             let (loweredCond, condType) = try checkExpr(condExpr, expectedType: .bool, ctx: &ctx)
@@ -748,7 +732,13 @@ extension LilaTypeChecker {
             return .forRangeLoop(varName: varName, start: checkedStart, end: checkedEnd, isInclusive: isInclusive, body: loweredBody)
 
         case .forEachLoop(let varName, let mode, let collectionExpr, let body):
-            return try checkForEachLoop(varName: varName, mode: mode, collectionExpr: collectionExpr, body: body, ctx: &ctx)
+            return try RangeAndLoopDesugarer.desugarForEachLoop(
+                varName: varName,
+                mode: mode,
+                collectionExpr: collectionExpr,
+                body: body,
+                ctx: &ctx
+            )
 
         case .breakStmt:
             guard ctx.flow.loopDepth > 0 else {
@@ -814,9 +804,7 @@ extension LilaTypeChecker {
                             || containsLocalType(expectedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams))
                         && exprType.pointerKind != .isolated
                     if !allowLocalLifetimeReturn {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be returned"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be returned")
                     }
                 }
                 if ctx.lastExprContainsLocalAccess && isInvocationType(exprType) {
@@ -1193,311 +1181,6 @@ extension LilaTypeChecker {
     }
 
 
-    static func checkForEachLoop(
-        varName: String,
-        mode: LilaForEachMode,
-        collectionExpr: LilaExpr,
-        body: [LilaStmt],
-        ctx: inout CheckContext
-    ) throws -> LilaStmt {
-        ctx.lastExprProvenance = []
-        let (checkedColl, collType, collIsolation) = try checkExprFull(collectionExpr, expectedType: nil, ctx: &ctx)
-        let collProvenance = ctx.lastExprProvenance
-
-        var baseCollType = unwrapPointerPointee(collType)
-        while case .localComposite(let inner) = baseCollType { baseCollType = inner }
-        if case .generic(let rBaseName, let rArgs) = baseCollType,
-           (rBaseName == LilaStdlibNames.range || rBaseName == LilaStdlibNames.closedRange),
-           let rangeElemType = rArgs.first {
-            if mode != .value {
-                throw LilaCompileError.pointerError("cannot use 'for \(mode == .localMutBorrow ? "local mut" : "local")' over scalar range '\(baseCollType.descriptionName)'"
-                )
-            }
-            let rangeVar = ctx.program.env.freshCanonicalName(for: "$__iter_range")
-            ctx.program.env.pushScope()
-            let outerScopeIdx = ctx.program.env.scopes.count - 1
-            ctx.program.env.scopes[outerScopeIdx].variables[rangeVar] = CheckedVarBinding(type: collType, isMutable: false)
-            let checkedStartAccess: LilaExpr
-            let checkedEndAccess: LilaExpr
-            do {
-                (checkedStartAccess, _) = try checkExpr(
-                    .memberAccess(target: .variable(rangeVar), member: "start"),
-                    expectedType: rangeElemType,
-                    ctx: &ctx
-                )
-                (checkedEndAccess, _) = try checkExpr(
-                    .memberAccess(target: .variable(rangeVar), member: "end"),
-                    expectedType: rangeElemType,
-                    ctx: &ctx
-                )
-            } catch {
-                ctx.popScope()
-                throw error
-            }
-            let loweredBody: [LilaStmt]
-            do {
-                loweredBody = try checkLoopBody(body: body, ctx: &ctx) { ctx, bodyScopeIdx in
-                    ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: rangeElemType, isMutable: false)
-                    ctx.program.strictness.registerLocal(
-                        scopeDepth: bodyScopeIdx,
-                        name: varName,
-                        isMutable: false,
-                        isEntryGlobal: false,
-                        type: rangeElemType,
-                        level: ctx.callable.strictness,
-                        trackUnexaminedResult: false
-                    )
-                }
-            } catch {
-                ctx.popScope()
-                throw error
-            }
-            ctx.popScope()
-            return .ifElse(
-                cond: .boolean(true),
-                thenBranch: [
-                    .letDecl(name: rangeVar, type: ctx.program.env.eraseToRuntimeType(collType), value: checkedColl),
-                    .forRangeLoop(
-                        varName: varName,
-                        start: checkedStartAccess,
-                        end: checkedEndAccess,
-                        isInclusive: (rBaseName == LilaStdlibNames.closedRange),
-                        body: loweredBody
-                    )
-                ],
-                elseBranch: nil
-            )
-        }
-
-        if mode != .value {
-            if let syncHit = containsSyncPtr(collType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                throw LilaCompileError.pointerError(
-                    "cannot borrow elements of '\(collType.descriptionName)' (containing '\(syncHit)') in '\(mode == .localMutBorrow ? "for mut" : "for view")'"
-                )
-            }
-            if pathTraversesMultipleMutOrLocalMultiple(collectionExpr, ctx: ctx) {
-                throw LilaCompileError.pointerError("cannot derive a borrowed view through read-only pointer in '\(mode == .localMutBorrow ? "for mut" : "for view")'"
-                )
-            }
-            guard conformsToContiguous(collType, mutable: mode == .localMutBorrow, ctx: ctx) else {
-                let reqName = (mode == .localMutBorrow) ? "MutContiguous<T>" : "Contiguous<T>"
-                var disp = unwrapPointerPointee(collType)
-                while case .localComposite(let inner) = disp { disp = inner }
-                throw LilaCompileError.pointerError("'\(mode == .localMutBorrow ? "for mut" : "for view")' requires explicit conformance to '\(reqName)', found '\(disp.descriptionName)'"
-                )
-            }
-        }
-        if mode == .localMutBorrow {
-            guard isAddressablePath(collectionExpr, ctx: ctx) else {
-                throw LilaCompileError.pointerError("cannot mutably borrow elements of a temporary expression in 'for mut'"
-                )
-            }
-            guard isAddressablePathMutable(collectionExpr, ctx: ctx) == .ordinaryVar else {
-                throw LilaCompileError.pointerError("cannot mutably borrow elements of read-only '\(collType.descriptionName)' in 'for mut'"
-                )
-            }
-        }
-
-        let iterPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
-        if let iterPath {
-            try checkBorrowLocks(accessing: iterPath, through: collectionExpr, isWrite: mode == .localMutBorrow, ctx: ctx)
-        }
-        for root in collProvenance where root.path.rootScopeDepth != tempRootDepth {
-            try checkBorrowLocks(accessing: root.path, through: collectionExpr, isWrite: mode == .localMutBorrow, ctx: ctx)
-        }
-
-        func canBorrowInPlace(_ e: LilaExpr) -> Bool {
-            switch e {
-            case .variable, .selfRef:
-                return true
-            case .memberAccess(let inner, _):
-                return canBorrowInPlace(inner)
-            default:
-                return false
-            }
-        }
-        let borrowInPlace = canBorrowInPlace(collectionExpr)
-            && (collType.isPointer || isNonCopyable(collType, ctx: ctx) || collIsolation != nil || mode != .value)
-        let finalColl: LilaExpr
-        if borrowInPlace {
-            finalColl = checkedColl
-        } else {
-            if let origin = collIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be copied into a 'for..in' loop"
-                )
-            }
-            (finalColl, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: collectionExpr,
-                loweredValue: checkedColl,
-                inferredType: collType,
-                targetType: nil,
-                isMutableBinding: false,
-                contextDesc: "for..in collection",
-                ctx: &ctx
-            )
-        }
-        let collVar = ctx.program.env.freshCanonicalName(for: "$__iter_coll")
-        let lenVar = ctx.program.env.freshCanonicalName(for: "$__iter_len")
-        let idxVar = ctx.program.env.freshCanonicalName(for: "$__iter_idx")
-
-        ctx.program.env.pushScope()
-        let outerScopeIdx = ctx.program.env.scopes.count - 1
-        if !borrowInPlace {
-            ctx.program.env.scopes[outerScopeIdx].variables[collVar] = CheckedVarBinding(
-                type: collType,
-                isMutable: false,
-                localProvenance: collProvenance
-            )
-        }
-        let iterTargetExpr: LilaExpr = borrowInPlace ? collectionExpr : .variable(collVar)
-
-        let checkedCountCall: LilaExpr
-        let countType: LilaType
-        do {
-            (checkedCountCall, countType) = try checkExpr(
-                .methodCall(target: iterTargetExpr, method: "count", args: []),
-                expectedType: .int64,
-                ctx: &ctx
-            )
-        } catch {
-            ctx.popScope()
-            throw error
-        }
-        guard countType == .int64 else {
-            ctx.popScope()
-            throw LilaCompileError.typeMismatch(expected: "Int64", actual: countType.descriptionName)
-        }
-
-        ctx.program.env.scopes[outerScopeIdx].variables[lenVar] = CheckedVarBinding(type: .int64, isMutable: false)
-        ctx.program.env.scopes[outerScopeIdx].variables[idxVar] = CheckedVarBinding(type: .int64, isMutable: false)
-
-        let elemMethodName: String = {
-            switch mode {
-            case .value: return "get"
-            case .localBorrow: return "at"
-            case .localMutBorrow: return "atMut"
-            }
-        }()
-        let checkedElemCall: LilaExpr
-        let elemType: LilaType
-        do {
-            (checkedElemCall, elemType) = try checkExpr(
-                .methodCall(target: iterTargetExpr, method: elemMethodName, args: [LilaCallArg(expr: .variable(idxVar))]),
-                expectedType: nil,
-                ctx: &ctx
-            )
-        } catch {
-            ctx.popScope()
-            throw error
-        }
-        if mode == .value {
-            if let origin = collIsolation, !isCopyableAndPointerFree(elemType, ctx: ctx) {
-                ctx.popScope()
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot expose element of type '\(elemType.descriptionName)' in 'for..in'"
-                )
-            }
-            if isNonCopyable(elemType, ctx: ctx) {
-                ctx.popScope()
-                throw LilaCompileError.pointerError("cannot copy non-copyable element of type '\(elemType.descriptionName)' in 'for..in' loop"
-                )
-            }
-        }
-
-        let lockMode: BorrowLockMode = (mode == .localMutBorrow) ? .exclusive : .read
-        var rawLockRoots: [ProvenanceRoot] = collProvenance.map {
-            ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read)
-        }
-        if let iterPath {
-            rawLockRoots.append(ProvenanceRoot(path: iterPath, mode: lockMode))
-        }
-        let loopLockRoots = mergeProvenanceRoots(rawLockRoots)
-        let elemProvenance: [ProvenanceRoot] = {
-            if mode == .value { return [] }
-            if borrowInPlace { return loopLockRoots }
-            if !collProvenance.isEmpty { return loopLockRoots }
-            return [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)]
-        }()
-        let elemIsolation: IsolationOrigin? = (mode != .value && collIsolation != nil && !isCopyableAndPointerFree(elemType, ctx: ctx))
-            ? collIsolation
-            : nil
-        let addedLoopLock = !loopLockRoots.isEmpty
-
-        let loweredBody: [LilaStmt]
-        do {
-            loweredBody = try checkLoopBody(
-                body: body,
-                ctx: &ctx,
-                setupScope: { ctx, bodyScopeIdx in
-                    ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(
-                        type: elemType,
-                        isMutable: false,
-                        localProvenance: elemProvenance,
-                        isolationOrigin: elemIsolation
-                    )
-                    ctx.program.strictness.registerLocal(
-                        scopeDepth: bodyScopeIdx,
-                        name: varName,
-                        isMutable: false,
-                        isEntryGlobal: false,
-                        type: elemType,
-                        level: ctx.callable.strictness,
-                        trackUnexaminedResult: false
-                    )
-                    if let iterPath {
-                        ctx.flow.iteratedPaths.append(iterPath)
-                    }
-                    if addedLoopLock {
-                        ctx.flow.activeBorrowLocks.append(
-                            ActiveBorrowLock(ownerScopeDepth: bodyScopeIdx, ownerVarName: varName, ownerPath: nil, roots: loopLockRoots)
-                        )
-                    }
-                },
-                cleanupScope: { ctx, bodyScopeIdx in
-                    if addedLoopLock {
-                        ctx.flow.activeBorrowLocks.removeAll { $0.ownerScopeDepth == bodyScopeIdx && $0.ownerVarName == varName }
-                    }
-                    if iterPath != nil {
-                        ctx.flow.iteratedPaths.removeLast()
-                    }
-                }
-            )
-        } catch {
-            ctx.popScope()
-            throw error
-        }
-        ctx.popScope()
-
-        let erasedCollType = ctx.program.env.eraseToRuntimeType(collType)
-        let erasedElemType = ctx.program.env.eraseToRuntimeType(elemType)
-        let loopStmt: LilaStmt = .forLoop(
-            varName: idxVar,
-            start: .int64(0),
-            end: .binary(op: .subtract, lhs: .variable(lenVar), rhs: .int64(1)),
-            body: [
-                .letDecl(name: varName, type: erasedElemType, value: checkedElemCall),
-            ] + loweredBody
-        )
-        let guardedLoop: LilaStmt = .ifElse(
-            cond: .binary(op: .greaterThan, lhs: .variable(lenVar), rhs: .int64(0)),
-            thenBranch: [loopStmt],
-            elseBranch: nil
-        )
-        let thenStmts: [LilaStmt] = borrowInPlace
-            ? [.letDecl(name: lenVar, type: .int64, value: checkedCountCall), guardedLoop]
-            : [
-                .letDecl(name: collVar, type: erasedCollType, value: finalColl),
-                .letDecl(name: lenVar, type: .int64, value: checkedCountCall),
-                guardedLoop,
-            ]
-        return .ifElse(
-            cond: .boolean(true),
-            thenBranch: thenStmts,
-            elseBranch: nil
-        )
-    }
-
     static func isInvocationType(_ type: LilaType) -> Bool {
         if case .pointer(_, .invocation) = type { return true }
         return false
@@ -1572,9 +1255,7 @@ extension LilaTypeChecker {
             }
         }
         if let origin = innerIso {
-            throw LilaCompileError.isolationError(
-                "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be bound to 'mut' alias '\(varName)'"
-            )
+            throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be bound to 'mut' alias '\(varName)'")
         }
         if let p = resolveAccessPath(for: inner, ctx: ctx) {
             prov.append(ProvenanceRoot(path: p, mode: .exclusive))
@@ -1760,13 +1441,10 @@ extension LilaTypeChecker {
                 )
             }
             if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                )
+                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }
             if let origin = valIsolation, scopeIdx == 0 {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in global variable '\(name)'"
-                )
+                throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in global variable '\(name)'")
             }
             let (transferredVal, transferredType, transferredOrigin) = try checkAndLowerPointerValueTransfer(
                 rawValueExpr: valueExpr,
@@ -1789,9 +1467,7 @@ extension LilaTypeChecker {
             if let origin = valIsolation {
                 let isAllowedLocalViewAlias = finalType.pointerKind == .local(isMutable: false)
                 if !isAllowedLocalViewAlias {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in variable '\(name)'"
-                    )
+                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in variable '\(name)'")
                 }
             }
             if resolvedAnnotation == nil {

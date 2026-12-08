@@ -112,8 +112,12 @@ extension LilaTypeChecker {
                         : .field(owner: type.descriptionName, name: f.name)
                     try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
                     if let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw LilaCompileError.pointerError(
-                            "user-defined struct '\(type.descriptionName)' cannot store '\(syncHit)' in field '\(f.name)'"
+                        throw DiagnosticBuilder.cannotStoreSyncPtr(
+                            kind: "struct",
+                            typeName: type.descriptionName,
+                            memberKind: "field",
+                            memberName: f.name,
+                            syncHit: syncHit
                         )
                     }
                     try ensureTypeReady(f.type, ctx: &ctx)
@@ -298,8 +302,12 @@ extension LilaTypeChecker {
                     for f in v.fields {
                         if !uDef.isBuiltIn,
                            let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                            throw LilaCompileError.pointerError(
-                                "user-defined union '\(type.descriptionName)' cannot store '\(syncHit)' in variant '\(v.name).\(f.name)'"
+                            throw DiagnosticBuilder.cannotStoreSyncPtr(
+                                kind: "union",
+                                typeName: type.descriptionName,
+                                memberKind: "variant",
+                                memberName: "\(v.name).\(f.name)",
+                                syncHit: syncHit
                             )
                         }
                         try ensureTypeReady(f.type, ctx: &ctx)
@@ -636,8 +644,12 @@ extension LilaTypeChecker {
                         }
                         if ![LilaStdlibNames.array, LilaStdlibNames.fixedArray].contains(baseName),
                            let syncHit = containsSyncPtr(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                            throw LilaCompileError.pointerError(
-                                "user-defined object '\(type.descriptionName)' cannot store '\(syncHit)' in field '\(field.name)'"
+                            throw DiagnosticBuilder.cannotStoreSyncPtr(
+                                kind: "object",
+                                typeName: type.descriptionName,
+                                memberKind: "field",
+                                memberName: field.name,
+                                syncHit: syncHit
                             )
                         }
                         try ensureTypeReady(field.type, ctx: &ctx)
@@ -663,8 +675,9 @@ extension LilaTypeChecker {
                             let expectedDefaultType = field.type.pointeeType ?? field.type
                             let (checkedDefault, defaultType, defaultIso) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
                             if let origin = defaultIso {
-                                throw LilaCompileError.isolationError(
-                                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be used as default initializer for field '\(type.descriptionName).\(field.name)'"
+                                throw DiagnosticBuilder.isolatedEscape(
+                                    origin: origin,
+                                    action: "cannot be used as default initializer for field '\(type.descriptionName).\(field.name)'"
                                 )
                             }
                             let (finalDefault, _, _) = try checkAndLowerPointerValueTransfer(

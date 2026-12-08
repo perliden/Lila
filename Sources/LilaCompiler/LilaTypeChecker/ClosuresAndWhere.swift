@@ -145,9 +145,7 @@ extension LilaTypeChecker {
             )
         }
         if let origin = isolation {
-            throw LilaCompileError.isolationError(
-                "closures in v1 cannot capture isolated variable '\(pathDesc)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)')"
-            )
+            throw DiagnosticBuilder.closureCannotCaptureIsolated(varName: pathDesc, origin: origin)
         }
         if case .pointer(let pKind, _) = capType {
             if pKind.isLocal {
@@ -326,10 +324,10 @@ extension LilaTypeChecker {
             switch cap {
             case .moveVar(let varName):
                 guard introducedNames.insert(varName).inserted else {
-                    throw LilaCompileError.closureError("duplicate capture '\(varName)' in closure capture list")
+                    throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
                 }
                 if paramNameSet.contains(varName) {
-                    throw LilaCompileError.closureError("closure capture '\(varName)' conflicts with parameter name '\(varName)'")
+                    throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: varName, isAlias: false)
                 }
                 guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
                     throw LilaCompileError.undefinedVariable(varName)
@@ -361,9 +359,7 @@ extension LilaTypeChecker {
                     ctx: ctx
                 )
                 if let isoOrigin = ctx.flow.isolatedVariables[varKey] ?? binding.isolationOrigin {
-                    throw LilaCompileError.isolationError(
-                        "closures in v1 cannot capture isolated variable '\(varName)' (from 'isolated' field '\(isoOrigin.fieldName)' of '\(isoOrigin.objectName)')"
-                    )
+                    throw DiagnosticBuilder.closureCannotCaptureIsolated(varName: varName, origin: isoOrigin)
                 }
                 if containsSynchronizedObject(binding.type, env: ctx.program.env) {
                     throw LilaCompileError.closureError(
@@ -428,10 +424,10 @@ extension LilaTypeChecker {
 
             case .aliasPath(let alias, let segs):
                 guard introducedNames.insert(alias).inserted else {
-                    throw LilaCompileError.closureError("duplicate capture name or alias '\(alias)' in closure capture list")
+                    throw DiagnosticBuilder.duplicateClosureCapture(name: alias, isAlias: true)
                 }
                 if paramNameSet.contains(alias) {
-                    throw LilaCompileError.closureError("closure capture alias '\(alias)' conflicts with parameter name '\(alias)'")
+                    throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: alias, isAlias: true)
                 }
                 let pathDesc = segs.joined(separator: ".")
                 let (loweredInit, capType, capIso) = try checkCapturePathExpr(segs, ctx: &ctx)
@@ -457,15 +453,15 @@ extension LilaTypeChecker {
             case .copyPath(let segs):
                 let pathDesc = segs.joined(separator: ".")
                 guard capturedPathKeys.insert(segs).inserted else {
-                    throw LilaCompileError.closureError("duplicate capture '\(pathDesc)' in closure capture list")
+                    throw DiagnosticBuilder.duplicateClosureCapture(name: pathDesc, isAlias: false)
                 }
                 if segs.count == 1 && segs[0] != "self" {
                     let varName = segs[0]
                     guard introducedNames.insert(varName).inserted else {
-                        throw LilaCompileError.closureError("duplicate capture '\(varName)' in closure capture list")
+                        throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
                     }
                     if paramNameSet.contains(varName) {
-                        throw LilaCompileError.closureError("closure capture '\(varName)' conflicts with parameter name '\(varName)'")
+                        throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: varName, isAlias: false)
                     }
                     if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) {
                         try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
@@ -669,42 +665,17 @@ extension LilaTypeChecker {
             }
         }
 
-        let closureAnnotations = LilaAnnotations(
-            sideEffects: finalIsPure ? nil : LilaEffectSet.none,
-            isPure: finalIsPure
-        )
-        let fnType = LilaType.function(
-            params: resolvedParams.map(\.type),
-            returnType: finalReturnType,
-            effects: .none,
-            isPure: finalIsPure
-        )
-        let erasedParams = resolvedParams.map {
-            LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
-        }
-        let erasedReturn = ctx.program.env.eraseToRuntimeType(finalReturnType)
-        let rawClosureExpr: LilaExpr = .loweredClosure(
+        return ClosureLifter.buildLoweredClosure(
             name: closureFnName,
-            annotations: closureAnnotations,
+            isPure: finalIsPure,
             captures: loweredCaptures,
-            params: erasedParams,
-            returnType: erasedReturn,
-            body: loweredBody
+            params: resolvedParams,
+            returnType: finalReturnType,
+            body: loweredBody,
+            capturesLocalPtr: capturesLocalPtr,
+            capturesSinglePtr: capturesSinglePtr,
+            env: ctx.program.env
         )
-
-        // Determine closure value type according to CLOSURES.md Section 5 pointer matrix:
-        // - captures local ptr -> local ptr FnType
-        // - captures single [mut] ptr, OR (!finalIsPure && !captures.isEmpty) -> single ptr FnType
-        // - otherwise (non-capturing OR @pure with values/multiple ptr only) -> copyable FnType
-        if capturesLocalPtr {
-            let localPtrType = LilaType.pointer(.local(isMutable: false), fnType)
-            return (.allocPointer(kind: .local(isMutable: false), value: rawClosureExpr), localPtrType)
-        } else if capturesSinglePtr || (!finalIsPure && !captures.isEmpty) {
-            let singlePtrType = LilaType.pointer(.single(isMutable: false), fnType)
-            return (.allocPointer(kind: .single(isMutable: false), value: rawClosureExpr), singlePtrType)
-        } else {
-            return (rawClosureExpr, fnType)
-        }
     }
 
     static func checkClosureDeclStmt(
@@ -742,27 +713,12 @@ extension LilaTypeChecker {
             nameHint: name,
             ctx: &ctx
         )
-        if closureType.pointerKind?.isLocal == true {
-            throw LilaCompileError.pointerError("local closure '\(name)' cannot escape into variable binding"
-            )
-        }
-        try forbidComptimeOnlyTypeAtRuntime(closureType, contextDesc: "closure '\(name)'", allowComptimeOnly: ctx.callable.isInComptimeContext)
-
-        ctx.program.env.scopes[scopeIdx].variables[name] = CheckedVarBinding(
-            type: closureType,
-            isMutable: false
-        )
-        ctx.program.strictness.registerLocal(
-            scopeDepth: scopeIdx,
+        return try ClosureLifter.lowerClosureDeclBinding(
             name: name,
-            isMutable: false,
-            isEntryGlobal: (scopeIdx == 0),
-            type: closureType,
-            level: ctx.callable.strictness,
-            trackUnexaminedResult: false
+            loweredClosure: loweredClosure,
+            closureType: closureType,
+            ctx: &ctx
         )
-        let erasedType = ctx.program.env.eraseToRuntimeType(closureType)
-        return .letDecl(name: name, type: erasedType, value: loweredClosure)
     }
 
     static func resolvePendingStmtWhereDecl(

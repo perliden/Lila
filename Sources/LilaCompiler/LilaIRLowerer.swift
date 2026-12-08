@@ -24,27 +24,29 @@ public enum LilaIRLowererError: Error, Equatable, Sendable, CustomStringConverti
 
 public final class LilaIRLowerer {
     public internal(set) var module: IRModule
+    var exprTypes = CheckedExprTypeTable()
+    var nextExprID: Int = 0
 
     // Track object AST definitions for field default expressions & metadata
-    var structASTDecls: [String: (fields: [LilaStructField], deinitBody: [LilaStmt]?)] = [:]
+    var structASTDecls: [String: (fields: [LilaStructField], deinitBody: [LoweredStmt]?)] = [:]
     var objectASTDecls: [String: (
         isSynchronized: Bool,
         isIsolated: Bool,
-        fields: [LilaObjectField],
-        initializer: LilaObjectInit?,
-        deinitBody: [LilaStmt]?,
-        methods: [LilaObjectMethod]
+        fields: [LoweredObjectField],
+        initializer: LoweredObjectInit?,
+        deinitBody: [LoweredStmt]?,
+        methods: [LoweredObjectMethod]
     )] = [:]
 
     enum PendingInit {
-        case global(id: IRGlobalID, name: String, type: LilaType, expr: LilaExpr)
-        case fieldDefault(funcID: IRFuncID, type: LilaType, expr: LilaExpr)
+        case global(id: IRGlobalID, name: String, type: LilaType, expr: LoweredExpr)
+        case fieldDefault(funcID: IRFuncID, type: LilaType, expr: LoweredExpr)
     }
 
     struct PendingFuncBody {
         let funcID: IRFuncID
         let params: [LilaParam]
-        let body: [LilaStmt]
+        let body: [LoweredStmt]
         let selfContext: SelfContext?
         let comptimeInvParams: [String: InvocationDescriptor]
     }
@@ -107,20 +109,24 @@ public final class LilaIRLowerer {
 
     public struct Snapshot {
         let module: IRModule
-        let structASTDecls: [String: (fields: [LilaStructField], deinitBody: [LilaStmt]?)]
+        let exprTypes: CheckedExprTypeTable
+        let nextExprID: Int
+        let structASTDecls: [String: (fields: [LilaStructField], deinitBody: [LoweredStmt]?)]
         let objectASTDecls: [String: (
             isSynchronized: Bool,
             isIsolated: Bool,
-            fields: [LilaObjectField],
-            initializer: LilaObjectInit?,
-            deinitBody: [LilaStmt]?,
-            methods: [LilaObjectMethod]
+            fields: [LoweredObjectField],
+            initializer: LoweredObjectInit?,
+            deinitBody: [LoweredStmt]?,
+            methods: [LoweredObjectMethod]
         )]
     }
 
     public func snapshot() -> Snapshot {
         Snapshot(
             module: module,
+            exprTypes: exprTypes,
+            nextExprID: nextExprID,
             structASTDecls: structASTDecls,
             objectASTDecls: objectASTDecls
         )
@@ -128,6 +134,8 @@ public final class LilaIRLowerer {
 
     public func restore(_ snap: Snapshot) {
         self.module = snap.module
+        self.exprTypes = snap.exprTypes
+        self.nextExprID = snap.nextExprID
         self.structASTDecls = snap.structASTDecls
         self.objectASTDecls = snap.objectASTDecls
         self.pendingFuncBodies.removeAll()
@@ -137,10 +145,9 @@ public final class LilaIRLowerer {
 
     // MARK: - Top-Level Entry Points
 
-    /// Lowers a complete checked program AST into an `IRModule`.
+    /// Lowers a strictly lowered `LoweredProgram` (with `CheckedExprTypeTable`) into an `IRModule`.
     public static func lowerProgram(
-        statements: [LilaStmt],
-        mainName: String?,
+        _ program: LoweredProgram,
         specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:],
         comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     ) throws -> IRModule {
@@ -148,29 +155,50 @@ public final class LilaIRLowerer {
             specializedInvocationParams: specializedInvocationParams,
             comptimeInvocationLiterals: comptimeInvocationLiterals
         )
-        try lowerer.registerTopLevelAndNestedTypes(in: statements, includeTopLevelFunctions: true)
+        lowerer.exprTypes.merge(program.exprTypes)
+        lowerer.nextExprID = max(lowerer.nextExprID, program.exprTypes.maxID + 1)
+        try lowerer.registerTopLevelAndNestedTypes(in: program.statements, includeTopLevelFunctions: true)
         try lowerer.lowerAllPending()
-        if let mainName, let fid = lowerer.module.funcIDByName[mainName] {
+        if let mainName = program.mainName, let fid = lowerer.module.funcIDByName[mainName] {
             lowerer.module.mainFuncID = fid
         }
         return lowerer.module
     }
 
+    /// Lowers a complete checked program AST into an `IRModule` (convenience wrapper over `LoweredASTBuilder`).
+    public static func lowerProgram(
+        statements: [LilaStmt],
+        mainName: String?,
+        specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:],
+        comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
+    ) throws -> IRModule {
+        let lowered = try LoweredASTBuilder.lowerProgram(
+            statements: statements,
+            mainName: mainName,
+            allowComptimeNodes: false
+        )
+        return try lowerProgram(
+            lowered,
+            specializedInvocationParams: specializedInvocationParams,
+            comptimeInvocationLiterals: comptimeInvocationLiterals
+        )
+    }
+
     /// Incrementally lowers a batch of REPL statements into an existing `IRModule`,
     /// returning the new module and an optional turn entry function ID plus whether its last statement is an expression value to print.
     public func lowerInteractiveTurn(
-        statements: [LilaStmt]
+        statements: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable
     ) throws -> (module: IRModule, entryFuncID: IRFuncID?, printsLastExpr: Bool) {
-        var declStmts: [LilaStmt] = []
-        var execStmts: [LilaStmt] = []
+        self.exprTypes.merge(exprTypes)
+        self.nextExprID = max(self.nextExprID, exprTypes.maxID + 1)
+
+        var declStmts: [LoweredStmt] = []
+        var execStmts: [LoweredStmt] = []
         for stmt in statements {
             switch stmt {
-            case .structDecl, .unionDecl, .objectDecl, .funcDecl:
+            case .structDecl, .unionDecl, .objectDecl, .funcDecl, .letDecl, .varDecl:
                 declStmts.append(stmt)
-            case .letDecl, .varDecl:
-                declStmts.append(stmt)
-            case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl, .openDecl, .moduleHeader, .moduleDecl, .strictnessDirective, .documented:
-                break
             default:
                 execStmts.append(stmt)
             }
@@ -220,6 +248,43 @@ public final class LilaIRLowerer {
         return (module, entryFuncID, printsLastExpr)
     }
 
+    public func lowerInteractiveTurn(
+        statements: [LilaStmt]
+    ) throws -> (module: IRModule, entryFuncID: IRFuncID?, printsLastExpr: Bool) {
+        let converted = try LoweredASTBuilder.lowerStatements(
+            statements,
+            existingModule: module,
+            allowComptimeNodes: false,
+            startingExprID: nextExprID
+        )
+        return try lowerInteractiveTurn(statements: converted.statements, exprTypes: converted.exprTypes)
+    }
+
+    /// Registers comptime declarations/functions from lowered AST onto the shared `IRModule`.
+    public func registerComptimeEnvironment(
+        declarations: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable,
+        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
+    ) throws {
+        self.exprTypes.merge(exprTypes)
+        self.nextExprID = max(self.nextExprID, exprTypes.maxID + 1)
+        try registerTopLevelAndNestedTypes(in: declarations, includeTopLevelFunctions: true)
+        registerBuiltInReflectArrayLayouts()
+        for g in externalGlobals where module.globalIDByName[g.name] == nil {
+            let gid = module.globals.count
+            module.globals.append(IRGlobal(
+                id: gid,
+                name: g.name,
+                type: g.type,
+                irType: module.lowerType(g.type),
+                isMutable: g.isMutable,
+                initFunc: nil
+            ))
+            module.globalIDByName[g.name] = gid
+        }
+        try lowerAllPending()
+    }
+
     /// Registers comptime declarations/functions from a `LilaTypeEnv` and lowers them onto the shared `IRModule`.
     public func registerComptimeEnvironment(
         declarations: [LilaStmt],
@@ -242,25 +307,27 @@ public final class LilaIRLowerer {
                 ))
             }
         }
-        try registerTopLevelAndNestedTypes(in: declarations + extraDecls, includeTopLevelFunctions: true)
-        registerBuiltInReflectArrayLayouts()
-        for g in externalGlobals where module.globalIDByName[g.name] == nil {
-            let gid = module.globals.count
-            module.globals.append(IRGlobal(
-                id: gid,
-                name: g.name,
-                type: g.type,
-                irType: module.lowerType(g.type),
-                isMutable: g.isMutable,
-                initFunc: nil
-            ))
-            module.globalIDByName[g.name] = gid
-        }
-        try lowerAllPending()
+        let converted = try LoweredASTBuilder.lowerStatements(
+            declarations + extraDecls,
+            existingModule: module,
+            allowComptimeNodes: true,
+            startingExprID: nextExprID
+        )
+        try registerComptimeEnvironment(
+            declarations: converted.statements,
+            exprTypes: converted.exprTypes,
+            externalGlobals: externalGlobals
+        )
     }
 
-    /// Compiles a single `comptime { ... }` block as an entry thunk on the shared `IRModule`.
-    public func compileComptimeBlock(_ body: [LilaStmt], invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
+    /// Compiles a single lowered `comptime { ... }` block as an entry thunk on the shared `IRModule`.
+    public func compileComptimeBlock(
+        _ body: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable,
+        invParams: [String: InvocationDescriptor] = [:]
+    ) throws -> IRFuncID {
+        self.exprTypes.merge(exprTypes)
+        self.nextExprID = max(self.nextExprID, exprTypes.maxID + 1)
         let name = "__comptime_block_\(module.functions.count)"
         let funcID = allocateFunctionStub(
             name: name,
@@ -285,8 +352,24 @@ public final class LilaIRLowerer {
         return funcID
     }
 
-    /// Compiles a single `comptime <expr>` expression as an entry thunk returning the evaluated value.
-    public func compileComptimeExpr(_ expr: LilaExpr, invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
+    public func compileComptimeBlock(_ body: [LilaStmt], invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
+        let converted = try LoweredASTBuilder.lowerStatements(
+            body,
+            existingModule: module,
+            allowComptimeNodes: true,
+            startingExprID: nextExprID
+        )
+        return try compileComptimeBlock(converted.statements, exprTypes: converted.exprTypes, invParams: invParams)
+    }
+
+    /// Compiles a single lowered `comptime <expr>` expression as an entry thunk returning the evaluated value.
+    public func compileComptimeExpr(
+        _ expr: LoweredExpr,
+        exprTypes: CheckedExprTypeTable,
+        invParams: [String: InvocationDescriptor] = [:]
+    ) throws -> IRFuncID {
+        self.exprTypes.merge(exprTypes)
+        self.nextExprID = max(self.nextExprID, exprTypes.maxID + 1)
         let name = "__comptime_expr_\(module.functions.count)"
         let funcID = allocateFunctionStub(
             name: name,
@@ -311,9 +394,19 @@ public final class LilaIRLowerer {
         return funcID
     }
 
+    public func compileComptimeExpr(_ expr: LilaExpr, invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
+        let converted = try LoweredASTBuilder.lowerExpr(
+            expr,
+            existingModule: module,
+            allowComptimeNodes: true,
+            startingExprID: nextExprID
+        )
+        return try compileComptimeExpr(converted.expr, exprTypes: converted.exprTypes, invParams: invParams)
+    }
+
     // MARK: - Registration Pass
 
-    func registerTopLevelAndNestedTypes(in statements: [LilaStmt], includeTopLevelFunctions: Bool) throws {
+    func registerTopLevelAndNestedTypes(in statements: [LoweredStmt], includeTopLevelFunctions: Bool) throws {
         // 1. Register struct/union/object skeletons first (so mutual references resolve)
         scanAndRegisterTypeSkeletons(in: statements)
         // 2. Populate fields/variants & register init/deinit/method stubs
@@ -324,7 +417,7 @@ public final class LilaIRLowerer {
         if includeTopLevelFunctions {
             for stmt in statements {
                 switch stmt {
-                case .funcDecl(_, let annotations, let isComptime, let name, _, let params, let returnType, let body, _):
+                case .funcDecl(_, let annotations, let isComptime, let name, let params, let returnType, let body):
                     if module.funcIDByName[name] != nil { continue }
                     let defaultEff: LilaEffectSet = (name == "main") ? .all : .none
                     let irParams = params.map {
@@ -363,29 +456,28 @@ public final class LilaIRLowerer {
         }
     }
 
-    private func registerGlobal(name: String, type: LilaType?, valueExpr: LilaExpr, isMutable: Bool) {
+    private func registerGlobal(name: String, type: LilaType, valueExpr: LoweredExpr, isMutable: Bool) {
         guard module.globalIDByName[name] == nil else { return }
-        let gType = type ?? inferExprType(valueExpr)
         let gid = module.globals.count
         module.globals.append(IRGlobal(
             id: gid,
             name: name,
-            type: gType,
-            irType: module.lowerType(gType),
+            type: type,
+            irType: module.lowerType(type),
             isMutable: isMutable,
             initFunc: nil
         ))
         module.globalIDByName[name] = gid
         module.globalInitOrder.append(gid)
-        pendingGlobalInits.append(.global(id: gid, name: name, type: gType, expr: valueExpr))
+        pendingGlobalInits.append(.global(id: gid, name: name, type: type, expr: valueExpr))
     }
 
-    private struct TypeSkeletonScanner: LilaASTVisitor {
+    private struct TypeSkeletonScanner: LoweredASTVisitor {
         unowned let lowerer: LilaIRLowerer
 
-        mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+        mutating func visitStmt(_ stmt: LoweredStmt) throws -> Bool {
             switch stmt {
-            case .structDecl(_, _, let name, _, _, let fields, let deinitBody):
+            case .structDecl(_, _, let name, let fields, let deinitBody):
                 if lowerer.module.structIDByName[name] == nil {
                     let id = lowerer.module.structs.count
                     lowerer.module.structs.append(IRStructLayout(id: id, name: name, fields: []))
@@ -393,7 +485,7 @@ public final class LilaIRLowerer {
                     lowerer.structASTDecls[name] = (fields, deinitBody)
                 }
                 return false
-            case .unionDecl(_, _, let name, _, _, let variants, _, let methods, _):
+            case .unionDecl(_, _, let name, let variants, let methods):
                 if lowerer.module.unionIDByName[name] == nil {
                     let id = lowerer.module.unions.count
                     lowerer.module.unions.append(IRUnionLayout(id: id, name: name, variants: []))
@@ -401,7 +493,7 @@ public final class LilaIRLowerer {
                     lowerer.pendingUnionDefs.append((id, name, variants, methods))
                 }
                 return false
-            case .objectDecl(_, _, let isSync, let isIsolated, _, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _, _):
+            case .objectDecl(_, _, let isSync, let isIsolated, _, let name, let fields, let initializer, let deinitDecl, let methods):
                 if lowerer.module.objectIDByName[name] == nil {
                     let id = lowerer.module.objects.count
                     lowerer.module.objects.append(IRObjectLayout(
@@ -424,12 +516,12 @@ public final class LilaIRLowerer {
         }
     }
 
-    func scanAndRegisterTypeSkeletons(in stmts: [LilaStmt]) {
+    func scanAndRegisterTypeSkeletons(in stmts: [LoweredStmt]) {
         var scanner = TypeSkeletonScanner(lowerer: self)
         try! scanner.walk(stmts)
     }
 
-    var pendingUnionDefs: [(id: IRTypeID, name: String, variants: [LilaUnionVariant], methods: [LilaObjectMethod])] = []
+    var pendingUnionDefs: [(id: IRTypeID, name: String, variants: [LilaUnionVariant], methods: [LoweredObjectMethod])] = []
 
     func populateRegisteredTypes() throws {
         for (name, def) in structASTDecls where module.structs[module.structIDByName[name]!].fields.isEmpty && !def.fields.isEmpty {
@@ -685,7 +777,7 @@ public final class LilaIRLowerer {
             for initItem in globalsToLower {
                 let fid: IRFuncID
                 let initType: LilaType
-                let initExpr: LilaExpr
+                let initExpr: LoweredExpr
                 switch initItem {
                 case .global(let gid, let name, let type, let expr):
                     let initName = "__global_init_\(name)"
@@ -769,8 +861,8 @@ public final class LilaIRLowerer {
         return id
     }
 
-    static func isDivergingExpr(_ expr: LilaExpr) -> Bool {
-        switch expr {
+    static func isDivergingExpr(_ expr: LoweredExpr) -> Bool {
+        switch expr.kind {
         case .compileError:
             return true
         case .intrinsicCall(let n, _, _):
@@ -779,55 +871,6 @@ public final class LilaIRLowerer {
             return n == LilaStdlibNames.assertPanic
         default:
             return false
-        }
-    }
-
-    func inferExprType(_ expr: LilaExpr) -> LilaType {
-        switch expr {
-        case .intLiteral, .int64: return .int64
-        case .int8: return .int8
-        case .int16: return .int16
-        case .int32: return .int32
-        case .uint8: return .uint8
-        case .uint16: return .uint16
-        case .uint32: return .uint32
-        case .uint64: return .uint64
-        case .floatLiteral, .float64: return .float64
-        case .float32: return .float32
-        case .string: return .string
-        case .boolean: return .bool
-        case .numericConvert(let target, _): return target
-        case .allocPointer(let kind, let inner): return .pointer(kind, inferExprType(inner))
-        case .convertPointer(let kind, let inner):
-            let innerT = inferExprType(inner)
-            return .pointer(kind, innerT.pointeeType ?? innerT)
-        case .loweredClosure(_, let annotations, _, let params, let ret, _):
-            return .function(
-                params: params.map(\.type),
-                returnType: ret,
-                effects: annotations.effectiveEffects(default: .none),
-                isPure: annotations.isPure
-            )
-        case .constructUnion(let typeName, _, _): return .custom(typeName)
-        case .constructObjectDirect(let typeName, _): return .custom(typeName)
-        case .call(let name, _):
-            if module.structIDByName[name] != nil || module.objectIDByName[name] != nil {
-                return .custom(name)
-            }
-            if let fid = module.funcIDByName[name] {
-                return module.functions[fid].returnType
-            }
-            return .void
-        case .matchExpr(_, let arms):
-            for arm in arms {
-                if let v = arm.valueExpr, !Self.isDivergingExpr(v) {
-                    let t = inferExprType(v)
-                    if t != .void { return t }
-                }
-            }
-            return .void
-        default:
-            return .void
         }
     }
 }

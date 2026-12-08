@@ -522,12 +522,35 @@ public enum LilaVMComptimeEvaluator {
                 comptimeInvocationLiterals: typeEnv.comptimeInvocationLiterals
             )
             let allDecls = Array(typeEnv.cachedMonoDecls.values) + typeEnv.cachedComptimeDecls + statements
+            var comptimeDecls: [LilaStmt] = []
+            for (canonical, sig) in typeEnv.comptimeFunctions {
+                if let body = sig.comptimeBody {
+                    comptimeDecls.append(.funcDecl(
+                        visibility: .private,
+                        annotations: sig.annotations,
+                        isComptime: true,
+                        name: canonical,
+                        typeParams: [],
+                        params: sig.params,
+                        returnType: sig.returnType,
+                        body: body,
+                        whereDecls: []
+                    ))
+                }
+            }
             let externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = (typeEnv.scopes.first?.variables ?? [:])
                 .sorted(by: { $0.key < $1.key })
                 .map { (name: $0.key, type: $0.value.type, isMutable: $0.value.isMutable) }
+            let loweredEnv = try LoweredASTBuilder.lowerStatements(
+                allDecls + comptimeDecls,
+                typeEnv: typeEnv,
+                existingModule: lowerer.module,
+                allowComptimeNodes: true,
+                startingExprID: lowerer.nextExprID
+            )
             try lowerer.registerComptimeEnvironment(
-                declarations: allDecls,
-                comptimeFunctions: typeEnv.comptimeFunctions,
+                declarations: loweredEnv.statements,
+                exprTypes: loweredEnv.exprTypes,
                 externalGlobals: externalGlobals
             )
             bcModule = LilaBytecodeCompiler.compile(lowerer.module)
@@ -542,7 +565,18 @@ public enum LilaVMComptimeEvaluator {
 
         mutating func runBlock(_ body: [LilaStmt]) throws {
             let (lowerer, vm) = try ensureVM()
-            let thunkID = try lowerer.compileComptimeBlock(body, invParams: currentInvParams)
+            let converted = try LoweredASTBuilder.lowerStatements(
+                body,
+                typeEnv: typeEnv,
+                existingModule: lowerer.module,
+                allowComptimeNodes: true,
+                startingExprID: lowerer.nextExprID
+            )
+            let thunkID = try lowerer.compileComptimeBlock(
+                converted.statements,
+                exprTypes: converted.exprTypes,
+                invParams: currentInvParams
+            )
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
             _ = try vm.runSync(funcID: thunkID)
@@ -550,7 +584,18 @@ public enum LilaVMComptimeEvaluator {
 
         mutating func runExprValue(_ expr: LilaExpr) throws -> VMValue {
             let (lowerer, vm) = try ensureVM()
-            let thunkID = try lowerer.compileComptimeExpr(expr, invParams: currentInvParams)
+            let converted = try LoweredASTBuilder.lowerExpr(
+                expr,
+                typeEnv: typeEnv,
+                existingModule: lowerer.module,
+                allowComptimeNodes: true,
+                startingExprID: lowerer.nextExprID
+            )
+            let thunkID = try lowerer.compileComptimeExpr(
+                converted.expr,
+                exprTypes: converted.exprTypes,
+                invParams: currentInvParams
+            )
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
             return try vm.runSync(funcID: thunkID)

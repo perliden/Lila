@@ -1,7 +1,14 @@
 // ASTExprAndStmt.swift
 //
-// Primary LILA AST expression (`LilaExpr`) and statement (`LilaStmt`) enums
-// along with convenience factory helpers on `LilaStmt`.
+// Primary surface LILA AST expression (`LilaExpr` / `SurfaceExpr`) and statement
+// (`LilaStmt` / `SurfaceStmt`) enums along with convenience factory helpers on `LilaStmt`.
+// Surface AST is produced by `LilaParser`, resolved by `LilaModuleSystem`, and
+// transformed by `LilaTypeChecker` before lowering to `LoweredAST`.
+
+/// Surface expression AST produced by `LilaParser` and consumed by `LilaModuleSystem` / `LilaTypeChecker`.
+public typealias SurfaceExpr = LilaExpr
+/// Surface statement AST produced by `LilaParser` and consumed by `LilaModuleSystem` / `LilaTypeChecker`.
+public typealias SurfaceStmt = LilaStmt
 
 public indirect enum LilaExpr: Equatable, Sendable {
     case intLiteral(String)

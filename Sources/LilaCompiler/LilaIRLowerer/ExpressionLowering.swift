@@ -8,8 +8,8 @@ import Foundation
 extension FunctionLowerer {
     // MARK: - Expressions
 
-    func lowerExpr(_ expr: LilaExpr, recordIfTemp: Bool = false) throws -> (reg: IRReg, irType: IRType) {
-        switch expr {
+    func lowerExpr(_ expr: LoweredExpr, recordIfTemp: Bool = false) throws -> (reg: IRReg, irType: IRType) {
+        switch expr.kind {
         case .intLiteral(let raw):
             guard let v = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) else {
                 throw LilaIRLowererError.unsupportedConstruct("integer literal '\(raw)' out of Int64 range")
@@ -171,7 +171,7 @@ extension FunctionLowerer {
             return (dst, resType)
 
         case .take(let inner):
-            guard case .variable(let varName) = inner else {
+            guard case .variable(let varName) = inner.kind else {
                 throw LilaIRLowererError.unsupportedConstruct("'take' requires a variable")
             }
             if let v = lookupVar(varName) {
@@ -210,7 +210,7 @@ extension FunctionLowerer {
 
         case .allocPointer(let kind, let inner):
             let (innerReg, innerType) = try lowerExpr(inner)
-            if !kind.isSingle, case .loweredClosure(_, _, let captures, _, _, _) = inner,
+            if !kind.isSingle, case .loweredClosure(_, _, let captures, _, _, _) = inner.kind,
                captures.contains(where: \.isOwnedMove) {
                 recordTemp(innerReg, needsDrop: true)
             }
@@ -735,9 +735,6 @@ extension FunctionLowerer {
 
             return (closureReg, .function)
 
-        case .closureExpr:
-            throw LilaIRLowererError.unsupportedConstruct("unlowered closure expression")
-
         case .tryExpr(let inner, let targetResultType):
             let (innerReg, innerType) = try lowerExpr(inner)
             let innerUnionID: IRTypeID?
@@ -877,12 +874,16 @@ extension FunctionLowerer {
                     ? newBlock(label: "match_expr_arm\(armIdx + 1)_test")
                     : newBlock(label: "match_expr_trap")
 
+                let subjectLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
+                    let unwrapped = $0.pointeeType ?? $0
+                    return unwrapped != .void ? unwrapped : nil
+                } ?? inferLilaType(from: subjectIRType)
                 var bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)] = []
                 try emitPatternCheck(
                     pattern: arm.pattern,
                     valueReg: subjectReg,
                     valueIRType: subjectIRType,
-                    valueLilaType: inferLilaType(from: subjectIRType),
+                    valueLilaType: subjectLilaType,
                     onMatch: armMatchBlock,
                     onFail: failBlock,
                     bindings: &bindings
@@ -952,16 +953,13 @@ extension FunctionLowerer {
                 recordTemp(resReg, needsDrop: true)
             }
             return (resReg, finalIRType)
-
-        case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice, .genericCall, .qualifiedVariant, .variantCandidates, .invocation:
-            throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
         }
     }
 
     // MARK: - Call Arguments & Object Instantiation Helpers
 
     func lowerArgValue(
-        _ arg: LilaCallArg,
+        _ arg: LoweredCallArg,
         paramType: LilaType?,
         pushPartial: Bool
     ) throws -> IRReg {
@@ -1066,7 +1064,7 @@ extension FunctionLowerer {
         }
     }
 
-    func lowerCallArgs(_ args: [LilaCallArg], paramTypes: [LilaType]?) throws -> [IRReg] {
+    func lowerCallArgs(_ args: [LoweredCallArg], paramTypes: [LilaType]?) throws -> [IRReg] {
         let savedPartial = activePartialTemps.count
         var result: [IRReg] = []
         result.reserveCapacity(args.count)
@@ -1080,7 +1078,7 @@ extension FunctionLowerer {
         return result
     }
 
-    func lowerStructConstructorArgs(_ args: [LilaCallArg], fields: [IRStructFieldLayout]) throws -> [IRReg] {
+    func lowerStructConstructorArgs(_ args: [LoweredCallArg], fields: [IRStructFieldLayout]) throws -> [IRReg] {
         let ordered = try orderNamedOrPositionalArgs(
             args,
             items: fields,
@@ -1096,7 +1094,7 @@ extension FunctionLowerer {
         }
     }
 
-    func lowerObjectInstantiation(oid: IRTypeID, args: [LilaCallArg], recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
+    func lowerObjectInstantiation(oid: IRTypeID, args: [LoweredCallArg], recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
         let obj = lowerer.module.objects[oid]
         let objIRType: IRType = obj.isSynchronized ? .syncObjectType(oid) : .objectType(oid)
 
@@ -1201,12 +1199,12 @@ extension FunctionLowerer {
 
     // MARK: - In-Place Mutable Reference (`Ref`) Resolution
 
-    func resolveMutableRef(_ expr: LilaExpr) throws -> IRReg {
+    func resolveMutableRef(_ expr: LoweredExpr) throws -> IRReg {
         let (refReg, _, _) = try resolveMutableRefTyped(expr)
         return refReg
     }
 
-    func resolveMemberRef(target: LilaExpr, member: String) throws -> (refReg: IRReg, fieldLilaType: LilaType?) {
+    func resolveMemberRef(target: LoweredExpr, member: String) throws -> (refReg: IRReg, fieldLilaType: LilaType?) {
         let (baseRef, baseIRType, _) = try resolveMutableRefTypedForContainer(target)
         let fieldInfo = try lookupAggregateField(
             in: baseIRType,
@@ -1219,10 +1217,10 @@ extension FunctionLowerer {
     }
 
     func resolveMutableRefTyped(
-        _ expr: LilaExpr,
+        _ expr: LoweredExpr,
         allowShallowPointerDeref: Bool = true
     ) throws -> (refReg: IRReg, targetIRType: IRType, targetLilaType: LilaType?) {
-        switch expr {
+        switch expr.kind {
         case .selfRef:
             guard let selfReg, let selfContext else {
                 throw LilaIRLowererError.unsupportedConstruct("'self' outside object/struct")
@@ -1327,7 +1325,7 @@ extension FunctionLowerer {
         }
     }
 
-    func resolveMutableRefTypedForContainer(_ expr: LilaExpr) throws -> (refReg: IRReg, targetIRType: IRType, targetLilaType: LilaType?) {
+    func resolveMutableRefTypedForContainer(_ expr: LoweredExpr) throws -> (refReg: IRReg, targetIRType: IRType, targetLilaType: LilaType?) {
         if Self.isAddressableExpr(expr) {
             return try resolveMutableRefTyped(expr, allowShallowPointerDeref: true)
         }
@@ -1344,8 +1342,8 @@ extension FunctionLowerer {
 
     // MARK: - Helpers
 
-    static func isAddressableExpr(_ expr: LilaExpr) -> Bool {
-        switch expr {
+    static func isAddressableExpr(_ expr: LoweredExpr) -> Bool {
+        switch expr.kind {
         case .variable, .selfRef:
             return true
         case .memberAccess(let inner, _):
@@ -1355,8 +1353,11 @@ extension FunctionLowerer {
         }
     }
 
-    func exprLilaType(_ expr: LilaExpr) -> LilaType? {
-        switch expr {
+    func exprLilaType(_ expr: LoweredExpr) -> LilaType? {
+        if let recorded = lowerer.exprTypes[expr.id], recorded != .void {
+            return recorded
+        }
+        switch expr.kind {
         case .variable(let name):
             if let v = lookupVar(name) { return v.lilaType }
             if let gid = lowerer.module.globalIDByName[name] { return lowerer.module.globals[gid].type }
@@ -1383,40 +1384,6 @@ extension FunctionLowerer {
                 }
             }
             return nil
-        case .intrinsicCall(let name, let typeArgs, _):
-            guard let elem = typeArgs.first else { return nil }
-            switch name {
-            case "__bufAt":
-                return .pointer(.local(isMutable: false), elem)
-            case "__bufAtMut":
-                return .pointer(.local(isMutable: true), elem)
-            case "__bufMutDup":
-                return .pointer(.local(isMutable: true), .buffer(elem))
-            case "__bufEmpty":
-                return .pointer(.local(isMutable: false), .buffer(elem))
-            default:
-                return nil
-            }
-        case .call(let name, _):
-            if let fid = lowerer.module.funcIDByName[name] {
-                return lowerer.module.functions[fid].returnType
-            }
-            return nil
-        case .methodCall(let targetExpr, let methodName, _):
-            guard var target = exprLilaType(targetExpr) else { return nil }
-            while let pt = target.pointeeType { target = pt }
-            if case .localComposite(let innerLocal) = target { target = innerLocal }
-            if case .custom(let typeName) = target {
-                if let oid = lowerer.module.objectIDByName[typeName],
-                   let methodEntry = lowerer.module.objects[oid].methods[methodName] {
-                    return methodEntry.returnType
-                }
-                if let uid = lowerer.module.unionIDByName[typeName],
-                   let methodEntry = lowerer.module.unions[uid].methods[methodName] {
-                    return methodEntry.returnType
-                }
-            }
-            return nil
         case .allocPointer(let kind, _), .convertPointer(let kind, _):
             return .pointer(kind, .void)
         default:
@@ -1424,8 +1391,8 @@ extension FunctionLowerer {
         }
     }
 
-    func isPointerTypedExpr(_ expr: LilaExpr) -> Bool {
-        switch expr {
+    func isPointerTypedExpr(_ expr: LoweredExpr) -> Bool {
+        switch expr.kind {
         case .allocPointer, .convertPointer:
             return true
         default:
@@ -1457,8 +1424,14 @@ extension FunctionLowerer {
         }
     }
 
-    func inferFunctionSignature(of expr: LilaExpr) -> (params: [LilaType], ret: LilaType)? {
-        switch expr {
+    func inferFunctionSignature(of expr: LoweredExpr) -> (params: [LilaType], ret: LilaType)? {
+        if let recorded = lowerer.exprTypes[expr.id] {
+            let base = recorded.pointeeType ?? recorded
+            if case .function(let pTypes, let rType, _, _) = base {
+                return (pTypes, rType)
+            }
+        }
+        switch expr.kind {
         case .loweredClosure(_, _, _, let params, let ret, _):
             return (params.map(\.type), ret)
         case .allocPointer(_, let inner), .convertPointer(_, let inner), .take(let inner), .mutBorrow(let inner):
@@ -1604,7 +1577,7 @@ extension FunctionLowerer {
     }
 
     private func orderNamedOrPositionalArgs<Field>(
-        _ args: [LilaCallArg],
+        _ args: [LoweredCallArg],
         items: [Field],
         name: (Field) -> String,
         type: (Field) -> LilaType,

@@ -8,7 +8,7 @@ import Foundation
 extension FunctionLowerer {
     // MARK: - Statements
 
-    func lowerStatements(_ stmts: [LilaStmt]) throws {
+    func lowerStatements(_ stmts: [LoweredStmt]) throws {
         // Pre-declare nested functions in this block? No, declare at their statement site
         // (matching interpreter, EXCEPT forward calls inside same block? Wait: in interpreter, nested functions are defined when executed in order, unless hoisted).
         for stmt in stmts {
@@ -17,13 +17,13 @@ extension FunctionLowerer {
         }
     }
 
-    func lowerStatement(_ stmt: LilaStmt) throws {
+    func lowerStatement(_ stmt: LoweredStmt) throws {
         switch stmt {
         case .letDecl(_, let name, let type, let valueExpr):
             pushTempFrame()
             let (valReg, valIRType) = try lowerLetValue(type: type, valueExpr: valueExpr)
             flushCurrentTempFrame(excludingReg: valReg)
-            let resolvedType = type ?? inferLilaType(from: valIRType)
+            let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
             let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
             bindLocalSlot(
                 name: name,
@@ -38,7 +38,7 @@ extension FunctionLowerer {
             pushTempFrame()
             let (valReg, valIRType) = try lowerExpr(valueExpr)
             flushCurrentTempFrame(excludingReg: valReg)
-            let resolvedType = type ?? inferLilaType(from: valIRType)
+            let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
             let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
             bindLocalSlot(
                 name: name,
@@ -157,9 +157,6 @@ extension FunctionLowerer {
 
             switchToBlock(exitBlock)
 
-        case .forLoop(let varName, let startExpr, let endExpr, let body):
-            try lowerForRangeLoop(varName: varName, startExpr: startExpr, endExpr: endExpr, isInclusive: true, body: body)
-
         case .forRangeLoop(let varName, let startExpr, let endExpr, let isInclusive, let body):
             try lowerForRangeLoop(varName: varName, startExpr: startExpr, endExpr: endExpr, isInclusive: isInclusive, body: body)
 
@@ -210,12 +207,16 @@ extension FunctionLowerer {
                     ? newBlock(label: "match_arm\(armIdx + 1)_test")
                     : newBlock(label: "match_trap")
 
+                let subjectLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
+                    let unwrapped = $0.pointeeType ?? $0
+                    return unwrapped != .void ? unwrapped : nil
+                } ?? inferLilaType(from: subjectIRType)
                 var bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)] = []
                 try emitPatternCheck(
                     pattern: arm.pattern,
                     valueReg: subjectReg,
                     valueIRType: subjectIRType,
-                    valueLilaType: inferLilaType(from: subjectIRType),
+                    valueLilaType: subjectLilaType,
                     onMatch: armMatchBlock,
                     onFail: failBlock,
                     bindings: &bindings
@@ -252,7 +253,7 @@ extension FunctionLowerer {
                 terminate(.unreachable)
             }
 
-        case .funcDecl(_, let annotations, let isComptime, let name, _, let fnParams, let fnRet, let fnBody, _):
+        case .funcDecl(_, let annotations, let isComptime, let name, let fnParams, let fnRet, let fnBody):
             let myNestedIdx = nextNestedFuncIndex
             nextNestedFuncIndex += 1
             let capList = capturesByNestedFuncIndex[myNestedIdx] ?? []
@@ -326,8 +327,7 @@ extension FunctionLowerer {
             let bodyTerminated = isCurrentBlockTerminated
             popScope(emitCleanup: !bodyTerminated)
 
-        case .structDecl, .unionDecl, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-             .closureDecl, .stmtWithWhere:
+        case .structDecl, .unionDecl, .objectDecl:
             break
 
         case .expr(let expr):
@@ -336,10 +336,6 @@ extension FunctionLowerer {
             _ = valIRType
             _ = valReg
             flushCurrentTempFrame()
-
-        case .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
-             .strictnessDirective, .documented:
-            throw LilaIRLowererError.unsupportedConstruct("unlowered statement '\(stmt)'")
         }
     }
 
@@ -350,7 +346,7 @@ extension FunctionLowerer {
         labelPrefix: String,
         bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)],
         borrowedBindings: [String: LilaType],
-        guardExpr: LilaExpr?,
+        guardExpr: LoweredExpr?,
         failBlock: IRBlockID,
         dropUnusedRvalueSubject: Bool,
         subjectReg: IRReg
@@ -492,12 +488,12 @@ extension FunctionLowerer {
 
     // MARK: - Statement Lowering Helpers
 
-    private func lowerLetValue(type: LilaType?, valueExpr: LilaExpr) throws -> (IRReg, IRType) {
-        guard let type, case .pointer(.local(let isMut), let pointeeType) = type else {
+    private func lowerLetValue(type: LilaType, valueExpr: LoweredExpr) throws -> (IRReg, IRType) {
+        guard case .pointer(.local(let isMut), let pointeeType) = type else {
             return try lowerExpr(valueExpr)
         }
         let kind: LilaPointerKind = .local(isMutable: isMut)
-        if case .mutBorrow(let inner) = valueExpr {
+        if case .mutBorrow(let inner) = valueExpr.kind {
             if !pointeeType.isPointer && isPointerTypedExpr(inner) {
                 let (rawReg, rawType) = try lowerExpr(inner)
                 let (baseReg, baseType) = emitUnwrapDoublePtr(rawReg, rawType, paramPointeeIsPointer: false)
@@ -542,10 +538,10 @@ extension FunctionLowerer {
 
     private func lowerForRangeLoop(
         varName: String,
-        startExpr: LilaExpr,
-        endExpr: LilaExpr,
+        startExpr: LoweredExpr,
+        endExpr: LoweredExpr,
         isInclusive: Bool,
-        body: [LilaStmt]
+        body: [LoweredStmt]
     ) throws {
         pushTempFrame()
         let (startReg, startIRType) = try lowerExpr(startExpr)
@@ -573,7 +569,7 @@ extension FunctionLowerer {
         pushScope()
         bindLocalSlot(
             name: varName,
-            lilaType: inferLilaType(from: startIRType),
+            lilaType: lowerer.exprTypes[startExpr.id] ?? inferLilaType(from: startIRType),
             irType: startIRType,
             valueReg: curReg,
             isMutable: false,
@@ -615,7 +611,7 @@ extension FunctionLowerer {
         switchToBlock(exitBlock)
     }
 
-    func lowerMatchSubject(_ subjectExpr: LilaExpr) throws -> (subjectReg: IRReg, subjectIRType: IRType, dropUnusedRvalueSubject: Bool) {
+    func lowerMatchSubject(_ subjectExpr: LoweredExpr) throws -> (subjectReg: IRReg, subjectIRType: IRType, dropUnusedRvalueSubject: Bool) {
         pushTempFrame()
         let (rawSubjectReg, rawSubjectIRType) = try lowerExpr(subjectExpr)
         flushCurrentTempFrame(excludingReg: rawSubjectReg)

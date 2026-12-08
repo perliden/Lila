@@ -28,13 +28,10 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
                 }
                 if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if let origin = argIso {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be converted via newtype"
-                    )
+                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be converted via newtype")
                 }
                 try verifyTypeArgsAgainstParams(name: name, typeParams: stDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
                 if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
@@ -127,13 +124,10 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
                 }
                 if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if let origin = argIso {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be converted via newtype"
-                    )
+                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be converted via newtype")
                 }
                 try verifyTypeArgsAgainstParams(name: name, typeParams: objDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
                 if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
@@ -614,13 +608,10 @@ extension LilaTypeChecker {
                 : baseErased.pointeeType
             let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: hint, ctx: &ctx)
             if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                )
+                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }
             if let origin = argIso {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be wrapped in newtype '\(typeName)'"
-                )
+                throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be wrapped in newtype '\(typeName)'")
             }
 
             let valid = (argType == targetType) ||
@@ -653,13 +644,10 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
                     }
                     if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = argIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be unwrapped from newtype"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
                     }
                     let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: rawArgExpr,
@@ -691,13 +679,10 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
                     }
                     if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = argIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be unwrapped from newtype"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
                     }
                     let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: rawArgExpr,
@@ -727,13 +712,10 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
                     }
                     if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = argIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be unwrapped from newtype"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
                     }
                     let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: rawArgExpr,
@@ -848,17 +830,13 @@ extension LilaTypeChecker {
                     (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                 }
                 if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if let origin = valIso {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in struct field '\(name).\(label)'"
-                    )
+                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in struct field '\(name).\(label)'")
                 }
                 if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in struct field '\(name).\(label)'"
-                    )
+                    throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "struct field '\(name).\(label)'")
                 }
                 try checkNoLocalInvocationEscape(rawExpr, context: "struct field '\(name).\(label)'", ctx: ctx)
                 let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
@@ -897,17 +875,13 @@ extension LilaTypeChecker {
                     (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                 }
                 if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                    )
+                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
                 if let origin = valIso {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in struct field '\(name).\(fieldDef.name)'"
-                    )
+                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in struct field '\(name).\(fieldDef.name)'")
                 }
                 if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in struct field '\(name).\(fieldDef.name)'"
-                    )
+                    throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "struct field '\(name).\(fieldDef.name)'")
                 }
                 try checkNoLocalInvocationEscape(rawExpr, context: "struct field '\(name).\(fieldDef.name)'", ctx: ctx)
                 let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
@@ -1077,17 +1051,13 @@ extension LilaTypeChecker {
                         (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
                     if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = valIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in object field '\(name).\(label)'"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in object field '\(name).\(label)'")
                     }
                     if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in object field '\(name).\(label)'"
-                        )
+                        throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "object field '\(name).\(label)'")
                     }
                     try checkNoLocalInvocationEscape(rawExpr, context: "object field '\(name).\(label)'", ctx: ctx)
                     let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
@@ -1122,17 +1092,13 @@ extension LilaTypeChecker {
                         (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
                     if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = valIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in object field '\(name).\(fieldDef.name)'"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in object field '\(name).\(fieldDef.name)'")
                     }
                     if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in object field '\(name).\(fieldDef.name)'"
-                        )
+                        throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "object field '\(name).\(fieldDef.name)'")
                     }
                     try checkNoLocalInvocationEscape(rawExpr, context: "object field '\(name).\(fieldDef.name)'", ctx: ctx)
                     let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(

@@ -246,8 +246,10 @@ extension LilaTypeChecker {
            (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
            let elemType = typeArgs.first {
             if let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                throw LilaCompileError.pointerError(
-                    "cannot borrow elements of '\(targetType.descriptionName)' (containing '\(syncHit)') via '\(methodName)'"
+                throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
+                    type: targetType,
+                    syncHit: syncHit,
+                    context: "via '\(methodName)'"
                 )
             }
             let isMut = (methodName == "withMutSlice")
@@ -270,14 +272,12 @@ extension LilaTypeChecker {
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
             if pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-                throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
-                )
+                throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
             }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: isMut, ctx: ctx)
                 if isMut && ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
-                    throw LilaCompileError.pointerError("cannot call '\(methodName)' on collection while iterating over it in 'for..in'"
-                    )
+                    throw DiagnosticBuilder.cannotMutateWhileIterating(method: methodName, isMutating: false)
                 }
             }
             let (loweredStart, startType, _) = try checkExprFull(args[0].expr, expectedType: .int64, ctx: &ctx)
@@ -352,8 +352,7 @@ extension LilaTypeChecker {
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
             if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-                throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
-                )
+                throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
             }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: method.isMutating, ctx: ctx)
@@ -361,8 +360,7 @@ extension LilaTypeChecker {
             if method.isMutating,
                let rPath = recvPath,
                ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
-                throw LilaCompileError.pointerError("cannot call mutating method '\(methodName)' on collection while iterating over it in 'for..in'"
-                )
+                throw DiagnosticBuilder.cannotMutateWhileIterating(method: methodName, isMutating: true)
             }
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
@@ -418,8 +416,10 @@ extension LilaTypeChecker {
                 ]
                 if borrowMethodsForSync.contains(methodName),
                    let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError(
-                        "cannot borrow elements of '\(targetType.descriptionName)' (containing '\(syncHit)') via '\(methodName)'"
+                    throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
+                        type: targetType,
+                        syncHit: syncHit,
+                        context: "via '\(methodName)'"
                     )
                 }
                 if ["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"].contains(methodName),
@@ -479,8 +479,7 @@ extension LilaTypeChecker {
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
             if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-                throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
-                )
+                throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
             }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: method.isMutating, ctx: ctx)
@@ -488,8 +487,7 @@ extension LilaTypeChecker {
             if method.isMutating,
                let rPath = recvPath,
                ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
-                throw LilaCompileError.pointerError("cannot call mutating method '\(methodName)' on collection while iterating over it in 'for..in'"
-                )
+                throw DiagnosticBuilder.cannotMutateWhileIterating(method: methodName, isMutating: true)
             }
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
@@ -592,8 +590,7 @@ extension LilaTypeChecker {
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
             if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-                throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
-                )
+                throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
             }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: false, ctx: ctx)
@@ -746,17 +743,13 @@ extension LilaTypeChecker {
                 for el in elements {
                     let (checkedEl, elType, elIso) = try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
                     if case .selfRef = el, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = elIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in an array literal")
                     }
                     if containsLocalType(elType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw LilaCompileError.pointerError("local type '\(elType.descriptionName)' cannot be stored in a FixedArray"
-                        )
+                        throw DiagnosticBuilder.localTypeCannotBeStored(type: elType, container: "a FixedArray")
                     }
                     let (finalEl, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: el,
@@ -797,17 +790,13 @@ extension LilaTypeChecker {
                 for el in elements {
                     let (checkedEl, elType, elIso) = try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
                     if case .selfRef = el, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                        )
+                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
                     if let origin = elIso {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
-                        )
+                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in an array literal")
                     }
                     if containsLocalType(elType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw LilaCompileError.pointerError("local type '\(elType.descriptionName)' cannot be stored in an Array"
-                        )
+                        throw DiagnosticBuilder.localTypeCannotBeStored(type: elType, container: "an Array")
                     }
                     let (finalEl, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: el,
@@ -864,17 +853,13 @@ extension LilaTypeChecker {
                 ? seedChecked
                 : try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
             if case .selfRef = el, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
-                )
+                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
             }
             if let origin = elIso {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
-                )
+                throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in an array literal")
             }
             if containsLocalType(elType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                throw LilaCompileError.pointerError("local type '\(elType.descriptionName)' cannot be stored in an Array"
-                )
+                throw DiagnosticBuilder.localTypeCannotBeStored(type: elType, container: "an Array")
             }
             let (finalEl, _, _) = try checkAndLowerPointerValueTransfer(
                 rawValueExpr: el,
@@ -1251,84 +1236,14 @@ extension LilaTypeChecker {
         operandIsolation: IsolationOrigin?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
-        let key = OperatorKey(op: op, arity: 1)
-
-        if isAbstractType(operandType, ctx: ctx) {
-            let caps = capabilities(for: operandType, ctx: ctx)
-            if let sigs = caps.operators[key] {
-                for sig in sigs where sig.params == [operandType] {
-                    let reqEffects = sig.annotations.effectiveEffects(default: .none)
-                    try requireEffects(reqEffects, operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'", ctx: ctx)
-                    try requirePureCall(calleeIsPure: sig.annotations.isPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-                    return (.unary(op: op.unaryOp!, expr: operandExpr), sig.returnType)
-                }
-            }
-            return nil
-        }
-
-        if let objDef = try lookupCheckedObject(for: operandType, ctx: &ctx), let opDecl = objDef.operators[key] {
-            if opDecl.visibility == .private && ctx.callable.objectType != objDef.name {
-                throw LilaCompileError.inaccessibleMember(type: operandType.descriptionName, member: "operator \(op.rawValue)")
-            }
-            let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
-            try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-            if let origin = operandIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            let (finalOperand, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawOperand,
-                loweredValue: operandExpr,
-                inferredType: operandType,
-                targetType: opDecl.params[0].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            recordVariableEscape(rawOperand, type: operandType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.callable.activeTypeParams.isEmpty {
-                let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
-            }
-            let methodName = objectOperatorMethodName(op: op, arity: 1)
-            return (.methodCall(target: finalOperand, method: methodName, args: []), opDecl.returnType)
-        }
-
-        if let uInfo = try lookupCheckedUnionInfo(for: operandType, ctx: &ctx), let opDecl = uInfo.def.operators[key] {
-            if opDecl.visibility == .private && ctx.callable.objectType != uInfo.def.name {
-                throw LilaCompileError.inaccessibleMember(type: operandType.descriptionName, member: "operator \(op.rawValue)")
-            }
-            let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: uInfo.def)
-            try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-            if let origin = operandIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            let (finalOperand, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawOperand,
-                loweredValue: operandExpr,
-                inferredType: operandType,
-                targetType: opDecl.params[0].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            recordVariableEscape(rawOperand, type: operandType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.callable.activeTypeParams.isEmpty {
-                let opKey = "op:\(uInfo.def.callGraphID).\(op.mangledName)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(uInfo.def.name).operator \(op.rawValue)", for: opKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
-            }
-            let methodName = objectOperatorMethodName(op: op, arity: 1)
-            return (.methodCall(target: finalOperand, method: methodName, args: []), opDecl.returnType)
-        }
-
-        return nil
+        try OperatorRewriter.resolveUnary(
+            op: op,
+            rawOperand: rawOperand,
+            operandExpr: operandExpr,
+            operandType: operandType,
+            operandIsolation: operandIsolation,
+            ctx: &ctx
+        )
     }
 
     static func resolveCustomBinaryOperator(
@@ -1343,192 +1258,18 @@ extension LilaTypeChecker {
         rhsIsolation: IsolationOrigin?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
-        let key = OperatorKey(op: op, arity: 2)
-
-        // Abstract types: look up operator capability from typespec bounds
-        if isAbstractType(lhsType, ctx: ctx) || isAbstractType(rhsType, ctx: ctx) {
-            if isAbstractType(lhsType, ctx: ctx) {
-                let caps = capabilities(for: lhsType, ctx: ctx)
-                if let sigs = caps.operators[key] {
-                    for sig in sigs where sig.params == [lhsType, rhsType] {
-                        let reqEffects = sig.annotations.effectiveEffects(default: .none)
-                        try requireEffects(reqEffects, operation: "operator '\(op.rawValue)'", ctx: ctx)
-                        try requirePureCall(calleeIsPure: sig.annotations.isPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-                        return (.binary(op: op.binaryOp!, lhs: lhs, rhs: rhs), sig.returnType)
-                    }
-                }
-            }
-            if isAbstractType(rhsType, ctx: ctx) {
-                let caps = capabilities(for: rhsType, ctx: ctx)
-                if let sigs = caps.operators[key] {
-                    for sig in sigs where sig.params == [lhsType, rhsType] {
-                        let reqEffects = sig.annotations.effectiveEffects(default: .none)
-                        try requireEffects(reqEffects, operation: "operator '\(op.rawValue)'", ctx: ctx)
-                        try requirePureCall(calleeIsPure: sig.annotations.isPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-                        return (.binary(op: op.binaryOp!, lhs: lhs, rhs: rhs), sig.returnType)
-                    }
-                }
-            }
-            return nil
-        }
-
-        // Check `object`-declared operator on lhs, then rhs
-        if let objDef = try lookupCheckedObject(for: lhsType, ctx: &ctx),
-           let opDecl = objDef.operators[key],
-           opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType {
-            if opDecl.visibility == .private && ctx.callable.objectType != objDef.name {
-                throw LilaCompileError.inaccessibleMember(type: lhsType.descriptionName, member: "operator \(op.rawValue)")
-            }
-            let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
-            try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(lhsType.descriptionName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-            if let origin = lhsIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            if let origin = rhsIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            let (finalLhs, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawLhs,
-                loweredValue: lhs,
-                inferredType: lhsType,
-                targetType: opDecl.params[0].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            let (finalRhs, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawRhs,
-                loweredValue: rhs,
-                inferredType: rhsType,
-                targetType: opDecl.params[1].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.callable.activeTypeParams.isEmpty {
-                let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
-            }
-            let methodName = objectOperatorMethodName(op: op, arity: 2)
-            return (.methodCall(target: finalLhs, method: methodName, args: [LilaCallArg(expr: finalRhs)]), opDecl.returnType)
-        }
-        if let objDef = try lookupCheckedObject(for: rhsType, ctx: &ctx),
-           let opDecl = objDef.operators[key],
-           opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType {
-            if opDecl.visibility == .private && ctx.callable.objectType != objDef.name {
-                throw LilaCompileError.inaccessibleMember(type: rhsType.descriptionName, member: "operator \(op.rawValue)")
-            }
-            let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
-            try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(rhsType.descriptionName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-            if let origin = lhsIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            if let origin = rhsIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            let (finalLhs, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawLhs,
-                loweredValue: lhs,
-                inferredType: lhsType,
-                targetType: opDecl.params[0].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            let (finalRhs, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawRhs,
-                loweredValue: rhs,
-                inferredType: rhsType,
-                targetType: opDecl.params[1].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.callable.activeTypeParams.isEmpty {
-                let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
-            }
-            let methodName = objectOperatorMethodName(op: op, arity: 2)
-            return (.methodCall(target: finalRhs, method: methodName, args: [LilaCallArg(expr: finalLhs)]), opDecl.returnType)
-        }
-
-        // Check `union`-declared operator on lhs, then rhs
-        func checkUnionBinaryOp(ownerType: LilaType, targetOperand: Bool) throws -> (LilaExpr, LilaType)? {
-            guard let uInfo = try lookupCheckedUnionInfo(for: ownerType, ctx: &ctx),
-                  let opDecl = uInfo.def.operators[key],
-                  opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType else {
-                return nil
-            }
-            if opDecl.visibility == .private && ctx.callable.objectType != uInfo.def.name {
-                throw LilaCompileError.inaccessibleMember(type: ownerType.descriptionName, member: "operator \(op.rawValue)")
-            }
-            let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: uInfo.def)
-            try requireEffects(opEff, operation: "operator '\(op.rawValue)' on '\(ownerType.descriptionName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: opPure, operation: "operator '\(op.rawValue)'", ctx: &ctx)
-            if let origin = lhsIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            if let origin = rhsIsolation {
-                throw LilaCompileError.isolationError(
-                    "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to custom operator '\(op.rawValue)'"
-                )
-            }
-            let (finalLhs, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawLhs,
-                loweredValue: lhs,
-                inferredType: lhsType,
-                targetType: opDecl.params[0].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            let (finalRhs, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawRhs,
-                loweredValue: rhs,
-                inferredType: rhsType,
-                targetType: opDecl.params[1].type,
-                isMutableBinding: false,
-                contextDesc: "operator '\(op.rawValue)'",
-                ctx: &ctx
-            )
-            recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.callable.activeTypeParams.isEmpty {
-                let opKey = "op:\(uInfo.def.callGraphID).\(op.mangledName)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(uInfo.def.name).operator \(op.rawValue)", for: opKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
-            }
-            let methodName = objectOperatorMethodName(op: op, arity: 2)
-            let target = targetOperand ? finalLhs : finalRhs
-            let arg = targetOperand ? finalRhs : finalLhs
-            return (.methodCall(target: target, method: methodName, args: [LilaCallArg(expr: arg)]), opDecl.returnType)
-        }
-        if let res = try checkUnionBinaryOp(ownerType: lhsType, targetOperand: true) {
-            return res
-        }
-        if let res = try checkUnionBinaryOp(ownerType: rhsType, targetOperand: false) {
-            return res
-        }
-
-        return nil
+        try OperatorRewriter.resolveBinary(
+            op: op,
+            rawLhs: rawLhs,
+            lhs: lhs,
+            lhsType: lhsType,
+            lhsIsolation: lhsIsolation,
+            rawRhs: rawRhs,
+            rhs: rhs,
+            rhsType: rhsType,
+            rhsIsolation: rhsIsolation,
+            ctx: &ctx
+        )
     }
 
 }

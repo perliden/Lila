@@ -690,59 +690,23 @@ extension LilaTypeChecker {
             return (e, t, nil)
 
         case .rangeExpr(let startExpr, let endExpr, let isInclusive):
-            let targetName = isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range
-            let (e, t) = try checkCall(
-                name: targetName,
-                explicitTypeArgs: nil,
-                args: [LilaCallArg(label: "start", expr: startExpr), LilaCallArg(label: "end", expr: endExpr)],
-                expectedType: expectedType,
-                tryErrorHint: tryErrHint,
-                ctx: &ctx
-            )
-            return (e, t, nil)
-
-        case .rangeSlice(let targetExpr, let startExpr, let endExpr, let isInclusive):
-            ctx.lastExprProvenance = []
-            let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
-            let targetProv = ctx.lastExprProvenance
-            var baseTarget = unwrapPointerPointee(rawTargetType)
-            while case .localComposite(let inner) = baseTarget { baseTarget = inner }
-            if baseTarget == .string || baseTarget == .custom(LilaStdlibNames.stringSlice) {
-                throw LilaCompileError.pointerError("bracket slicing is not supported on '\(baseTarget.descriptionName)'; use byte-named slicing methods"
-                )
-            }
-            let isSliceable: Bool = {
-                if case .generic(let baseName, _) = baseTarget {
-                    return [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(baseName)
-                }
-                return false
-            }()
-            guard isSliceable else {
-                throw LilaCompileError.pointerError("bracket slicing is only supported on 'Array', 'FixedArray', 'Slice', and 'MutSlice', found '\(baseTarget.descriptionName)'"
-                )
-            }
-            let sliceMethod: String
-            let sliceArgs: [LilaCallArg]
-            if let s = startExpr, let e = endExpr {
-                sliceMethod = isInclusive ? "sliceClosed" : "slice"
-                sliceArgs = [LilaCallArg(expr: s), LilaCallArg(expr: e)]
-            } else if let s = startExpr {
-                sliceMethod = "sliceFrom"
-                sliceArgs = [LilaCallArg(expr: s)]
-            } else if let e = endExpr {
-                sliceMethod = isInclusive ? "sliceClosed" : "slice"
-                sliceArgs = [LilaCallArg(expr: .int64(0)), LilaCallArg(expr: e)]
-            } else {
-                sliceMethod = "asSlice"
-                sliceArgs = []
-            }
-            return try checkMethodCallExpr(
-                targetExpr: targetExpr,
-                methodName: sliceMethod,
-                args: sliceArgs,
+            return try RangeAndLoopDesugarer.desugarRangeExpr(
+                startExpr: startExpr,
+                endExpr: endExpr,
+                isInclusive: isInclusive,
                 expectedType: expectedType,
                 tryErrHint: tryErrHint,
-                preCheckedTarget: (checkedTarget, rawTargetType, targetIso, targetProv),
+                ctx: &ctx
+            )
+
+        case .rangeSlice(let targetExpr, let startExpr, let endExpr, let isInclusive):
+            return try RangeAndLoopDesugarer.desugarRangeSlice(
+                targetExpr: targetExpr,
+                startExpr: startExpr,
+                endExpr: endExpr,
+                isInclusive: isInclusive,
+                expectedType: expectedType,
+                tryErrHint: tryErrHint,
                 ctx: &ctx
             )
 

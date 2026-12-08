@@ -496,3 +496,104 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
         }
     }
 }
+
+// MARK: - Diagnostic Builder
+
+public enum DiagnosticBuilder {
+    public static func localModifierRequiresLocalType(found: LilaType) -> LilaCompileError {
+        .pointerError("'local' modifier requires a 'local object' or 'local struct' type, found '\(found.descriptionName)'")
+    }
+
+    public static func isolatedEscape(origin: IsolationOrigin, action: String) -> LilaCompileError {
+        .isolationError("'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') \(action)")
+    }
+
+    public static func isolatedConfinedToObject(
+        type: LilaType,
+        hit: String,
+        verb: String,
+        context: String
+    ) -> LilaCompileError {
+        .isolationError("'\(type.descriptionName)' (containing '\(hit)') is confined to an 'isolated object' and cannot \(verb) \(context)")
+    }
+
+    public static func selfCannotEscape(selfMode: LilaSelfMode?) -> LilaCompileError {
+        .pointerError("'self' cannot escape '\(selfMode == .initializing ? "init" : "deinit")'")
+    }
+
+    public static func borrowLockConflict(
+        pathRootName: String,
+        ownerVarName: String,
+        isWrite: Bool,
+        isExclusive: Bool
+    ) -> LilaCompileError {
+        .pointerError(
+            "cannot \(isWrite ? "mutate" : "read") '\(pathRootName)' while \(isExclusive ? "exclusive mutable" : "read-only") borrow '\(ownerVarName)' is in scope"
+        )
+    }
+
+    public static func cannotDeriveViewThroughSyncMutPtr(method: String) -> LilaCompileError {
+        .pointerError("cannot derive a borrowed view via '\(method)' through 'sync mut ptr'")
+    }
+
+    public static func cannotMutateWhileIterating(method: String, isMutating: Bool) -> LilaCompileError {
+        .pointerError("cannot call \(isMutating ? "mutating method " : "")'\(method)' on collection while iterating over it in 'for..in'")
+    }
+
+    public static func cannotStoreSyncPtr(
+        kind: String,
+        typeName: String,
+        memberKind: String,
+        memberName: String,
+        syncHit: String
+    ) -> LilaCompileError {
+        .pointerError("user-defined \(kind) '\(typeName)' cannot store '\(syncHit)' in \(memberKind) '\(memberName)'")
+    }
+
+    public static func cannotMoveInMatchGuard() -> LilaCompileError {
+        .pointerError("cannot move variable via 'take' inside a 'match' guard")
+    }
+
+    public static func unexpectedMutInVariant(union: String, variant: String) -> LilaCompileError {
+        .pointerError("unexpected 'mut' marker in union variant '\(union).\(variant)'")
+    }
+
+    public static func overlappingPathInVariant(
+        rootName: String,
+        union: String,
+        variant: String
+    ) -> LilaCompileError {
+        .pointerError("conflicting access to overlapping path '\(rootName)' in union variant '\(union).\(variant)'")
+    }
+
+    public static func localTypeCannotBeStored(type: LilaType, container: String) -> LilaCompileError {
+        .pointerError("local type '\(type.descriptionName)' cannot be stored in \(container)")
+    }
+
+    public static func closureCaptureConflictsWithParam(name: String, isAlias: Bool) -> LilaCompileError {
+        .closureError("closure capture \(isAlias ? "alias " : "")'\(name)' conflicts with parameter name '\(name)'")
+    }
+
+    public static func duplicateClosureCapture(name: String, isAlias: Bool) -> LilaCompileError {
+        .closureError("duplicate capture \(isAlias ? "name or alias " : "")'\(name)' in closure capture list")
+    }
+
+    public static func closureCannotCaptureIsolated(varName: String, origin: IsolationOrigin) -> LilaCompileError {
+        .isolationError(
+            "closures in v1 cannot capture isolated variable '\(varName)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)')"
+        )
+    }
+
+    public static func newtypeCannotWrapLocal(newtypeName: String, underlying: LilaType) -> LilaCompileError {
+        .pointerError("newtype '\(newtypeName)' cannot wrap local type '\(underlying.descriptionName)'")
+    }
+
+    public static func cannotBorrowElementsContainingSyncPtr(
+        type: LilaType,
+        syncHit: String,
+        context: String
+    ) -> LilaCompileError {
+        .pointerError("cannot borrow elements of '\(type.descriptionName)' (containing '\(syncHit)') \(context)")
+    }
+}
+

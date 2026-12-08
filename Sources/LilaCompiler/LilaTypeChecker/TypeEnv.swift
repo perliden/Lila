@@ -1085,21 +1085,15 @@ public struct LilaTypeEnv: Equatable, Sendable {
         allowImplicitArray: Bool = false,
         allowInternalBuffer: Bool = false
     ) throws -> LilaType {
-        if case .custom(let name) = type, activeTypeParams[name] == nil,
-            let fn = lookupFunctionForConstant(name)
-        {
-            guard fn.typeParams.isEmpty else {
-                throw LilaCompileError.invalidComptimeArgument(
-                    param: name,
-                    expected: "a non-generic function",
-                    actual: "generic function '\(name)'"
-                )
-            }
-            return .constant(.function(fn.canonicalName))
-        }
-        return try resolveType(
-            type, activeTypeParams: activeTypeParams, allowImplicitArray: allowImplicitArray,
-            allowInternalBuffer: allowInternalBuffer)
+        _ = allowImplicitArray
+        var provider = CommittedScopeLookup(env: self)
+        let options = TypeResolutionOptions(
+            typeParamNames: Set(activeTypeParams.keys),
+            allowSelf: true,
+            allowUnappliedGeneric: false,
+            allowInternalBuffer: allowInternalBuffer
+        )
+        return try LilaTypeResolver.resolveGenericArg(type, options: options, lookup: &provider)
     }
 
     /// Substitutes `args` for the alias parameters and returns the aliased type.
@@ -1281,199 +1275,15 @@ public struct LilaTypeEnv: Equatable, Sendable {
         allowImplicitArray: Bool = false,
         allowInternalBuffer: Bool = false
     ) throws -> LilaType {
-        switch type {
-        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-            .string, .bool, .void, .selfType:
-            return type
-        case .constant:
-            return type
-        case .buffer(let elem):
-            guard allowInternalBuffer else {
-                throw LilaCompileError.intrinsicRestrictedToStdlib("__Buffer")
-            }
-            return .buffer(
-                try resolveType(
-                    elem, activeTypeParams: activeTypeParams,
-                    allowImplicitArray: allowImplicitArray, allowInternalBuffer: allowInternalBuffer
-                ))
-        case .pointer(let kind, let pointee):
-            return .pointer(
-                kind,
-                try resolveType(
-                    pointee, activeTypeParams: activeTypeParams,
-                    allowImplicitArray: allowImplicitArray, allowInternalBuffer: allowInternalBuffer
-                ))
-        case .localComposite(let inner):
-            let resolvedInner = try resolveType(
-                inner, activeTypeParams: activeTypeParams, allowImplicitArray: allowImplicitArray,
-                allowInternalBuffer: allowInternalBuffer)
-            switch resolvedInner {
-            case .selfType:
-                return .localComposite(.selfType)
-            case .custom(let name):
-                let isLocal =
-                    instantiatedObjects[name]?.isLocal == true
-                    || instantiatedStructs[name]?.isLocal == true
-                    || lookupObject(name)?.isLocal == true
-                    || lookupStruct(name)?.isLocal == true
-                guard isLocal else {
-                    throw LilaCompileError.pointerError(
-                        "'local' modifier requires a 'local object' or 'local struct' type, found '\(resolvedInner.descriptionName)'"
-                    )
-                }
-                return resolvedInner
-            case .generic(let baseName, _):
-                let mangled = LilaTypeChecker.mangleType(resolvedInner)
-                let isLocal =
-                    instantiatedObjects[mangled]?.isLocal == true
-                    || instantiatedStructs[mangled]?.isLocal == true
-                    || lookupObject(baseName)?.isLocal == true
-                    || lookupStruct(baseName)?.isLocal == true
-                guard isLocal else {
-                    throw LilaCompileError.pointerError(
-                        "'local' modifier requires a 'local object' or 'local struct' type, found '\(resolvedInner.descriptionName)'"
-                    )
-                }
-                return resolvedInner
-            default:
-                throw LilaCompileError.pointerError(
-                    "'local' modifier requires a 'local object' or 'local struct' type, found '\(resolvedInner.descriptionName)'"
-                )
-            }
-        case .custom(let name):
-            if activeTypeParams.keys.contains(name) {
-                return .custom(name)
-            }
-            for scope in scopes.reversed() {
-                if let ga = scope.genericAliases[name] {
-                    throw LilaCompileError.genericArgumentCountMismatch(
-                        name: name, expected: ga.typeParams.count, actual: 0)
-                }
-                if let resolvedAlias = scope.typeAliases[name] {
-                    return resolvedAlias
-                }
-                if scope.typespecs[name] != nil || scope.typespecAliases[name] != nil {
-                    throw LilaCompileError.typespecUsedAsConcreteType(name)
-                }
-                if scope.newtypes[name] != nil {
-                    return .custom(name)
-                }
-                if let st = scope.structs[name] {
-                    if !st.typeParams.isEmpty {
-                        throw LilaCompileError.genericArgumentCountMismatch(
-                            name: name, expected: st.typeParams.count, actual: 0)
-                    }
-                    return .custom(name)
-                }
-                if let obj = scope.objects[name] {
-                    if !obj.typeParams.isEmpty {
-                        throw LilaCompileError.genericArgumentCountMismatch(
-                            name: name, expected: obj.typeParams.count, actual: 0)
-                    }
-                    return .custom(name)
-                }
-                if let u = scope.unions[name] {
-                    if !u.typeParams.isEmpty {
-                        throw LilaCompileError.genericArgumentCountMismatch(
-                            name: name, expected: u.typeParams.count, actual: 0)
-                    }
-                    return .custom(name)
-                }
-                if scope.functions[name] != nil || scope.functionAliases[name] != nil
-                    || scope.variables[name] != nil
-                {
-                    throw LilaCompileError.undefinedType(name)
-                }
-            }
-            if Self.builtInTypespecs[name] != nil {
-                throw LilaCompileError.typespecUsedAsConcreteType(name)
-            }
-            throw LilaCompileError.undefinedType(name)
-        case .generic(let name, let args):
-            let resolvedArgs = try args.map {
-                try resolveGenericArg(
-                    $0, activeTypeParams: activeTypeParams, allowImplicitArray: allowImplicitArray,
-                    allowInternalBuffer: allowInternalBuffer)
-            }
-            if name == "__Buffer" {
-                guard allowInternalBuffer else {
-                    throw LilaCompileError.intrinsicRestrictedToStdlib("__Buffer")
-                }
-                guard resolvedArgs.count == 1 else {
-                    throw LilaCompileError.genericArgumentCountMismatch(
-                        name: "__Buffer", expected: 1, actual: resolvedArgs.count)
-                }
-                if resolvedArgs[0] == .void {
-                    throw LilaCompileError.voidVariable("__Buffer element")
-                }
-                return .buffer(resolvedArgs[0])
-            }
-            for scope in scopes.reversed() {
-                if let ga = scope.genericAliases[name] {
-                    return try Self.expandGenericAlias(ga, args: resolvedArgs)
-                }
-                if scope.typespecs[name] != nil || scope.typespecAliases[name] != nil {
-                    throw LilaCompileError.typespecUsedAsConcreteType(name)
-                }
-                if scope.structs[name] != nil || scope.objects[name] != nil
-                    || scope.unions[name] != nil
-                {
-                    return .generic(name: name, args: resolvedArgs)
-                }
-                if scope.typeAliases[name] != nil || scope.newtypes[name] != nil {
-                    throw LilaCompileError.genericArgumentCountMismatch(
-                        name: name, expected: 0, actual: args.count)
-                }
-                if scope.hasDeclarationNamed(name) {
-                    throw LilaCompileError.undefinedType(name)
-                }
-            }
-            if Self.builtInTypespecs[name] != nil {
-                throw LilaCompileError.typespecUsedAsConcreteType(name)
-            }
-            throw LilaCompileError.undefinedType(name)
-        case .associated(let base, let member):
-            return .associated(
-                base: try resolveType(
-                    base, activeTypeParams: activeTypeParams,
-                    allowImplicitArray: allowImplicitArray, allowInternalBuffer: allowInternalBuffer
-                ),
-                member: member
-            )
-        case .function(let params, let returnType, let effects, let isPure):
-            return .function(
-                params: try params.map {
-                    try resolveType(
-                        $0, activeTypeParams: activeTypeParams,
-                        allowImplicitArray: allowImplicitArray,
-                        allowInternalBuffer: allowInternalBuffer)
-                },
-                returnType: try resolveType(
-                    returnType, activeTypeParams: activeTypeParams,
-                    allowImplicitArray: allowImplicitArray, allowInternalBuffer: allowInternalBuffer
-                ),
-                effects: effects,
-                isPure: isPure
-            )
-        case .invocation(let returnType, let effects, let isPure):
-            return .invocation(
-                returnType: try resolveType(
-                    returnType, activeTypeParams: activeTypeParams,
-                    allowImplicitArray: allowImplicitArray, allowInternalBuffer: allowInternalBuffer
-                ),
-                effects: effects,
-                isPure: isPure
-            )
-        case .threadHandle(let returnType):
-            return .threadHandle(
-                returnType: try resolveType(
-                    returnType, activeTypeParams: activeTypeParams,
-                    allowImplicitArray: allowImplicitArray, allowInternalBuffer: allowInternalBuffer
-                )
-            )
-        case .reflectDescriptor, .inferred:
-            return type
-        }
+        _ = allowImplicitArray
+        var provider = CommittedScopeLookup(env: self)
+        let options = TypeResolutionOptions(
+            typeParamNames: Set(activeTypeParams.keys),
+            allowSelf: true,
+            allowUnappliedGeneric: false,
+            allowInternalBuffer: allowInternalBuffer
+        )
+        return try LilaTypeResolver.resolve(type, options: options, lookup: &provider)
     }
 
     /// Erases a resolved nominal type (newtypes and monomorphized generic instances) down to its runtime representation.
