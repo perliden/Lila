@@ -1,0 +1,800 @@
+// VMExecutionLoop.swift
+//
+// Core synchronous bytecode execution loop (`runUntilSuspend`), deterministic
+// cleanup (`drainDrops`), and local region mark-and-sweep GC for `LilaVM`.
+
+import Foundation
+
+extension LilaVM {
+    // MARK: - Core Synchronous Execution Loop
+
+    func runUntilSuspend() throws -> StepResult {
+        while let frame = callStack.last {
+            // Check limits & cancellation
+            if mode.isComptime {
+                remainingSteps -= 1
+                if remainingSteps <= 0 {
+                    throw LilaCompileError.comptimeLimitExceeded("exceeded \(maxStepsLimit) execution steps")
+                }
+            } else {
+                try LilaTaskContext.coordinator?.checkFatalError()
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
+                stepCounter &+= 1
+                if (stepCounter & 0xFF) == 0 {
+                    return .suspend(.yield)
+                }
+            }
+
+            if frame.pc >= frame.function.instructions.count {
+                // Implicit void return if fallen off end
+                if let val = try handleReturn(value: .void) {
+                    return .completed(val)
+                }
+                continue
+            }
+
+            let op = frame.function.instructions[frame.pc]
+            frame.pc += 1
+
+            switch op {
+            case .loadConst(let dst, let constIdx):
+                let c = module.constants[constIdx]
+                frame.registers[dst] = vmValue(from: c)
+
+            case .copy(let dst, let src):
+                frame.registers[dst] = frame.registers[src]
+
+            case .unary(let dst, let unaryOp, let src):
+                let val = frame.registers[src]
+                frame.registers[dst] = try evalUnary(unaryOp, val)
+
+            case .binary(let dst, let binOp, let lhs, let rhs):
+                let lVal = frame.registers[lhs]
+                let rVal = frame.registers[rhs]
+                frame.registers[dst] = try evalBinary(binOp, lVal, rVal)
+
+            case .numericConvert(let dst, let target, let src):
+                let val = frame.registers[src]
+                frame.registers[dst] = try convertNumeric(val, to: target)
+
+            case .loadGlobal(let dst, let gid):
+                let g = module.globals[gid]
+                if mode.isComptime {
+                    if g.isMutable {
+                        throw LilaCompileError.comptimeUnsupportedOperation("cannot read mutable global variable '\(g.name)' at compile time")
+                    }
+                    if let cached = globals.get(gid) {
+                        frame.registers[dst] = cached
+                    } else {
+                        if evaluatingGlobals.contains(gid) {
+                            throw LilaCompileError.comptimeError("circular global initializer involving '\(g.name)' during compile-time evaluation")
+                        }
+                        guard let initFn = g.initFunc else {
+                            throw LilaCompileError.comptimeError("uninitialized global '\(g.name)' at compile time")
+                        }
+                        evaluatingGlobals.insert(gid)
+                        try pushCallFrame(funcID: initFn, captures: [], args: [], dstReg: dst, lazyGlobalID: gid)
+                    }
+                } else {
+                    if let val = globals.get(gid) {
+                        frame.registers[dst] = val
+                    } else {
+                        throw LilaRuntimeError.undefinedVariable(g.name)
+                    }
+                }
+
+            case .storeGlobal(let gid, let src):
+                if mode.isComptime {
+                    let g = module.globals[gid]
+                    throw LilaCompileError.comptimeUnsupportedOperation("cannot modify mutable global variable '\(g.name)' at compile time")
+                }
+                globals.set(gid, value: frame.registers[src])
+
+            case .takeGlobal(let dst, let gid, let name):
+                frame.registers[dst] = try globals.take(gid, name: name)
+
+            case .markGlobalMoved(let gid, let name):
+                try globals.markMoved(gid, name: name)
+
+            case .allocCell(let dst, let initial):
+                frame.registers[dst] = .captureCell(VMCaptureCell(frame.registers[initial]))
+
+            case .loadCell(let dst, let cellReg):
+                guard case .captureCell(let cell) = frame.registers[cellReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected capture cell")
+                }
+                frame.registers[dst] = cell.value
+
+            case .storeCell(let cellReg, let src, let dropOld):
+                guard case .captureCell(let cell) = frame.registers[cellReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected capture cell")
+                }
+                let oldVal = cell.value
+                cell.value = frame.registers[src]
+                if dropOld {
+                    dropStack.append(.dropValue(oldVal))
+                    try drainDrops()
+                }
+
+            case .makeClosure(let dst, let funcID, let capRegs):
+                let cells: [VMCaptureCell] = try capRegs.map { r in
+                    guard case .captureCell(let c) = frame.registers[r] else {
+                        throw LilaRuntimeError.invalidControlFlow("expected capture cell for closure")
+                    }
+                    return c
+                }
+                frame.registers[dst] = .closure(funcID: funcID, captures: cells)
+
+            case .loadCapture(let dst, let index):
+                guard index >= 0 && index < frame.captures.count else {
+                    throw LilaRuntimeError.invalidControlFlow("capture index out of bounds")
+                }
+                frame.registers[dst] = .captureCell(frame.captures[index])
+
+            case .constructStruct(let dst, let typeID, let fieldRegs):
+                let vals = fieldRegs.map { frame.registers[$0] }
+                frame.registers[dst] = .structVal(typeID: typeID, fields: vals)
+
+            case .constructObject(let dst, let typeID, let fieldRegs):
+                let vals = fieldRegs.map { frame.registers[$0] }
+                frame.registers[dst] = .objectVal(typeID: typeID, fields: vals)
+
+            case .constructSyncObject(let dst, let typeID, let fieldRegs):
+                if mode.isComptime {
+                    let name = module.objects[typeID].name
+                    throw LilaCompileError.comptimeUnsupportedOperation("synchronized object '\(name)' cannot be constructed at compile time")
+                }
+                let vals = fieldRegs.map { frame.registers[$0] }
+                frame.registers[dst] = .syncObject(typeID: typeID, box: VMSynchronizedBox(fields: vals))
+
+            case .constructIsolatedObject(let dst, let typeID, let fieldRegs):
+                if mode.isComptime {
+                    let name = module.objects[typeID].name
+                    throw LilaCompileError.comptimeUnsupportedOperation("isolated object '\(name)' cannot be constructed at compile time")
+                }
+                let vals = fieldRegs.map { frame.registers[$0] }
+                frame.registers[dst] = .isolatedObject(typeID: typeID, fields: vals, region: VMRegionHeap())
+
+            case .constructUnion(let dst, let typeID, let variantIndex, let fieldRegs):
+                let vals = fieldRegs.map { frame.registers[$0] }
+                frame.registers[dst] = .unionVal(typeID: typeID, variantIndex: variantIndex, fields: vals)
+
+            case .constructBuffer(let dst, let elemRegs, let capacity):
+                let evals: [VMValue?] = elemRegs.map { Optional(frame.registers[$0]) }
+                let finalCap = max(capacity, evals.count)
+                let padded = evals + Array(repeating: nil, count: finalCap - evals.count)
+                frame.registers[dst] = .buffer(elements: padded, capacity: finalCap)
+
+            case .getField(let dst, let target, let fieldIndex):
+                let targetVal = frame.registers[target]
+                switch targetVal {
+                case .structVal(_, let fields), .objectVal(_, let fields), .isolatedObject(_, let fields, _):
+                    let v = fields[fieldIndex]
+                    if case .uninitialized = v {
+                        throw LilaRuntimeError.uninitializedField(type: targetVal.typeName(in: module), field: "#\(fieldIndex)")
+                    }
+                    frame.registers[dst] = v
+                case .syncObject(_, let box):
+                    let v = box.getField(fieldIndex)
+                    if case .uninitialized = v {
+                        throw LilaRuntimeError.uninitializedField(type: targetVal.typeName(in: module), field: "#\(fieldIndex)")
+                    }
+                    frame.registers[dst] = v
+                default:
+                    throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: targetVal.typeName(in: module))
+                }
+
+            case .getUnionTag(let dst, let target):
+                guard case .unionVal(_, let variantIndex, _) = frame.registers[target] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "union", actual: frame.registers[target].typeName(in: module))
+                }
+                frame.registers[dst] = .int64(Int64(variantIndex))
+
+            case .getUnionField(let dst, let target, let fieldIndex):
+                guard case .unionVal(_, _, let fields) = frame.registers[target] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "union", actual: frame.registers[target].typeName(in: module))
+                }
+                frame.registers[dst] = fields[fieldIndex]
+
+            case .refLocal(let dst, let target):
+                frame.registers[dst] = .ref(.frameReg(frame: frame, reg: target))
+
+            case .refGlobal(let dst, let gid):
+                frame.registers[dst] = .ref(.global(storage: globals, id: gid))
+
+            case .refCell(let dst, let cellReg):
+                guard case .captureCell(let cell) = frame.registers[cellReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected capture cell")
+                }
+                frame.registers[dst] = .ref(.captureCell(cell))
+
+            case .refPointer(let dst, let ptrReg):
+                guard case .pointer(let kind, let target) = frame.registers[ptrReg] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[ptrReg].typeName(in: module))
+                }
+                guard kind.isMutable || kind.isIsolated else {
+                    throw LilaRuntimeError.cannotAssignToImmutableVariable("pointer")
+                }
+                frame.registers[dst] = .ref(target.asVMRef)
+
+            case .refField(let dst, let baseRefReg, let fieldIndex, let autoDerefPointer):
+                guard case .ref(let baseRef) = frame.registers[baseRefReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
+                }
+                let parentVal = try Self.readRefStatic(baseRef)
+                let fieldRef: VMRef
+                if case .syncObject(_, let box) = parentVal {
+                    fieldRef = .syncBoxField(box: box, fieldIndex: fieldIndex)
+                } else {
+                    fieldRef = .field(parent: baseRef, fieldIndex: fieldIndex)
+                }
+                if autoDerefPointer {
+                    let fVal = try Self.readRefStatic(fieldRef)
+                    if case .pointer(let kind, let target) = fVal {
+                        guard kind.isMutable || kind.isIsolated else {
+                            throw LilaRuntimeError.cannotAssignToImmutableField(type: parentVal.typeName(in: module), field: "#\(fieldIndex)")
+                        }
+                        frame.registers[dst] = .ref(target.asVMRef)
+                        break
+                    }
+                }
+                frame.registers[dst] = .ref(fieldRef)
+
+            case .loadRef(let dst, let refReg):
+                guard case .ref(let r) = frame.registers[refReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
+                }
+                frame.registers[dst] = try Self.readRefStatic(r)
+
+            case .storeRef(let refReg, let src, let dropOld):
+                guard case .ref(let r) = frame.registers[refReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
+                }
+                let newVal = frame.registers[src]
+                let oldVal = try Self.readRefStatic(r)
+                try Self.writeRefStatic(r, value: newVal)
+                if dropOld {
+                    dropStack.append(.dropValue(oldVal))
+                    try drainDrops()
+                }
+
+            case .swapRef(let dst, let refReg, let src):
+                guard case .ref(let r) = frame.registers[refReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
+                }
+                let newVal = frame.registers[src]
+                let oldVal = try Self.readRefStatic(r)
+                try Self.writeRefStatic(r, value: newVal)
+                frame.registers[dst] = oldVal
+
+            case .makeLocalPtrFromRef(let dst, let kind, let refReg):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
+                }
+                guard case .ref(let r) = frame.registers[refReg] else {
+                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
+                }
+                frame.registers[dst] = .pointer(kind: kind, target: .ref(r))
+
+            case .allocPointer(let dst, let kind, let src):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
+                }
+                let inner = frame.registers[src]
+                if kind.isIsolated {
+                    frame.registers[dst] = try allocInCurrentRegion(inner, outsideRegionMessage: "allocated isolated ptr outside an isolated object region")
+                } else {
+                    frame.registers[dst] = .pointer(kind: kind, target: .heapBox(VMHeapBox(inner)))
+                }
+
+            case .convertPointer(let dst, let kind, let src):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
+                }
+                guard case .pointer(_, let target) = frame.registers[src] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[src].typeName(in: module))
+                }
+                if kind.isIsolated {
+                    switch target {
+                    case .heapBox(let box):
+                        guard !box.isCleanedUp else {
+                            throw LilaRuntimeError.invalidControlFlow("use of moved single pointer during region absorption")
+                        }
+                        let inner = box.value
+                        box.isCleanedUp = true
+                        box.value = .void
+                        frame.registers[dst] = try allocInCurrentRegion(inner, outsideRegionMessage: "absorbed pointer outside an isolated object region")
+                    case .regionSlot(let slot):
+                        guard regionStack.last?.region != nil else {
+                            throw LilaRuntimeError.invalidControlFlow("absorbed pointer outside an isolated object region")
+                        }
+                        frame.registers[dst] = .pointer(kind: .isolated, target: .regionSlot(slot))
+                    case .ref(let r):
+                        let inner = try Self.readRefStatic(r)
+                        frame.registers[dst] = try allocInCurrentRegion(inner, outsideRegionMessage: "absorbed pointer outside an isolated object region")
+                    }
+                } else {
+                    frame.registers[dst] = .pointer(kind: kind, target: target)
+                }
+
+            case .derefPointer(let dst, let ptrReg):
+                guard case .pointer(_, let target) = frame.registers[ptrReg] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[ptrReg].typeName(in: module))
+                }
+                frame.registers[dst] = try Self.readPointerTarget(target)
+
+            case .initMoveFlag(let flagReg, let isMoved):
+                frame.registers[flagReg] = .bool(isMoved)
+
+            case .markMoved(let flagReg):
+                frame.registers[flagReg] = .bool(true)
+
+            case .markLive(let flagReg):
+                frame.registers[flagReg] = .bool(false)
+
+            case .checkNotMoved(let flagReg, let varName):
+                if case .bool(true) = frame.registers[flagReg] {
+                    throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(varName)' after 'take'")
+                }
+
+            case .dropValue(let src):
+                dropStack.append(.dropValue(frame.registers[src]))
+                try drainDrops()
+
+            case .dropIfLive(let src, let flagReg):
+                if case .bool(false) = frame.registers[flagReg] {
+                    dropStack.append(.dropValue(frame.registers[src]))
+                    try drainDrops()
+                }
+
+            case .pushDropGuard(let reg):
+                frame.guardedDropRegs.append(reg)
+
+            case .popDropGuard(let count):
+                let n = min(count, frame.guardedDropRegs.count)
+                if n > 0 {
+                    frame.guardedDropRegs.removeLast(n)
+                }
+
+            case .callDirect(let dst, let calleeID, let argRegs):
+                let args = argRegs.map { frame.registers[$0] }
+                try pushCallFrame(funcID: calleeID, captures: [], args: args, dstReg: dst)
+
+            case .callIndirect(let dst, let calleeReg, let argRegs):
+                let calleeVal: VMValue
+                if case .pointer(_, let target) = frame.registers[calleeReg] {
+                    calleeVal = try Self.readPointerTarget(target)
+                } else {
+                    calleeVal = frame.registers[calleeReg]
+                }
+                guard case .closure(let calleeID, let caps) = calleeVal else {
+                    throw LilaRuntimeError.typeMismatch(expected: "function", actual: frame.registers[calleeReg].typeName(in: module))
+                }
+                let args = argRegs.map { frame.registers[$0] }
+                try pushCallFrame(funcID: calleeID, captures: caps, args: args, dstReg: dst)
+
+            case .lockMonitor(let syncObjReg):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeUnsupportedOperation("synchronized object method cannot be called at compile time")
+                }
+                guard case .syncObject(_, let box) = frame.registers[syncObjReg] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "synchronized object", actual: frame.registers[syncObjReg].typeName(in: module))
+                }
+                return .suspend(.lockMonitor(box, LilaTaskContext.threadName))
+
+            case .unlockMonitor(let syncObjReg):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeUnsupportedOperation("synchronized object method cannot be called at compile time")
+                }
+                guard case .syncObject(_, let box) = frame.registers[syncObjReg] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "synchronized object", actual: frame.registers[syncObjReg].typeName(in: module))
+                }
+                box.monitor.unlock(for: LilaTaskContext.threadName)
+                if let idx = frame.heldMonitors.lastIndex(where: { $0 === box }) {
+                    frame.heldMonitors.remove(at: idx)
+                }
+
+            case .pushRegion(let objReg):
+                let rawVal = frame.registers[objReg]
+                let objVal: VMValue
+                if case .ref(let r) = rawVal {
+                    objVal = try Self.readRefStatic(r)
+                } else {
+                    objVal = rawVal
+                }
+                guard case .isolatedObject(_, _, let region) = objVal else {
+                    throw LilaRuntimeError.typeMismatch(expected: "isolated object", actual: objVal.typeName(in: module))
+                }
+                regionStack.append((region: region, rootSource: rawVal))
+
+            case .popRegion:
+                if let popped = regionStack.popLast() {
+                    if popped.region.allocsSinceGC >= VMRegionHeap.gcThreshold && !popped.region.isDisposed {
+                        collectRegionGarbage(popped.region, extraRoot: popped.rootSource)
+                    }
+                }
+
+            case .createInvocation(let dst, let fnID, let capRegs, let argRegs):
+                if mode.isComptime {
+                    throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
+                }
+                let caps: [VMCaptureCell] = capRegs.compactMap {
+                    if case .captureCell(let c) = frame.registers[$0] { return c }
+                    return nil
+                }
+                let args = argRegs.map { frame.registers[$0] }
+                let fnMeta = module.functions[fnID]
+                let invBox = VMInvocationBox(
+                    funcID: fnID,
+                    captures: caps,
+                    args: args,
+                    returnType: fnMeta.returnType,
+                    effects: fnMeta.effects,
+                    isPure: fnMeta.isPure
+                )
+                frame.registers[dst] = .pointer(kind: .single(isMutable: false), target: .heapBox(VMHeapBox(.invocation(invBox))))
+
+            case .intrinsic(let dst, let intrinsicOp, let argRegs):
+                let args = argRegs.map { frame.registers[$0] }
+                if let susp = try handleIntrinsic(op: intrinsicOp, args: args, dstReg: dst, frame: frame) {
+                    return .suspend(susp)
+                }
+
+            case .compileError(let msgReg):
+                guard case .comptime = mode else {
+                    throw LilaRuntimeError.invalidControlFlow("compileError cannot execute at runtime")
+                }
+                guard case .string(let msg) = frame.registers[msgReg] else {
+                    throw LilaCompileError.typeMismatch(expected: "String", actual: frame.registers[msgReg].typeName(in: module))
+                }
+                throw LilaCompileError.comptimeError(msg)
+
+            case .reflect(let dst, let method, let targetType, let argRegs):
+                guard case .comptime(let host, _, _) = mode else {
+                    throw LilaRuntimeError.invalidControlFlow("reflect.* cannot execute at runtime")
+                }
+                let args = argRegs.map { frame.registers[$0] }
+                frame.registers[dst] = try host.evaluateReflect(method: method, targetType: targetType, args: args, module: module)
+
+            case .reflectMethod(let dst, let targetReg, let method, let argRegs):
+                let targetVal = frame.registers[targetReg]
+                let args = argRegs.map { frame.registers[$0] }
+                if case .objectVal(let tid, _) = targetVal,
+                   tid < module.objects.count,
+                   let methodEntry = module.objects[tid].methods[method] {
+                    try pushCallFrame(funcID: methodEntry.funcID, captures: [], args: [targetVal] + args, dstReg: dst)
+                    continue
+                }
+                guard case .comptime(let host, _, _) = mode else {
+                    throw LilaRuntimeError.invalidControlFlow("reflect method cannot execute at runtime")
+                }
+                frame.registers[dst] = try host.evaluateReflectMethod(target: targetVal, method: method, args: args, module: module)
+
+            case .jump(let pc):
+                frame.pc = pc
+
+            case .jumpIfFalse(let condReg, let pc):
+                guard case .bool(let b) = frame.registers[condReg] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: frame.registers[condReg].typeName(in: module))
+                }
+                if !b { frame.pc = pc }
+
+            case .switchTag(let tagReg, let cases, let defaultPC):
+                guard case .int64(let tag) = frame.registers[tagReg] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: frame.registers[tagReg].typeName(in: module))
+                }
+                if let hit = cases.first(where: { Int64($0.variantIndex) == tag }) {
+                    frame.pc = hit.pc
+                } else {
+                    frame.pc = defaultPC
+                }
+
+            case .ret(let reg):
+                if reg == nil && frame.function.returnType != .void {
+                    if mode.isComptime {
+                        throw LilaCompileError.typeMismatch(expected: frame.function.returnType.descriptionName, actual: "Void")
+                    }
+                    throw LilaRuntimeError.typeMismatch(expected: frame.function.returnType.descriptionName, actual: "Void")
+                }
+                let retVal = reg.map { frame.registers[$0] } ?? .void
+                if let finalVal = try handleReturn(value: retVal) {
+                    return .completed(finalVal)
+                }
+
+            case .unreachable:
+                throw LilaRuntimeError.invalidControlFlow("executed unreachable instruction")
+            }
+        }
+        return .completed(.void)
+    }
+
+    func pushCallFrame(
+        funcID: IRFuncID,
+        captures: [VMCaptureCell],
+        args: [VMValue],
+        dstReg: IRReg?,
+        isDropFrame: Bool = false,
+        lazyGlobalID: IRGlobalID? = nil,
+        invocationBorrowedDrops: [VMValue] = []
+    ) throws {
+        if mode.isComptime && callStack.count >= maxCallDepth {
+            throw LilaCompileError.comptimeLimitExceeded("exceeded maximum recursion depth (\(maxCallDepth))")
+        }
+        guard funcID >= 0 && funcID < module.functions.count else {
+            throw LilaRuntimeError.undefinedFunction("fn#\(funcID)")
+        }
+        let fn = module.functions[funcID]
+        guard args.count == fn.paramRegisters.count else {
+            throw LilaRuntimeError.argumentCountMismatch(expected: fn.paramRegisters.count, actual: args.count)
+        }
+        let newFrame = VMCallFrame(
+            funcID: funcID,
+            function: fn,
+            captures: captures,
+            dstReg: dstReg,
+            isDropFrame: isDropFrame,
+            lazyGlobalID: lazyGlobalID,
+            invocationBorrowedDrops: invocationBorrowedDrops,
+            savedRegionStackDepth: regionStack.count
+        )
+        for (idx, reg) in fn.paramRegisters.enumerated() {
+            newFrame.registers[reg] = args[idx]
+        }
+        callStack.append(newFrame)
+    }
+
+    func collectInvocationBorrowedDrops(funcID: IRFuncID, args: [VMValue]) -> [VMValue] {
+        guard funcID >= 0 && funcID < module.functions.count else { return [] }
+        let fn = module.functions[funcID]
+        var drops: [VMValue] = []
+        for (idx, param) in fn.params.enumerated() where idx < args.count {
+            if !param.passMode.calleeOwnsParameter && module.typeNeedsDrop(param.lilaType) {
+                drops.append(args[idx])
+            }
+        }
+        return drops
+    }
+
+    func handleReturn(value: VMValue) throws -> VMValue? {
+        let finished = callStack.removeLast()
+        let threadName = LilaTaskContext.threadName
+        for mon in finished.heldMonitors.reversed() {
+            mon.monitor.unlock(for: threadName)
+        }
+        if regionStack.count > finished.savedRegionStackDepth {
+            regionStack.removeLast(regionStack.count - finished.savedRegionStackDepth)
+        }
+        if let gid = finished.lazyGlobalID {
+            evaluatingGlobals.remove(gid)
+            globals.set(gid, value: value)
+        }
+        if finished.isDropFrame {
+            try drainDrops()
+            return nil
+        }
+        if let caller = callStack.last {
+            if let dst = finished.dstReg {
+                caller.registers[dst] = value
+            }
+            if !finished.invocationBorrowedDrops.isEmpty {
+                for v in finished.invocationBorrowedDrops {
+                    dropStack.append(.dropValue(v))
+                }
+                try drainDrops()
+            }
+            return nil
+        }
+        return value
+    }
+
+    // MARK: - Deterministic Cleanup (`dropStack`)
+
+    private func allocInCurrentRegion(_ inner: VMValue, outsideRegionMessage: String) throws -> VMValue {
+        guard let region = regionStack.last?.region else {
+            throw LilaRuntimeError.invalidControlFlow(outsideRegionMessage)
+        }
+        if region.allocsSinceGC >= VMRegionHeap.gcThreshold {
+            collectRegionGarbage(region)
+        }
+        let slot = region.alloc(inner)
+        return .pointer(kind: .isolated, target: .regionSlot(slot))
+    }
+
+    private func enqueueDroppableFields(_ fields: [VMValue], fieldTypes: [LilaType]) {
+        // Push in forward order onto LIFO dropStack so fields drop in reverse declaration order.
+        for (idx, fVal) in fields.enumerated() where idx < fieldTypes.count {
+            if module.typeNeedsDrop(fieldTypes[idx]) {
+                dropStack.append(.dropValue(fVal))
+            }
+        }
+    }
+
+    func drainDrops() throws {
+        while let action = dropStack.popLast() {
+            switch action {
+            case .dropFieldsAfterDeinit(let box, let isStruct, let typeID):
+                switch box.value {
+                case .structVal(_, let fields) where isStruct:
+                    enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.type))
+                case .objectVal(_, let fields) where !isStruct,
+                     .isolatedObject(_, let fields, _) where !isStruct:
+                    enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.type))
+                default:
+                    break
+                }
+
+            case .disposeRegion(let region):
+                region.dispose()
+
+            case .dropValue(let val):
+                switch val {
+                case .pointer(let kind, let target):
+                    guard case .single = kind, case .heapBox(let box) = target, !box.isCleanedUp else {
+                        continue
+                    }
+                    box.isCleanedUp = true
+                    dropStack.append(.dropValue(box.value))
+
+                case .structVal(let tid, let fields):
+                    let layout = module.structs[tid]
+                    if let deinitFn = layout.deinitFunc {
+                        let tmpBox = VMHeapBox(val)
+                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: true, typeID: tid))
+                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        return // Execute deinit frame first; handleReturn will resume drainDrops()!
+                    }
+                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
+
+                case .objectVal(let tid, let fields):
+                    let layout = module.objects[tid]
+                    if let deinitFn = layout.deinitFunc {
+                        let tmpBox = VMHeapBox(val)
+                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: false, typeID: tid))
+                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        return
+                    }
+                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
+
+                case .isolatedObject(let tid, let fields, let region):
+                    let layout = module.objects[tid]
+                    dropStack.append(.disposeRegion(region))
+                    if let deinitFn = layout.deinitFunc {
+                        let tmpBox = VMHeapBox(val)
+                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: false, typeID: tid))
+                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        regionStack.append((region: region, rootSource: .ref(.heapBox(tmpBox))))
+                        return
+                    }
+                    enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
+
+                case .unionVal(_, _, let fieldValues):
+                    for fVal in fieldValues {
+                        dropStack.append(.dropValue(fVal))
+                    }
+
+                case .buffer(let elements, _):
+                    for elem in elements {
+                        if let e = elem {
+                            dropStack.append(.dropValue(e))
+                        }
+                    }
+
+                case .invocation(let invBox):
+                    if let unconsumed = invBox.takeUnconsumedArgsForCleanup() {
+                        for arg in unconsumed {
+                            dropStack.append(.dropValue(arg))
+                        }
+                    }
+
+                case .threadHandle(let handleBox):
+                    if let orphaned = handleBox.detach() {
+                        dropStack.append(.dropValue(orphaned))
+                    }
+
+                case .closure(_, let captures):
+                    for cell in captures {
+                        dropStack.append(.dropValue(cell.value))
+                    }
+
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Local Region Mark-and-Sweep GC
+
+    func collectRegionGarbage(_ targetRegion: VMRegionHeap, extraRoot: VMValue? = nil) {
+        var visited = Set<ObjectIdentifier>()
+        var seenRefs = Set<ObjectIdentifier>()
+        var worklist: [VMValue] = []
+
+        func pushValue(_ v: VMValue) {
+            worklist.append(v)
+        }
+
+        func pushRef(_ r: VMRef) {
+            switch r {
+            case .frameReg(let frame, let reg):
+                if reg >= 0 && reg < frame.registers.count {
+                    pushValue(frame.registers[reg])
+                }
+            case .global(let storage, let gid):
+                if let gv = storage.get(gid) {
+                    pushValue(gv)
+                }
+            case .captureCell(let cell):
+                if seenRefs.insert(ObjectIdentifier(cell)).inserted {
+                    pushValue(cell.value)
+                }
+            case .heapBox(let box):
+                if !box.isCleanedUp && seenRefs.insert(ObjectIdentifier(box)).inserted {
+                    pushValue(box.value)
+                }
+            case .syncBoxField(let box, let idx):
+                pushValue(box.getField(idx))
+            case .regionSlot(let slot):
+                if slot.region === targetRegion {
+                    if visited.insert(ObjectIdentifier(slot)).inserted {
+                        pushValue(slot.value)
+                    }
+                } else if slot.isAlive && seenRefs.insert(ObjectIdentifier(slot)).inserted {
+                    pushValue(slot.value)
+                }
+            case .field(let parent, _), .bufferElement(let parent, _):
+                pushRef(parent)
+            }
+        }
+
+        for frame in callStack {
+            for v in frame.registers { pushValue(v) }
+            for cell in frame.captures { pushRef(.captureCell(cell)) }
+        }
+        for entry in regionStack {
+            pushValue(entry.rootSource)
+        }
+        let globalSnap = globals.snapshot()
+        for gv in globalSnap.values {
+            if let v = gv { pushValue(v) }
+        }
+        if let extraRoot {
+            pushValue(extraRoot)
+        }
+
+        while let val = worklist.popLast() {
+            switch val {
+            case .structVal(_, let fields), .objectVal(_, let fields), .unionVal(_, _, let fields):
+                for f in fields { pushValue(f) }
+            case .isolatedObject(_, let fields, _):
+                for f in fields { pushValue(f) }
+            case .buffer(let elems, _):
+                for e in elems {
+                    if let elem = e { pushValue(elem) }
+                }
+            case .closure(_, let caps):
+                for cell in caps { pushRef(.captureCell(cell)) }
+            case .captureCell(let cell):
+                pushRef(.captureCell(cell))
+            case .ref(let r):
+                pushRef(r)
+            case .pointer(_, let target):
+                switch target {
+                case .heapBox(let box):
+                    pushRef(.heapBox(box))
+                case .ref(let r):
+                    pushRef(r)
+                case .regionSlot(let slot):
+                    pushRef(.regionSlot(slot))
+                }
+            default:
+                break
+            }
+        }
+
+        targetRegion.sweep(keeping: visited)
+    }
+
+}

@@ -568,30 +568,22 @@ public enum IRInst: Equatable, Sendable {
     case reflectMethod(dst: IRReg, target: IRReg, method: String, args: [IRReg])
 }
 
+public struct IRSwitchCase: Equatable, Sendable {
+    public let variantIndex: Int
+    public let block: IRBlockID
+
+    public init(variantIndex: Int, block: IRBlockID) {
+        self.variantIndex = variantIndex
+        self.block = block
+    }
+}
+
 public enum IRTerminator: Equatable, Sendable {
     case jump(IRBlockID)
     case branch(cond: IRReg, thenBlock: IRBlockID, elseBlock: IRBlockID)
-    case switchTag(tag: IRReg, cases: [(variantIndex: Int, block: IRBlockID)], defaultBlock: IRBlockID)
+    case switchTag(tag: IRReg, cases: [IRSwitchCase], defaultBlock: IRBlockID)
     case returnValue(IRReg?)
     case unreachable
-
-    public static func == (lhs: IRTerminator, rhs: IRTerminator) -> Bool {
-        switch (lhs, rhs) {
-        case (.jump(let a), .jump(let b)):
-            return a == b
-        case (.branch(let c1, let t1, let e1), .branch(let c2, let t2, let e2)):
-            return c1 == c2 && t1 == t2 && e1 == e2
-        case (.switchTag(let tag1, let cases1, let def1), .switchTag(let tag2, let cases2, let def2)):
-            return tag1 == tag2 && def1 == def2 && cases1.count == cases2.count &&
-                zip(cases1, cases2).allSatisfy { $0.0.variantIndex == $0.1.variantIndex && $0.0.block == $0.1.block }
-        case (.returnValue(let a), .returnValue(let b)):
-            return a == b
-        case (.unreachable, .unreachable):
-            return true
-        default:
-            return false
-        }
-    }
 }
 
 public struct IRBasicBlock: Equatable, Sendable {
@@ -682,6 +674,28 @@ public struct IRModule: Equatable, Sendable {
 
     public init() {}
 
+    private enum NominalKind {
+        case structType(IRTypeID)
+        case objectType(IRTypeID)
+        case unionType(IRTypeID)
+    }
+
+    private func resolveNominal(_ lilaType: LilaType) -> NominalKind? {
+        let name: String
+        switch lilaType {
+        case .custom(let n):
+            name = n
+        case .generic:
+            name = LilaTypeChecker.mangleType(lilaType)
+        default:
+            return nil
+        }
+        if let sid = structIDByName[name] { return .structType(sid) }
+        if let oid = objectIDByName[name] { return .objectType(oid) }
+        if let uid = unionIDByName[name] { return .unionType(uid) }
+        return nil
+    }
+
     public func typeNeedsDrop(_ lilaType: LilaType) -> Bool {
         switch lilaType {
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
@@ -695,17 +709,13 @@ public struct IRModule: Equatable, Sendable {
             return true
         case .buffer(let elem):
             return typeNeedsDrop(elem)
-        case .custom(let name):
-            if let sid = structIDByName[name] { return structs[sid].needsDrop }
-            if let oid = objectIDByName[name] { return objects[oid].needsDrop }
-            if let uid = unionIDByName[name] { return unions[uid].needsDrop }
-            return false
-        case .generic:
-            let mangled = LilaTypeChecker.mangleType(lilaType)
-            if let sid = structIDByName[mangled] { return structs[sid].needsDrop }
-            if let oid = objectIDByName[mangled] { return objects[oid].needsDrop }
-            if let uid = unionIDByName[mangled] { return unions[uid].needsDrop }
-            return false
+        case .custom, .generic:
+            switch resolveNominal(lilaType) {
+            case .structType(let sid): return structs[sid].needsDrop
+            case .objectType(let oid): return objects[oid].needsDrop
+            case .unionType(let uid): return unions[uid].needsDrop
+            case nil: return false
+            }
         case .selfType, .associated:
             return false
         case .localComposite(let inner):
@@ -738,23 +748,16 @@ public struct IRModule: Equatable, Sendable {
             return false
         case .string, .buffer:
             return true
-        case .custom(let name):
-            if let oid = objectIDByName[name] {
+        case .custom, .generic:
+            switch resolveNominal(lilaType) {
+            case .objectType(let oid):
                 return !objects[oid].isSynchronized
-            }
-            if structIDByName[name] != nil || unionIDByName[name] != nil {
+            case .structType, .unionType:
                 return true
+            case nil:
+                if case .generic = lilaType { return true }
+                return false
             }
-            return false
-        case .generic:
-            let mangled = LilaTypeChecker.mangleType(lilaType)
-            if let oid = objectIDByName[mangled] {
-                return !objects[oid].isSynchronized
-            }
-            if structIDByName[mangled] != nil || unionIDByName[mangled] != nil {
-                return true
-            }
-            return true
         case .selfType, .associated:
             return true
         case .localComposite(let inner):
@@ -796,21 +799,14 @@ public struct IRModule: Equatable, Sendable {
         case .string: return .string
         case .bool: return .bool
         case .void: return .void
-        case .custom(let name):
-            if let sid = structIDByName[name] { return .structType(sid) }
-            if let oid = objectIDByName[name] {
+        case .custom, .generic:
+            switch resolveNominal(lilaType) {
+            case .structType(let sid): return .structType(sid)
+            case .objectType(let oid):
                 return objects[oid].isSynchronized ? .syncObjectType(oid) : .objectType(oid)
+            case .unionType(let uid): return .unionType(uid)
+            case nil: return .any
             }
-            if let uid = unionIDByName[name] { return .unionType(uid) }
-            return .any
-        case .generic:
-            let mangled = LilaTypeChecker.mangleType(lilaType)
-            if let sid = structIDByName[mangled] { return .structType(sid) }
-            if let oid = objectIDByName[mangled] {
-                return objects[oid].isSynchronized ? .syncObjectType(oid) : .objectType(oid)
-            }
-            if let uid = unionIDByName[mangled] { return .unionType(uid) }
-            return .any
         case .buffer(let elem):
             return .buffer(lowerType(elem))
         case .pointer(let kind, let pointee):
@@ -856,7 +852,7 @@ extension IRModule {
             lines.append("")
             lines.append("-- Objects --")
             for obj in objects {
-                let kind = obj.isSynchronized ? "synchronized object" : "object"
+                let kind = obj.isSynchronized ? "synchronized object" : (obj.isIsolated ? "isolated object" : "object")
                 let fieldStr = obj.fields.map { "\($0.isMutable ? "var" : "let") \($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
                 let initStr = obj.initFunc.map { " init=fn#\($0)" } ?? ""
                 let deinitStr = obj.deinitFunc.map { " deinit=fn#\($0)" } ?? ""

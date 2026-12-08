@@ -120,9 +120,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             }
         }
 
-        func makeParamInfo(from p: LilaParam) -> VMReflectParamInfo {
+        func makeParamInfo(name: String, type: LilaType, isTake: Bool) -> VMReflectParamInfo {
             let accessStr: String
-            switch p.type.pointerKind {
+            switch type.pointerKind {
             case .single?: accessStr = "single"
             case .multiple?: accessStr = "multiple"
             case .sync?: accessStr = "sync"
@@ -131,32 +131,12 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case nil: accessStr = "value"
             }
             return VMReflectParamInfo(
-                name: p.name,
-                typeName: p.type.descriptionName,
-                paramType: p.type,
+                name: name,
+                typeName: type.descriptionName,
+                paramType: type,
                 access: accessStr,
-                isMutable: p.type.pointerKind?.isMutable ?? false,
-                isTransferred: p.isTake
-            )
-        }
-
-        func makeParamInfo(from p: IRParam) -> VMReflectParamInfo {
-            let accessStr: String
-            switch p.lilaType.pointerKind {
-            case .single?: accessStr = "single"
-            case .multiple?: accessStr = "multiple"
-            case .sync?: accessStr = "sync"
-            case .local?: accessStr = "local"
-            case .isolated?: accessStr = "isolated"
-            case nil: accessStr = "value"
-            }
-            return VMReflectParamInfo(
-                name: p.name,
-                typeName: p.lilaType.descriptionName,
-                paramType: p.lilaType,
-                access: accessStr,
-                isMutable: p.lilaType.pointerKind?.isMutable ?? false,
-                isTransferred: p.isTake
+                isMutable: type.pointerKind?.isMutable ?? false,
+                isTransferred: isTake
             )
         }
 
@@ -165,9 +145,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .closure(let fid, _):
                 let fn = module.functions[fid]
                 if let sig = typeEnv.lookupFunctionByCanonical(fn.name) {
-                    return (sig.params.map(makeParamInfo), sig.returnType, sig.annotations, LilaTypeChecker.effectiveEffects(for: sig))
+                    return (sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isTake: $0.isTake) }, sig.returnType, sig.annotations, LilaTypeChecker.effectiveEffects(for: sig))
                 }
-                return (fn.params.map(makeParamInfo), fn.returnType, fn.annotations, fn.effects)
+                return (fn.params.map { makeParamInfo(name: $0.name, type: $0.lilaType, isTake: $0.isTake) }, fn.returnType, fn.annotations, fn.effects)
             case .invocationInfo(let desc):
                 let items = desc.args.map {
                     VMReflectParamInfo(
@@ -299,19 +279,20 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "pointerAccess":
             let t = try resolveReflectTypeValue()
-            let variantIdx: Int
+            let variantName: String
             if case .pointer(let kind, _) = t {
                 switch kind {
-                case .single: variantIdx = 0
-                case .multiple: variantIdx = 1
-                case .sync: variantIdx = 2
-                case .local: variantIdx = 3
-                case .isolated: variantIdx = 5
+                case .single: variantName = "Single"
+                case .multiple: variantName = "Multiple"
+                case .sync: variantName = "Sync"
+                case .local: variantName = "Local"
+                case .isolated: variantName = "Isolated"
                 }
             } else {
-                variantIdx = 4
+                variantName = "NotAPointer"
             }
-            guard let rpaID = module.unionIDByName["ReflectPointerAccess"] else {
+            guard let rpaID = module.unionIDByName["ReflectPointerAccess"],
+                  let variantIdx = module.unions[rpaID].variantIndex(named: variantName) else {
                 throw LilaCompileError.comptimeError("internal error: missing ReflectPointerAccess union in IR module")
             }
             return .unionVal(typeID: rpaID, variantIndex: variantIdx, fields: [])
@@ -339,31 +320,26 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "fields":
             let t = try resolveReflectTypeValue()
+            func substitute(_ type: LilaType, map: [String: LilaType]?) -> LilaType {
+                guard let map else { return type }
+                return LilaTypeChecker.substituteTypeRaw(type, map: map, selfType: t)
+            }
+            func uninstantiatedMap(_ typeParamNames: [String], specializedExists: Bool) -> [String: LilaType]? {
+                guard case .generic(_, let typeArgs) = t, !specializedExists else { return nil }
+                return Dictionary(zip(typeParamNames, typeArgs), uniquingKeysWith: { first, _ in first })
+            }
             var items: [VMReflectFieldInfo] = []
             if let st = lookupStructMeta(t) {
-                let rawFields = st.fields
-                if case .generic(_, let typeArgs) = t, typeEnv.lookupStruct(LilaTypeChecker.mangleType(t)) == nil {
-                    let subMap = Dictionary(zip(st.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
-                    items = rawFields.map {
-                        let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)
-                        return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: true, isPublic: true, isIsolated: false)
-                    }
-                } else {
-                    items = rawFields.map {
-                        VMReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, fieldType: $0.type, isMutable: true, isPublic: true, isIsolated: false)
-                    }
+                let subMap = uninstantiatedMap(st.typeParams.map(\.name), specializedExists: typeEnv.lookupStruct(LilaTypeChecker.mangleType(t)) != nil)
+                items = st.fields.map {
+                    let ft = substitute($0.type, map: subMap)
+                    return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: true, isPublic: true, isIsolated: false)
                 }
             } else if let obj = lookupObjectMeta(t) {
-                if case .generic(_, let typeArgs) = t, typeEnv.lookupObject(LilaTypeChecker.mangleType(t)) == nil {
-                    let subMap = Dictionary(zip(obj.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
-                    items = obj.fields.map {
-                        let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)
-                        return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
-                    }
-                } else {
-                    items = obj.fields.map {
-                        VMReflectFieldInfo(name: $0.name, typeName: $0.type.descriptionName, fieldType: $0.type, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
-                    }
+                let subMap = uninstantiatedMap(obj.typeParams.map(\.name), specializedExists: typeEnv.lookupObject(LilaTypeChecker.mangleType(t)) != nil)
+                items = obj.fields.map {
+                    let ft = substitute($0.type, map: subMap)
+                    return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
                 }
             }
             return makeArrayVMValue(items.map { .reflectFieldInfo($0) }, elemType: .reflectDescriptor(.fieldInfo))
@@ -372,25 +348,27 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             let t = try resolveReflectTypeValue()
             var items: [VMReflectVariantInfo] = []
             if let u = lookupUnionMeta(t) {
+                let subMap: [String: LilaType]?
+                let genericArgs: [LilaType]?
                 if case .generic(_, let typeArgs) = t, typeEnv.lookupUnion(LilaTypeChecker.mangleType(t)) == nil {
-                    let subMap = Dictionary(zip(u.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
-                    items = u.variants.map { v in
-                        if u.name == "Result", v.name == "Ok", typeArgs.count >= 1,
-                           typeArgs[0] == .void || typeEnv.eraseToRuntimeType(typeArgs[0]) == .void {
-                            return VMReflectVariantInfo(name: v.name, fields: [])
-                        }
-                        return VMReflectVariantInfo(
-                            name: v.name,
-                            fields: v.fields.map {
-                                let ft = LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: t)
-                                return ($0.name, ft.descriptionName, ft)
-                            }
-                        )
-                    }
+                    subMap = Dictionary(zip(u.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
+                    genericArgs = typeArgs
                 } else {
-                    items = u.variants.map { v in
-                        VMReflectVariantInfo(name: v.name, fields: v.fields.map { ($0.name, $0.type.descriptionName, $0.type) })
+                    subMap = nil
+                    genericArgs = nil
+                }
+                items = u.variants.map { v in
+                    if let typeArgs = genericArgs, u.name == "Result", v.name == "Ok", typeArgs.count >= 1,
+                       typeArgs[0] == .void || typeEnv.eraseToRuntimeType(typeArgs[0]) == .void {
+                        return VMReflectVariantInfo(name: v.name, fields: [])
                     }
+                    return VMReflectVariantInfo(
+                        name: v.name,
+                        fields: v.fields.map { field in
+                            let ft = subMap.map { LilaTypeChecker.substituteTypeRaw(field.type, map: $0, selfType: t) } ?? field.type
+                            return (field.name, ft.descriptionName, ft)
+                        }
+                    )
                 }
             }
             return makeArrayVMValue(items.map { .reflectVariantInfo($0) }, elemType: .reflectDescriptor(.variantInfo))
@@ -613,7 +591,7 @@ public enum LilaVMComptimeEvaluator {
             vm.updateModule(bcModule)
             let val = try vm.runSync(funcID: thunkID)
             bcModule = vm.module
-            return try vmValueToExpr(val, module: bcModule, typeEnv: typeEnv)
+            return try vmValueToExpr(val, module: bcModule)
         }
 
         func lowerStmts(_ stmts: [LilaStmt]) throws -> [LilaStmt] {
@@ -624,6 +602,37 @@ public enum LilaVMComptimeEvaluator {
                 }
             }
             return out
+        }
+
+        func lowerMethodsAndOps(
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl],
+            defaultEffects: LilaEffectSet
+        ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
+            let loweredMethods = try methods.map { m in
+                host.currentCallerEffects = m.annotations.effectiveEffects(default: defaultEffects)
+                return LilaObjectMethod(
+                    annotations: m.annotations,
+                    visibility: m.visibility,
+                    isMutating: m.isMutating,
+                    name: m.name,
+                    params: m.params,
+                    returnType: m.returnType,
+                    body: try lowerStmts(m.body)
+                )
+            }
+            let loweredOps = try operators.map { op in
+                host.currentCallerEffects = op.annotations.effectiveEffects(default: defaultEffects)
+                return LilaOperatorDecl(
+                    annotations: op.annotations,
+                    visibility: op.visibility,
+                    op: op.op,
+                    params: op.params,
+                    returnType: op.returnType,
+                    body: try lowerStmts(op.body)
+                )
+            }
+            return (loweredMethods, loweredOps)
         }
 
         func lowerStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
@@ -761,29 +770,7 @@ public enum LilaVMComptimeEvaluator {
                         body: try lowerStmts(dd.body)
                     )
                 }
-                let loweredMethods = try methods.map { m in
-                    host.currentCallerEffects = m.annotations.effectiveEffects(default: objDefault)
-                    return LilaObjectMethod(
-                        annotations: m.annotations,
-                        visibility: m.visibility,
-                        isMutating: m.isMutating,
-                        name: m.name,
-                        params: m.params,
-                        returnType: m.returnType,
-                        body: try lowerStmts(m.body)
-                    )
-                }
-                let loweredOps = try ops.map { op in
-                    host.currentCallerEffects = op.annotations.effectiveEffects(default: objDefault)
-                    return LilaOperatorDecl(
-                        annotations: op.annotations,
-                        visibility: op.visibility,
-                        op: op.op,
-                        params: op.params,
-                        returnType: op.returnType,
-                        body: try lowerStmts(op.body)
-                    )
-                }
+                let (loweredMethods, loweredOps) = try lowerMethodsAndOps(methods: methods, operators: ops, defaultEffects: objDefault)
                 let loweredWhere = try lowerStmts(whereDecls)
                 return .objectDecl(
                     visibility: vis,
@@ -814,29 +801,7 @@ public enum LilaVMComptimeEvaluator {
                 let unionDefault = ann.effectiveEffects(default: .none)
                 let savedEff = host.currentCallerEffects
                 defer { host.currentCallerEffects = savedEff }
-                let loweredMethods = try methods.map { m in
-                    host.currentCallerEffects = m.annotations.effectiveEffects(default: unionDefault)
-                    return LilaObjectMethod(
-                        annotations: m.annotations,
-                        visibility: m.visibility,
-                        isMutating: m.isMutating,
-                        name: m.name,
-                        params: m.params,
-                        returnType: m.returnType,
-                        body: try lowerStmts(m.body)
-                    )
-                }
-                let loweredOps = try ops.map { op in
-                    host.currentCallerEffects = op.annotations.effectiveEffects(default: unionDefault)
-                    return LilaOperatorDecl(
-                        annotations: op.annotations,
-                        visibility: op.visibility,
-                        op: op.op,
-                        params: op.params,
-                        returnType: op.returnType,
-                        body: try lowerStmts(op.body)
-                    )
-                }
+                let (loweredMethods, loweredOps) = try lowerMethodsAndOps(methods: methods, operators: ops, defaultEffects: unionDefault)
                 return .unionDecl(
                     visibility: vis,
                     annotations: ann,
@@ -864,7 +829,7 @@ public enum LilaVMComptimeEvaluator {
                     if case .void = val {
                         return nil
                     }
-                    return .expr(try vmValueToExpr(val, module: bcModule, typeEnv: typeEnv))
+                    return .expr(try vmValueToExpr(val, module: bcModule))
                 }
                 return .expr(try lowerExpr(expr))
 
@@ -1039,8 +1004,7 @@ public enum LilaVMComptimeEvaluator {
 
     private static func vmValueToExpr(
         _ value: VMValue,
-        module: BytecodeModule,
-        typeEnv: LilaTypeEnv
+        module: BytecodeModule
     ) throws -> LilaExpr {
         switch value {
         case .int8(let v): return .int8(v)
@@ -1075,7 +1039,7 @@ public enum LilaVMComptimeEvaluator {
         case .structVal(let tid, let fields):
             let st = module.structs[tid]
             let args = try zip(st.fields, fields).map { f, fVal in
-                LilaCallArg(label: f.name, expr: try vmValueToExpr(fVal, module: module, typeEnv: typeEnv))
+                LilaCallArg(label: f.name, expr: try vmValueToExpr(fVal, module: module))
             }
             return .call(name: st.name, args: args)
 
@@ -1083,12 +1047,12 @@ public enum LilaVMComptimeEvaluator {
             let obj = module.objects[tid]
             if obj.initFunc == nil {
                 let args = try zip(obj.fields, fields).map { f, fVal in
-                    LilaCallArg(label: f.name, expr: try vmValueToExpr(fVal, module: module, typeEnv: typeEnv))
+                    LilaCallArg(label: f.name, expr: try vmValueToExpr(fVal, module: module))
                 }
                 return .call(name: obj.name, args: args)
             }
             let fieldInits = try zip(obj.fields, fields).map { f, fVal in
-                LilaFieldInit(name: f.name, expr: try vmValueToExpr(fVal, module: module, typeEnv: typeEnv))
+                LilaFieldInit(name: f.name, expr: try vmValueToExpr(fVal, module: module))
             }
             return .constructObjectDirect(typeName: obj.name, fields: fieldInits)
 
@@ -1100,7 +1064,7 @@ public enum LilaVMComptimeEvaluator {
                     if sawNil {
                         throw LilaCompileError.comptimeError("cannot lower sparse buffer to runtime")
                     }
-                    elemExprs.append(try vmValueToExpr(e, module: module, typeEnv: typeEnv))
+                    elemExprs.append(try vmValueToExpr(e, module: module))
                 } else {
                     sawNil = true
                 }
@@ -1111,7 +1075,7 @@ public enum LilaVMComptimeEvaluator {
             let u = module.unions[tid]
             let variant = u.variants[vIdx]
             let args = try fieldValues.map { fVal in
-                LilaCallArg(label: nil, expr: try vmValueToExpr(fVal, module: module, typeEnv: typeEnv))
+                LilaCallArg(label: nil, expr: try vmValueToExpr(fVal, module: module))
             }
             return .constructUnion(typeName: u.name, variant: variant.name, args: args)
 

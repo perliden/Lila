@@ -16,6 +16,15 @@ func loadSourceFiles(paths: [String]) -> (files: [LilaSourceFile], sourceRoot: S
     }
 }
 
+func formatCLIError(_ error: Error) -> String {
+    switch error {
+    case let e as LilaParseError: return "Parse \(e.description)"
+    case let e as LilaCompileError: return e.description
+    case let e as LilaRuntimeError: return e.description
+    default: return "Error: \(error)"
+    }
+}
+
 func runFiles(paths: [String], strictness: LilaStrictnessLevel, programArgs: [String] = []) async {
     let loaded = loadSourceFiles(paths: paths)
     let host = LilaRuntimeHost.standard(programArgs: programArgs)
@@ -25,17 +34,8 @@ func runFiles(paths: [String], strictness: LilaStrictnessLevel, programArgs: [St
         if exitCode != 0 {
             exit(exitCode)
         }
-    } catch let error as LilaParseError {
-        printError("Parse \(error.description)")
-        exit(1)
-    } catch let error as LilaCompileError {
-        printError(error.description)
-        exit(1)
-    } catch let error as LilaRuntimeError {
-        printError(error.description)
-        exit(1)
     } catch {
-        printError("Error: \(error)")
+        printError(formatCLIError(error))
         exit(1)
     }
 }
@@ -51,14 +51,8 @@ func checkFiles(paths: [String], strictness: LilaStrictnessLevel) {
         for warning in warnings {
             printError(warning.description)
         }
-    } catch let error as LilaParseError {
-        printError("Parse \(error.description)")
-        exit(1)
-    } catch let error as LilaCompileError {
-        printError(error.description)
-        exit(1)
     } catch {
-        printError("Error: \(error)")
+        printError(formatCLIError(error))
         exit(1)
     }
 }
@@ -73,14 +67,8 @@ func dumpIRFiles(paths: [String], includeBytecode: Bool, strictness: LilaStrictn
             strictness: strictness
         )
         print(dumped)
-    } catch let error as LilaParseError {
-        printError("Parse \(error.description)")
-        exit(1)
-    } catch let error as LilaCompileError {
-        printError(error.description)
-        exit(1)
     } catch {
-        printError("Error: \(error)")
+        printError(formatCLIError(error))
         exit(1)
     }
 }
@@ -110,6 +98,7 @@ func needsMoreREPLInput(_ source: String) -> Bool {
     var inString = false
     var inLineComment = false
     var escaped = false
+    var cleaned = ""
 
     let chars = Array(source)
     var i = 0
@@ -120,6 +109,7 @@ func needsMoreREPLInput(_ source: String) -> Bool {
         if inLineComment {
             if c.isNewline {
                 inLineComment = false
+                cleaned.append(c)
             }
             i += 1
             continue
@@ -141,13 +131,12 @@ func needsMoreREPLInput(_ source: String) -> Bool {
         }
 
         if inString {
+            cleaned.append(c)
             if escaped {
                 escaped = false
             } else if c == "\\" {
                 escaped = true
-            } else if c == "\"" {
-                inString = false
-            } else if c.isNewline {
+            } else if c == "\"" || c.isNewline {
                 // Unterminated string ends at newline so parser reports the error immediately.
                 inString = false
             }
@@ -176,54 +165,12 @@ func needsMoreREPLInput(_ source: String) -> Bool {
         } else if c == ")" {
             parenDepth = max(0, parenDepth - 1)
         }
+        cleaned.append(c)
         i += 1
     }
 
     if braceDepth > 0 || parenDepth > 0 || blockCommentDepth > 0 || inString {
         return true
-    }
-    return endsWithStandaloneWhereKeyword(source)
-}
-
-func endsWithStandaloneWhereKeyword(_ source: String) -> Bool {
-    // Strip trailing comments and whitespace cleanly without full parse.
-    var cleaned = ""
-    let chars = Array(source)
-    var i = 0
-    var inLineComment = false
-    var blockCommentDepth = 0
-    var inString = false
-    var escaped = false
-    while i < chars.count {
-        let c = chars[i]
-        let next: Character? = (i + 1 < chars.count) ? chars[i + 1] : nil
-        if inLineComment {
-            if c.isNewline {
-                inLineComment = false
-                cleaned.append(c)
-            }
-            i += 1
-            continue
-        }
-        if blockCommentDepth > 0 {
-            if c == "/" && next == "*" { blockCommentDepth += 1; i += 2; continue }
-            if c == "*" && next == "/" { blockCommentDepth -= 1; i += 2; continue }
-            i += 1
-            continue
-        }
-        if inString {
-            cleaned.append(c)
-            if escaped { escaped = false }
-            else if c == "\\" { escaped = true }
-            else if c == "\"" || c.isNewline { inString = false }
-            i += 1
-            continue
-        }
-        if c == "/" && next == "/" { inLineComment = true; i += 2; continue }
-        if c == "/" && next == "*" { blockCommentDepth += 1; i += 2; continue }
-        if c == "\"" { inString = true }
-        cleaned.append(c)
-        i += 1
     }
     let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasSuffix("where") else { return false }
@@ -243,14 +190,8 @@ func runREPL(strictness: LilaStrictnessLevel) async {
     func executeBuffer(_ code: String, strictnessLevel: LilaStrictnessLevel) async {
         do {
             try await runner.runInteractive(source: code, session: session, strictness: strictnessLevel)
-        } catch let error as LilaParseError {
-            printError("Parse \(error.description)")
-        } catch let error as LilaCompileError {
-            printError(error.description)
-        } catch let error as LilaRuntimeError {
-            printError(error.description)
         } catch {
-            printError("Error: \(error)")
+            printError(formatCLIError(error))
         }
     }
 
@@ -305,11 +246,6 @@ func runREPL(strictness: LilaStrictnessLevel) async {
 
 let rawArgs = Array(CommandLine.arguments.dropFirst())
 
-if rawArgs.contains("-h") || rawArgs.contains("--help") {
-    printUsage()
-    exit(0)
-}
-
 var selectedStrictness: LilaStrictnessLevel = .easy
 var includeBytecode = false
 var positionalArgs: [String] = []
@@ -323,12 +259,24 @@ func parseStrictnessValue(_ raw: String) -> LilaStrictnessLevel {
     return s
 }
 
+func requireSourcePaths(from args: ArraySlice<String>, subcommand: String) -> [String] {
+    let paths = Array(args)
+    guard !paths.isEmpty else {
+        printError("Error: 'lila \(subcommand)' requires at least one source file")
+        exit(1)
+    }
+    return paths
+}
+
 var argIdx = 0
 while argIdx < rawArgs.count {
     let arg = rawArgs[argIdx]
     if arg == "--" {
         forwardedProgramArgs = Array(rawArgs.dropFirst(argIdx + 1))
         break
+    } else if arg == "-h" || arg == "--help" {
+        printUsage()
+        exit(0)
     } else if arg == "--bytecode" {
         includeBytecode = true
     } else if arg.hasPrefix("--strictness=") {
@@ -353,25 +301,13 @@ while argIdx < rawArgs.count {
 if positionalArgs.isEmpty {
     await runREPL(strictness: selectedStrictness)
 } else if positionalArgs[0] == "run" {
-    let paths = Array(positionalArgs.dropFirst())
-    guard !paths.isEmpty else {
-        printError("Error: 'lila run' requires at least one source file")
-        exit(1)
-    }
+    let paths = requireSourcePaths(from: positionalArgs.dropFirst(), subcommand: "run")
     await runFiles(paths: paths, strictness: selectedStrictness, programArgs: forwardedProgramArgs)
 } else if positionalArgs[0] == "check" {
-    let paths = Array(positionalArgs.dropFirst())
-    guard !paths.isEmpty else {
-        printError("Error: 'lila check' requires at least one source file")
-        exit(1)
-    }
+    let paths = requireSourcePaths(from: positionalArgs.dropFirst(), subcommand: "check")
     checkFiles(paths: paths, strictness: selectedStrictness)
 } else if positionalArgs[0] == "dump-ir" {
-    let paths = Array(positionalArgs.dropFirst())
-    guard !paths.isEmpty else {
-        printError("Error: 'lila dump-ir' requires at least one source file")
-        exit(1)
-    }
+    let paths = requireSourcePaths(from: positionalArgs.dropFirst(), subcommand: "dump-ir")
     dumpIRFiles(paths: paths, includeBytecode: includeBytecode, strictness: selectedStrictness)
 } else {
     await runFiles(paths: positionalArgs, strictness: selectedStrictness, programArgs: forwardedProgramArgs)

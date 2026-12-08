@@ -1,0 +1,853 @@
+// VMIntrinsicsAndArithmetic.swift
+//
+// Runtime/comptime intrinsic dispatch (`handleIntrinsic`), reference read/write
+// helpers, and arithmetic/unary/numeric conversion operations for `LilaVM`.
+
+import Foundation
+
+extension LilaVM {
+    // MARK: - Intrinsics
+
+    func extractBufferPointerTarget(_ val: VMValue) throws -> VMPointerTarget {
+        switch val {
+        case .pointer(_, let target): return target
+        case .ref(let r): return .ref(r)
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: "mut __Buffer", actual: val.typeName(in: module))
+        }
+    }
+
+    func comptimeOrRuntime(_ comptimeMessage: String, runtime: @autoclosure () -> Error) -> Error {
+        mode.isComptime ? LilaCompileError.comptimeError(comptimeMessage) : runtime()
+    }
+
+    func trapOrComptime(_ message: String) -> Error {
+        comptimeOrRuntime(message, runtime: LilaRuntimeError.trap(message))
+    }
+
+    func unwrapPointerOrSelf(_ val: VMValue) throws -> VMValue {
+        if case .pointer(_, let target) = val {
+            return try Self.readPointerTarget(target)
+        }
+        return val
+    }
+
+    func requireBufferIndex(_ idx: Int64, count: Int) throws -> Int {
+        guard idx >= 0 && Int(idx) < count else {
+            throw trapOrComptime("buffer index \(idx) out of bounds")
+        }
+        return Int(idx)
+    }
+
+    func mutateBufferAtTarget(_ ptrTarget: VMPointerTarget, index: Int64, newValue: VMValue?) throws {
+        let deref = try Self.readPointerTarget(ptrTarget)
+        guard case .buffer(var elems, let cap) = deref else {
+            throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: deref.typeName(in: module))
+        }
+        let i = try requireBufferIndex(index, count: elems.count)
+        if let oldVal = elems[i] {
+            dropStack.append(.dropValue(oldVal))
+            try drainDrops()
+        }
+        elems[i] = newValue
+        try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
+    }
+
+    func consumeInvocationArg(_ val: VMValue) throws -> (fnID: IRFuncID, caps: [VMCaptureCell], args: [VMValue], invBox: VMInvocationBox) {
+        guard case .pointer(_, let ptrTarget) = val,
+              case .heapBox(let ptrBox) = ptrTarget,
+              case .invocation(let invBox) = ptrBox.value else {
+            throw LilaRuntimeError.typeMismatch(expected: "single const ptr Invocation", actual: val.typeName(in: module))
+        }
+        ptrBox.isCleanedUp = true
+        guard let (fnID, caps, invArgs) = invBox.consume() else {
+            throw LilaRuntimeError.invalidControlFlow("invocation has already been consumed")
+        }
+        return (fnID, caps, invArgs, invBox)
+    }
+
+    func handleIntrinsic(
+        op: IRIntrinsic,
+        args: [VMValue],
+        dstReg: IRReg,
+        frame: VMCallFrame
+    ) throws -> VMSuspension? {
+        switch op {
+        case .trap:
+            guard case .string(let msg) = args[0] else {
+                throw LilaRuntimeError.typeMismatch(expected: "String", actual: args[0].typeName(in: module))
+            }
+            throw trapOrComptime(msg)
+
+        case .bufAlloc:
+            guard case .int64(let cap) = args[0] else {
+                throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: args[0].typeName(in: module))
+            }
+            guard cap >= 0 else {
+                throw trapOrComptime("negative buffer capacity \(cap)")
+            }
+            frame.registers[dstReg] = .buffer(elements: Array(repeating: nil, count: Int(cap)), capacity: Int(cap))
+
+        case .bufGet:
+            let bufVal = try unwrapPointerOrSelf(args[0])
+            guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
+            }
+            let i = try requireBufferIndex(idx, count: elems.count)
+            guard let val = elems[i] else {
+                throw trapOrComptime("read of uninitialized buffer element at index \(idx)")
+            }
+            frame.registers[dstReg] = val
+
+        case .bufSetMut:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            guard case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[1].typeName(in: module))
+            }
+            try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2])
+            frame.registers[dstReg] = .void
+
+        case .bufSet:
+            if case .pointer(_, let ptrTarget) = args[0] {
+                guard case .int64(let idx) = args[1] else {
+                    throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[1].typeName(in: module))
+                }
+                try mutateBufferAtTarget(ptrTarget, index: idx, newValue: args[2])
+                frame.registers[dstReg] = .void
+                return nil
+            }
+            guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[0].typeName(in: module))
+            }
+            let i = try requireBufferIndex(idx, count: elems.count)
+            if let oldVal = elems[i] {
+                dropStack.append(.dropValue(oldVal))
+                try drainDrops()
+            }
+            elems[i] = args[2]
+            frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
+
+        case .bufClear:
+            guard case .buffer(var elems, let cap) = args[0], case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[0].typeName(in: module))
+            }
+            let i = try requireBufferIndex(idx, count: elems.count)
+            elems[i] = nil
+            frame.registers[dstReg] = .buffer(elements: elems, capacity: cap)
+
+        case .bufClearMut:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            guard case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: args[1].typeName(in: module))
+            }
+            try mutateBufferAtTarget(ptrTarget, index: idx, newValue: nil)
+            frame.registers[dstReg] = .void
+
+        case .bufLen:
+            let bufVal = try unwrapPointerOrSelf(args[0])
+            guard case .buffer(_, let cap) = bufVal else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer", actual: bufVal.typeName(in: module))
+            }
+            frame.registers[dstReg] = .int64(Int64(cap))
+
+        case .bufAt, .bufAtMut:
+            guard case .pointer(let bufKind, let ptrTarget) = args[0] else {
+                throw LilaRuntimeError.typeMismatch(expected: "view __Buffer", actual: args[0].typeName(in: module))
+            }
+            let bufVal = try Self.readPointerTarget(ptrTarget)
+            guard case .buffer(let elems, _) = bufVal, case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
+            }
+            let i = try requireBufferIndex(idx, count: elems.count)
+            guard elems[i] != nil else {
+                throw trapOrComptime("borrow of uninitialized buffer element at index \(idx)")
+            }
+            let outMut = (op == .bufAtMut) && bufKind.isMutable
+            frame.registers[dstReg] = .pointer(
+                kind: .local(isMutable: outMut),
+                target: .ref(.bufferElement(parent: ptrTarget.asVMRef, index: i))
+            )
+
+        case .bufSwap:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            let bufVal = try Self.readPointerTarget(ptrTarget)
+            guard case .buffer(var elems, let cap) = bufVal,
+                  case .int64(let i) = args[1],
+                  case .int64(let j) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: bufVal.typeName(in: module))
+            }
+            guard i >= 0 && Int(i) < elems.count && j >= 0 && Int(j) < elems.count else {
+                throw trapOrComptime("buffer swap indices \(i), \(j) out of bounds")
+            }
+            if i != j {
+                elems.swapAt(Int(i), Int(j))
+                try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
+            }
+            frame.registers[dstReg] = .void
+
+        case .bufResize:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            let deref = try Self.readPointerTarget(ptrTarget)
+            guard case .buffer(let elems, _) = deref,
+                  case .int64(let len) = args[1],
+                  case .int64(let newCap) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: deref.typeName(in: module))
+            }
+            guard newCap >= 0 && len >= 0 && Int(len) <= elems.count && Int(len) <= Int(newCap) else {
+                throw trapOrComptime("invalid __bufResize parameters len=\(len) newCap=\(newCap)")
+            }
+            var newElems: [VMValue?] = Array(repeating: nil, count: Int(newCap))
+            for k in 0..<Int(len) {
+                newElems[k] = elems[k]
+            }
+            try Self.writePointerTarget(ptrTarget, value: .buffer(elements: newElems, capacity: Int(newCap)))
+            frame.registers[dstReg] = .void
+
+        case .bufTake:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            let bufVal = try Self.readPointerTarget(ptrTarget)
+            guard case .buffer(var elems, let cap) = bufVal, case .int64(let idx) = args[1] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64", actual: bufVal.typeName(in: module))
+            }
+            guard idx >= 0 && Int(idx) < elems.count, let taken = elems[Int(idx)] else {
+                throw trapOrComptime("buffer take index \(idx) out of bounds or uninitialized")
+            }
+            elems[Int(idx)] = nil
+            try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
+            frame.registers[dstReg] = taken
+
+        case .bufShiftRight:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            let bufVal = try Self.readPointerTarget(ptrTarget)
+            guard case .buffer(var elems, let cap) = bufVal,
+                  case .int64(let fromIdx) = args[1],
+                  case .int64(let len) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: bufVal.typeName(in: module))
+            }
+            guard fromIdx >= 0 && len >= fromIdx && Int(len) + 1 <= elems.count else {
+                throw trapOrComptime("buffer shiftRight range \(fromIdx)..\(len) out of bounds")
+            }
+            var k = Int(len)
+            while k > Int(fromIdx) {
+                elems[k] = elems[k - 1]
+                k -= 1
+            }
+            elems[Int(fromIdx)] = nil
+            try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
+            frame.registers[dstReg] = .void
+
+        case .bufShiftLeft:
+            let ptrTarget = try extractBufferPointerTarget(args[0])
+            let bufVal = try Self.readPointerTarget(ptrTarget)
+            guard case .buffer(var elems, let cap) = bufVal,
+                  case .int64(let fromIdx) = args[1],
+                  case .int64(let len) = args[2] else {
+                throw LilaRuntimeError.typeMismatch(expected: "__Buffer/Int64/Int64", actual: bufVal.typeName(in: module))
+            }
+            guard fromIdx >= 0 && len > fromIdx && Int(len) <= elems.count else {
+                throw trapOrComptime("buffer shiftLeft range \(fromIdx)..\(len) out of bounds")
+            }
+            var k = Int(fromIdx)
+            while k + 1 < Int(len) {
+                elems[k] = elems[k + 1]
+                k += 1
+            }
+            elems[Int(len) - 1] = nil
+            try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
+            frame.registers[dstReg] = .void
+
+        case .bufMutDup:
+            frame.registers[dstReg] = args[0]
+
+        case .bufEmpty:
+            frame.registers[dstReg] = .pointer(
+                kind: .local(isMutable: false),
+                target: .heapBox(VMHeapBox(.buffer(elements: [], capacity: 0)))
+            )
+
+        case .formatValue:
+            let str = args[0].format(in: module) { ref in
+                (try? Self.readRefStatic(ref)) ?? .void
+            }
+            frame.registers[dstReg] = .string(str)
+
+        case .builtinCompare:
+            let l = try unwrapPointerOrSelf(args[0])
+            let r = try unwrapPointerOrSelf(args[1])
+            guard let res = VMValue.builtInCompare(l, r) else {
+                throw LilaRuntimeError.typeMismatch(expected: l.typeName(in: module), actual: r.typeName(in: module))
+            }
+            frame.registers[dstReg] = .int64(res)
+
+        case .builtinHash:
+            let v = try unwrapPointerOrSelf(args[0])
+            guard let h = VMValue.builtInHash(v) else {
+                throw LilaRuntimeError.typeMismatch(expected: "Hashable built-in value", actual: v.typeName(in: module))
+            }
+            frame.registers[dstReg] = .uint64(h)
+
+        case .executeInvocation:
+            if mode.isComptime {
+                throw LilaCompileError.comptimeUnsupportedOperation("'__executeInvocation' cannot execute at compile time")
+            }
+            let (fnID, caps, invArgs, _) = try consumeInvocationArg(args[0])
+            let borrowedDrops = collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
+            try pushCallFrame(
+                funcID: fnID,
+                captures: caps,
+                args: invArgs,
+                dstReg: dstReg,
+                invocationBorrowedDrops: borrowedDrops
+            )
+
+        case .spawnUnchecked:
+            guard case .runtime(let outputHandler) = mode else {
+                throw LilaCompileError.comptimeUnsupportedOperation("'__spawnUnchecked' cannot execute at compile time")
+            }
+            let (fnID, caps, invArgs, invBox) = try consumeInvocationArg(args[0])
+            let coordinator = LilaTaskContext.coordinator ?? LilaThreadCoordinator()
+            let (threadId, threadName) = coordinator.allocateThread()
+            let handleBox = VMThreadHandleBox(returnType: invBox.returnType, threadName: threadName)
+            let sharedModule = self.module
+            let sharedGlobals = self.globals
+
+            let task = Task.detached(priority: nil) { () async throws -> VMValue in
+                return try await LilaTaskContext.$coordinator.withValue(coordinator) {
+                    try await LilaTaskContext.$threadName.withValue(threadName) {
+                        defer { coordinator.unregisterTask(id: threadId) }
+                        let workerVM = LilaVM(
+                            module: sharedModule,
+                            mode: .runtime(output: outputHandler),
+                            globals: sharedGlobals,
+                            runtimeHost: self.runtimeHost
+                        )
+                        do {
+                            let result = try await workerVM.runAsync(funcID: fnID, captures: caps, args: invArgs)
+                            let borrowedDrops = workerVM.collectInvocationBorrowedDrops(funcID: fnID, args: invArgs)
+                            if !borrowedDrops.isEmpty {
+                                for v in borrowedDrops {
+                                    workerVM.dropStack.append(.dropValue(v))
+                                }
+                                try await workerVM.drainDropsAsync()
+                            }
+                            if handleBox.finish(with: result) {
+                                // Handle was already detached: run a cleanup drop for the orphaned result!
+                                let cleanerVM = LilaVM(module: sharedModule, mode: .runtime(output: outputHandler), globals: sharedGlobals, runtimeHost: self.runtimeHost)
+                                cleanerVM.dropStack.append(.dropValue(result))
+                                try await cleanerVM.drainDropsAsync()
+                            }
+                            return result
+                        } catch is CancellationError {
+                            let err = CancellationError()
+                            handleBox.markFailed(with: err)
+                            throw err
+                        } catch {
+                            let wrapped: LilaRuntimeError
+                            if let existing = error as? LilaRuntimeError, case .threadError = existing {
+                                wrapped = existing
+                            } else {
+                                wrapped = .threadError(thread: threadName, message: String(describing: error))
+                            }
+                            handleBox.markFailed(with: wrapped)
+                            coordinator.recordFatalError(wrapped)
+                            throw wrapped
+                        }
+                    }
+                }
+            }
+            handleBox.attachTask(task)
+            coordinator.registerCancelableTask(id: threadId) { task.cancel() }
+            frame.registers[dstReg] = .pointer(kind: .single(isMutable: false), target: .heapBox(VMHeapBox(.threadHandle(handleBox))))
+
+        case .joinThread:
+            if mode.isComptime {
+                throw LilaCompileError.comptimeUnsupportedOperation("'__joinThread' cannot execute at compile time")
+            }
+            guard case .pointer(_, let ptrTarget) = args[0],
+                  case .heapBox(let ptrBox) = ptrTarget,
+                  case .threadHandle(let handleBox) = ptrBox.value else {
+                throw LilaRuntimeError.typeMismatch(expected: "single const ptr LiThreadHandle", actual: args[0].typeName(in: module))
+            }
+            ptrBox.isCleanedUp = true
+            return .joinThread(handleBox, dstReg)
+
+        default:
+            frame.registers[dstReg] = try executeScalarStdlibIntrinsic(op: op, args: args)
+        }
+        return nil
+    }
+
+    func executeScalarStdlibIntrinsic(op: IRIntrinsic, args: [VMValue]) throws -> VMValue {
+        let scalarArgs: [LilaStdlibIntrinsics.ScalarValue] = try args.map { (arg: VMValue) throws -> LilaStdlibIntrinsics.ScalarValue in
+            let unwrapped = try unwrapPointerOrSelf(arg)
+            switch unwrapped {
+            case .void: return .void
+            case .bool(let b): return .bool(b)
+            case .int64(let n): return .int64(n)
+            case .uint64(let u): return .uint64(u)
+            case .float64(let d): return .float64(d)
+            case .string(let s): return .string(s)
+            default: return .void
+            }
+        }
+        let result: LilaStdlibIntrinsics.ScalarValue
+        do {
+            if let pureRes = try LilaStdlibIntrinsics.executePureScalarIntrinsic(name: op.rawValue, args: scalarArgs) {
+                result = pureRes
+            } else if mode.isComptime {
+                throw LilaCompileError.comptimeUnsupportedOperation("'\(op.rawValue)' cannot execute at compile time")
+            } else if let effRes = try LilaStdlibIntrinsics.executeEffectfulScalarIntrinsic(
+                name: op.rawValue,
+                args: scalarArgs,
+                host: runtimeHost
+            ) {
+                result = effRes
+            } else {
+                throw LilaRuntimeError.undefinedFunction(op.rawValue)
+            }
+        } catch let trap as LilaIntrinsicTrap {
+            switch trap {
+            case .trapped(let msg):
+                throw comptimeOrRuntime(msg, runtime: LilaRuntimeError.invalidControlFlow("runtime trap: \(msg)"))
+            }
+        }
+        switch result {
+        case .void: return .void
+        case .bool(let b): return .bool(b)
+        case .int64(let n): return .int64(n)
+        case .uint64(let u): return .uint64(u)
+        case .float64(let d): return .float64(d)
+        case .string(let s): return .string(s)
+        case .stringBuffer(let items):
+            return .buffer(elements: items.map { VMValue.string($0) }, capacity: items.count)
+        }
+    }
+
+    // MARK: - Ref Read/Write
+
+    public static func readPointerTarget(_ target: VMPointerTarget) throws -> VMValue {
+        switch target {
+        case .heapBox(let b):
+            return b.value
+        case .ref(let r):
+            return try readRefStatic(r)
+        case .regionSlot(let s):
+            guard s.isAlive && s.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
+            }
+            return s.value
+        }
+    }
+
+    public static func writePointerTarget(_ target: VMPointerTarget, value: VMValue) throws {
+        switch target {
+        case .heapBox(let b):
+            b.value = value
+        case .ref(let r):
+            try writeRefStatic(r, value: value)
+        case .regionSlot(let s):
+            guard s.isAlive && s.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer write")
+            }
+            s.value = value
+        }
+    }
+
+    public static func readRefStatic(_ ref: VMRef) throws -> VMValue {
+        switch ref {
+        case .frameReg(let frame, let reg):
+            return frame.registers[reg]
+        case .global(let storage, let gid):
+            return storage.get(gid) ?? .void
+        case .captureCell(let cell):
+            return cell.value
+        case .heapBox(let box):
+            return box.value
+        case .syncBoxField(let box, let idx):
+            return box.getField(idx)
+        case .regionSlot(let slot):
+            guard slot.isAlive && slot.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
+            }
+            return slot.value
+        case .field(let parent, let idx):
+            let pVal = try readRefStatic(parent)
+            switch pVal {
+            case .structVal(_, let fields), .objectVal(_, let fields), .isolatedObject(_, let fields, _):
+                return fields[idx]
+            case .syncObject(_, let box):
+                return box.getField(idx)
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: "non-aggregate")
+            }
+        case .bufferElement(let parent, let idx):
+            let pVal = try readRefStatic(parent)
+            guard case .buffer(let elems, _) = pVal, idx >= 0 && idx < elems.count, let val = elems[idx] else {
+                throw LilaRuntimeError.trap("invalid buffer element borrow read at index \(idx)")
+            }
+            return val
+        }
+    }
+
+    public static func writeRefStatic(_ ref: VMRef, value: VMValue) throws {
+        switch ref {
+        case .frameReg(let frame, let reg):
+            frame.registers[reg] = value
+        case .global(let storage, let gid):
+            storage.set(gid, value: value)
+        case .captureCell(let cell):
+            cell.value = value
+        case .heapBox(let box):
+            box.value = value
+        case .syncBoxField(let box, let idx):
+            box.setField(idx, value: value)
+        case .regionSlot(let slot):
+            guard slot.isAlive && slot.region?.isDisposed == false else {
+                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer write")
+            }
+            slot.value = value
+        case .field(let parent, let idx):
+            let pVal = try readRefStatic(parent)
+            switch pVal {
+            case .structVal(let tid, var fields):
+                fields[idx] = value
+                try writeRefStatic(parent, value: .structVal(typeID: tid, fields: fields))
+            case .objectVal(let tid, var fields):
+                fields[idx] = value
+                try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields))
+            case .isolatedObject(let tid, var fields, let region):
+                fields[idx] = value
+                try writeRefStatic(parent, value: .isolatedObject(typeID: tid, fields: fields, region: region))
+            case .syncObject(_, let box):
+                box.setField(idx, value: value)
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: "non-aggregate")
+            }
+        case .bufferElement(let parent, let idx):
+            let pVal = try readRefStatic(parent)
+            guard case .buffer(var elems, let cap) = pVal, idx >= 0 && idx < elems.count else {
+                throw LilaRuntimeError.trap("invalid buffer element borrow write at index \(idx)")
+            }
+            elems[idx] = value
+            try writeRefStatic(parent, value: .buffer(elements: elems, capacity: cap))
+        }
+    }
+
+    // MARK: - Arithmetic, Unary & Numeric Conversion Helpers
+
+    func vmValue(from c: IRConst) -> VMValue {
+        switch c {
+        case .int8(let v): return .int8(v)
+        case .int16(let v): return .int16(v)
+        case .int32(let v): return .int32(v)
+        case .int64(let v): return .int64(v)
+        case .uint8(let v): return .uint8(v)
+        case .uint16(let v): return .uint16(v)
+        case .uint32(let v): return .uint32(v)
+        case .uint64(let v): return .uint64(v)
+        case .float32(let v): return .float32(v)
+        case .float64(let v): return .float64(v)
+        case .string(let s): return .string(s)
+        case .bool(let b): return .bool(b)
+        case .void: return .void
+        case .uninitialized: return .uninitialized
+        case .invocationInfo(let d): return .invocationInfo(d)
+        }
+    }
+
+    func evalUnary(_ op: LilaUnaryOp, _ val: VMValue) throws -> VMValue {
+        switch op {
+        case .not:
+            guard case .bool(let b) = val else {
+                throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: val.typeName(in: module))
+            }
+            return .bool(!b)
+        case .bitNot:
+            switch val {
+            case .int8(let n): return .int8(~n)
+            case .int16(let n): return .int16(~n)
+            case .int32(let n): return .int32(~n)
+            case .int64(let n): return .int64(~n)
+            case .uint8(let n): return .uint8(~n)
+            case .uint16(let n): return .uint16(~n)
+            case .uint32(let n): return .uint32(~n)
+            case .uint64(let n): return .uint64(~n)
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "integer", actual: val.typeName(in: module))
+            }
+        case .negate:
+            func checkedNegate<T: SignedInteger & FixedWidthInteger>(_ n: T) throws -> T {
+                let (res, ov) = (0 as T).subtractingReportingOverflow(n)
+                if ov {
+                    throw comptimeOrRuntime("integer overflow during compile-time evaluation", runtime: LilaRuntimeError.integerOverflow)
+                }
+                return res
+            }
+            switch val {
+            case .int8(let n): return .int8(try checkedNegate(n))
+            case .int16(let n): return .int16(try checkedNegate(n))
+            case .int32(let n): return .int32(try checkedNegate(n))
+            case .int64(let n): return .int64(try checkedNegate(n))
+            case .float32(let f): return .float32(-f)
+            case .float64(let d): return .float64(-d)
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "signed numeric type", actual: val.typeName(in: module))
+            }
+        }
+    }
+
+    func checkedIntBinary<T: FixedWidthInteger>(_ op: LilaBinaryOp, _ l: T, _ r: T, typeName: String) throws -> T {
+        func ovErr() -> Error {
+            comptimeOrRuntime("integer overflow during compile-time evaluation", runtime: LilaRuntimeError.integerOverflow)
+        }
+        func divErr() -> Error {
+            comptimeOrRuntime("division by zero during compile-time evaluation", runtime: LilaRuntimeError.divisionByZero)
+        }
+        func shiftErr() -> Error {
+            comptimeOrRuntime(
+                "shift amount '\(r)' is out of range for '\(typeName)' (valid range: 0..<\(T.bitWidth))",
+                runtime: LilaRuntimeError.invalidShiftAmount(amount: String(r), type: typeName, bitWidth: T.bitWidth)
+            )
+        }
+        switch op {
+        case .add:
+            let (res, ov) = l.addingReportingOverflow(r)
+            if ov { throw ovErr() }
+            return res
+        case .subtract:
+            let (res, ov) = l.subtractingReportingOverflow(r)
+            if ov { throw ovErr() }
+            return res
+        case .multiply:
+            let (res, ov) = l.multipliedReportingOverflow(by: r)
+            if ov { throw ovErr() }
+            return res
+        case .intDivide:
+            if r == 0 { throw divErr() }
+            let (res, ov) = l.dividedReportingOverflow(by: r)
+            if ov { throw ovErr() }
+            return res
+        case .intModulo:
+            if r == 0 { throw divErr() }
+            let (res, ov) = l.remainderReportingOverflow(dividingBy: r)
+            if ov { throw ovErr() }
+            return res
+        case .bitAnd:
+            return l & r
+        case .bitOr:
+            return l | r
+        case .bitXor:
+            return l ^ r
+        case .shl:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else { throw shiftErr() }
+            return LilaIntegerOps.logicalLeftShift(l, by: shift)
+        case .shr:
+            guard let shift = LilaIntegerOps.validateShiftAmount(r) else { throw shiftErr() }
+            return LilaIntegerOps.logicalRightShift(l, by: shift)
+        default:
+            fatalError("unexpected int op")
+        }
+    }
+
+    func floatBinary<T: FloatingPoint>(_ op: LilaBinaryOp, _ l: T, _ r: T) throws -> T {
+        switch op {
+        case .add: return l + r
+        case .subtract: return l - r
+        case .multiply: return l * r
+        case .divide:
+            if r == 0 {
+                throw comptimeOrRuntime("division by zero during compile-time evaluation", runtime: LilaRuntimeError.divisionByZero)
+            }
+            return l / r
+        default:
+            fatalError("unexpected float op")
+        }
+    }
+
+    func compareValues<T: Comparable>(_ op: LilaBinaryOp, _ l: T, _ r: T) -> Bool {
+        switch op {
+        case .lessThan: return l < r
+        case .lessThanOrEqual: return l <= r
+        case .greaterThan: return l > r
+        case .greaterThanOrEqual: return l >= r
+        default: return false
+        }
+    }
+
+    private func applyIntegerBinary(_ op: LilaBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue? {
+        switch (lhs, rhs) {
+        case (.int8(let l), .int8(let r)): return .int8(try checkedIntBinary(op, l, r, typeName: "Int8"))
+        case (.int16(let l), .int16(let r)): return .int16(try checkedIntBinary(op, l, r, typeName: "Int16"))
+        case (.int32(let l), .int32(let r)): return .int32(try checkedIntBinary(op, l, r, typeName: "Int32"))
+        case (.int64(let l), .int64(let r)): return .int64(try checkedIntBinary(op, l, r, typeName: "Int64"))
+        case (.uint8(let l), .uint8(let r)): return .uint8(try checkedIntBinary(op, l, r, typeName: "UInt8"))
+        case (.uint16(let l), .uint16(let r)): return .uint16(try checkedIntBinary(op, l, r, typeName: "UInt16"))
+        case (.uint32(let l), .uint32(let r)): return .uint32(try checkedIntBinary(op, l, r, typeName: "UInt32"))
+        case (.uint64(let l), .uint64(let r)): return .uint64(try checkedIntBinary(op, l, r, typeName: "UInt64"))
+        default: return nil
+        }
+    }
+
+    func evalBinary(_ op: LilaBinaryOp, _ lhs: VMValue, _ rhs: VMValue) throws -> VMValue {
+        switch op {
+        case .add, .subtract, .multiply:
+            if let res = try applyIntegerBinary(op, lhs, rhs) { return res }
+            switch (lhs, rhs) {
+            case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
+            case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: lhs.typeName(in: module), actual: rhs.typeName(in: module))
+            }
+        case .divide:
+            switch (lhs, rhs) {
+            case (.float32(let l), .float32(let r)): return .float32(try floatBinary(op, l, r))
+            case (.float64(let l), .float64(let r)): return .float64(try floatBinary(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "FloatingPoint", actual: lhs.typeName(in: module))
+            }
+        case .intDivide, .intModulo, .bitAnd, .bitOr, .bitXor, .shl, .shr:
+            if let res = try applyIntegerBinary(op, lhs, rhs) { return res }
+            throw LilaRuntimeError.typeMismatch(expected: "integer", actual: lhs.typeName(in: module))
+        case .logicalXor:
+            guard case .bool(let l) = lhs, case .bool(let r) = rhs else {
+                throw LilaRuntimeError.typeMismatch(expected: "Bool", actual: lhs.typeName(in: module))
+            }
+            return .bool(l != r)
+        case .concat:
+            guard case .string(let l) = lhs, case .string(let r) = rhs else {
+                throw LilaRuntimeError.typeMismatch(expected: "String", actual: lhs.typeName(in: module))
+            }
+            return .string(l + r)
+        case .equal:
+            return .bool(VMValue.equals(lhs, rhs, module: module))
+        case .notEqual:
+            return .bool(!VMValue.equals(lhs, rhs, module: module))
+        case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
+            switch (lhs, rhs) {
+            case (.int8(let l), .int8(let r)): return .bool(compareValues(op, l, r))
+            case (.int16(let l), .int16(let r)): return .bool(compareValues(op, l, r))
+            case (.int32(let l), .int32(let r)): return .bool(compareValues(op, l, r))
+            case (.int64(let l), .int64(let r)): return .bool(compareValues(op, l, r))
+            case (.uint8(let l), .uint8(let r)): return .bool(compareValues(op, l, r))
+            case (.uint16(let l), .uint16(let r)): return .bool(compareValues(op, l, r))
+            case (.uint32(let l), .uint32(let r)): return .bool(compareValues(op, l, r))
+            case (.uint64(let l), .uint64(let r)): return .bool(compareValues(op, l, r))
+            case (.float32(let l), .float32(let r)): return .bool(compareValues(op, l, r))
+            case (.float64(let l), .float64(let r)): return .bool(compareValues(op, l, r))
+            default:
+                throw LilaRuntimeError.typeMismatch(expected: "numeric", actual: lhs.typeName(in: module))
+            }
+        case .logicalAnd, .logicalOr:
+            fatalError("logical ops are lowered to branches")
+        }
+    }
+
+    func convertInt<S: BinaryInteger, T: FixedWidthInteger>(_ src: S, from: String, to: T.Type, toName: String) throws -> T {
+        guard let converted = T(exactly: src) else {
+            throw comptimeOrRuntime("conversion overflow to '\(toName)'", runtime: LilaRuntimeError.conversionOverflow(from: from, to: toName))
+        }
+        return converted
+    }
+
+    func convertFloatToInt(_ d: Double, from: String, to target: LilaType) throws -> VMValue {
+        func ovErr() -> Error {
+            comptimeOrRuntime(
+                "conversion overflow to '\(target.descriptionName)'",
+                runtime: LilaRuntimeError.conversionOverflow(from: from, to: target.descriptionName)
+            )
+        }
+        guard d.isFinite else { throw ovErr() }
+        let truncated = d.rounded(.towardZero)
+        switch target {
+        case .int8:
+            guard truncated >= -128.0 && truncated <= 127.0 else { throw ovErr() }
+            return .int8(Int8(truncated))
+        case .int16:
+            guard truncated >= -32768.0 && truncated <= 32767.0 else { throw ovErr() }
+            return .int16(Int16(truncated))
+        case .int32:
+            guard truncated >= -2147483648.0 && truncated <= 2147483647.0 else { throw ovErr() }
+            return .int32(Int32(truncated))
+        case .int64:
+            guard truncated >= -9223372036854775808.0 && truncated < 9223372036854775808.0 else { throw ovErr() }
+            return .int64(Int64(truncated))
+        case .uint8:
+            guard d >= 0.0 && truncated <= 255.0 else { throw ovErr() }
+            return .uint8(UInt8(truncated))
+        case .uint16:
+            guard d >= 0.0 && truncated <= 65535.0 else { throw ovErr() }
+            return .uint16(UInt16(truncated))
+        case .uint32:
+            guard d >= 0.0 && truncated <= 4294967295.0 else { throw ovErr() }
+            return .uint32(UInt32(truncated))
+        case .uint64:
+            guard d >= 0.0 && truncated < 18446744073709551616.0 else { throw ovErr() }
+            return .uint64(UInt64(truncated))
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: target.descriptionName, actual: from)
+        }
+    }
+
+    func convertFromInteger<S: BinaryInteger>(_ src: S, fromName: String, to target: LilaType) throws -> VMValue {
+        switch target {
+        case .int8: return .int8(try convertInt(src, from: fromName, to: Int8.self, toName: "Int8"))
+        case .int16: return .int16(try convertInt(src, from: fromName, to: Int16.self, toName: "Int16"))
+        case .int32: return .int32(try convertInt(src, from: fromName, to: Int32.self, toName: "Int32"))
+        case .int64: return .int64(try convertInt(src, from: fromName, to: Int64.self, toName: "Int64"))
+        case .uint8: return .uint8(try convertInt(src, from: fromName, to: UInt8.self, toName: "UInt8"))
+        case .uint16: return .uint16(try convertInt(src, from: fromName, to: UInt16.self, toName: "UInt16"))
+        case .uint32: return .uint32(try convertInt(src, from: fromName, to: UInt32.self, toName: "UInt32"))
+        case .uint64: return .uint64(try convertInt(src, from: fromName, to: UInt64.self, toName: "UInt64"))
+        case .float32: return .float32(Float(src))
+        case .float64: return .float64(Double(src))
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: target.descriptionName, actual: fromName)
+        }
+    }
+
+    func convertNumeric(_ value: VMValue, to target: LilaType) throws -> VMValue {
+        switch value {
+        case .int8(let v):
+            if target == .int8 { return value }
+            return try convertFromInteger(v, fromName: "Int8", to: target)
+        case .int16(let v):
+            if target == .int16 { return value }
+            return try convertFromInteger(v, fromName: "Int16", to: target)
+        case .int32(let v):
+            if target == .int32 { return value }
+            return try convertFromInteger(v, fromName: "Int32", to: target)
+        case .int64(let v):
+            if target == .int64 { return value }
+            return try convertFromInteger(v, fromName: "Int64", to: target)
+        case .uint8(let v):
+            if target == .uint8 { return value }
+            return try convertFromInteger(v, fromName: "UInt8", to: target)
+        case .uint16(let v):
+            if target == .uint16 { return value }
+            return try convertFromInteger(v, fromName: "UInt16", to: target)
+        case .uint32(let v):
+            if target == .uint32 { return value }
+            return try convertFromInteger(v, fromName: "UInt32", to: target)
+        case .uint64(let v):
+            if target == .uint64 { return value }
+            return try convertFromInteger(v, fromName: "UInt64", to: target)
+        case .float32(let f):
+            if target == .float32 { return value }
+            if target == .float64 { return .float64(Double(f)) }
+            return try convertFloatToInt(Double(f), from: "Float32", to: target)
+        case .float64(let d):
+            if target == .float64 { return value }
+            if target == .float32 {
+                let f = Float(d)
+                if d.isFinite && !f.isFinite {
+                    if mode.isComptime { throw LilaCompileError.comptimeError("conversion overflow to 'Float32'") }
+                    throw LilaRuntimeError.conversionOverflow(from: "Float64", to: "Float32")
+                }
+                return .float32(f)
+            }
+            return try convertFloatToInt(d, from: "Float64", to: target)
+        default:
+            throw LilaRuntimeError.typeMismatch(expected: "numeric", actual: value.typeName(in: module))
+        }
+    }
+}

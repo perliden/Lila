@@ -5,6 +5,16 @@
 
 import Foundation
 
+public struct BytecodeSwitchCase: Equatable, Sendable {
+    public let variantIndex: Int
+    public let pc: Int
+
+    public init(variantIndex: Int, pc: Int) {
+        self.variantIndex = variantIndex
+        self.pc = pc
+    }
+}
+
 public enum BytecodeOp: Equatable, Sendable {
     // Constants & Moves
     case loadConst(dst: IRReg, constIndex: Int)
@@ -83,76 +93,9 @@ public enum BytecodeOp: Equatable, Sendable {
     // Control Flow (PC-relative/absolute targets in BytecodeFunction.instructions)
     case jump(pc: Int)
     case jumpIfFalse(cond: IRReg, pc: Int)
-    case switchTag(tag: IRReg, cases: [(variantIndex: Int, pc: Int)], defaultPC: Int)
+    case switchTag(tag: IRReg, cases: [BytecodeSwitchCase], defaultPC: Int)
     case ret(reg: IRReg?)
     case unreachable
-
-    public static func == (lhs: BytecodeOp, rhs: BytecodeOp) -> Bool {
-        switch (lhs, rhs) {
-        case (.loadConst(let a1, let a2), .loadConst(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.copy(let a1, let a2), .copy(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.unary(let a1, let a2, let a3), .unary(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.binary(let a1, let a2, let a3, let a4), .binary(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
-        case (.numericConvert(let a1, let a2, let a3), .numericConvert(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.loadGlobal(let a1, let a2), .loadGlobal(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.storeGlobal(let a1, let a2), .storeGlobal(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.takeGlobal(let a1, let a2, let a3), .takeGlobal(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.markGlobalMoved(let a1, let a2), .markGlobalMoved(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.allocCell(let a1, let a2), .allocCell(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.loadCell(let a1, let a2), .loadCell(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.storeCell(let a1, let a2, let a3), .storeCell(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.makeClosure(let a1, let a2, let a3), .makeClosure(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.loadCapture(let a1, let a2), .loadCapture(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.constructStruct(let a1, let a2, let a3), .constructStruct(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.constructObject(let a1, let a2, let a3), .constructObject(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.constructSyncObject(let a1, let a2, let a3), .constructSyncObject(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.constructIsolatedObject(let a1, let a2, let a3), .constructIsolatedObject(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.constructUnion(let a1, let a2, let a3, let a4), .constructUnion(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
-        case (.constructBuffer(let a1, let a2, let a3), .constructBuffer(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.getField(let a1, let a2, let a3), .getField(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.getUnionTag(let a1, let a2), .getUnionTag(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.getUnionField(let a1, let a2, let a3), .getUnionField(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.refLocal(let a1, let a2), .refLocal(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.refGlobal(let a1, let a2), .refGlobal(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.refCell(let a1, let a2), .refCell(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.refPointer(let a1, let a2), .refPointer(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.refField(let a1, let a2, let a3, let a4), .refField(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
-        case (.loadRef(let a1, let a2), .loadRef(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.storeRef(let a1, let a2, let a3), .storeRef(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.swapRef(let a1, let a2, let a3), .swapRef(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.makeLocalPtrFromRef(let a1, let a2, let a3), .makeLocalPtrFromRef(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.allocPointer(let a1, let a2, let a3), .allocPointer(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.convertPointer(let a1, let a2, let a3), .convertPointer(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.derefPointer(let a1, let a2), .derefPointer(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.initMoveFlag(let a1, let a2), .initMoveFlag(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.markMoved(let a1), .markMoved(let b1)): return a1 == b1
-        case (.markLive(let a1), .markLive(let b1)): return a1 == b1
-        case (.checkNotMoved(let a1, let a2), .checkNotMoved(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.dropValue(let a1), .dropValue(let b1)): return a1 == b1
-        case (.dropIfLive(let a1, let a2), .dropIfLive(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.pushDropGuard(let a1), .pushDropGuard(let b1)): return a1 == b1
-        case (.popDropGuard(let a1), .popDropGuard(let b1)): return a1 == b1
-        case (.callDirect(let a1, let a2, let a3), .callDirect(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.callIndirect(let a1, let a2, let a3), .callIndirect(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.lockMonitor(let a1), .lockMonitor(let b1)): return a1 == b1
-        case (.unlockMonitor(let a1), .unlockMonitor(let b1)): return a1 == b1
-        case (.pushRegion(let a1), .pushRegion(let b1)): return a1 == b1
-        case (.popRegion, .popRegion): return true
-        case (.createInvocation(let a1, let a2, let a3, let a4), .createInvocation(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
-        case (.intrinsic(let a1, let a2, let a3), .intrinsic(let b1, let b2, let b3)): return a1 == b1 && a2 == b2 && a3 == b3
-        case (.compileError(let a1), .compileError(let b1)): return a1 == b1
-        case (.reflect(let a1, let a2, let a3, let a4), .reflect(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
-        case (.reflectMethod(let a1, let a2, let a3, let a4), .reflectMethod(let b1, let b2, let b3, let b4)): return a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
-        case (.jump(let a), .jump(let b)): return a == b
-        case (.jumpIfFalse(let a1, let a2), .jumpIfFalse(let b1, let b2)): return a1 == b1 && a2 == b2
-        case (.switchTag(let t1, let c1, let d1), .switchTag(let t2, let c2, let d2)):
-            return t1 == t2 && d1 == d2 && c1.count == c2.count &&
-                zip(c1, c2).allSatisfy { $0.0.variantIndex == $0.1.variantIndex && $0.0.pc == $0.1.pc }
-        case (.ret(let a), .ret(let b)): return a == b
-        case (.unreachable, .unreachable): return true
-        default: return false
-        }
-    }
 }
 
 public struct BytecodeFunction: Equatable, Sendable {
@@ -239,8 +182,10 @@ public struct BytecodeModule: Equatable, Sendable {
         case .pointer(let kind, _):
             if case .single = kind { return true }
             return false
-        case .invocation, .threadHandle, .buffer:
+        case .invocation, .threadHandle:
             return true
+        case .buffer(let elem):
+            return typeNeedsDrop(elem)
         case .custom(let name):
             if let sid = structIDByName[name] { return structs[sid].needsDrop }
             if let oid = objectIDByName[name] { return objects[oid].needsDrop }
@@ -310,11 +255,9 @@ public enum LilaBytecodeCompiler {
             case .jump(let target) where target == nextBlockID:
                 // Fallthrough elided!
                 break
-            case .branch:
+            case .branch(_, let thenBlock, _):
                 // Emit jumpIfFalse + optional jump if thenBlock != nextBlockID
-                if case .branch(_, let thenBlock, _) = block.terminator {
-                    totalOps += (thenBlock == nextBlockID) ? 1 : 2
-                }
+                totalOps += (thenBlock == nextBlockID) ? 1 : 2
             default:
                 totalOps += 1
             }
@@ -340,7 +283,7 @@ public enum LilaBytecodeCompiler {
                     ops.append(.jump(pc: blockStartPC[thenBlock]))
                 }
             case .switchTag(let tag, let cases, let defaultBlock):
-                let patchedCases = cases.map { (variantIndex: $0.variantIndex, pc: blockStartPC[$0.block]) }
+                let patchedCases = cases.map { BytecodeSwitchCase(variantIndex: $0.variantIndex, pc: blockStartPC[$0.block]) }
                 ops.append(.switchTag(tag: tag, cases: patchedCases, defaultPC: blockStartPC[defaultBlock]))
             case .returnValue(let reg):
                 ops.append(.ret(reg: reg))

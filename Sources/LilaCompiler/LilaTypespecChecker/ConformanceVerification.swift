@@ -1,0 +1,842 @@
+// ConformanceVerification.swift
+//
+// Explicit and external typespec conformance validation, requirement flattening,
+// and duplicate conformance detection (`LilaTypeChecker` extension).
+
+import Foundation
+
+extension LilaTypeChecker {
+    // MARK: - Conformance Validation & Verification
+
+    static func verifyAllConformances(
+        newtypeNames: [String],
+        structNames: [String],
+        unionNames: [String],
+        objectNames: [String],
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
+        // 1. Validate & verify inline conformances on newtypes, structs, unions, and objects.
+        for ntName in newtypeNames {
+            guard let nt = ctx.env.scopes[scopeIdx].newtypes[ntName] else { continue }
+            try validateAndVerifyTypeConformances(
+                type: .custom(ntName),
+                typeParams: [],
+                conformances: nt.conformances,
+                ctx: ctx
+            )
+        }
+        for stName in structNames {
+            guard let st = ctx.env.scopes[scopeIdx].structs[stName] else { continue }
+            let targetType: LilaType = st.typeParams.isEmpty
+                ? .custom(stName)
+                : .generic(name: stName, args: st.typeParams.map { .custom($0.name) })
+            var innerCtx = ctx
+            for tp in st.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.currentSelfType = targetType
+            try validateAndVerifyTypeConformances(
+                type: targetType,
+                typeParams: st.typeParams,
+                conformances: st.conformances,
+                ctx: innerCtx
+            )
+        }
+        for uName in unionNames {
+            guard let u = ctx.env.scopes[scopeIdx].unions[uName] else { continue }
+            let targetType: LilaType = u.typeParams.isEmpty
+                ? .custom(uName)
+                : .generic(name: uName, args: u.typeParams.map { .custom($0.name) })
+            var innerCtx = ctx
+            for tp in u.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.currentSelfType = targetType
+            try validateAndVerifyTypeConformances(
+                type: targetType,
+                typeParams: u.typeParams,
+                conformances: u.conformances,
+                ctx: innerCtx
+            )
+        }
+        for objName in objectNames {
+            guard let obj = ctx.env.scopes[scopeIdx].objects[objName] else { continue }
+            let targetType: LilaType = obj.typeParams.isEmpty
+                ? .custom(objName)
+                : .generic(name: objName, args: obj.typeParams.map { .custom($0.name) })
+            var innerCtx = ctx
+            for tp in obj.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.currentSelfType = targetType
+            innerCtx.currentAssociatedTypes = obj.associatedTypes
+            try validateAndVerifyTypeConformances(
+                type: targetType,
+                typeParams: obj.typeParams,
+                conformances: obj.conformances,
+                ctx: innerCtx
+            )
+        }
+
+        // 2. Check duplicate & transitive-duplicate conformances within each declaration's `implements` list.
+        try checkDuplicateConformances(
+            newtypeNames: newtypeNames,
+            structNames: structNames,
+            unionNames: unionNames,
+            objectNames: objectNames,
+            scopeIdx: scopeIdx,
+            ctx: ctx
+        )
+    }
+
+    static func validateAndVerifyTypeConformances(
+        type: LilaType,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        ctx: CheckContext
+    ) throws {
+        let typeDisplay = type.descriptionName
+        let baseName = baseTypeName(of: type) ?? typeDisplay
+
+        for ref in conformances {
+            guard let specDef = ctx.env.lookupTypespec(ref.name) else {
+                if ctx.env.lookupStruct(ref.name) != nil ||
+                   ctx.env.lookupUnion(ref.name) != nil ||
+                   ctx.env.lookupObject(ref.name) != nil ||
+                   ctx.env.lookupNewtype(ref.name) != nil ||
+                   LilaType.builtInTypeNames.contains(ref.name) {
+                    throw LilaCompileError.expectedTypespec(ref.name)
+                }
+                throw LilaCompileError.undefinedTypespec(ref.name)
+            }
+
+            // Sealed typespec enforcement
+            if specDef.isSealed {
+                if specDef.isBuiltIn {
+                    throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
+                }
+                if let permitted = specDef.permittedTypes {
+                    if !permitted.contains(baseName) {
+                        throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
+                    }
+                } else {
+                    throw LilaCompileError.cannotImplementSealedTypespec(typespec: ref.name, type: typeDisplay)
+                }
+            }
+
+            // Union typespecs cannot be directly implemented
+            if let body = specDef.body, isUnionRoot(body, env: ctx.env) {
+                throw LilaCompileError.cannotImplementUnionTypespec(typespec: ref.name)
+            }
+
+            // Generic argument arity & constraint checks on the typespec ref
+            guard ref.typeArgs.count == specDef.typeParams.count else {
+                throw LilaCompileError.genericArgumentCountMismatch(
+                    name: ref.name,
+                    expected: specDef.typeParams.count,
+                    actual: ref.typeArgs.count
+                )
+            }
+            let specMap = typeParamSubstitutionMap(specDef.typeParams, args: ref.typeArgs)
+            for (i, tp) in specDef.typeParams.enumerated() {
+                let arg = ref.typeArgs[i]
+                if arg == .void || ctx.env.eraseToRuntimeType(arg) == .void {
+                    throw LilaCompileError.typeMismatch(expected: "non-Void type", actual: "Void")
+                }
+                if let constraint = tp.constraint {
+                    let subConstraint = substituteTypespecExprRaw(constraint, map: specMap, selfType: type)
+                    if !typeSatisfies(arg, subConstraint, ctx: ctx) {
+                        throw LilaCompileError.constraintNotSatisfied(
+                            type: arg.descriptionName,
+                            constraint: subConstraint.descriptionName,
+                            param: tp.name
+                        )
+                    }
+                }
+            }
+
+            // Verify all behavioral, associated-type, and operator requirements
+            try verifySingleConformance(
+                type: type,
+                specDef: specDef,
+                specArgs: ref.typeArgs,
+                typespecDisplay: ref.descriptionName,
+                ctx: ctx
+            )
+        }
+    }
+
+    static func isUnionRoot(_ expr: LilaTypespecExpr, env: LilaTypeEnv) -> Bool {
+        if case .union = expr { return true }
+        return false
+    }
+
+    static func verifySingleConformance(
+        type: LilaType,
+        specDef: CheckedTypespecDef,
+        specArgs: [LilaType],
+        typespecDisplay: String,
+        ctx: CheckContext
+    ) throws {
+        guard let body = specDef.body else { return }
+        var specMap: [String: LilaType] = [:]
+        for (i, tp) in specDef.typeParams.enumerated() where i < specArgs.count {
+            specMap[tp.name] = specArgs[i]
+        }
+
+        // Gather all associated types declared on `type` (inline + applicable extensions)
+        let assocMap = allAssociatedTypes(for: type, ctx: ctx)
+
+        var reqs = FlattenedRequirements()
+        flattenRequirements(
+            expr: body,
+            map: specMap,
+            selfType: type,
+            assocMap: assocMap,
+            ctx: ctx,
+            visited: [specDef.name],
+            into: &reqs
+        )
+
+        // Verify any union clauses that appeared inside intersections
+        for uExpr in reqs.unions {
+            if !typeSatisfies(type, uExpr, ctx: ctx) {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "does not belong to '\(uExpr.descriptionName)'"
+                )
+            }
+        }
+
+        // 1. Verify associated types first
+        for assocReq in reqs.associatedTypes {
+            guard let boundType = assocMap[assocReq.name] else {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "missing associated type '\(assocReq.name)'"
+                )
+            }
+            if let constraint = assocReq.constraint {
+                if !typeSatisfies(boundType, constraint, ctx: ctx) {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "associated type '\(assocReq.name)' ('\(boundType.descriptionName)') does not satisfy '\(constraint.descriptionName)'"
+                    )
+                }
+            }
+        }
+
+        // 2. Verify fields
+        for fieldReq in reqs.fields {
+            guard let actualField = lookupFieldRequirement(name: fieldReq.name, on: type, ctx: ctx) else {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "missing public field '\(fieldReq.name)'"
+                )
+            }
+            if actualField.visibility != .public {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "field '\(fieldReq.name)' must be 'public'"
+                )
+            }
+            if fieldReq.isMutable && !actualField.isMutable {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "field '\(fieldReq.name)' must be mutable ('var')"
+                )
+            }
+            if actualField.type != fieldReq.type {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "field '\(fieldReq.name)' has type '\(actualField.type.descriptionName)', expected '\(fieldReq.type.descriptionName)'"
+                )
+            }
+        }
+
+        // 3. Verify methods
+        for methodReq in reqs.methods {
+            guard let (impl, implEffects, implIsPure) = lookupMethodForConformance(name: methodReq.name, on: type, ctx: ctx) else {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "missing method '\(methodReq.name)'"
+                )
+            }
+            if impl.visibility != .public {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' must be 'public'"
+                )
+            }
+            if !methodReq.isMutating && impl.isMutating {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' cannot be 'mutating'"
+                )
+            }
+            if impl.params.count != methodReq.params.count {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' expects \(methodReq.params.count) parameter(s), found \(impl.params.count)"
+                )
+            }
+            for (i, reqP) in methodReq.params.enumerated() {
+                if impl.params[i].isTake != reqP.isTake {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of method '\(methodReq.name)' 'take' modifier does not match requirement"
+                    )
+                }
+                if impl.params[i].isMutable != reqP.isMutable {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of method '\(methodReq.name)' 'var' modifier does not match requirement"
+                    )
+                }
+                if !LilaTypeChecker.isTypeAssignable(reqP.type, to: impl.params[i].type) && impl.params[i].type != reqP.type {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "parameter \(i + 1) of method '\(methodReq.name)' has type '\(impl.params[i].type.descriptionName)', expected '\(reqP.type.descriptionName)'"
+                    )
+                }
+            }
+            if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: methodReq.returnType) {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' returns '\(impl.returnType.descriptionName)', expected '\(methodReq.returnType.descriptionName)'"
+                )
+            }
+            let reqLifetime = effectiveLifetimeSources(
+                explicit: methodReq.annotations.lifetime,
+                isMethod: true,
+                isMutatingMethod: methodReq.isMutating,
+                returnType: methodReq.returnType,
+                env: ctx.env,
+                activeTypeParams: ctx.activeTypeParams
+            )
+            let implLifetime = effectiveLifetimeSources(
+                explicit: impl.annotations.lifetime,
+                isMethod: true,
+                isMutatingMethod: impl.isMutating,
+                returnType: impl.returnType,
+                env: ctx.env,
+                activeTypeParams: ctx.activeTypeParams
+            )
+            if let implSources = implLifetime {
+                guard let reqSources = reqLifetime else {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "method '\(methodReq.name)' returns a local view whose '@lifetime' must match the typespec requirement"
+                    )
+                }
+                let implIsImmortal = implSources.contains(where: { $0.isImmortal })
+                let reqIsImmortal = reqSources.contains(where: { $0.isImmortal })
+                if reqIsImmortal && !implIsImmortal {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "method '\(methodReq.name)' must declare '@lifetime(immortal)' to satisfy the typespec"
+                    )
+                }
+                if !implIsImmortal {
+                    for implSrc in implSources {
+                        let matchedReq: LilaLifetimeSource?
+                        if implSrc.paramName == "self" {
+                            matchedReq = reqSources.first(where: { $0.paramName == "self" })
+                        } else if let implIdx = impl.params.firstIndex(where: { $0.name == implSrc.paramName }),
+                                  implIdx < methodReq.params.count {
+                            let reqParamName = methodReq.params[implIdx].name
+                            matchedReq = reqSources.first(where: { $0.paramName == reqParamName })
+                        } else {
+                            matchedReq = nil
+                        }
+                        guard let reqSrc = matchedReq else {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' '@lifetime' depends on '\(implSrc.paramName)', which is not allowed by the typespec"
+                            )
+                        }
+                        if implSrc.isMutable && !reqSrc.isMutable && !reqSrc.isCopy {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
+                            )
+                        }
+                        if reqSrc.isCopy && !implSrc.isCopy {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' must declare '@lifetime(copy \(implSrc.paramName))' to match the typespec"
+                            )
+                        }
+                    }
+                }
+            }
+            let reqEffects = methodReq.annotations.effectiveEffects(default: .none)
+            if !implEffects.isSubset(of: reqEffects) {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqEffects.description)'"
+                )
+            }
+            if methodReq.annotations.isPure && !implIsPure {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "method '\(methodReq.name)' must be '@pure'"
+                )
+            }
+        }
+
+        // 4. Verify operators
+        for opReq in reqs.operators {
+            let key = OperatorKey(op: opReq.op, arity: opReq.params.count)
+            let reqParamTypes = opReq.params.map(\.type)
+            let reqEffects = opReq.annotations.effectiveEffects(default: .none)
+            if let (impl, implEffects, implIsPure) = lookupOperatorForConformance(key: key, on: type, ctx: ctx) {
+                if impl.visibility != .public {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' must be 'public'"
+                    )
+                }
+                if impl.params.map(\.type) != reqParamTypes || impl.params.map(\.isTake) != opReq.params.map(\.isTake) {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' parameter types do not match requirement"
+                    )
+                }
+                if !LilaTypeChecker.isTypeAssignable(impl.returnType, to: opReq.returnType) {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' returns '\(impl.returnType.descriptionName)', expected '\(opReq.returnType.descriptionName)'"
+                    )
+                }
+                if !implEffects.isSubset(of: reqEffects) {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqEffects.description)'"
+                    )
+                }
+                if opReq.annotations.isPure && !implIsPure {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "operator '\(opReq.op.rawValue)' must be '@pure'"
+                    )
+                }
+            } else if let builtIn = builtInOperatorSignature(for: type, op: opReq.op, arity: opReq.params.count, env: ctx.env) {
+                if builtIn.params != reqParamTypes || builtIn.returnType != opReq.returnType {
+                    throw LilaCompileError.conformanceViolation(
+                        type: type.descriptionName,
+                        typespec: typespecDisplay,
+                        reason: "built-in operator '\(opReq.op.rawValue)' signature does not match requirement"
+                    )
+                }
+            } else {
+                throw LilaCompileError.conformanceViolation(
+                    type: type.descriptionName,
+                    typespec: typespecDisplay,
+                    reason: "missing operator '\(opReq.op.rawValue)'"
+                )
+            }
+        }
+    }
+
+    static func flattenRequirements(
+        expr: LilaTypespecExpr,
+        map: [String: LilaType],
+        selfType: LilaType,
+        assocMap: [String: LilaType],
+        ctx: CheckContext,
+        visited: Set<String>,
+        into reqs: inout FlattenedRequirements
+    ) {
+        func resolveReqType(_ raw: LilaType) -> LilaType {
+            let sub = substituteTypeRaw(raw, map: map, selfType: selfType)
+            return resolveAssocWithMap(sub, selfType: selfType, assocMap: assocMap)
+        }
+
+        switch expr {
+        case .behavioral(let members):
+            for m in members {
+                switch m {
+                case .associatedType(let name, let constraint):
+                    let subConstraint = constraint.map {
+                        substituteTypespecExprRaw($0, map: map, selfType: selfType)
+                    }
+                    reqs.associatedTypes.append((name, subConstraint))
+                case .field(let isMutable, let name, let type):
+                    reqs.fields.append((isMutable, name, resolveReqType(type)))
+                case .method(let annotations, let isMutating, let name, let params, let ret):
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
+                    let resolvedRet = resolveReqType(ret)
+                    reqs.methods.append((annotations, isMutating, name, resolvedParams, resolvedRet))
+                case .operatorReq(let annotations, let op, let params, let ret):
+                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake) }
+                    let resolvedRet = resolveReqType(ret)
+                    reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
+                }
+            }
+
+        case .intersection(let lhs, let rhs):
+            flattenRequirements(expr: lhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
+            flattenRequirements(expr: rhs, map: map, selfType: selfType, assocMap: assocMap, ctx: ctx, visited: visited, into: &reqs)
+
+        case .union:
+            reqs.unions.append(substituteTypespecExprRaw(expr, map: map, selfType: selfType))
+
+        case .named(let name, let args):
+            if visited.contains(name) { return }
+            let subArgs = args.map { resolveReqType($0) }
+            if let def = ctx.env.lookupTypespec(name) {
+                if def.isBuiltIn && def.isSealed {
+                    reqs.unions.append(.named(name: name, typeArgs: subArgs))
+                    return
+                }
+                guard let subBody = def.body else { return }
+                let nextMap = typeParamSubstitutionMap(def.typeParams, args: subArgs)
+                var nextVisited = visited
+                nextVisited.insert(name)
+                flattenRequirements(
+                    expr: subBody,
+                    map: nextMap,
+                    selfType: selfType,
+                    assocMap: assocMap,
+                    ctx: ctx,
+                    visited: nextVisited,
+                    into: &reqs
+                )
+            }
+        }
+    }
+
+    static func typespecRequiresMutatingMethod(
+        conformances: [LilaTypespecRef],
+        methodName: String,
+        selfType: LilaType,
+        assocMap: [String: LilaType],
+        ctx: CheckContext
+    ) -> Bool {
+        for ref in conformances {
+            guard let specDef = ctx.env.lookupTypespec(ref.name),
+                  let body = specDef.body else { continue }
+            let specMap = typeParamSubstitutionMap(specDef.typeParams, args: ref.typeArgs)
+            var reqs = FlattenedRequirements()
+            flattenRequirements(
+                expr: body,
+                map: specMap,
+                selfType: selfType,
+                assocMap: assocMap,
+                ctx: ctx,
+                visited: [specDef.name],
+                into: &reqs
+            )
+            if reqs.methods.contains(where: { $0.name == methodName && $0.isMutating }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func resolveAssocWithMap(
+        _ type: LilaType,
+        selfType: LilaType,
+        assocMap: [String: LilaType]
+    ) -> LilaType {
+        switch type {
+        case .associated(let base, let member):
+            let resolvedBase = resolveAssocWithMap(base, selfType: selfType, assocMap: assocMap)
+            if resolvedBase == selfType, let bound = assocMap[member] {
+                return bound
+            }
+            return .associated(base: resolvedBase, member: member)
+        case .generic(let name, let args):
+            return .generic(name: name, args: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) })
+        case .buffer(let elem):
+            return .buffer(resolveAssocWithMap(elem, selfType: selfType, assocMap: assocMap))
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, resolveAssocWithMap(pointee, selfType: selfType, assocMap: assocMap))
+        case .function(let params, let returnType, let effects, let isPure):
+            return .function(
+                params: params.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) },
+                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
+                effects: effects,
+                isPure: isPure
+            )
+        case .invocation(let returnType, let effects, let isPure):
+            return .invocation(
+                returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap),
+                effects: effects,
+                isPure: isPure
+            )
+        case .threadHandle(let returnType):
+            return .threadHandle(returnType: resolveAssocWithMap(returnType, selfType: selfType, assocMap: assocMap))
+        case .localComposite(let inner):
+            return .localComposite(resolveAssocWithMap(inner, selfType: selfType, assocMap: assocMap))
+        default:
+            return type
+        }
+    }
+
+    static func allAssociatedTypes(for type: LilaType, ctx: CheckContext) -> [String: LilaType] {
+        var result: [String: LilaType] = [:]
+        switch type {
+        case .custom(let name):
+            if let obj = ctx.env.lookupObject(name) {
+                for (k, v) in obj.associatedTypes { result[k] = v }
+            }
+            if let u = ctx.env.lookupUnion(name) {
+                for (k, v) in u.associatedTypes { result[k] = v }
+            }
+        case .generic(let name, let args):
+            if let obj = ctx.env.lookupObject(name) {
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                for (k, v) in obj.associatedTypes {
+                    result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
+                }
+            }
+            if let u = ctx.env.lookupUnion(name) {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                for (k, v) in u.associatedTypes {
+                    result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
+                }
+            }
+        default:
+            break
+        }
+        return result
+    }
+
+    static func lookupFieldRequirement(
+        name: String,
+        on type: LilaType,
+        ctx: CheckContext
+    ) -> (visibility: LilaVisibility, isMutable: Bool, type: LilaType)? {
+        switch type {
+        case .custom(let typeName):
+            if let st = ctx.env.lookupStruct(typeName),
+               let f = st.fields.first(where: { $0.name == name }) {
+                return (.public, true, f.type)
+            }
+            if let obj = ctx.env.lookupObject(typeName),
+               let f = obj.fields.first(where: { $0.name == name }) {
+                return (f.visibility, f.isMutable, f.type)
+            }
+            return nil
+        case .generic(let typeName, let args):
+            if let st = ctx.env.lookupStruct(typeName),
+               let f = st.fields.first(where: { $0.name == name }) {
+                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
+                let t = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                return (.public, true, t)
+            }
+            if let obj = ctx.env.lookupObject(typeName),
+               let f = obj.fields.first(where: { $0.name == name }) {
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                let t = substituteTypeRaw(f.type, map: subMap, selfType: type)
+                return (f.visibility, f.isMutable, t)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func lookupMethodForConformance(
+        name: String,
+        on type: LilaType,
+        ctx: CheckContext
+    ) -> (method: LilaObjectMethod, effectiveEffects: LilaEffectSet, isPure: Bool)? {
+        switch type {
+        case .custom(let typeName):
+            if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (m, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
+            }
+            if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (m, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
+            }
+        case .generic(let typeName, let args):
+            if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                let subParams = m.params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                }
+                let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
+                let subM = LilaObjectMethod(
+                    annotations: m.annotations,
+                    visibility: m.visibility,
+                    isMutating: m.isMutating,
+                    name: m.name,
+                    params: subParams,
+                    returnType: subRet,
+                    body: m.body
+                )
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (subM, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
+            }
+            if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                let subParams = m.params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                }
+                let subRet = substituteTypeRaw(m.returnType, map: subMap, selfType: type)
+                let subM = LilaObjectMethod(
+                    annotations: m.annotations,
+                    visibility: m.visibility,
+                    isMutating: m.isMutating,
+                    name: m.name,
+                    params: subParams,
+                    returnType: subRet,
+                    body: m.body
+                )
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (subM, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    static func lookupOperatorForConformance(
+        key: OperatorKey,
+        on type: LilaType,
+        ctx: CheckContext
+    ) -> (decl: LilaOperatorDecl, effectiveEffects: LilaEffectSet, isPure: Bool)? {
+        switch type {
+        case .custom(let typeName):
+            if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (opDecl, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
+            }
+            if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (opDecl, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
+            }
+        case .generic(let typeName, let args):
+            if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
+                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
+                let subParams = opDecl.params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake)
+                }
+                let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
+                let subOp = LilaOperatorDecl(
+                    annotations: opDecl.annotations,
+                    visibility: opDecl.visibility,
+                    op: opDecl.op,
+                    params: subParams,
+                    returnType: subRet,
+                    body: opDecl.body
+                )
+                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                return (subOp, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
+            }
+            if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
+                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
+                let subParams = opDecl.params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake)
+                }
+                let subRet = substituteTypeRaw(opDecl.returnType, map: subMap, selfType: type)
+                let subOp = LilaOperatorDecl(
+                    annotations: opDecl.annotations,
+                    visibility: opDecl.visibility,
+                    op: opDecl.op,
+                    params: subParams,
+                    returnType: subRet,
+                    body: opDecl.body
+                )
+                let uDefault = u.annotations.effectiveEffects(default: .none)
+                return (subOp, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    // MARK: - Duplicate Conformance Detection
+
+    static func checkDuplicateConformances(
+        newtypeNames: [String],
+        structNames: [String],
+        unionNames: [String],
+        objectNames: [String],
+        scopeIdx: Int,
+        ctx: CheckContext
+    ) throws {
+        func verifyList(targetType: LilaType, conformances: [LilaTypespecRef]) throws {
+            var seenInSameList: [LilaTypespecRef] = []
+            for ref in conformances {
+                if let prev = seenInSameList.first(where: {
+                    $0 == ref || typespecRefImplies($0, ref, env: ctx.env) || typespecRefImplies(ref, $0, env: ctx.env)
+                }) {
+                    let dupName = typespecRefImplies(prev, ref, env: ctx.env) ? ref.descriptionName : prev.descriptionName
+                    throw LilaCompileError.duplicateConformance(type: targetType.descriptionName, typespec: dupName)
+                }
+                seenInSameList.append(ref)
+            }
+        }
+
+        let scope = ctx.env.scopes[scopeIdx]
+        for name in newtypeNames {
+            if let nt = scope.newtypes[name], !nt.conformances.isEmpty {
+                try verifyList(targetType: .custom(name), conformances: nt.conformances)
+            }
+        }
+        for name in structNames {
+            if let st = scope.structs[name], !st.conformances.isEmpty {
+                let target: LilaType = st.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: st.typeParams.map { .custom($0.name) })
+                try verifyList(targetType: target, conformances: st.conformances)
+            }
+        }
+        for name in unionNames {
+            if let u = scope.unions[name], !u.conformances.isEmpty {
+                let target: LilaType = u.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: u.typeParams.map { .custom($0.name) })
+                try verifyList(targetType: target, conformances: u.conformances)
+            }
+        }
+        for name in objectNames {
+            if let obj = scope.objects[name], !obj.conformances.isEmpty {
+                let target: LilaType = obj.typeParams.isEmpty
+                    ? .custom(name)
+                    : .generic(name: name, args: obj.typeParams.map { .custom($0.name) })
+                try verifyList(targetType: target, conformances: obj.conformances)
+            }
+        }
+    }
+
+    static func typespecRefImplies(_ a: LilaTypespecRef, _ b: LilaTypespecRef, env: LilaTypeEnv) -> Bool {
+        if a == b { return true }
+        return constraintImplies(
+            .named(name: a.name, typeArgs: a.typeArgs),
+            .named(name: b.name, typeArgs: b.typeArgs),
+            env: env
+        )
+    }
+
+}

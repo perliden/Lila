@@ -261,9 +261,7 @@ public final class LilaRunner: Sendable {
         stdlibPath: String? = nil,
         sourceRoot: String? = nil
     ) async throws -> Int32 {
-        let parsedFiles = try files.map {
-            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
-        }
+        let parsedFiles = try Self.parseSourceFiles(files)
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
             files: parsedFiles,
             requireEntryFile: true,
@@ -363,6 +361,12 @@ public final class LilaRunner: Sendable {
 
     // MARK: - Static Utilities
 
+    private static func parseSourceFiles(_ files: [LilaSourceFile]) throws -> [LilaParsedFile] {
+        try files.map {
+            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
+        }
+    }
+
     /// Parses and type-checks a set of LILA files without executing `main()` (entry file optional for library checks).
     public static func checkOnly(
         files: [LilaSourceFile],
@@ -380,9 +384,7 @@ public final class LilaRunner: Sendable {
         sourceRoot: String? = nil,
         strictness: LilaStrictnessLevel = .easy
     ) throws -> [LilaCompileWarning] {
-        let parsedFiles = try files.map {
-            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
-        }
+        let parsedFiles = try Self.parseSourceFiles(files)
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
             files: parsedFiles,
             requireEntryFile: false,
@@ -401,9 +403,7 @@ public final class LilaRunner: Sendable {
         sourceRoot: String? = nil,
         strictness: LilaStrictnessLevel = .easy
     ) throws -> String {
-        let parsedFiles = try files.map {
-            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
-        }
+        let parsedFiles = try Self.parseSourceFiles(files)
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
             files: parsedFiles,
             requireEntryFile: false,
@@ -429,44 +429,39 @@ public final class LilaRunner: Sendable {
         try dumpIR(files: [LilaSourceFile(name: "main.lila", source: source)], includeBytecode: includeBytecode, stdlibPath: stdlibPath, strictness: strictness)
     }
 
-    private final class OutputCollector: @unchecked Sendable {
-        var buffer = ""
-        let lock = NSLock()
+    private final class LockedBox<Value>: @unchecked Sendable {
+        private var value: Value
+        private let lock = NSLock()
 
-        func append(_ text: String) {
-            lock.lock()
-            defer { lock.unlock() }
-            buffer.append(text)
+        init(_ initial: Value) {
+            self.value = initial
         }
-    }
 
-    private final class WarningCollector: @unchecked Sendable {
-        var warnings: [LilaCompileWarning] = []
-        let lock = NSLock()
-
-        func append(_ warning: LilaCompileWarning) {
+        func withLock<R>(_ body: (inout Value) -> R) -> R {
             lock.lock()
             defer { lock.unlock() }
-            warnings.append(warning)
+            return body(&value)
+        }
+
+        func read() -> Value {
+            withLock { $0 }
         }
     }
 
     private final class StdinLineFeed: @unchecked Sendable {
-        private var lines: [String]
-        private var index: Int = 0
-        private let lock = NSLock()
+        private let state: LockedBox<(lines: [String], index: Int)>
 
         init(lines: [String]) {
-            self.lines = lines
+            self.state = LockedBox((lines: lines, index: 0))
         }
 
         func nextLine() -> String? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard index < lines.count else { return nil }
-            let line = lines[index]
-            index += 1
-            return line
+            state.withLock { s in
+                guard s.index < s.lines.count else { return nil }
+                let line = s.lines[s.index]
+                s.index += 1
+                return line
+            }
         }
     }
 
@@ -492,15 +487,15 @@ public final class LilaRunner: Sendable {
         sourceRoot: String? = nil,
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        let collector = OutputCollector()
-        let warningCollector = WarningCollector()
+        let collector = LockedBox("")
+        let warningCollector = LockedBox<[LilaCompileWarning]>([])
         let runner = LilaRunner(
             strictness: strictness,
             output: { text in
-                collector.append(text)
+                collector.withLock { $0.append(text) }
             },
             warningHandler: { warning in
-                warningCollector.append(warning)
+                warningCollector.withLock { $0.append(warning) }
             }
         )
         _ = try await runner.run(
@@ -508,7 +503,7 @@ public final class LilaRunner: Sendable {
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot
         )
-        return (collector.buffer, warningCollector.warnings)
+        return (collector.read(), warningCollector.read())
     }
 
     /// Convenience utility to run a program and capture stdout, stderr, and mocked stdin/args.
@@ -535,12 +530,12 @@ public final class LilaRunner: Sendable {
         sourceRoot: String? = nil,
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (stdout: String, stderr: String) {
-        let outCollector = OutputCollector()
-        let errCollector = OutputCollector()
+        let outCollector = LockedBox("")
+        let errCollector = LockedBox("")
         let stdinBox = StdinLineFeed(lines: stdinLines)
         let host = LilaRuntimeHost(
-            output: { outCollector.append($0) },
-            errorOutput: { errCollector.append($0) },
+            output: { text in outCollector.withLock { $0.append(text) } },
+            errorOutput: { text in errCollector.withLock { $0.append(text) } },
             readLineHandler: { stdinBox.nextLine() },
             flushHandler: {},
             programArgs: programArgs
@@ -551,7 +546,7 @@ public final class LilaRunner: Sendable {
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot
         )
-        return (outCollector.buffer, errCollector.buffer)
+        return (outCollector.read(), errCollector.read())
     }
 
     /// Convenience utility to run a program and capture its output as a string.
@@ -567,19 +562,19 @@ public final class LilaRunner: Sendable {
         source: String,
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        let collector = OutputCollector()
-        let warningCollector = WarningCollector()
+        let collector = LockedBox("")
+        let warningCollector = LockedBox<[LilaCompileWarning]>([])
         let runner = LilaRunner(
             strictness: strictness,
             output: { text in
-                collector.append(text)
+                collector.withLock { $0.append(text) }
             },
             warningHandler: { warning in
-                warningCollector.append(warning)
+                warningCollector.withLock { $0.append(warning) }
             }
         )
         _ = try await runner.run(source: source)
-        return (collector.buffer, warningCollector.warnings)
+        return (collector.read(), warningCollector.read())
     }
 
     /// Convenience utility to run code in interactive mode and capture output and result.
@@ -588,11 +583,11 @@ public final class LilaRunner: Sendable {
         session: LilaREPLSession = LilaREPLSession(),
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, value: VMValue?) {
-        let collector = OutputCollector()
+        let collector = LockedBox("")
         let runner = LilaRunner(strictness: strictness) { text in
-            collector.append(text)
+            collector.withLock { $0.append(text) }
         }
         let val = try await runner.runInteractive(source: source, session: session, strictness: strictness)
-        return (collector.buffer, val)
+        return (collector.read(), val)
     }
 }

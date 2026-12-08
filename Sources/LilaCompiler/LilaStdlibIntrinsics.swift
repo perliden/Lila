@@ -342,14 +342,22 @@ public enum LilaStdlibIntrinsics {
         return [code, fallbackDetail ?? error.localizedDescription]
     }
 
-    public static func fsReadText(_ path: String) -> [String] {
+    private static func checkPathExists(_ path: String) -> (exists: Bool, isDir: Bool) {
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else {
-            return ["not_found", path]
-        }
-        if isDir.boolValue {
-            return ["is_dir", path]
-        }
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        return (exists, isDir.boolValue)
+    }
+
+    private static func requireExistingPath(_ path: String, expectDirectory: Bool) -> [String]? {
+        let (exists, isDir) = checkPathExists(path)
+        guard exists else { return ["not_found", path] }
+        if expectDirectory && !isDir { return ["not_dir", path] }
+        if !expectDirectory && isDir { return ["is_dir", path] }
+        return nil
+    }
+
+    public static func fsReadText(_ path: String) -> [String] {
+        if let err = requireExistingPath(path, expectDirectory: false) { return err }
         do {
             let text = try String(contentsOfFile: path, encoding: .utf8)
             return ["ok", text]
@@ -402,28 +410,19 @@ public enum LilaStdlibIntrinsics {
     }
 
     public static func fsIsFile(_ path: String) -> Bool {
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
-        return exists && !isDir.boolValue
+        let (exists, isDir) = checkPathExists(path)
+        return exists && !isDir
     }
 
     public static func fsIsDir(_ path: String) -> Bool {
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
-        return exists && isDir.boolValue
+        let (exists, isDir) = checkPathExists(path)
+        return exists && isDir
     }
 
     public static func fsRemoveFile(_ path: String) -> [String] {
-        var isDir: ObjCBool = false
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
-            return ["not_found", path]
-        }
-        if isDir.boolValue {
-            return ["is_dir", path]
-        }
+        if let err = requireExistingPath(path, expectDirectory: false) { return err }
         do {
-            try fm.removeItem(atPath: path)
+            try FileManager.default.removeItem(atPath: path)
             return ["ok", ""]
         } catch {
             return classifyFsError(error)
@@ -431,16 +430,9 @@ public enum LilaStdlibIntrinsics {
     }
 
     public static func fsRemoveDir(_ path: String) -> [String] {
-        var isDir: ObjCBool = false
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
-            return ["not_found", path]
-        }
-        if !isDir.boolValue {
-            return ["not_dir", path]
-        }
+        if let err = requireExistingPath(path, expectDirectory: true) { return err }
         do {
-            try fm.removeItem(atPath: path)
+            try FileManager.default.removeItem(atPath: path)
             return ["ok", ""]
         } catch {
             return classifyFsError(error)
@@ -448,8 +440,8 @@ public enum LilaStdlibIntrinsics {
     }
 
     public static func fsCreateDirAll(_ path: String) -> [String] {
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue {
+        let (exists, isDir) = checkPathExists(path)
+        if exists && !isDir {
             return ["not_dir", path]
         }
         do {
@@ -461,16 +453,9 @@ public enum LilaStdlibIntrinsics {
     }
 
     public static func fsListDir(_ path: String) -> [String] {
-        var isDir: ObjCBool = false
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
-            return ["not_found", path]
-        }
-        if !isDir.boolValue {
-            return ["not_dir", path]
-        }
+        if let err = requireExistingPath(path, expectDirectory: true) { return err }
         do {
-            let items = try fm.contentsOfDirectory(atPath: path).sorted()
+            let items = try FileManager.default.contentsOfDirectory(atPath: path).sorted()
             var out = ["ok"]
             out.append(contentsOf: items)
             return out
