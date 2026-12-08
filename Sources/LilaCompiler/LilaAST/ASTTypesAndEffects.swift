@@ -300,20 +300,75 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
         .invocation(returnType: returnType, effects: .none, isPure: false)
     }
 
-    public func anyChild(_ predicate: (LilaType) -> Bool) -> Bool {
+    public func anyChild(_ predicate: (LilaType) throws -> Bool) rethrows -> Bool {
         switch self {
-        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner):
-            return predicate(inner)
-        case .generic(_, let args):
-            return args.contains(where: predicate)
-        case .function(let params, let returnType, _, _):
-            return params.contains(where: predicate) || predicate(returnType)
-        case .invocation(let returnType, _, _), .threadHandle(let returnType):
-            return predicate(returnType)
-        case .associated(let base, _):
-            return predicate(base)
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
             return false
+        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner):
+            return try predicate(inner)
+        case .generic(_, let args):
+            return try args.contains(where: predicate)
+        case .function(let params, let returnType, _, _):
+            return try params.contains(where: predicate) || predicate(returnType)
+        case .invocation(let returnType, _, _), .threadHandle(let returnType):
+            return try predicate(returnType)
+        case .associated(let base, _):
+            return try predicate(base)
+        }
+    }
+
+    public func forEachChild(_ body: (LilaType) throws -> Void) rethrows {
+        switch self {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+            break
+        case .pointer(_, let inner), .localComposite(let inner), .buffer(let inner):
+            try body(inner)
+        case .generic(_, let args):
+            for arg in args { try body(arg) }
+        case .function(let params, let returnType, _, _):
+            for param in params { try body(param) }
+            try body(returnType)
+        case .invocation(let returnType, _, _), .threadHandle(let returnType):
+            try body(returnType)
+        case .associated(let base, _):
+            try body(base)
+        }
+    }
+
+    public func mapChildren(_ transform: (LilaType) throws -> LilaType) rethrows -> LilaType {
+        switch self {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .constant, .reflectDescriptor, .inferred:
+            return self
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, try transform(pointee))
+        case .localComposite(let inner):
+            return .localComposite(try transform(inner))
+        case .buffer(let elem):
+            return .buffer(try transform(elem))
+        case .generic(let name, let args):
+            return .generic(name: name, args: try args.map(transform))
+        case .function(let params, let returnType, let effects, let isPure):
+            return .function(
+                params: try params.map(transform),
+                returnType: try transform(returnType),
+                effects: effects,
+                isPure: isPure
+            )
+        case .invocation(let returnType, let effects, let isPure):
+            return .invocation(returnType: try transform(returnType), effects: effects, isPure: isPure)
+        case .threadHandle(let returnType):
+            return .threadHandle(returnType: try transform(returnType))
+        case .associated(let base, let member):
+            return .associated(base: try transform(base), member: member)
         }
     }
 }

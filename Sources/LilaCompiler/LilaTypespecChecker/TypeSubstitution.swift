@@ -105,35 +105,8 @@ extension LilaTypeChecker {
             return selfType ?? .selfType
         case .custom(let name):
             return map[name] ?? .custom(name)
-        case .generic(let name, let args):
-            let subArgs = args.map { substituteTypeRaw($0, map: map, selfType: selfType) }
-            return .generic(name: name, args: subArgs)
-        case .buffer(let elem):
-            return .buffer(substituteTypeRaw(elem, map: map, selfType: selfType))
-        case .pointer(let kind, let pointee):
-            return .pointer(kind, substituteTypeRaw(pointee, map: map, selfType: selfType))
-        case .associated(let base, let member):
-            let subBase = substituteTypeRaw(base, map: map, selfType: selfType)
-            return .associated(base: subBase, member: member)
-        case .function(let params, let returnType, let effects, let isPure):
-            return .function(
-                params: params.map { substituteTypeRaw($0, map: map, selfType: selfType) },
-                returnType: substituteTypeRaw(returnType, map: map, selfType: selfType),
-                effects: effects,
-                isPure: isPure
-            )
-        case .invocation(let returnType, let effects, let isPure):
-            return .invocation(
-                returnType: substituteTypeRaw(returnType, map: map, selfType: selfType),
-                effects: effects,
-                isPure: isPure
-            )
-        case .threadHandle(let returnType):
-            return .threadHandle(returnType: substituteTypeRaw(returnType, map: map, selfType: selfType))
-        case .localComposite(let inner):
-            return .localComposite(substituteTypeRaw(inner, map: map, selfType: selfType))
         default:
-            return type
+            return type.mapChildren { substituteTypeRaw($0, map: map, selfType: selfType) }
         }
     }
 
@@ -212,37 +185,11 @@ extension LilaTypeChecker {
             }
             return .associated(base: resolvedBase, member: member)
 
-        case .generic(let name, let args):
-            let resolvedArgs = try args.map { try resolveAssociatedType($0, ctx: ctx) }
-            return .generic(name: name, args: resolvedArgs)
-        case .buffer(let elem):
-            return .buffer(try resolveAssociatedType(elem, ctx: ctx))
-        case .pointer(let kind, let pointee):
-            return .pointer(kind, try resolveAssociatedType(pointee, ctx: ctx))
-
-        case .function(let params, let returnType, let effects, let isPure):
-            return .function(
-                params: try params.map { try resolveAssociatedType($0, ctx: ctx) },
-                returnType: try resolveAssociatedType(returnType, ctx: ctx),
-                effects: effects,
-                isPure: isPure
-            )
-
-        case .invocation(let returnType, let effects, let isPure):
-            return .invocation(
-                returnType: try resolveAssociatedType(returnType, ctx: ctx),
-                effects: effects,
-                isPure: isPure
-            )
-
-        case .threadHandle(let returnType):
-            return .threadHandle(returnType: try resolveAssociatedType(returnType, ctx: ctx))
-
         case .localComposite(let inner):
             return try resolveAssociatedType(inner, ctx: ctx)
 
         default:
-            return type
+            return try type.mapChildren { try resolveAssociatedType($0, ctx: ctx) }
         }
     }
 

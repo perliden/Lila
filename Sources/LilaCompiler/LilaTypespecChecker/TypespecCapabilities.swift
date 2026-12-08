@@ -174,24 +174,8 @@ extension LilaTypeChecker {
             return false
         case .custom(let name):
             return ctx.activeTypeParams[name] == nil
-        case .generic(_, let args):
-            return args.allSatisfy { isConcreteType($0, ctx: ctx) }
-        case .buffer(let elem):
-            return isConcreteType(elem, ctx: ctx)
-        case .pointer(_, let pointee):
-            return isConcreteType(pointee, ctx: ctx)
-        case .associated(let base, _):
-            return isConcreteType(base, ctx: ctx)
-        case .function(let params, let returnType, _, _):
-            return params.allSatisfy { isConcreteType($0, ctx: ctx) } && isConcreteType(returnType, ctx: ctx)
-        case .invocation(let returnType, _, _):
-            return isConcreteType(returnType, ctx: ctx)
-        case .threadHandle(let returnType):
-            return isConcreteType(returnType, ctx: ctx)
-        case .localComposite(let inner):
-            return isConcreteType(inner, ctx: ctx)
         default:
-            return true
+            return !type.anyChild { !isConcreteType($0, ctx: ctx) }
         }
     }
 
@@ -233,110 +217,66 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var visited = Set<LilaType>()
-        return satisfiesNoDeinit(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-    }
-
-    static func satisfiesNoDeinit(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .int8, .int16, .int32, .int64,
-             .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void,
-             .constant, .reflectDescriptor, .function:
-            return true
-        case .invocation, .threadHandle, .inferred:
-            return false
-        case .pointer(let kind, let inner):
-            switch kind {
-            case .sync:
-                return true
-            case .single:
-                return satisfiesNoDeinit(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .multiple(isMutable: false):
-                if case .function = inner { return false }
-                return satisfiesNoDeinit(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .local(isMutable: false):
-                if case .function = inner { return true }
-                return false
-            case .multiple(isMutable: true), .local(isMutable: true), .isolated:
-                return false
-            }
-        case .buffer(let elem), .localComposite(let elem):
-            return satisfiesNoDeinit(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .custom(let name):
-            if let paramBoundOpt = activeTypeParams[name] {
-                guard let paramBound = paramBoundOpt else { return false }
-                return constraintImplies(paramBound, .named(name: "NoDeinit", typeArgs: []), env: env)
-            }
-            guard visited.insert(type).inserted else { return true }
-            if let aliasT = env.lookupTypeAlias(name) {
-                return satisfiesNoDeinit(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            }
-            if let nt = env.lookupNewtype(name) {
-                return satisfiesNoDeinit(nt.immediateUnderlying, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            }
-            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
-                if st.deinitBody != nil { return false }
-                return st.fields.allSatisfy { satisfiesNoDeinit($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
-                if obj.isSynchronized { return true }
-                if obj.deinitDecl != nil { return false }
-                return obj.fields.allSatisfy { satisfiesNoDeinit($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
-                return u.variants.allSatisfy { v in
-                    v.fields.allSatisfy { satisfiesNoDeinit($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .constant, .reflectDescriptor, .function:
+                return .skip
+            case .invocation, .threadHandle, .inferred, .associated, .selfType:
+                return .stop(false)
+            case .pointer(let kind, let inner):
+                switch kind {
+                case .sync:
+                    return .skip
+                case .single:
+                    return .descend([inner])
+                case .multiple(isMutable: false):
+                    if case .function = inner { return .stop(false) }
+                    return .descend([inner])
+                case .local(isMutable: false):
+                    if case .function = inner { return .skip }
+                    return .stop(false)
+                case .multiple(isMutable: true), .local(isMutable: true), .isolated:
+                    return .stop(false)
                 }
-            }
-            return true
-        case .generic(let baseName, let args):
-            guard visited.insert(type).inserted else { return true }
-            let nonConstArgs = args.filter { if case .constant = $0 { return false }; return true }
-            if baseName == LilaStdlibNames.array
-                || baseName == LilaStdlibNames.fixedArray
-                || baseName == "Optional"
-                || baseName == "Result"
-                || baseName == LilaStdlibNames.range
-                || baseName == LilaStdlibNames.closedRange {
-                return nonConstArgs.allSatisfy { satisfiesNoDeinit($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            let mangled = mangleType(type)
-            if let st = env.instantiatedStructs[mangled] ?? env.lookupStruct(baseName) {
-                if st.deinitBody != nil { return false }
-                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
-                return st.fields.allSatisfy {
-                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
-                    return satisfiesNoDeinit(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            case .buffer(let elem), .localComposite(let elem):
+                return .descend([elem])
+            case .custom, .generic:
+                if case .custom(let name) = current, case .activeTypeParam = info {
+                    guard let paramBound = activeTypeParams[name] ?? nil else { return .stop(false) }
+                    return constraintImplies(paramBound, .named(name: "NoDeinit", typeArgs: []), env: env) ? .skip : .stop(false)
                 }
-            }
-            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
-                if obj.isSynchronized { return true }
-                if obj.deinitDecl != nil { return false }
-                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
-                return obj.fields.allSatisfy {
-                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
-                    return satisfiesNoDeinit(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                if case .generic(let baseName, let args) = current,
+                   baseName == LilaStdlibNames.array
+                    || baseName == LilaStdlibNames.fixedArray
+                    || baseName == "Optional"
+                    || baseName == "Result"
+                    || baseName == LilaStdlibNames.range
+                    || baseName == LilaStdlibNames.closedRange {
+                    return .descend(args.filter { if case .constant = $0 { return false }; return true })
                 }
-            }
-            if let u = env.instantiatedUnions[mangled] ?? env.lookupUnion(baseName) {
-                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
-                return u.variants.allSatisfy { v in
-                    v.fields.allSatisfy {
-                        let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
-                        return satisfiesNoDeinit(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                switch info {
+                case .activeTypeParam:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(let immediateUnderlying, _):
+                    return .descend([immediateUnderlying])
+                case .nominal(let flags, let fieldTypes):
+                    if flags.kind == .object && flags.isSynchronized { return .skip }
+                    if flags.hasDeinit { return .stop(false) }
+                    return .descend(fieldTypes)
+                case .none:
+                    if case .generic(_, let args) = current {
+                        return .descend(args.filter { if case .constant = $0 { return false }; return true })
                     }
+                    return .skip
                 }
             }
-            return nonConstArgs.allSatisfy { satisfiesNoDeinit($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-        case .associated, .selfType:
-            return false
-        }
+        } ?? true
     }
 
     static func isFrozenType(
@@ -344,102 +284,58 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var visited = Set<LilaType>()
-        return isFrozenType(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-    }
-
-    static func isFrozenType(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .int8, .int16, .int32, .int64,
-             .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .constant:
-            return true
-        case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred:
-            return false
-        case .function(_, _, let effects, _):
-            return effects.isEmpty
-        case .pointer(let kind, let inner):
-            switch kind {
-            case .single(isMutable: false), .multiple(isMutable: false):
-                if case .function = inner { return false }
-                return isFrozenType(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .single(isMutable: true), .multiple(isMutable: true), .sync, .local, .isolated:
-                return false
-            }
-        case .buffer(let elem):
-            return isFrozenType(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .custom(let name):
-            if let paramBoundOpt = activeTypeParams[name] {
-                guard let paramBound = paramBoundOpt else { return false }
-                return constraintImplies(paramBound, .named(name: "Frozen", typeArgs: []), env: env)
-            }
-            guard visited.insert(type).inserted else { return true }
-            if let aliasT = env.lookupTypeAlias(name) {
-                return isFrozenType(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            }
-            if let nt = env.lookupNewtype(name) {
-                return isFrozenType(nt.immediateUnderlying, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            }
-            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
-                if st.isLocal || st.deinitBody != nil { return false }
-                return st.fields.allSatisfy { isFrozenType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
-                if obj.isLocal || obj.isSynchronized || obj.isIsolated || obj.deinitDecl != nil { return false }
-                return obj.fields.allSatisfy { isFrozenType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
-                return u.variants.allSatisfy { v in
-                    v.fields.allSatisfy { isFrozenType($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .constant:
+                return .skip
+            case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
+                return .stop(false)
+            case .function(_, _, let effects, _):
+                return effects.isEmpty ? .skip : .stop(false)
+            case .pointer(let kind, let inner):
+                switch kind {
+                case .single(isMutable: false), .multiple(isMutable: false):
+                    if case .function = inner { return .stop(false) }
+                    return .descend([inner])
+                case .single(isMutable: true), .multiple(isMutable: true), .sync, .local, .isolated:
+                    return .stop(false)
                 }
-            }
-            return false
-        case .generic(let baseName, let args):
-            guard visited.insert(type).inserted else { return true }
-            let nonConstArgs = args.filter { if case .constant = $0 { return false }; return true }
-            if baseName == LilaStdlibNames.array
-                || baseName == LilaStdlibNames.fixedArray
-                || baseName == "Optional"
-                || baseName == "Result"
-                || baseName == LilaStdlibNames.range
-                || baseName == LilaStdlibNames.closedRange {
-                return nonConstArgs.allSatisfy { isFrozenType($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            let mangled = mangleType(type)
-            if let st = env.instantiatedStructs[mangled] ?? env.lookupStruct(baseName) {
-                if st.isLocal || st.deinitBody != nil { return false }
-                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
-                return st.fields.allSatisfy {
-                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
-                    return isFrozenType(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+            case .buffer(let elem):
+                return .descend([elem])
+            case .custom, .generic:
+                if case .custom(let name) = current, case .activeTypeParam = info {
+                    guard let paramBound = activeTypeParams[name] ?? nil else { return .stop(false) }
+                    return constraintImplies(paramBound, .named(name: "Frozen", typeArgs: []), env: env) ? .skip : .stop(false)
                 }
-            }
-            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
-                if obj.isLocal || obj.isSynchronized || obj.isIsolated || obj.deinitDecl != nil { return false }
-                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
-                return obj.fields.allSatisfy {
-                    let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
-                    return isFrozenType(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                if case .generic(let baseName, let args) = current,
+                   baseName == LilaStdlibNames.array
+                    || baseName == LilaStdlibNames.fixedArray
+                    || baseName == "Optional"
+                    || baseName == "Result"
+                    || baseName == LilaStdlibNames.range
+                    || baseName == LilaStdlibNames.closedRange {
+                    return .descend(args.filter { if case .constant = $0 { return false }; return true })
                 }
-            }
-            if let u = env.instantiatedUnions[mangled] ?? env.lookupUnion(baseName) {
-                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
-                return u.variants.allSatisfy { v in
-                    v.fields.allSatisfy {
-                        let subT = substituteTypeRaw($0.type, map: subMap, selfType: type)
-                        return isFrozenType(subT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
+                switch info {
+                case .activeTypeParam:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(let immediateUnderlying, _):
+                    return .descend([immediateUnderlying])
+                case .nominal(let flags, let fieldTypes):
+                    if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit {
+                        return .stop(false)
                     }
+                    return .descend(fieldTypes)
+                case .none:
+                    return .stop(false)
                 }
             }
-            return false
-        case .associated, .selfType:
-            return false
-        }
+        } ?? true
     }
 
     // MARK: - Typespec Expression Structural Helpers

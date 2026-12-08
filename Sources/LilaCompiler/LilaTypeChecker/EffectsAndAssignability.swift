@@ -17,22 +17,6 @@ extension LilaTypeChecker {
 
         func checkType(_ type: LilaType, inDecl declName: String, required: EffectiveVisibility) throws {
             switch type {
-            case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .void, .selfType, .constant, .reflectDescriptor, .inferred:
-                return
-            case .buffer(let elem):
-                try checkType(elem, inDecl: declName, required: required)
-            case .pointer(_, let pointee):
-                try checkType(pointee, inDecl: declName, required: required)
-            case .localComposite(let inner):
-                try checkType(inner, inDecl: declName, required: required)
-            case .associated(let base, _):
-                try checkType(base, inDecl: declName, required: required)
-            case .function(let params, let ret, _, _):
-                for p in params { try checkType(p, inDecl: declName, required: required) }
-                try checkType(ret, inDecl: declName, required: required)
-            case .invocation(let ret, _, _), .threadHandle(let ret):
-                try checkType(ret, inDecl: declName, required: required)
             case .custom(let typeName):
                 if let info = tree.declVisibilityMap[typeName] {
                     let typeEff = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
@@ -40,11 +24,11 @@ extension LilaTypeChecker {
                         throw LilaCompileError.publicSignatureExposesLessVisibleType(declaration: declName, type: typeName)
                     }
                 }
-            case .generic(let baseName, let args):
+            case .generic(let baseName, _):
                 try checkType(.custom(baseName), inDecl: declName, required: required)
-                for a in args {
-                    try checkType(a, inDecl: declName, required: required)
-                }
+                try type.forEachChild { try checkType($0, inDecl: declName, required: required) }
+            default:
+                try type.forEachChild { try checkType($0, inDecl: declName, required: required) }
             }
         }
 
@@ -524,69 +508,55 @@ extension LilaTypeChecker {
         switch type {
         case .custom(let n):
             return names.contains(n) ? n : nil
-        case .generic(let base, let args):
+        case .generic(let base, _):
             if names.contains(base) { return base }
             guard visited.insert(type).inserted else { return nil }
-            for a in args {
-                if let hit = typeMentionsAny(a, names: names, visited: &visited) { return hit }
-            }
-            return nil
-        case .pointer(_, let inner), .buffer(let inner), .localComposite(let inner):
-            return typeMentionsAny(inner, names: names, visited: &visited)
-        case .function(let params, let ret, _, _):
-            for p in params {
-                if let hit = typeMentionsAny(p, names: names, visited: &visited) { return hit }
-            }
-            return typeMentionsAny(ret, names: names, visited: &visited)
-        case .invocation(let ret, _, _), .threadHandle(let ret):
-            return typeMentionsAny(ret, names: names, visited: &visited)
-        case .associated(let base, _):
-            return typeMentionsAny(base, names: names, visited: &visited)
         default:
-            return nil
+            break
         }
+        var found: String? = nil
+        type.forEachChild { child in
+            if found == nil {
+                found = typeMentionsAny(child, names: names, visited: &visited)
+            }
+        }
+        return found
     }
 
     static func containsSynchronizedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
-        var visited = Set<LilaType>()
-        return containsSynchronizedObject(type, env: env, visited: &visited)
-    }
-
-    static func containsSynchronizedObject(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .custom, .generic:
-            guard visited.insert(type).inserted else { return false }
-            if case .generic(let baseName, let args) = type,
-               (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
-               let elem = args.first,
-               containsSynchronizedObject(elem, env: env, visited: &visited) {
-                return true
+        var walker = NominalCycleWalker(env: env)
+        return walker.search(type) { current, info in
+            switch current {
+            case .custom, .generic:
+                var children: [LilaType] = []
+                if case .generic(let baseName, let args) = current,
+                   (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
+                   let elem = args.first {
+                    children.append(elem)
+                }
+                switch info {
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                case .nominal(let flags, let fieldTypes):
+                    if flags.isSynchronized { return .stop(true) }
+                    children.append(contentsOf: fieldTypes)
+                case .activeTypeParam, .none:
+                    break
+                }
+                return .descend(children)
+            case .buffer(let elem):
+                return .descend([elem])
+            case .pointer(let kind, let pointee):
+                if case .sync = kind { return .stop(true) }
+                return .descend([pointee])
+            case .invocation(let ret, _, _), .threadHandle(let ret):
+                return .descend([ret])
+            default:
+                return .skip
             }
-            switch resolveNominalInfo(type, env: env) {
-            case .alias(let aliasT):
-                return containsSynchronizedObject(aliasT, env: env, visited: &visited)
-            case .newtype(let baseRuntimeType):
-                return containsSynchronizedObject(baseRuntimeType, env: env, visited: &visited)
-            case .nominal(let flags, let fieldTypes):
-                if flags.isSynchronized { return true }
-                return fieldTypes.contains { containsSynchronizedObject($0, env: env, visited: &visited) }
-            case .activeTypeParam, .none:
-                return false
-            }
-        case .buffer(let elem):
-            return containsSynchronizedObject(elem, env: env, visited: &visited)
-        case .pointer(let kind, let pointee):
-            if case .sync = kind { return true }
-            return containsSynchronizedObject(pointee, env: env, visited: &visited)
-        case .invocation(let ret, _, _), .threadHandle(let ret):
-            return containsSynchronizedObject(ret, env: env, visited: &visited)
-        default:
-            return false
-        }
+        } ?? false
     }
 
     static func ensureIsolatedPtrAllowedInContext(

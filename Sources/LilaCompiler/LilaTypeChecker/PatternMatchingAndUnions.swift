@@ -1074,7 +1074,7 @@ extension LilaTypeChecker {
         case .custom, .generic:
             guard visited.insert(type).inserted else { return false }
             switch resolveNominalInfo(type, env: env) {
-            case .newtype(let baseRuntimeType):
+            case .newtype(_, let baseRuntimeType):
                 return containsFunctionType(baseRuntimeType, env: env, visited: &visited)
             case .nominal(_, let fieldTypes):
                 return fieldTypes.contains { containsFunctionType($0, env: env, visited: &visited) }

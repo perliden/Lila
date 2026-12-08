@@ -358,27 +358,31 @@ public final class LilaIRLowerer {
         pendingGlobalInits.append(.global(id: gid, name: name, type: gType, expr: valueExpr))
     }
 
-    func scanAndRegisterTypeSkeletons(in stmts: [LilaStmt]) {
-        for stmt in stmts {
+    private struct TypeSkeletonScanner: LilaASTVisitor {
+        unowned let lowerer: LilaIRLowerer
+
+        mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
             switch stmt {
             case .structDecl(_, _, let name, _, _, let fields, let deinitBody):
-                if module.structIDByName[name] == nil {
-                    let id = module.structs.count
-                    module.structs.append(IRStructLayout(id: id, name: name, fields: []))
-                    module.structIDByName[name] = id
-                    structASTDecls[name] = (fields, deinitBody)
+                if lowerer.module.structIDByName[name] == nil {
+                    let id = lowerer.module.structs.count
+                    lowerer.module.structs.append(IRStructLayout(id: id, name: name, fields: []))
+                    lowerer.module.structIDByName[name] = id
+                    lowerer.structASTDecls[name] = (fields, deinitBody)
                 }
+                return false
             case .unionDecl(_, _, let name, _, _, let variants, _, let methods, _):
-                if module.unionIDByName[name] == nil {
-                    let id = module.unions.count
-                    module.unions.append(IRUnionLayout(id: id, name: name, variants: []))
-                    module.unionIDByName[name] = id
-                    pendingUnionDefs.append((id, name, variants, methods))
+                if lowerer.module.unionIDByName[name] == nil {
+                    let id = lowerer.module.unions.count
+                    lowerer.module.unions.append(IRUnionLayout(id: id, name: name, variants: []))
+                    lowerer.module.unionIDByName[name] = id
+                    lowerer.pendingUnionDefs.append((id, name, variants, methods))
                 }
+                return false
             case .objectDecl(_, _, let isSync, let isIsolated, _, let name, _, _, _, let fields, let initializer, let deinitDecl, let methods, _, _):
-                if module.objectIDByName[name] == nil {
-                    let id = module.objects.count
-                    module.objects.append(IRObjectLayout(
+                if lowerer.module.objectIDByName[name] == nil {
+                    let id = lowerer.module.objects.count
+                    lowerer.module.objects.append(IRObjectLayout(
                         id: id,
                         name: name,
                         isSynchronized: isSync,
@@ -388,73 +392,19 @@ public final class LilaIRLowerer {
                         initParams: initializer?.params ?? [],
                         needsDrop: isIsolated
                     ))
-                    module.objectIDByName[name] = id
-                    objectASTDecls[name] = (isSync, isIsolated, fields, initializer, deinitDecl?.body, methods)
+                    lowerer.module.objectIDByName[name] = id
+                    lowerer.objectASTDecls[name] = (isSync, isIsolated, fields, initializer, deinitDecl?.body, methods)
                 }
-            case .ifElse(_, let t, let e):
-                scanAndRegisterTypeSkeletons(in: t)
-                if let e { scanAndRegisterTypeSkeletons(in: e) }
-            case .whileLoop(_, let body), .forLoop(_, _, _, let body),
-                 .forRangeLoop(_, _, _, _, let body), .comptimeBlock(let body), .block(let body):
-                scanAndRegisterTypeSkeletons(in: body)
-            case .matchStmt(_, let arms):
-                for arm in arms { scanAndRegisterTypeSkeletons(in: arm.body) }
-            case .expr(let e):
-                scanAndRegisterTypeSkeletons(in: e)
-            case .letDecl(_, _, _, let v), .varDecl(_, _, let v), .assignment(_, let v), .memberAssignment(_, _, let v):
-                scanAndRegisterTypeSkeletons(in: v)
-            case .returnStmt(let v):
-                if let v { scanAndRegisterTypeSkeletons(in: v) }
-            case .funcDecl(_, _, _, _, _, _, _, let body, _):
-                scanAndRegisterTypeSkeletons(in: body)
+                return false
             default:
-                break
+                return true
             }
         }
     }
 
-    func scanAndRegisterTypeSkeletons(in expr: LilaExpr) {
-        switch expr {
-        case .matchExpr(let sub, let arms):
-            scanAndRegisterTypeSkeletons(in: sub)
-            for arm in arms {
-                if let g = arm.guardExpr { scanAndRegisterTypeSkeletons(in: g) }
-                scanAndRegisterTypeSkeletons(in: arm.statements)
-                if let v = arm.valueExpr { scanAndRegisterTypeSkeletons(in: v) }
-            }
-        case .loweredClosure(_, _, _, _, _, let body):
-            scanAndRegisterTypeSkeletons(in: body)
-        case .unary(_, let e), .numericConvert(_, let e), .comptimeExpr(let e),
-             .compileError(let e), .take(let e), .mutBorrow(let e), .allocPointer(_, let e),
-             .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _),
-             .optionalTake(let e, _):
-            scanAndRegisterTypeSkeletons(in: e)
-        case .binary(_, let l, let r), .subscriptAccess(let l, let r), .rangeExpr(let l, let r, _):
-            scanAndRegisterTypeSkeletons(in: l)
-            scanAndRegisterTypeSkeletons(in: r)
-        case .rangeSlice(let t, let s, let e, _):
-            scanAndRegisterTypeSkeletons(in: t)
-            if let s { scanAndRegisterTypeSkeletons(in: s) }
-            if let e { scanAndRegisterTypeSkeletons(in: e) }
-        case .call(_, let args), .genericCall(_, _, let args), .constructUnion(_, _, let args):
-            for a in args { scanAndRegisterTypeSkeletons(in: a.expr) }
-        case .arrayLiteral(let es), .unopenedArrayLiteral(let es),
-             .constructBuffer(let es, _), .intrinsicCall(_, _, let es),
-             .reflectCall(_, _, let es), .createInvocation(_, let es, _):
-            for e in es { scanAndRegisterTypeSkeletons(in: e) }
-        case .constructObjectDirect(_, let fields):
-            for f in fields { scanAndRegisterTypeSkeletons(in: f.expr) }
-        case .methodCall(let t, _, let args):
-            scanAndRegisterTypeSkeletons(in: t)
-            for a in args { scanAndRegisterTypeSkeletons(in: a.expr) }
-        case .callValue(let c, let args):
-            scanAndRegisterTypeSkeletons(in: c)
-            for a in args { scanAndRegisterTypeSkeletons(in: a.expr) }
-        case .memberAccess(let t, _):
-            scanAndRegisterTypeSkeletons(in: t)
-        default:
-            break
-        }
+    func scanAndRegisterTypeSkeletons(in stmts: [LilaStmt]) {
+        var scanner = TypeSkeletonScanner(lowerer: self)
+        try! scanner.walk(stmts)
     }
 
     var pendingUnionDefs: [(id: IRTypeID, name: String, variants: [LilaUnionVariant], methods: [LilaObjectMethod])] = []

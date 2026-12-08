@@ -239,7 +239,15 @@ extension LilaTypeChecker {
 
     // MARK: - Pointer Type Validation & Resource Boundaries
 
+    enum NominalKind {
+        case `struct`
+        case object
+        case union
+    }
+
     struct NominalTypeFlags {
+        let kind: NominalKind
+        let name: String
         let isLocal: Bool
         let isIsolated: Bool
         let isSynchronized: Bool
@@ -249,8 +257,64 @@ extension LilaTypeChecker {
     enum ResolvedNominalInfo {
         case activeTypeParam
         case alias(LilaType)
-        case newtype(baseRuntimeType: LilaType)
+        case newtype(immediateUnderlying: LilaType, baseRuntimeType: LilaType)
         case nominal(flags: NominalTypeFlags, fieldTypes: [LilaType])
+    }
+
+    struct NominalCycleWalker {
+        let env: LilaTypeEnv
+        let activeTypeParams: [String: LilaTypespecExpr?]
+        private var visited = Set<LilaType>()
+
+        init(env: LilaTypeEnv, activeTypeParams: [String: LilaTypespecExpr?] = [:]) {
+            self.env = env
+            self.activeTypeParams = activeTypeParams
+        }
+
+        enum Step<Result> {
+            case stop(Result)
+            case skip
+            case descend([LilaType])
+        }
+
+        mutating func search<Result>(
+            _ root: LilaType,
+            includeFields: Bool = true,
+            visit: (LilaType, ResolvedNominalInfo?) -> Step<Result>
+        ) -> Result? {
+            var worklist: [LilaType] = [root]
+            while let current = worklist.popLast() {
+                let info: ResolvedNominalInfo?
+                switch current {
+                case .custom, .generic:
+                    if case .custom(let name) = current, activeTypeParams[name] != nil {
+                        info = .activeTypeParam
+                    } else {
+                        guard visited.insert(current).inserted else { continue }
+                        info = LilaTypeChecker.resolveNominalInfo(
+                            current,
+                            env: env,
+                            activeTypeParams: activeTypeParams,
+                            includeFields: includeFields
+                        )
+                    }
+                default:
+                    info = nil
+                }
+
+                switch visit(current, info) {
+                case .stop(let result):
+                    return result
+                case .skip:
+                    continue
+                case .descend(let children):
+                    for child in children.reversed() {
+                        worklist.append(child)
+                    }
+                }
+            }
+            return nil
+        }
     }
 
     static func resolveNominalInfo(
@@ -268,11 +332,13 @@ extension LilaTypeChecker {
                 return .alias(aliasT)
             }
             if let nt = env.lookupNewtype(name) {
-                return .newtype(baseRuntimeType: nt.baseRuntimeType)
+                return .newtype(immediateUnderlying: nt.immediateUnderlying, baseRuntimeType: nt.baseRuntimeType)
             }
             if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
                 return .nominal(
                     flags: NominalTypeFlags(
+                        kind: .object,
+                        name: name,
                         isLocal: obj.isLocal,
                         isIsolated: obj.isIsolated,
                         isSynchronized: obj.isSynchronized,
@@ -284,6 +350,8 @@ extension LilaTypeChecker {
             if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
                 return .nominal(
                     flags: NominalTypeFlags(
+                        kind: .struct,
+                        name: name,
                         isLocal: st.isLocal,
                         isIsolated: false,
                         isSynchronized: false,
@@ -295,7 +363,7 @@ extension LilaTypeChecker {
             if let u = env.instantiatedUnions[name] ?? env.lookupUnion(name) {
                 let fields: [LilaType] = includeFields ? u.variants.flatMap { $0.fields.map(\.type) } : []
                 return .nominal(
-                    flags: NominalTypeFlags(isLocal: false, isIsolated: false, isSynchronized: false, hasDeinit: false),
+                    flags: NominalTypeFlags(kind: .union, name: name, isLocal: false, isIsolated: false, isSynchronized: false, hasDeinit: false),
                     fieldTypes: fields
                 )
             }
@@ -311,6 +379,8 @@ extension LilaTypeChecker {
                 }
                 return .nominal(
                     flags: NominalTypeFlags(
+                        kind: .object,
+                        name: baseName,
                         isLocal: obj.isLocal,
                         isIsolated: obj.isIsolated,
                         isSynchronized: obj.isSynchronized,
@@ -329,6 +399,8 @@ extension LilaTypeChecker {
                 }
                 return .nominal(
                     flags: NominalTypeFlags(
+                        kind: .struct,
+                        name: baseName,
                         isLocal: st.isLocal,
                         isIsolated: false,
                         isSynchronized: false,
@@ -348,7 +420,7 @@ extension LilaTypeChecker {
                     fields = []
                 }
                 return .nominal(
-                    flags: NominalTypeFlags(isLocal: false, isIsolated: false, isSynchronized: false, hasDeinit: false),
+                    flags: NominalTypeFlags(kind: .union, name: baseName, isLocal: false, isIsolated: false, isSynchronized: false, hasDeinit: false),
                     fieldTypes: fields
                 )
             }
@@ -356,6 +428,8 @@ extension LilaTypeChecker {
             if let obj = env.instantiatedObjects[mangled] {
                 return .nominal(
                     flags: NominalTypeFlags(
+                        kind: .object,
+                        name: baseName,
                         isLocal: obj.isLocal,
                         isIsolated: obj.isIsolated,
                         isSynchronized: obj.isSynchronized,
@@ -367,6 +441,8 @@ extension LilaTypeChecker {
             if let st = env.instantiatedStructs[mangled] {
                 return .nominal(
                     flags: NominalTypeFlags(
+                        kind: .struct,
+                        name: baseName,
                         isLocal: st.isLocal,
                         isIsolated: false,
                         isSynchronized: false,
@@ -378,7 +454,7 @@ extension LilaTypeChecker {
             if let u = env.instantiatedUnions[mangled] {
                 let fields: [LilaType] = includeFields ? u.variants.flatMap { $0.fields.map(\.type) } : []
                 return .nominal(
-                    flags: NominalTypeFlags(isLocal: false, isIsolated: false, isSynchronized: false, hasDeinit: false),
+                    flags: NominalTypeFlags(kind: .union, name: baseName, isLocal: false, isIsolated: false, isSynchronized: false, hasDeinit: false),
                     fieldTypes: fields
                 )
             }
@@ -413,46 +489,35 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var visited = Set<LilaType>()
-        return containsLocalType(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-    }
-
-    static func containsLocalType(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .pointer(let kind, let pointee):
-            if kind.isLocal { return true }
-            return containsLocalType(pointee, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .localComposite:
-            return true
-        case .buffer(let elem):
-            return containsLocalType(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .custom, .generic:
-            if case .custom(let name) = type, activeTypeParams[name] != nil { return false }
-            guard visited.insert(type).inserted else { return false }
-            switch resolveNominalInfo(type, env: env, activeTypeParams: activeTypeParams) {
-            case .activeTypeParam:
-                return false
-            case .alias(let aliasT):
-                return containsLocalType(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .newtype(let baseRuntimeType):
-                return containsLocalType(baseRuntimeType, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .nominal(let flags, let fieldTypes):
-                if flags.isLocal { return true }
-                return fieldTypes.contains { containsLocalType($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            case .none:
-                if case .generic(_, let args) = type {
-                    return args.contains { containsLocalType($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, let pointee):
+                return kind.isLocal ? .stop(true) : .descend([pointee])
+            case .localComposite:
+                return .stop(true)
+            case .buffer(let elem):
+                return .descend([elem])
+            case .custom, .generic:
+                switch info {
+                case .activeTypeParam:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(let flags, let fieldTypes):
+                    return flags.isLocal ? .stop(true) : .descend(fieldTypes)
+                case .none:
+                    if case .generic(_, let args) = current {
+                        return .descend(args)
+                    }
+                    return .skip
                 }
-                return false
+            default:
+                return .skip
             }
-        default:
-            return false
-        }
+        } ?? false
     }
 
     static func containsLocalMutPtr(
@@ -460,58 +525,30 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var visited = Set<LilaType>()
-        return containsLocalMutPtr(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-    }
-
-    static func containsLocalMutPtr(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .pointer(let kind, _):
-            return kind.isLocal && kind.isMutable
-        case .localComposite(let inner):
-            return containsLocalMutPtr(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .buffer(let elem):
-            return containsLocalMutPtr(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .custom(let name):
-            if activeTypeParams[name] != nil { return false }
-            guard visited.insert(type).inserted else { return false }
-            if let aliasT = env.lookupTypeAlias(name) {
-                return containsLocalMutPtr(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            }
-            if let nt = env.lookupNewtype(name) {
-                return containsLocalMutPtr(nt.baseRuntimeType, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            }
-            if let obj = env.instantiatedObjects[name] ?? env.lookupObject(name) {
-                return obj.fields.contains { containsLocalMutPtr($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            if let st = env.instantiatedStructs[name] ?? env.lookupStruct(name) {
-                return st.fields.contains { containsLocalMutPtr($0.type, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-            }
-            return false
-        case .generic(let baseName, let args):
-            guard visited.insert(type).inserted else { return false }
-            let mangled = mangleType(type)
-            if let obj = env.instantiatedObjects[mangled] ?? env.lookupObject(baseName) {
-                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                return obj.fields.contains {
-                    containsLocalMutPtr(substituteTypeRaw($0.type, map: subMap, selfType: type), env: env, activeTypeParams: activeTypeParams, visited: &visited)
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, _):
+                return (kind.isLocal && kind.isMutable) ? .stop(true) : .skip
+            case .localComposite(let inner):
+                return .descend([inner])
+            case .buffer(let elem):
+                return .descend([elem])
+            case .custom, .generic:
+                switch info {
+                case .activeTypeParam, .none:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(let flags, let fieldTypes):
+                    return flags.kind == .union ? .skip : .descend(fieldTypes)
                 }
+            default:
+                return .skip
             }
-            if let st = env.instantiatedStructs[mangled] ?? env.lookupStruct(baseName) {
-                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                return st.fields.contains {
-                    containsLocalMutPtr(substituteTypeRaw($0.type, map: subMap, selfType: type), env: env, activeTypeParams: activeTypeParams, visited: &visited)
-                }
-            }
-            return false
-        default:
-            return false
-        }
+        } ?? false
     }
 
     static func isIsolatedObjectType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
@@ -531,95 +568,69 @@ extension LilaTypeChecker {
     }
 
     static func containsIsolatedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
-        var visited = Set<LilaType>()
-        return containsIsolatedObject(type, env: env, visited: &visited)
-    }
-
-    static func containsIsolatedObject(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .custom, .generic:
-            guard visited.insert(type).inserted else { return false }
-            switch resolveNominalInfo(type, env: env) {
-            case .alias(let aliasT):
-                return containsIsolatedObject(aliasT, env: env, visited: &visited)
-            case .newtype(let baseRuntimeType):
-                return containsIsolatedObject(baseRuntimeType, env: env, visited: &visited)
-            case .nominal(let flags, let fieldTypes):
-                if flags.isIsolated { return true }
-                return fieldTypes.contains { containsIsolatedObject($0, env: env, visited: &visited) }
-            case .activeTypeParam, .none:
-                if case .generic(_, let args) = type {
-                    return args.contains { containsIsolatedObject($0, env: env, visited: &visited) }
+        var walker = NominalCycleWalker(env: env)
+        return walker.search(type) { current, info in
+            switch current {
+            case .custom, .generic:
+                switch info {
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(let flags, let fieldTypes):
+                    return flags.isIsolated ? .stop(true) : .descend(fieldTypes)
+                case .activeTypeParam, .none:
+                    if case .generic(_, let args) = current {
+                        return .descend(args)
+                    }
+                    return .skip
                 }
-                return false
+            case .buffer(let elem):
+                return .descend([elem])
+            case .pointer(_, let pointee):
+                return .descend([pointee])
+            default:
+                return .skip
             }
-        case .buffer(let elem):
-            return containsIsolatedObject(elem, env: env, visited: &visited)
-        case .pointer(_, let pointee):
-            return containsIsolatedObject(pointee, env: env, visited: &visited)
-        default:
-            return false
-        }
+        } ?? false
     }
 
     /// Returns a description if `type` contains or reaches an `isolated ptr` outside an `isolated object` boundary.
     /// Stops at `isolated object` itself because an `isolated object` encapsulates its own internal pointers.
     static func containsIsolatedPtr(_ type: LilaType, ctx: CheckContext) -> String? {
-        var visited = Set<LilaType>()
-        return containsIsolatedPtr(type, ctx: ctx, visited: &visited)
-    }
-
-    static func containsIsolatedPtr(
-        _ type: LilaType,
-        ctx: CheckContext,
-        visited: inout Set<LilaType>
-    ) -> String? {
-        switch type {
-        case .pointer(let kind, let inner):
-            if kind == .isolated {
-                return type.descriptionName
-            }
-            return containsIsolatedPtr(inner, ctx: ctx, visited: &visited)
-        case .buffer(let elem):
-            return containsIsolatedPtr(elem, ctx: ctx, visited: &visited)
-        case .invocation(let ret, _, _), .threadHandle(let ret):
-            return containsIsolatedPtr(ret, ctx: ctx, visited: &visited)
-        case .function(let params, let ret, _, _):
-            for p in params {
-                if let hit = containsIsolatedPtr(p, ctx: ctx, visited: &visited) { return hit }
-            }
-            return containsIsolatedPtr(ret, ctx: ctx, visited: &visited)
-        case .custom, .generic:
-            if case .custom(let name) = type, ctx.activeTypeParams[name] != nil { return nil }
-            guard visited.insert(type).inserted else { return nil }
-            let resolved = resolveNominalInfo(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
-            if case .nominal(let flags, _) = resolved, flags.isIsolated {
-                return nil
-            }
-            if case .generic(_, let args) = type {
-                for arg in args {
-                    if let hit = containsIsolatedPtr(arg, ctx: ctx, visited: &visited) { return hit }
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, let inner):
+                return kind == .isolated ? .stop(current.descriptionName) : .descend([inner])
+            case .buffer(let elem):
+                return .descend([elem])
+            case .invocation(let ret, _, _), .threadHandle(let ret):
+                return .descend([ret])
+            case .function(let params, let ret, _, _):
+                return .descend(params + [ret])
+            case .custom, .generic:
+                if case .nominal(let flags, _) = info, flags.isIsolated {
+                    return .skip
                 }
-            }
-            switch resolved {
-            case .activeTypeParam, .none:
-                return nil
-            case .alias(let aliasT):
-                return containsIsolatedPtr(aliasT, ctx: ctx, visited: &visited)
-            case .newtype(let baseRuntimeType):
-                return containsIsolatedPtr(baseRuntimeType, ctx: ctx, visited: &visited)
-            case .nominal(_, let fieldTypes):
-                for f in fieldTypes {
-                    if let hit = containsIsolatedPtr(f, ctx: ctx, visited: &visited) { return hit }
+                var children: [LilaType] = []
+                if case .generic(_, let args) = current {
+                    children.append(contentsOf: args)
                 }
-                return nil
+                switch info {
+                case .activeTypeParam, .none:
+                    break
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                case .nominal(_, let fieldTypes):
+                    children.append(contentsOf: fieldTypes)
+                }
+                return .descend(children)
+            default:
+                return .skip
             }
-        default:
-            return nil
         }
     }
 
@@ -637,8 +648,7 @@ extension LilaTypeChecker {
                 "synchronized object '\(pointee.descriptionName)' cannot be wrapped in 'isolated ptr'"
             )
         }
-        var visited = Set<LilaType>()
-        if let reason = findResourceViolationForIsolatedPtr(pointee, ctx: ctx, visited: &visited) {
+        if let reason = findResourceViolationForIsolatedPtr(pointee, ctx: ctx) {
             throw LilaCompileError.pointerError(
                 "type '\(pointee.descriptionName)' cannot be placed behind 'isolated ptr': \(reason)"
             )
@@ -647,117 +657,64 @@ extension LilaTypeChecker {
 
     static func findResourceViolationForIsolatedPtr(
         _ type: LilaType,
-        ctx: CheckContext,
-        visited: inout Set<LilaType>
+        ctx: CheckContext
     ) -> String? {
-        switch type {
-        case .string, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64, .bool, .void, .constant, .reflectDescriptor:
-            return nil
-        case .invocation:
-            return "contains non-copyable 'Invocation' type"
-        case .threadHandle:
-            return "contains non-copyable 'LiThreadHandle' type"
-        case .buffer(let elem):
-            return findResourceViolationForIsolatedPtr(elem, ctx: ctx, visited: &visited)
-        case .pointer(let kind, let inner):
-            switch kind {
-            case .single:
-                return "contains 'single' pointer field of type '\(type.descriptionName)'"
-            case .multiple:
-                return "contains 'multiple' pointer field of type '\(type.descriptionName)'"
-            case .sync:
-                return "contains 'sync' pointer field of type '\(type.descriptionName)'"
-            case .local:
-                return "contains '\(kind.modifierDescription)' borrow field of type '\(type.descriptionName)'"
-            case .isolated:
-                return findResourceViolationForIsolatedPtr(inner, ctx: ctx, visited: &visited)
-            }
-        case .custom(let name):
-            if ctx.activeTypeParams[name] != nil { return nil }
-            if visited.contains(type) { return nil }
-            visited.insert(type)
-            if let aliasT = ctx.env.lookupTypeAlias(name) {
-                return findResourceViolationForIsolatedPtr(aliasT, ctx: ctx, visited: &visited)
-            }
-            if let nt = ctx.env.lookupNewtype(name) {
-                return findResourceViolationForIsolatedPtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
-            }
-            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
-                if st.isLocal {
-                    return "contains 'local struct \(name)'"
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .string, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .bool, .void,
+                 .constant, .reflectDescriptor:
+                return .skip
+            case .invocation:
+                return .stop("contains non-copyable 'Invocation' type")
+            case .threadHandle:
+                return .stop("contains non-copyable 'LiThreadHandle' type")
+            case .buffer(let elem):
+                return .descend([elem])
+            case .pointer(let kind, let inner):
+                switch kind {
+                case .single:
+                    return .stop("contains 'single' pointer field of type '\(current.descriptionName)'")
+                case .multiple:
+                    return .stop("contains 'multiple' pointer field of type '\(current.descriptionName)'")
+                case .sync:
+                    return .stop("contains 'sync' pointer field of type '\(current.descriptionName)'")
+                case .local:
+                    return .stop("contains '\(kind.modifierDescription)' borrow field of type '\(current.descriptionName)'")
+                case .isolated:
+                    return .descend([inner])
                 }
-                if st.deinitBody != nil {
-                    return "struct '\(name)' declares 'deinit'"
-                }
-                for f in st.fields {
-                    if let r = findResourceViolationForIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return r }
-                }
-                return nil
-            }
-            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
-                if obj.isSynchronized { return nil }
-                if obj.isLocal {
-                    return "contains 'local object \(name)'"
-                }
-                if obj.isIsolated {
-                    return "isolated object '\(name)' cannot be placed behind 'isolated ptr'; own it directly as a field instead"
-                }
-                if obj.deinitDecl != nil {
-                    return "object '\(name)' declares 'deinit'"
-                }
-                for f in obj.fields {
-                    if let r = findResourceViolationForIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return r }
-                }
-                return nil
-            }
-            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
-                for v in u.variants {
-                    for f in v.fields {
-                        if let r = findResourceViolationForIsolatedPtr(f.type, ctx: ctx, visited: &visited) { return r }
+            case .custom, .generic:
+                switch info {
+                case .activeTypeParam, .none:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(let flags, let fieldTypes):
+                    switch flags.kind {
+                    case .struct:
+                        if flags.isLocal { return .stop("contains 'local struct \(flags.name)'") }
+                        if flags.hasDeinit { return .stop("struct '\(flags.name)' declares 'deinit'") }
+                        return .descend(fieldTypes)
+                    case .object:
+                        if flags.isSynchronized { return .skip }
+                        if flags.isLocal { return .stop("contains 'local object \(flags.name)'") }
+                        if flags.isIsolated {
+                            return .stop("isolated object '\(flags.name)' cannot be placed behind 'isolated ptr'; own it directly as a field instead")
+                        }
+                        if flags.hasDeinit { return .stop("object '\(flags.name)' declares 'deinit'") }
+                        return .descend(fieldTypes)
+                    case .union:
+                        return .descend(fieldTypes)
                     }
                 }
-                return nil
+            default:
+                return .skip
             }
-            return nil
-        case .generic(let baseName, let args):
-            if visited.contains(type) { return nil }
-            visited.insert(type)
-            if let st = ctx.env.lookupStruct(baseName) {
-                if st.deinitBody != nil {
-                    return "struct '\(baseName)' declares 'deinit'"
-                }
-                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for f in st.fields {
-                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                    if let r = findResourceViolationForIsolatedPtr(subType, ctx: ctx, visited: &visited) { return r }
-                }
-            }
-            if let obj = ctx.env.lookupObject(baseName) {
-                if obj.isSynchronized { return nil }
-                if obj.isIsolated {
-                    return "isolated object '\(baseName)' cannot be placed behind 'isolated ptr'; own it directly as a field instead"
-                }
-                if obj.deinitDecl != nil {
-                    return "object '\(baseName)' declares 'deinit'"
-                }
-                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for f in obj.fields {
-                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                    if let r = findResourceViolationForIsolatedPtr(subType, ctx: ctx, visited: &visited) { return r }
-                }
-            }
-            if let u = ctx.env.lookupUnion(baseName) {
-                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for v in u.variants {
-                    for f in v.fields {
-                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                        if let r = findResourceViolationForIsolatedPtr(subType, ctx: ctx, visited: &visited) { return r }
-                    }
-                }
-            }
-            return nil
-        default:
-            return nil
         }
     }
 
@@ -782,48 +739,37 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> String? {
-        var visited = Set<LilaType>()
-        return containsSyncPtr(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-    }
-
-    static func containsSyncPtr(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        visited: inout Set<LilaType>
-    ) -> String? {
-        switch type {
-        case .pointer(let kind, let inner):
-            if kind.isSync { return type.descriptionName }
-            return containsSyncPtr(inner, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .buffer(let elem), .localComposite(let elem):
-            return containsSyncPtr(elem, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-        case .invocation, .threadHandle, .function:
-            return nil
-        case .custom, .generic:
-            if case .custom(let name) = type, activeTypeParams[name] != nil { return nil }
-            guard visited.insert(type).inserted else { return nil }
-            if case .generic(_, let args) = type {
-                for arg in args {
-                    if let hit = containsSyncPtr(arg, env: env, activeTypeParams: activeTypeParams, visited: &visited) { return hit }
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, let inner):
+                return kind.isSync ? .stop(current.descriptionName) : .descend([inner])
+            case .buffer(let elem), .localComposite(let elem):
+                return .descend([elem])
+            case .invocation, .threadHandle, .function:
+                return .skip
+            case .custom, .generic:
+                if case .activeTypeParam = info { return .skip }
+                var children: [LilaType] = []
+                if case .generic(_, let args) = current {
+                    children.append(contentsOf: args)
                 }
-            }
-            switch resolveNominalInfo(type, env: env, activeTypeParams: activeTypeParams) {
-            case .activeTypeParam, .none:
-                return nil
-            case .alias(let aliasT):
-                return containsSyncPtr(aliasT, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .newtype(let baseRuntimeType):
-                return containsSyncPtr(baseRuntimeType, env: env, activeTypeParams: activeTypeParams, visited: &visited)
-            case .nominal(let flags, let fieldTypes):
-                if flags.isSynchronized { return nil }
-                for f in fieldTypes {
-                    if let hit = containsSyncPtr(f, env: env, activeTypeParams: activeTypeParams, visited: &visited) { return hit }
+                switch info {
+                case .activeTypeParam, .none:
+                    break
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                case .nominal(let flags, let fieldTypes):
+                    if !flags.isSynchronized {
+                        children.append(contentsOf: fieldTypes)
+                    }
                 }
-                return nil
+                return .descend(children)
+            default:
+                return .skip
             }
-        default:
-            return nil
         }
     }
 
@@ -1079,8 +1025,7 @@ extension LilaTypeChecker {
         if isFrozenType(pointee, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
             return
         }
-        var visited = Set<LilaType>()
-        let reason = findResourceViolationForMultiplePtr(pointee, ctx: ctx, visited: &visited)
+        let reason = findResourceViolationForMultiplePtr(pointee, ctx: ctx)
             ?? "type '\(pointee.descriptionName)' does not satisfy 'Frozen'"
         throw LilaCompileError.pointerError(
             "type '\(pointee.descriptionName)' cannot be placed behind '\(pointerType.descriptionName)': \(reason)"
@@ -1089,201 +1034,149 @@ extension LilaTypeChecker {
 
     static func findResourceViolationForMultiplePtr(
         _ type: LilaType,
-        ctx: CheckContext,
-        visited: inout Set<LilaType>
+        ctx: CheckContext
     ) -> String? {
-        switch type {
-        case .string, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float32, .float64, .bool, .constant:
-            return nil
-        case .void, .reflectDescriptor, .localComposite, .associated, .selfType, .inferred:
-            return "type '\(type.descriptionName)' does not satisfy 'Frozen'"
-        case .function(_, _, let effects, _):
-            return effects.isEmpty ? nil : "effectful function types do not satisfy 'Frozen'"
-        case .invocation:
-            return "contains non-copyable 'Invocation' type"
-        case .threadHandle:
-            return "contains non-copyable 'LiThreadHandle' type"
-        case .buffer(let elem):
-            return findResourceViolationForMultiplePtr(elem, ctx: ctx, visited: &visited)
-        case .pointer(let kind, let inner):
-            switch kind {
-            case .single(isMutable: false), .multiple(isMutable: false):
-                if case .function = inner {
-                    return "closure pointers do not satisfy 'Frozen'"
-                }
-                return findResourceViolationForMultiplePtr(inner, ctx: ctx, visited: &visited)
-            case .single(isMutable: true):
-                return "contains mutable 'single mut ptr' field of type '\(type.descriptionName)'"
-            case .sync:
-                return "contains 'sync mut ptr' field of type '\(type.descriptionName)'"
-            case .isolated:
-                return "contains 'isolated' pointer field of type '\(type.descriptionName)'"
-            case .multiple(isMutable: true), .local:
-                return "contains '\(kind.modifierDescription)' field of type '\(type.descriptionName)'"
-            }
-        case .custom(let name):
-            if let paramBoundOpt = ctx.activeTypeParams[name] {
-                if let bound = paramBoundOpt,
-                   constraintImplies(bound, .named(name: "Frozen", typeArgs: []), env: ctx.env) {
-                    return nil
-                }
-                return "type parameter '\(name)' must conform to 'Frozen'"
-            }
-            if visited.contains(type) { return nil }
-            visited.insert(type)
-            if let aliasT = ctx.env.lookupTypeAlias(name) {
-                return findResourceViolationForMultiplePtr(aliasT, ctx: ctx, visited: &visited)
-            }
-            if let nt = ctx.env.lookupNewtype(name) {
-                return findResourceViolationForMultiplePtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
-            }
-            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
-                if st.isLocal { return "contains 'local struct \(name)'" }
-                if st.deinitBody != nil { return "struct '\(name)' declares 'deinit'" }
-                for f in st.fields {
-                    if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) { return r }
-                }
-                return nil
-            }
-            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
-                if obj.isSynchronized { return "synchronized object '\(name)' does not satisfy 'Frozen'" }
-                if obj.isLocal { return "contains 'local object \(name)'" }
-                if obj.isIsolated { return "isolated object '\(name)' cannot be placed behind 'multiple const ptr'" }
-                if obj.deinitDecl != nil { return "object '\(name)' declares 'deinit'" }
-                for f in obj.fields {
-                    if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) { return r }
-                }
-                return nil
-            }
-            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
-                for v in u.variants {
-                    for f in v.fields {
-                        if let r = findResourceViolationForMultiplePtr(f.type, ctx: ctx, visited: &visited) { return r }
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .string, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .bool, .constant:
+                return .skip
+            case .void, .reflectDescriptor, .localComposite, .associated, .selfType, .inferred:
+                return .stop("type '\(current.descriptionName)' does not satisfy 'Frozen'")
+            case .function(_, _, let effects, _):
+                return effects.isEmpty ? .skip : .stop("effectful function types do not satisfy 'Frozen'")
+            case .invocation:
+                return .stop("contains non-copyable 'Invocation' type")
+            case .threadHandle:
+                return .stop("contains non-copyable 'LiThreadHandle' type")
+            case .buffer(let elem):
+                return .descend([elem])
+            case .pointer(let kind, let inner):
+                switch kind {
+                case .single(isMutable: false), .multiple(isMutable: false):
+                    if case .function = inner {
+                        return .stop("closure pointers do not satisfy 'Frozen'")
                     }
+                    return .descend([inner])
+                case .single(isMutable: true):
+                    return .stop("contains mutable 'single mut ptr' field of type '\(current.descriptionName)'")
+                case .sync:
+                    return .stop("contains 'sync mut ptr' field of type '\(current.descriptionName)'")
+                case .isolated:
+                    return .stop("contains 'isolated' pointer field of type '\(current.descriptionName)'")
+                case .multiple(isMutable: true), .local:
+                    return .stop("contains '\(kind.modifierDescription)' field of type '\(current.descriptionName)'")
                 }
-                return nil
-            }
-            return nil
-        case .generic(let baseName, let args):
-            if visited.contains(type) { return nil }
-            visited.insert(type)
-            if baseName == LilaStdlibNames.array
-                || baseName == LilaStdlibNames.fixedArray
-                || baseName == "Optional"
-                || baseName == "Result"
-                || baseName == LilaStdlibNames.range
-                || baseName == LilaStdlibNames.closedRange {
-                for arg in args {
-                    if case .constant = arg { continue }
-                    if let r = findResourceViolationForMultiplePtr(arg, ctx: ctx, visited: &visited) { return r }
+            case .custom, .generic:
+                if case .custom(let name) = current, case .activeTypeParam = info {
+                    if let bound = ctx.activeTypeParams[name] ?? nil,
+                       constraintImplies(bound, .named(name: "Frozen", typeArgs: []), env: ctx.env) {
+                        return .skip
+                    }
+                    return .stop("type parameter '\(name)' must conform to 'Frozen'")
                 }
-                return nil
-            }
-            if let st = ctx.env.lookupStruct(baseName) {
-                if st.deinitBody != nil { return "struct '\(baseName)' declares 'deinit'" }
-                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for f in st.fields {
-                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                    if let r = findResourceViolationForMultiplePtr(subType, ctx: ctx, visited: &visited) { return r }
+                if case .generic(let baseName, let args) = current,
+                   baseName == LilaStdlibNames.array
+                    || baseName == LilaStdlibNames.fixedArray
+                    || baseName == "Optional"
+                    || baseName == "Result"
+                    || baseName == LilaStdlibNames.range
+                    || baseName == LilaStdlibNames.closedRange {
+                    return .descend(args.filter { if case .constant = $0 { return false }; return true })
                 }
-            }
-            if let obj = ctx.env.lookupObject(baseName) {
-                if obj.isSynchronized { return "synchronized object '\(baseName)' does not satisfy 'Frozen'" }
-                if obj.isIsolated { return "isolated object '\(baseName)' cannot be placed behind 'multiple const ptr'" }
-                if obj.deinitDecl != nil { return "object '\(baseName)' declares 'deinit'" }
-                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for f in obj.fields {
-                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                    if let r = findResourceViolationForMultiplePtr(subType, ctx: ctx, visited: &visited) { return r }
-                }
-            }
-            if let u = ctx.env.lookupUnion(baseName) {
-                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for v in u.variants {
-                    for f in v.fields {
-                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                        if let r = findResourceViolationForMultiplePtr(subType, ctx: ctx, visited: &visited) { return r }
+                switch info {
+                case .activeTypeParam, .none:
+                    return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(let flags, let fieldTypes):
+                    switch flags.kind {
+                    case .struct:
+                        if flags.isLocal { return .stop("contains 'local struct \(flags.name)'") }
+                        if flags.hasDeinit { return .stop("struct '\(flags.name)' declares 'deinit'") }
+                        return .descend(fieldTypes)
+                    case .object:
+                        if flags.isSynchronized { return .stop("synchronized object '\(flags.name)' does not satisfy 'Frozen'") }
+                        if flags.isLocal { return .stop("contains 'local object \(flags.name)'") }
+                        if flags.isIsolated { return .stop("isolated object '\(flags.name)' cannot be placed behind 'multiple const ptr'") }
+                        if flags.hasDeinit { return .stop("object '\(flags.name)' declares 'deinit'") }
+                        return .descend(fieldTypes)
+                    case .union:
+                        return .descend(fieldTypes)
                     }
                 }
             }
-            return nil
         }
     }
 
     static func typeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
-        var visited = Set<LilaType>()
-        var worklist: [LilaType] = [type]
-        while let current = worklist.popLast() {
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
             switch current {
             case .pointer(_, let inner):
-                worklist.append(inner)
+                return .descend([inner])
             case .buffer(let elem):
-                worklist.append(elem)
+                return .descend([elem])
             case .custom, .generic:
-                if case .custom(let name) = current, ctx.activeTypeParams[name] != nil { continue }
-                if !visited.insert(current).inserted { continue }
-                switch resolveNominalInfo(current, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                switch info {
                 case .activeTypeParam:
-                    continue
+                    return .skip
                 case .alias(let aliasT):
-                    worklist.append(aliasT)
-                case .newtype(let baseRuntimeType):
-                    worklist.append(baseRuntimeType)
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
                 case .nominal(let flags, let fieldTypes):
-                    if flags.hasDeinit { return true }
-                    worklist.append(contentsOf: fieldTypes)
+                    return flags.hasDeinit ? .stop(true) : .descend(fieldTypes)
                 case .none:
                     if case .generic(_, let args) = current {
-                        worklist.append(contentsOf: args)
+                        return .descend(args)
                     }
+                    return .skip
                 }
             default:
-                break
+                return .skip
             }
-        }
-        return false
+        } ?? false
     }
 
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
-        var visited = Set<LilaType>()
-        var worklist: [LilaType] = [type]
-        while let current = worklist.popLast() {
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
             switch current {
             case .invocation, .threadHandle:
-                return true
+                return .stop(true)
             case .pointer(let kind, _):
                 switch kind {
-                case .single:
-                    return true
-                case .local(isMutable: true):
-                    return true
+                case .single, .local(isMutable: true):
+                    return .stop(true)
                 case .local(isMutable: false), .multiple, .sync, .isolated:
-                    break
+                    return .skip
                 }
             case .localComposite(let inner):
-                worklist.append(inner)
+                return .descend([inner])
             case .buffer(let elem):
-                worklist.append(elem)
+                return .descend([elem])
             case .custom, .generic:
-                if case .custom(let name) = current, ctx.activeTypeParams[name] != nil { continue }
-                if !visited.insert(current).inserted { continue }
-                switch resolveNominalInfo(current, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                switch info {
                 case .activeTypeParam, .none:
-                    continue
+                    return .skip
                 case .alias(let aliasT):
-                    worklist.append(aliasT)
-                case .newtype(let baseRuntimeType):
-                    worklist.append(baseRuntimeType)
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
                 case .nominal(let flags, let fieldTypes):
-                    if flags.isSynchronized { continue }
-                    if flags.isIsolated || flags.hasDeinit { return true }
-                    worklist.append(contentsOf: fieldTypes)
+                    if flags.isSynchronized { return .skip }
+                    if flags.isIsolated || flags.hasDeinit { return .stop(true) }
+                    return .descend(fieldTypes)
                 }
             default:
-                break
+                return .skip
             }
-        }
-        return false
+        } ?? false
     }
 
     // MARK: - Isolation Type Queries
@@ -1302,157 +1195,82 @@ extension LilaTypeChecker {
     }
 
     static func containsDisallowedIsolatedFieldPtr(_ type: LilaType, ctx: CheckContext) -> String? {
-        var visited = Set<LilaType>()
-        return containsDisallowedIsolatedFieldPtr(type, ctx: ctx, visited: &visited)
-    }
-
-    static func containsDisallowedIsolatedFieldPtr(
-        _ type: LilaType,
-        ctx: CheckContext,
-        visited: inout Set<LilaType>
-    ) -> String? {
-        switch type {
-        case .pointer(let kind, let inner):
-            if kind == .multiple(isMutable: true) || kind.isSync {
-                return type.descriptionName
-            }
-            if case .single = kind {
-                return containsDisallowedIsolatedFieldPtr(inner, ctx: ctx, visited: &visited)
-            }
-            if case .multiple = kind {
-                return containsDisallowedIsolatedFieldPtr(inner, ctx: ctx, visited: &visited)
-            }
-            if case .isolated = kind {
-                return containsDisallowedIsolatedFieldPtr(inner, ctx: ctx, visited: &visited)
-            }
-            return nil
-        case .buffer(let elem):
-            return containsDisallowedIsolatedFieldPtr(elem, ctx: ctx, visited: &visited)
-        case .invocation(let ret, _, _), .threadHandle(let ret):
-            return containsDisallowedIsolatedFieldPtr(ret, ctx: ctx, visited: &visited)
-        case .custom(let name):
-            if ctx.activeTypeParams[name] != nil { return nil }
-            if visited.contains(type) { return nil }
-            visited.insert(type)
-            if let aliasT = ctx.env.lookupTypeAlias(name) {
-                return containsDisallowedIsolatedFieldPtr(aliasT, ctx: ctx, visited: &visited)
-            }
-            if let nt = ctx.env.lookupNewtype(name) {
-                return containsDisallowedIsolatedFieldPtr(nt.baseRuntimeType, ctx: ctx, visited: &visited)
-            }
-            if let st = ctx.env.instantiatedStructs[name] ?? ctx.env.lookupStruct(name) {
-                for f in st.fields {
-                    if let hit = containsDisallowedIsolatedFieldPtr(f.type, ctx: ctx, visited: &visited) {
-                        return hit
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, let inner):
+                if kind == .multiple(isMutable: true) || kind.isSync {
+                    return .stop(current.descriptionName)
+                }
+                if case .local = kind {
+                    return .skip
+                }
+                return .descend([inner])
+            case .buffer(let elem):
+                return .descend([elem])
+            case .invocation(let ret, _, _), .threadHandle(let ret):
+                return .descend([ret])
+            case .custom, .generic:
+                if case .activeTypeParam = info { return .skip }
+                var children: [LilaType] = []
+                if case .generic(_, let args) = current {
+                    children.append(contentsOf: args)
+                }
+                switch info {
+                case .activeTypeParam, .none:
+                    break
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                case .nominal(let flags, let fieldTypes):
+                    if !(flags.kind == .object && flags.isSynchronized) {
+                        children.append(contentsOf: fieldTypes)
                     }
                 }
-                return nil
+                return .descend(children)
+            default:
+                return .skip
             }
-            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
-                if obj.isSynchronized { return nil }
-                for f in obj.fields {
-                    if let hit = containsDisallowedIsolatedFieldPtr(f.type, ctx: ctx, visited: &visited) {
-                        return hit
-                    }
-                }
-                return nil
-            }
-            if let u = ctx.env.instantiatedUnions[name] ?? ctx.env.lookupUnion(name) {
-                for v in u.variants {
-                    for f in v.fields {
-                        if let hit = containsDisallowedIsolatedFieldPtr(f.type, ctx: ctx, visited: &visited) {
-                            return hit
-                        }
-                    }
-                }
-                return nil
-            }
-            return nil
-        case .generic(let baseName, let args):
-            if visited.contains(type) { return nil }
-            visited.insert(type)
-            for arg in args {
-                if let hit = containsDisallowedIsolatedFieldPtr(arg, ctx: ctx, visited: &visited) {
-                    return hit
-                }
-            }
-            if let st = ctx.env.lookupStruct(baseName) {
-                let subMap = Dictionary(zip(st.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for f in st.fields {
-                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                    if let hit = containsDisallowedIsolatedFieldPtr(subType, ctx: ctx, visited: &visited) {
-                        return hit
-                    }
-                }
-            }
-            if let obj = ctx.env.lookupObject(baseName) {
-                if obj.isSynchronized { return nil }
-                let subMap = Dictionary(zip(obj.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for f in obj.fields {
-                    let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                    if let hit = containsDisallowedIsolatedFieldPtr(subType, ctx: ctx, visited: &visited) {
-                        return hit
-                    }
-                }
-            }
-            if let u = ctx.env.lookupUnion(baseName) {
-                let subMap = Dictionary(zip(u.typeParams.map(\.name), args), uniquingKeysWith: { first, _ in first })
-                for v in u.variants {
-                    for f in v.fields {
-                        let subType = substituteTypeRaw(f.type, map: subMap, selfType: type)
-                        if let hit = containsDisallowedIsolatedFieldPtr(subType, ctx: ctx, visited: &visited) {
-                            return hit
-                        }
-                    }
-                }
-            }
-            return nil
-        default:
-            return nil
         }
     }
 
     static func isPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
-        var visited = Set<LilaType>()
-        return isPointerFree(type, ctx: ctx, visited: &visited)
-    }
-
-    static func isPointerFree(
-        _ type: LilaType,
-        ctx: CheckContext,
-        visited: inout Set<LilaType>
-    ) -> Bool {
-        switch type {
-        case .pointer(let kind, _):
-            return kind == .multiple(isMutable: false)
-        case .invocation, .threadHandle, .localComposite:
-            return false
-        case .buffer(let elem):
-            return isPointerFree(elem, ctx: ctx, visited: &visited)
-        case .custom, .generic:
-            if case .custom(let name) = type, ctx.activeTypeParams[name] != nil { return true }
-            guard visited.insert(type).inserted else { return true }
-            if case .generic(let baseName, let args) = type,
-               (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
-               let elem = args.first,
-               !isPointerFree(elem, ctx: ctx, visited: &visited) {
-                return false
+        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, _):
+                return kind == .multiple(isMutable: false) ? .skip : .stop(false)
+            case .invocation, .threadHandle, .localComposite:
+                return .stop(false)
+            case .buffer(let elem):
+                return .descend([elem])
+            case .custom, .generic:
+                var children: [LilaType] = []
+                if case .generic(let baseName, let args) = current,
+                   (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
+                   let elem = args.first {
+                    children.append(elem)
+                }
+                switch info {
+                case .activeTypeParam, .none:
+                    return .descend(children)
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                    return .descend(children)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                    return .descend(children)
+                case .nominal(let flags, let fieldTypes):
+                    if flags.isSynchronized { return .descend(children) }
+                    if flags.isIsolated || flags.isLocal { return .stop(false) }
+                    children.append(contentsOf: fieldTypes)
+                    return .descend(children)
+                }
+            default:
+                return .skip
             }
-            switch resolveNominalInfo(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
-            case .activeTypeParam, .none:
-                return true
-            case .alias(let aliasT):
-                return isPointerFree(aliasT, ctx: ctx, visited: &visited)
-            case .newtype(let baseRuntimeType):
-                return isPointerFree(baseRuntimeType, ctx: ctx, visited: &visited)
-            case .nominal(let flags, let fieldTypes):
-                if flags.isSynchronized { return true }
-                if flags.isIsolated || flags.isLocal { return false }
-                return fieldTypes.allSatisfy { isPointerFree($0, ctx: ctx, visited: &visited) }
-            }
-        default:
-            return true
-        }
+        } ?? true
     }
 
     static func isCopyableAndPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {

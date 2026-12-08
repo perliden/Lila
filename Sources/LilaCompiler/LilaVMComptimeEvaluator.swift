@@ -105,18 +105,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                     if case .constant = arg { return true }
                     return isConcreteReflectType(arg)
                 }
-            case .buffer(let elem):
-                return isConcreteReflectType(elem)
-            case .pointer(_, let pointee):
-                return isConcreteReflectType(pointee)
-            case .function(let params, let ret, _, _):
-                return params.allSatisfy(isConcreteReflectType) && isConcreteReflectType(ret)
-            case .invocation(let ret, _, _), .threadHandle(let ret):
-                return isConcreteReflectType(ret)
-            case .localComposite(let inner):
-                return isConcreteReflectType(inner)
             default:
-                return true
+                return !type.anyChild { !isConcreteReflectType($0) }
             }
         }
 
@@ -533,18 +523,16 @@ public enum LilaVMComptimeEvaluator {
     private static let maxSteps = 100_000
     private static let maxCallDepth = 128
 
-    /// Evaluates all `comptime { ... }` blocks and `comptime <expr>` nodes in `statements`
-    /// using the unified `LilaIR` -> `LilaBytecode` -> `LilaVM (.comptime)` pipeline.
-    public static func evaluatePass(
-        statements: [LilaStmt],
-        typeEnv: LilaTypeEnv
-    ) throws -> [LilaStmt] {
-        let host = ComptimeVMHost(typeEnv: typeEnv)
+    private struct ComptimeRewriter: LilaASTRewriter {
+        let statements: [LilaStmt]
+        let typeEnv: LilaTypeEnv
+        let host: ComptimeVMHost
         var lowererBox: LilaIRLowerer? = nil
         var bcModule = BytecodeModule()
         var vmBox: LilaVM? = nil
+        var currentInvParams: [String: InvocationDescriptor] = [:]
 
-        func ensureVM() throws -> (LilaIRLowerer, LilaVM) {
+        mutating func ensureVM() throws -> (LilaIRLowerer, LilaVM) {
             if let l = lowererBox, let v = vmBox {
                 return (l, v)
             }
@@ -573,9 +561,7 @@ public enum LilaVMComptimeEvaluator {
             return (lowerer, vm)
         }
 
-        var currentInvParams: [String: InvocationDescriptor] = [:]
-
-        func runBlock(_ body: [LilaStmt]) throws {
+        mutating func runBlock(_ body: [LilaStmt]) throws {
             let (lowerer, vm) = try ensureVM()
             let thunkID = try lowerer.compileComptimeBlock(body, invParams: currentInvParams)
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
@@ -584,130 +570,48 @@ public enum LilaVMComptimeEvaluator {
             bcModule = vm.module
         }
 
-        func runExpr(_ expr: LilaExpr) throws -> LilaExpr {
+        mutating func runExprValue(_ expr: LilaExpr) throws -> VMValue {
             let (lowerer, vm) = try ensureVM()
             let thunkID = try lowerer.compileComptimeExpr(expr, invParams: currentInvParams)
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
             let val = try vm.runSync(funcID: thunkID)
             bcModule = vm.module
+            return val
+        }
+
+        mutating func runExpr(_ expr: LilaExpr) throws -> LilaExpr {
+            let val = try runExprValue(expr)
             return try vmValueToExpr(val, module: bcModule)
         }
 
-        func lowerStmts(_ stmts: [LilaStmt]) throws -> [LilaStmt] {
-            var out: [LilaStmt] = []
-            for stmt in stmts {
-                if let lowered = try lowerStmt(stmt) {
-                    out.append(lowered)
-                }
-            }
-            return out
-        }
-
-        func lowerMethodsAndOps(
+        mutating func rewriteMethodsAndOps(
             methods: [LilaObjectMethod],
             operators: [LilaOperatorDecl],
             defaultEffects: LilaEffectSet
         ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
-            let loweredMethods = try methods.map { m in
+            var loweredMethods: [LilaObjectMethod] = []
+            loweredMethods.reserveCapacity(methods.count)
+            for m in methods {
                 host.currentCallerEffects = m.annotations.effectiveEffects(default: defaultEffects)
-                return LilaObjectMethod(
-                    annotations: m.annotations,
-                    visibility: m.visibility,
-                    isMutating: m.isMutating,
-                    name: m.name,
-                    params: m.params,
-                    returnType: m.returnType,
-                    body: try lowerStmts(m.body)
-                )
+                loweredMethods.append(try rewriteObjectMethod(m))
             }
-            let loweredOps = try operators.map { op in
+            var loweredOps: [LilaOperatorDecl] = []
+            loweredOps.reserveCapacity(operators.count)
+            for op in operators {
                 host.currentCallerEffects = op.annotations.effectiveEffects(default: defaultEffects)
-                return LilaOperatorDecl(
-                    annotations: op.annotations,
-                    visibility: op.visibility,
-                    op: op.op,
-                    params: op.params,
-                    returnType: op.returnType,
-                    body: try lowerStmts(op.body)
-                )
+                loweredOps.append(try rewriteOperatorDecl(op))
             }
             return (loweredMethods, loweredOps)
         }
 
-        func lowerStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
+        mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
             switch stmt {
             case .comptimeBlock(let body):
                 try runBlock(body)
                 return nil
 
-            case .block(let body):
-                return .block(try lowerStmts(body))
-
-            case .letDecl(let vis, let name, let type, let value):
-                let loweredVal = try lowerExpr(value)
-                // If an immutable global's initializer contained comptimeExpr, keep IR global init in sync?
-                //Note: immutable globals evaluated lazily read their original expression, which if it had
-                //nested comptimeExprs already executes them via comptimeExpr lowering in LilaIRLowerer!
-                return .letDecl(visibility: vis, name: name, type: type, value: loweredVal)
-
-            case .varDecl(let name, let type, let value):
-                return .varDecl(name: name, type: type, value: try lowerExpr(value))
-
-            case .assignment(let name, let value):
-                return .assignment(name: name, value: try lowerExpr(value))
-
-            case .memberAssignment(let target, let member, let value):
-                return .memberAssignment(
-                    target: try lowerExpr(target),
-                    member: member,
-                    value: try lowerExpr(value)
-                )
-
-            case .ifElse(let cond, let thenBranch, let elseBranch):
-                return .ifElse(
-                    cond: try lowerExpr(cond),
-                    thenBranch: try lowerStmts(thenBranch),
-                    elseBranch: try elseBranch.map { try lowerStmts($0) }
-                )
-
-            case .whileLoop(let cond, let body):
-                return .whileLoop(cond: try lowerExpr(cond), body: try lowerStmts(body))
-
-            case .forLoop(let varName, let start, let end, let body):
-                return .forLoop(
-                    varName: varName,
-                    start: try lowerExpr(start),
-                    end: try lowerExpr(end),
-                    body: try lowerStmts(body)
-                )
-
-            case .forRangeLoop(let varName, let start, let end, let isInclusive, let body):
-                return .forRangeLoop(
-                    varName: varName,
-                    start: try lowerExpr(start),
-                    end: try lowerExpr(end),
-                    isInclusive: isInclusive,
-                    body: try lowerStmts(body)
-                )
-
-            case .returnStmt(let expr):
-                return .returnStmt(try expr.map { try lowerExpr($0) })
-
-            case .matchStmt(let subject, let arms):
-                let loweredSub = try lowerExpr(subject)
-                let loweredArms = try arms.map { arm in
-                    LilaMatchArm(
-                        pattern: arm.pattern,
-                        guardExpr: try arm.guardExpr.map { try lowerExpr($0) },
-                        body: try lowerStmts(arm.body),
-                        visibleModuleNames: arm.visibleModuleNames,
-                        borrowedBindings: arm.borrowedBindings
-                    )
-                }
-                return .matchStmt(subject: loweredSub, arms: loweredArms)
-
-            case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
+            case .funcDecl(_, let ann, let isCt, let name, _, _, _, _, _):
                 if isCt { return nil }
                 let savedEff = host.currentCallerEffects
                 let savedInv = currentInvParams
@@ -718,19 +622,7 @@ public enum LilaVMComptimeEvaluator {
                     host.currentCallerEffects = savedEff
                     currentInvParams = savedInv
                 }
-                let loweredBody = try lowerStmts(body)
-                let loweredWhere = try lowerStmts(whereDecls)
-                return .funcDecl(
-                    visibility: vis,
-                    annotations: ann,
-                    isComptime: false,
-                    name: name,
-                    typeParams: tp,
-                    params: params,
-                    returnType: ret,
-                    body: loweredBody,
-                    whereDecls: loweredWhere
-                )
+                return try stmt.mapChildren(&self)
 
             case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDef, let deinitDecl, let methods, let ops, let whereDecls):
                 let hasComptimeOnlyMember = fields.contains(where: { LilaTypeChecker.containsComptimeOnlyType($0.type) }) ||
@@ -744,34 +636,29 @@ public enum LilaVMComptimeEvaluator {
                 let objDefault = ann.effectiveEffects(default: .none)
                 let savedEff = host.currentCallerEffects
                 defer { host.currentCallerEffects = savedEff }
-                let loweredFields = try fields.map { f in
+
+                var loweredFields: [LilaObjectField] = []
+                loweredFields.reserveCapacity(fields.count)
+                for f in fields {
                     host.currentCallerEffects = .none
-                    return LilaObjectField(
-                        visibility: f.visibility,
-                        isMutable: f.isMutable,
-                        name: f.name,
-                        type: f.type,
-                        defaultValue: try f.defaultValue.map { try lowerExpr($0) }
-                    )
+                    loweredFields.append(try rewriteObjectField(f))
                 }
-                let loweredInit = try initDef.map { id in
+                var loweredInit: LilaObjectInit? = nil
+                if let id = initDef {
                     host.currentCallerEffects = id.annotations.effectiveEffects(default: objDefault)
-                    return LilaObjectInit(
-                        annotations: id.annotations,
-                        visibility: id.visibility,
-                        params: id.params,
-                        body: try lowerStmts(id.body)
-                    )
+                    loweredInit = try rewriteObjectInit(id)
                 }
-                let loweredDeinit = try deinitDecl.map { dd in
+                var loweredDeinit: LilaObjectDeinit? = nil
+                if let dd = deinitDecl {
                     host.currentCallerEffects = dd.annotations.effectiveEffects(default: objDefault)
-                    return LilaObjectDeinit(
-                        annotations: dd.annotations,
-                        body: try lowerStmts(dd.body)
-                    )
+                    loweredDeinit = try rewriteObjectDeinit(dd)
                 }
-                let (loweredMethods, loweredOps) = try lowerMethodsAndOps(methods: methods, operators: ops, defaultEffects: objDefault)
-                let loweredWhere = try lowerStmts(whereDecls)
+                let (loweredMethods, loweredOps) = try rewriteMethodsAndOps(
+                    methods: methods,
+                    operators: ops,
+                    defaultEffects: objDefault
+                )
+                let loweredWhere = try rewriteStmts(whereDecls)
                 return .objectDecl(
                     visibility: vis,
                     annotations: ann,
@@ -801,7 +688,11 @@ public enum LilaVMComptimeEvaluator {
                 let unionDefault = ann.effectiveEffects(default: .none)
                 let savedEff = host.currentCallerEffects
                 defer { host.currentCallerEffects = savedEff }
-                let (loweredMethods, loweredOps) = try lowerMethodsAndOps(methods: methods, operators: ops, defaultEffects: unionDefault)
+                let (loweredMethods, loweredOps) = try rewriteMethodsAndOps(
+                    methods: methods,
+                    operators: ops,
+                    defaultEffects: unionDefault
+                )
                 return .unionDecl(
                     visibility: vis,
                     annotations: ann,
@@ -814,192 +705,35 @@ public enum LilaVMComptimeEvaluator {
                     operators: loweredOps
                 )
 
-            case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
-                let loweredDeinit = try deinitBody.map { try lowerStmts($0) }
-                return .structDecl(visibility: vis, isLocal: isLocal, name: name, typeParams: tp, conformances: conf, fields: fields, deinitBody: loweredDeinit)
-
-            case .expr(let expr):
-                if case .comptimeExpr(let inner) = expr {
-                    let (lowerer, vm) = try ensureVM()
-                    let thunkID = try lowerer.compileComptimeExpr(inner, invParams: currentInvParams)
-                    LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
-                    vm.updateModule(bcModule)
-                    let val = try vm.runSync(funcID: thunkID)
-                    bcModule = vm.module
-                    if case .void = val {
-                        return nil
-                    }
-                    return .expr(try vmValueToExpr(val, module: bcModule))
+            case .expr(.comptimeExpr(let inner)):
+                let val = try runExprValue(inner)
+                if case .void = val {
+                    return nil
                 }
-                return .expr(try lowerExpr(expr))
-
-            case .breakStmt, .continueStmt,
-                 .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-                 .moduleHeader, .moduleDecl, .openDecl, .subscriptAssignment, .forEachLoop,
-                 .strictnessDirective, .documented, .closureDecl, .stmtWithWhere:
-                return stmt
-            }
-        }
-
-        func lowerExpr(_ expr: LilaExpr) throws -> LilaExpr {
-            switch expr {
-            case .comptimeExpr(let inner):
-                return try runExpr(inner)
-
-            case .numericConvert(let target, let inner):
-                return .numericConvert(target: target, expr: try lowerExpr(inner))
-
-            case .unary(let op, let inner):
-                return .unary(op: op, expr: try lowerExpr(inner))
-
-            case .binary(let op, let lhs, let rhs):
-                return .binary(op: op, lhs: try lowerExpr(lhs), rhs: try lowerExpr(rhs))
-
-            case .call(let name, let args):
-                return .call(
-                    name: name,
-                    args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .genericCall(let name, let ta, let args):
-                return .genericCall(
-                    name: name,
-                    typeArgs: ta,
-                    args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .callValue(let callee, let args):
-                return .callValue(
-                    callee: try lowerExpr(callee),
-                    args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .memberAccess(let target, let member):
-                return .memberAccess(target: try lowerExpr(target), member: member)
-
-            case .methodCall(let target, let method, let args):
-                return .methodCall(
-                    target: try lowerExpr(target),
-                    method: method,
-                    args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .qualifiedVariant(let tn, let ta, let v, let args):
-                return .qualifiedVariant(
-                    typeName: tn,
-                    typeArgs: ta,
-                    variant: v,
-                    args: try args?.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .constructUnion(let tn, let v, let args):
-                return .constructUnion(
-                    typeName: tn,
-                    variant: v,
-                    args: try args.map { LilaCallArg(label: $0.label, marker: $0.marker, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .arrayLiteral(let elems):
-                return .arrayLiteral(try elems.map { try lowerExpr($0) })
-
-            case .unopenedArrayLiteral(let elems):
-                return .unopenedArrayLiteral(try elems.map { try lowerExpr($0) })
-
-            case .subscriptAccess(let target, let index):
-                return .subscriptAccess(target: try lowerExpr(target), index: try lowerExpr(index))
-
-            case .rangeExpr(let start, let end, let isInclusive):
-                return .rangeExpr(start: try lowerExpr(start), end: try lowerExpr(end), isInclusive: isInclusive)
-
-            case .rangeSlice(let target, let start, let end, let isInclusive):
-                return .rangeSlice(
-                    target: try lowerExpr(target),
-                    start: try start.map { try lowerExpr($0) },
-                    end: try end.map { try lowerExpr($0) },
-                    isInclusive: isInclusive
-                )
-
-            case .intrinsicCall(let name, let ta, let args):
-                return .intrinsicCall(name: name, typeArgs: ta, args: try args.map { try lowerExpr($0) })
-
-            case .constructBuffer(let elems, let cap):
-                return .constructBuffer(elements: try elems.map { try lowerExpr($0) }, capacity: cap)
-
-            case .constructObjectDirect(let tn, let fields):
-                return .constructObjectDirect(
-                    typeName: tn,
-                    fields: try fields.map { LilaFieldInit(name: $0.name, expr: try lowerExpr($0.expr)) }
-                )
-
-            case .compileError(let msgExpr):
-                return .compileError(try lowerExpr(msgExpr))
-
-            case .reflectCall(let method, let targetType, let args):
-                return .reflectCall(method: method, targetType: targetType, args: try args.map { try lowerExpr($0) })
-
-            case .take(let inner):
-                return .take(try lowerExpr(inner))
-
-            case .mutBorrow(let inner):
-                return .mutBorrow(try lowerExpr(inner))
-
-            case .allocPointer(let kind, let value):
-                return .allocPointer(kind: kind, value: try lowerExpr(value))
-
-            case .optionalTake(let target, let unionType):
-                return .optionalTake(target: try lowerExpr(target), unionType: unionType)
-
-            case .convertPointer(let kind, let value):
-                return .convertPointer(kind: kind, expr: try lowerExpr(value))
-
-            case .invocation(let inner):
-                return .invocation(try lowerExpr(inner))
-
-            case .createInvocation(let fnName, let args, let movedVars):
-                return .createInvocation(functionName: fnName, args: try args.map { try lowerExpr($0) }, movedVars: movedVars)
-
-            case .tryExpr(let inner, let targetResultType):
-                return .tryExpr(try lowerExpr(inner), targetResultType: targetResultType)
-
-            case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
-                let loweredCaps = try captures.map {
-                    LilaLoweredCapture(
-                        name: $0.name,
-                        type: $0.type,
-                        initExpr: try lowerExpr($0.initExpr),
-                        isOwnedMove: $0.isOwnedMove
-                    )
-                }
-                let loweredBody = try lowerStmts(body)
-                return .loweredClosure(
-                    name: name,
-                    annotations: ann,
-                    captures: loweredCaps,
-                    params: params,
-                    returnType: ret,
-                    body: loweredBody
-                )
-
-            case .matchExpr(let subject, let arms):
-                let loweredSub = try lowerExpr(subject)
-                let loweredArms = try arms.map { arm in
-                    LilaMatchExprArm(
-                        pattern: arm.pattern,
-                        guardExpr: try arm.guardExpr.map { try lowerExpr($0) },
-                        statements: try lowerStmts(arm.statements),
-                        valueExpr: try arm.valueExpr.map { try lowerExpr($0) },
-                        visibleModuleNames: arm.visibleModuleNames,
-                        borrowedBindings: arm.borrowedBindings
-                    )
-                }
-                return .matchExpr(subject: loweredSub, arms: loweredArms)
+                return .expr(try vmValueToExpr(val, module: bcModule))
 
             default:
-                return expr
+                return try stmt.mapChildren(&self)
             }
         }
 
-        return try lowerStmts(statements)
+        mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
+            if case .comptimeExpr(let inner) = expr {
+                return try runExpr(inner)
+            }
+            return try expr.mapChildren(&self)
+        }
+    }
+
+    /// Evaluates all `comptime { ... }` blocks and `comptime <expr>` nodes in `statements`
+    /// using the unified `LilaIR` -> `LilaBytecode` -> `LilaVM (.comptime)` pipeline.
+    public static func evaluatePass(
+        statements: [LilaStmt],
+        typeEnv: LilaTypeEnv
+    ) throws -> [LilaStmt] {
+        let host = ComptimeVMHost(typeEnv: typeEnv)
+        var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host)
+        return try rewriter.rewriteStmts(statements)
     }
 
     private static func vmValueToExpr(
