@@ -173,6 +173,7 @@ public struct LilaModuleTree: Equatable, Sendable {
     public var preludeModuleID: ModuleID?
     public var nextFileID: FileID = 1
     public var declVisibilityMap: [String: DeclVisibilityInfo] = [:]
+    public var declSpans: [String: SourceSpan] = [:]
     public var buildWarnings: [LilaCompileWarning] = []
 
     public init() {
@@ -309,6 +310,7 @@ public struct ResolvedProgram: Sendable {
     public let entryGlobalStmts: [LilaStmt]
     public let otherDeclStmts: [LilaStmt]
     public let moduleTree: LilaModuleTree
+    public let symbolIndex: ProgramSymbolIndex
     public let canonicalAliasTargets: [String: String]
     public let stdlibCanonicalNames: Set<String>
     public let warnings: [LilaCompileWarning]
@@ -321,6 +323,7 @@ public struct ResolvedProgram: Sendable {
         entryGlobalStmts: [LilaStmt],
         otherDeclStmts: [LilaStmt],
         moduleTree: LilaModuleTree,
+        symbolIndex: ProgramSymbolIndex? = nil,
         canonicalAliasTargets: [String: String],
         stdlibCanonicalNames: Set<String> = [],
         warnings: [LilaCompileWarning] = [],
@@ -332,6 +335,11 @@ public struct ResolvedProgram: Sendable {
         self.entryGlobalStmts = entryGlobalStmts
         self.otherDeclStmts = otherDeclStmts
         self.moduleTree = moduleTree
+        self.symbolIndex = symbolIndex ?? ProgramSymbolIndex(
+            tree: moduleTree,
+            stdlibCanonicalNames: stdlibCanonicalNames,
+            canonicalAliasTargets: canonicalAliasTargets
+        )
         self.canonicalAliasTargets = canonicalAliasTargets
         self.stdlibCanonicalNames = stdlibCanonicalNames
         self.warnings = warnings

@@ -4,13 +4,18 @@ import Foundation
 
 public struct LilaCompileWarning: Equatable, Hashable, Sendable, CustomStringConvertible {
     public let message: String
+    public let span: SourceSpan?
 
-    public init(message: String) {
+    public init(message: String, span: SourceSpan? = nil) {
         self.message = message
+        self.span = span
     }
 
     public var description: String {
-        "Warning: \(message)"
+        if let span {
+            return "\(span): Warning: \(message)"
+        }
+        return "Warning: \(message)"
     }
 }
 

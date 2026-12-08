@@ -609,6 +609,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
     /// Static invocation descriptors referenced directly in `reflect.*` calls inside `comptime` blocks.
     public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     public var moduleTree: LilaModuleTree? = nil
+    public var symbolIndex: ProgramSymbolIndex? = nil
     public var stdlibCanonicalNames: Set<String> = []
     public var cachedComptimeDecls: [LilaStmt] = []
     public var syncCallGraph = SyncCallGraphTracker()

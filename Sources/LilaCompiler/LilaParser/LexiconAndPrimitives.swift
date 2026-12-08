@@ -696,6 +696,7 @@ where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input =
     let statement: Statement
     let closer: Closer
     var captureDocComments = false
+    var onStatementSpan: ((Int, Substring.Index, Substring.Index) -> Void)? = nil
 
     func parse(_ input: inout Substring) throws -> [LilaStmt] {
         var statements: [LilaStmt] = []
@@ -710,7 +711,11 @@ where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input =
             _ = try StatementSeparators().parse(&input)
         }
         while !closer.matchesAtStart(input) {
+            let stmtStart = input.startIndex
             let parsed = try statement.parse(&input)
+            let stmtEnd = input.startIndex
+            let stmtIndex = statements.count
+            onStatementSpan?(stmtIndex, stmtStart, stmtEnd)
             if let doc = pendingDoc, isDocumentableStatement(parsed) {
                 statements.append(.documented(doc: doc, stmt: parsed))
             } else {

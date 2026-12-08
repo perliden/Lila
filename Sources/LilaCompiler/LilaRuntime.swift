@@ -365,7 +365,9 @@ public final class LilaRunner: Sendable {
 
     private static func parseSourceFiles(_ files: [LilaSourceFile]) throws -> [LilaParsedFile] {
         try files.map {
-            LilaParsedFile(name: $0.name, statements: try parseLila(source: $0.source), filePath: $0.filePath)
+            let fileName = $0.filePath ?? $0.name
+            let (statements, spans, _) = try parseLilaWithSpans(source: $0.source, fileName: fileName)
+            return LilaParsedFile(name: $0.name, statements: statements, filePath: $0.filePath, spans: spans)
         }
     }
 

@@ -186,8 +186,8 @@ public enum LilaModuleLoader {
                   let source = String(data: data, encoding: .utf8) else {
                 continue
             }
-            let stmts = try parseLila(source: source)
-            let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path)
+            let (stmts, spans, _) = try parseLilaWithSpans(source: source, fileName: rec.path)
+            let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans)
             freshEntries.append((rec.path, rec.mtime, parsed))
         }
 

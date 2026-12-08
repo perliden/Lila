@@ -396,6 +396,7 @@ public enum LilaTypeChecker {
 
         var env = LilaTypeEnv()
         env.moduleTree = resolved.moduleTree
+        env.symbolIndex = resolved.symbolIndex
         env.stdlibCanonicalNames = resolved.stdlibCanonicalNames
         var ctx = CheckContext(env: env)
         ctx.program.declStrictness = resolved.declStrictness
@@ -524,6 +525,7 @@ public enum LilaTypeChecker {
         if let preludeProg {
             warnings.append(contentsOf: preludeProg.warnings)
             ctx.program.env.moduleTree = preludeProg.moduleTree
+            ctx.program.env.symbolIndex = preludeProg.symbolIndex
             ctx.program.env.stdlibCanonicalNames.formUnion(preludeProg.stdlibCanonicalNames)
             ctx.program.declStrictness.merge(preludeProg.declStrictness) { _, new in new }
             ctx.program.entryStrictness = preludeProg.entryStrictness
@@ -549,6 +551,7 @@ public enum LilaTypeChecker {
 
         warnings.append(contentsOf: turnProg.warnings)
         ctx.program.env.moduleTree = turnProg.moduleTree
+        ctx.program.env.symbolIndex = turnProg.symbolIndex
         ctx.program.env.stdlibCanonicalNames.formUnion(turnProg.stdlibCanonicalNames)
         ctx.program.declStrictness.merge(turnProg.declStrictness) { _, new in new }
         ctx.program.entryStrictness = turnProg.entryStrictness

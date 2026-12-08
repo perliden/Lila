@@ -450,11 +450,18 @@ public struct LilaParsedFile: Equatable, Sendable {
     public let name: String
     public let statements: [LilaStmt]
     public let filePath: String?
+    public let spans: SourceSpanTable
 
-    public init(name: String, statements: [LilaStmt], filePath: String? = nil) {
+    public init(
+        name: String,
+        statements: [LilaStmt],
+        filePath: String? = nil,
+        spans: SourceSpanTable = .empty
+    ) {
         self.name = name
         self.statements = statements
         self.filePath = filePath
+        self.spans = spans
     }
 }
 

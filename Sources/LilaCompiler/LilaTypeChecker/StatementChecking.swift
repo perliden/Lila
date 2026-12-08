@@ -1519,7 +1519,9 @@ extension LilaTypeChecker {
                 ctx.flow.isolatedVariables[VarKey(scopeDepth: scopeIdx, name: name)] = origin
             }
             let isModuleConst: Bool
-            if scopeIdx == 0, let tree = ctx.program.env.moduleTree, let info = tree.declVisibilityMap[name] {
+            if scopeIdx == 0,
+               let tree = ctx.program.env.moduleTree,
+               let info = ctx.program.env.symbolIndex?.visibility(forCanonical: name) ?? tree.declVisibilityMap[name] {
                 isModuleConst = (info.ownerModule != tree.entryModuleID)
             } else {
                 isModuleConst = (scopeIdx == 0 && name.contains("$"))

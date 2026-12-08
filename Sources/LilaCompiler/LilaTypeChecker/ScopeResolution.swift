@@ -1707,7 +1707,8 @@ extension LilaTypeChecker {
                 switch stmt {
                 case .letDecl(_, let name, _, _):
                     let isModuleConst: Bool
-                    if let tree = ctx.program.env.moduleTree, let info = tree.declVisibilityMap[name] {
+                    if let tree = ctx.program.env.moduleTree,
+                       let info = ctx.program.env.symbolIndex?.visibility(forCanonical: name) ?? tree.declVisibilityMap[name] {
                         isModuleConst = (info.ownerModule != tree.entryModuleID)
                     } else {
                         isModuleConst = false

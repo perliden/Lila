@@ -67,8 +67,8 @@ extension LilaModuleSystem {
     ) throws -> LilaModuleTree {
         var tree = LilaModuleTree()
 
-        var entryCandidates: [(file: LilaParsedFile, strictness: LilaStrictnessLevel, body: [LilaStmt])] = []
-        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], isStdlib: Bool, strictness: LilaStrictnessLevel)] = []
+        var entryCandidates: [(file: LilaParsedFile, strictness: LilaStrictnessLevel, body: [LilaStmt], stmtIndexOffset: Int)] = []
+        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], stmtIndexOffset: Int, isStdlib: Bool, strictness: LilaStrictnessLevel)] = []
         let stdlibRootComps = stdlibRootPath.map { URL(fileURLWithPath: $0).standardizedFileURL.pathComponents }
 
         func isFileUnderStdlib(_ file: LilaParsedFile) -> Bool {
@@ -79,24 +79,27 @@ extension LilaModuleSystem {
             return fileComps.starts(with: stdComps) && fileComps.count > stdComps.count
         }
 
-        func stripLeadingDirectives(_ statements: [LilaStmt]) -> (strictness: LilaStrictnessLevel?, header: (vis: LilaVisibility?, path: [String])?, remaining: [LilaStmt]) {
+        func stripLeadingDirectives(_ statements: [LilaStmt]) -> (strictness: LilaStrictnessLevel?, header: (vis: LilaVisibility?, path: [String])?, remaining: [LilaStmt], strippedCount: Int) {
             var remaining = statements[...]
+            var strippedCount = 0
             var explicitStrictness: LilaStrictnessLevel? = nil
             if let first = remaining.first, case .strictnessDirective(let lvl) = first.unwrappingDoc.stmt {
                 explicitStrictness = lvl
                 remaining = remaining.dropFirst()
+                strippedCount += 1
             }
             if let next = remaining.first, case .moduleHeader(let vis, let path) = next.unwrappingDoc.stmt {
-                return (explicitStrictness, (vis, path), Array(remaining.dropFirst()))
+                strippedCount += 1
+                return (explicitStrictness, (vis, path), Array(remaining.dropFirst()), strippedCount)
             }
-            return (explicitStrictness, nil, Array(remaining))
+            return (explicitStrictness, nil, Array(remaining), strippedCount)
         }
 
         for file in stdlibFiles {
             let parsed = stripLeadingDirectives(file.statements)
             if let header = parsed.header {
                 let effectiveStrictness = parsed.strictness ?? .easy
-                moduleFiles.append((file, header.vis, header.path, parsed.remaining, true, effectiveStrictness))
+                moduleFiles.append((file, header.vis, header.path, parsed.remaining, parsed.strippedCount, true, effectiveStrictness))
             }
         }
 
@@ -104,9 +107,9 @@ extension LilaModuleSystem {
             let parsed = stripLeadingDirectives(file.statements)
             let effectiveStrictness = parsed.strictness ?? defaultStrictness
             if let header = parsed.header {
-                moduleFiles.append((file, header.vis, header.path, parsed.remaining, isFileUnderStdlib(file), effectiveStrictness))
+                moduleFiles.append((file, header.vis, header.path, parsed.remaining, parsed.strippedCount, isFileUnderStdlib(file), effectiveStrictness))
             } else {
-                entryCandidates.append((file, effectiveStrictness, parsed.remaining))
+                entryCandidates.append((file, effectiveStrictness, parsed.remaining, parsed.strippedCount))
             }
         }
 
@@ -126,7 +129,7 @@ extension LilaModuleSystem {
         )
 
         // First, register all file-level module headers (merging shared paths & creating implicit parents).
-        var pendingModuleBodies: [(moduleID: ModuleID, openScopeID: OpenScopeID, fileID: FileID, statements: [LilaStmt])] = []
+        var pendingModuleBodies: [(moduleID: ModuleID, openScopeID: OpenScopeID, fileID: FileID, statements: [LilaStmt], spans: SourceSpanTable, stmtIndexOffset: Int)] = []
         for mf in moduleFiles {
             if mf.visibility == .fileprivate {
                 throw LilaCompileError.fileprivateNotAllowed("file-level module header '\(mf.path.joined(separator: "."))'")
@@ -191,7 +194,7 @@ extension LilaModuleSystem {
                 fileID: fileID,
                 strictness: mf.strictness
             )
-            pendingModuleBodies.append((parentID, fileOpenScopeID, fileID, mf.body))
+            pendingModuleBodies.append((parentID, fileOpenScopeID, fileID, mf.body, mf.file.spans, mf.stmtIndexOffset))
         }
 
         // Create the entry module if present.
@@ -219,7 +222,7 @@ extension LilaModuleSystem {
                 strictness: entryCandidate.strictness
             )
             tree.entryOpenScopeID = entryOpenScopeID
-            pendingModuleBodies.append((entryID, entryOpenScopeID, entryFileID, entryCandidate.body))
+            pendingModuleBodies.append((entryID, entryOpenScopeID, entryFileID, entryCandidate.body, entryCandidate.file.spans, entryCandidate.stmtIndexOffset))
         }
 
         // Collect all declarations and nested modules within every file module and entry module.
@@ -229,6 +232,8 @@ extension LilaModuleSystem {
                 into: item.moduleID,
                 openScopeID: item.openScopeID,
                 fileID: item.fileID,
+                spans: item.spans,
+                stmtIndexOffset: item.stmtIndexOffset,
                 tree: &tree,
                 isInteractiveRoot: isInteractiveRoot && (item.moduleID == tree.entryModuleID)
             )
@@ -289,11 +294,14 @@ extension LilaModuleSystem {
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
         fileID: FileID? = nil,
+        spans: SourceSpanTable? = nil,
+        stmtIndexOffset: Int = 0,
         tree: inout LilaModuleTree,
         isInteractiveRoot: Bool
     ) throws {
         let effectiveFileID = fileID ?? tree.openScopes[openScopeID].fileID
-        for rawStmt in statements {
+        for (idx, rawStmt) in statements.enumerated() {
+            let stmtSpan = spans?.span(forTopLevelStatementAt: idx + stmtIndexOffset)
             let (doc, stmt) = rawStmt.unwrappingDoc
             let hasDoc = isNonEmptyLilaDocComment(doc)
             switch stmt {
@@ -444,6 +452,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -458,6 +467,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -472,6 +482,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: isComptime,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -486,6 +497,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -500,6 +512,7 @@ extension LilaModuleSystem {
                     unionVariants: variants.map(\.name),
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -514,6 +527,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -528,6 +542,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -544,6 +559,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -558,6 +574,7 @@ extension LilaModuleSystem {
                     unionVariants: [],
                     isComptimeFunc: false,
                     hasDocComment: hasDoc,
+                    span: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
@@ -631,6 +648,7 @@ extension LilaModuleSystem {
         unionVariants: [String],
         isComptimeFunc: Bool,
         hasDocComment: Bool = false,
+        span: SourceSpan? = nil,
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
         tree: inout LilaModuleTree
@@ -680,6 +698,9 @@ extension LilaModuleSystem {
             sourceName: name,
             fileID: (visibility == .fileprivate) ? fileID : nil
         )
+        if let span {
+            tree.declSpans[canonical] = span
+        }
     }
 
     // MARK: - Open Path Resolution & Re-Exports

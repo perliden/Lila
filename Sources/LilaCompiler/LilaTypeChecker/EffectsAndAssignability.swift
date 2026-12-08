@@ -18,7 +18,7 @@ extension LilaTypeChecker {
         func checkType(_ type: LilaType, inDecl declName: String, required: EffectiveVisibility) throws {
             switch type {
             case .custom(let typeName):
-                if let info = tree.declVisibilityMap[typeName] {
+                if let info = env.symbolIndex?.visibility(forCanonical: typeName) ?? tree.declVisibilityMap[typeName] {
                     let typeEff = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
                     if !tree.isEffectiveVisibility(typeEff, atLeastAsWideAs: required) {
                         throw LilaCompileError.publicSignatureExposesLessVisibleType(declaration: declName, type: typeName)
@@ -78,7 +78,9 @@ extension LilaTypeChecker {
             }
         }
 
-        for (canon, info) in tree.declVisibilityMap where info.visibility == .public || info.visibility == .private {
+        let visibilityEntries = env.symbolIndex?.allPublicOrPrivateVisibilityEntries()
+            ?? tree.declVisibilityMap.compactMap { ($0.value.visibility == .public || $0.value.visibility == .private) ? ($0.key, $0.value) : nil }
+        for (canon, info) in visibilityEntries {
             let req = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
 
             if let fn = topScope.functions[canon] {
