@@ -261,13 +261,23 @@ extension LilaTypeChecker {
         case nominal(flags: NominalTypeFlags, fieldTypes: [LilaType])
     }
 
+    enum NominalLookupSource {
+        case env(LilaTypeEnv)
+        case reflect(ReflectMetadataTable)
+    }
+
     struct NominalCycleWalker {
-        let env: LilaTypeEnv
+        let source: NominalLookupSource
         let activeTypeParams: [String: LilaTypespecExpr?]
         private var visited = Set<LilaType>()
 
         init(env: LilaTypeEnv, activeTypeParams: [String: LilaTypespecExpr?] = [:]) {
-            self.env = env
+            self.source = .env(env)
+            self.activeTypeParams = activeTypeParams
+        }
+
+        init(source: NominalLookupSource, activeTypeParams: [String: LilaTypespecExpr?] = [:]) {
+            self.source = source
             self.activeTypeParams = activeTypeParams
         }
 
@@ -291,12 +301,17 @@ extension LilaTypeChecker {
                         info = .activeTypeParam
                     } else {
                         guard visited.insert(current).inserted else { continue }
-                        info = LilaTypeChecker.resolveNominalInfo(
-                            current,
-                            env: env,
-                            activeTypeParams: activeTypeParams,
-                            includeFields: includeFields
-                        )
+                        switch source {
+                        case .env(let env):
+                            info = LilaTypeChecker.resolveNominalInfo(
+                                current,
+                                env: env,
+                                activeTypeParams: activeTypeParams,
+                                includeFields: includeFields
+                            )
+                        case .reflect(let reflect):
+                            info = reflect.resolveNominalInfo(current, includeFields: includeFields)
+                        }
                     }
                 default:
                     info = nil
@@ -489,7 +504,15 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        containsLocalType(type, source: .env(env), activeTypeParams: activeTypeParams)
+    }
+
+    static func containsLocalType(
+        _ type: LilaType,
+        source: NominalLookupSource,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let pointee):

@@ -217,7 +217,15 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        satisfiesNoDeinit(type, source: .env(env), activeTypeParams: activeTypeParams)
+    }
+
+    static func satisfiesNoDeinit(
+        _ type: LilaType,
+        source: NominalLookupSource,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .int8, .int16, .int32, .int64,
@@ -246,7 +254,8 @@ extension LilaTypeChecker {
                 return .descend([elem])
             case .custom, .generic:
                 if case .custom(let name) = current, case .activeTypeParam = info {
-                    guard let paramBound = activeTypeParams[name] ?? nil else { return .stop(false) }
+                    guard let paramBound = activeTypeParams[name] ?? nil,
+                          case .env(let env) = source else { return .stop(false) }
                     return constraintImplies(paramBound, .named(name: "NoDeinit", typeArgs: []), env: env) ? .skip : .stop(false)
                 }
                 if case .generic(let baseName, let args) = current,
@@ -284,7 +293,15 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        isFrozenType(type, source: .env(env), activeTypeParams: activeTypeParams)
+    }
+
+    static func isFrozenType(
+        _ type: LilaType,
+        source: NominalLookupSource,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .int8, .int16, .int32, .int64,
@@ -307,7 +324,8 @@ extension LilaTypeChecker {
                 return .descend([elem])
             case .custom, .generic:
                 if case .custom(let name) = current, case .activeTypeParam = info {
-                    guard let paramBound = activeTypeParams[name] ?? nil else { return .stop(false) }
+                    guard let paramBound = activeTypeParams[name] ?? nil,
+                          case .env(let env) = source else { return .stop(false) }
                     return constraintImplies(paramBound, .named(name: "Frozen", typeArgs: []), env: env) ? .skip : .stop(false)
                 }
                 if case .generic(let baseName, let args) = current,

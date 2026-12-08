@@ -157,51 +157,62 @@ public struct BytecodeFunction: Equatable, Sendable {
 }
 
 public struct BytecodeModule: Equatable, Sendable {
-    public var structs: [IRStructLayout] = []
-    public var objects: [IRObjectLayout] = []
-    public var unions: [IRUnionLayout] = []
-    public var globals: [IRGlobal] = []
+    public var layouts = IRLayoutTable()
     public var functions: [BytecodeFunction] = []
     public var constants: [IRConst] = []
     public var mainFuncID: IRFuncID? = nil
-    public var globalInitOrder: [IRGlobalID] = []
-    public var structIDByName: [String: IRTypeID] = [:]
-    public var objectIDByName: [String: IRTypeID] = [:]
-    public var unionIDByName: [String: IRTypeID] = [:]
 
     fileprivate var constantIndexMap: [IRConst: Int] = [:]
+
+    public var structs: [IRStructLayout] {
+        get { layouts.structs }
+        set { layouts.structs = newValue }
+    }
+
+    public var objects: [IRObjectLayout] {
+        get { layouts.objects }
+        set { layouts.objects = newValue }
+    }
+
+    public var unions: [IRUnionLayout] {
+        get { layouts.unions }
+        set { layouts.unions = newValue }
+    }
+
+    public var globals: [IRGlobal] {
+        get { layouts.globals }
+        set { layouts.globals = newValue }
+    }
+
+    public var globalInitOrder: [IRGlobalID] {
+        get { layouts.globalInitOrder }
+        set { layouts.globalInitOrder = newValue }
+    }
+
+    public var structIDByName: [String: IRTypeID] {
+        get { layouts.structIDByName }
+        set { layouts.structIDByName = newValue }
+    }
+
+    public var objectIDByName: [String: IRTypeID] {
+        get { layouts.objectIDByName }
+        set { layouts.objectIDByName = newValue }
+    }
+
+    public var unionIDByName: [String: IRTypeID] {
+        get { layouts.unionIDByName }
+        set { layouts.unionIDByName = newValue }
+    }
+
+    public var globalIDByName: [String: IRGlobalID] {
+        get { layouts.globalIDByName }
+        set { layouts.globalIDByName = newValue }
+    }
 
     public init() {}
 
     public func typeNeedsDrop(_ lilaType: LilaType) -> Bool {
-        switch lilaType {
-        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void,
-             .function, .reflectDescriptor, .constant, .inferred:
-            return false
-        case .pointer(let kind, _):
-            if case .single = kind { return true }
-            return false
-        case .invocation, .threadHandle:
-            return true
-        case .buffer(let elem):
-            return typeNeedsDrop(elem)
-        case .custom(let name):
-            if let sid = structIDByName[name] { return structs[sid].needsDrop }
-            if let oid = objectIDByName[name] { return objects[oid].needsDrop }
-            if let uid = unionIDByName[name] { return unions[uid].needsDrop }
-            return false
-        case .generic:
-            let mangled = LilaTypeChecker.mangleType(lilaType)
-            if let sid = structIDByName[mangled] { return structs[sid].needsDrop }
-            if let oid = objectIDByName[mangled] { return objects[oid].needsDrop }
-            if let uid = unionIDByName[mangled] { return unions[uid].needsDrop }
-            return false
-        case .selfType, .associated:
-            return false
-        case .localComposite(let inner):
-            return typeNeedsDrop(inner)
-        }
+        layouts.typeNeedsDrop(lilaType)
     }
 
     mutating func internConstant(_ constant: IRConst) -> Int {
@@ -225,15 +236,16 @@ public enum LilaBytecodeCompiler {
 
     /// Incrementally synchronizes layouts, globals, and any newly added functions from `irModule` into `bc`.
     public static func sync(from irModule: IRModule, into bc: inout BytecodeModule) {
-        bc.structs = irModule.structs
-        bc.objects = irModule.objects
-        bc.unions = irModule.unions
-        bc.globals = irModule.globals
+        #if DEBUG
+        do {
+            try IRVerifier.verify(irModule, startingAtFunction: bc.functions.count)
+        } catch {
+            preconditionFailure("IR verification failed: \(error)")
+        }
+        #endif
+
+        bc.layouts = irModule.layouts
         bc.mainFuncID = irModule.mainFuncID
-        bc.globalInitOrder = irModule.globalInitOrder
-        bc.structIDByName = irModule.structIDByName
-        bc.objectIDByName = irModule.objectIDByName
-        bc.unionIDByName = irModule.unionIDByName
 
         if bc.functions.count < irModule.functions.count {
             for fid in bc.functions.count..<irModule.functions.count {

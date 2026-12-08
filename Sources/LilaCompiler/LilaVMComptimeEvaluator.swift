@@ -7,13 +7,11 @@
 import Foundation
 
 public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
-    public let typeEnv: LilaTypeEnv
+    public let reflectMetadata: ReflectMetadataTable
     public var currentCallerEffects: LilaEffectSet = .none
-    weak var lowerer: LilaIRLowerer?
-    weak var vm: LilaVM?
 
-    public init(typeEnv: LilaTypeEnv) {
-        self.typeEnv = typeEnv
+    public init(reflectMetadata: ReflectMetadataTable) {
+        self.reflectMetadata = reflectMetadata
     }
 
     public func evaluateReflect(
@@ -22,34 +20,34 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         args: [VMValue],
         module: BytecodeModule
     ) throws -> VMValue {
-        func lookupObjectMeta(_ type: LilaType) -> CheckedObjectDef? {
+        func lookupObjectMeta(_ type: LilaType) -> ReflectObjectMeta? {
             switch type {
             case .custom(let n):
-                return typeEnv.lookupObject(n)
+                return reflectMetadata.lookupObject(n)
             case .generic(let base, _):
-                return typeEnv.lookupObject(LilaTypeChecker.mangleType(type)) ?? typeEnv.lookupObject(base)
+                return reflectMetadata.lookupObject(LilaTypeChecker.mangleType(type)) ?? reflectMetadata.lookupObject(base)
             default:
                 return nil
             }
         }
 
-        func lookupStructMeta(_ type: LilaType) -> CheckedStructDef? {
+        func lookupStructMeta(_ type: LilaType) -> ReflectStructMeta? {
             switch type {
             case .custom(let n):
-                return typeEnv.lookupStruct(n)
+                return reflectMetadata.lookupStruct(n)
             case .generic(let base, _):
-                return typeEnv.lookupStruct(LilaTypeChecker.mangleType(type)) ?? typeEnv.lookupStruct(base)
+                return reflectMetadata.lookupStruct(LilaTypeChecker.mangleType(type)) ?? reflectMetadata.lookupStruct(base)
             default:
                 return nil
             }
         }
 
-        func lookupUnionMeta(_ type: LilaType) -> CheckedUnionDef? {
+        func lookupUnionMeta(_ type: LilaType) -> ReflectUnionMeta? {
             switch type {
             case .custom(let n):
-                return typeEnv.lookupUnion(n)
+                return reflectMetadata.lookupUnion(n)
             case .generic(let base, _):
-                return typeEnv.lookupUnion(LilaTypeChecker.mangleType(type)) ?? typeEnv.lookupUnion(base)
+                return reflectMetadata.lookupUnion(LilaTypeChecker.mangleType(type)) ?? reflectMetadata.lookupUnion(base)
             default:
                 return nil
             }
@@ -82,7 +80,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .generic(let base, let typeArgs) where (base == LilaStdlibNames.array || base == LilaStdlibNames.fixedArray) && !typeArgs.isEmpty:
                 return typeArgs[0]
             case .custom(let n) where n.hasPrefix("\(LilaStdlibNames.array)__mono<") || n.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"):
-                if let obj = typeEnv.lookupObject(n),
+                if let obj = reflectMetadata.lookupObject(n),
                    let storageField = obj.fields.first(where: { $0.name == "storage" }),
                    case .buffer(let elem) = storageField.type {
                     return elem
@@ -98,8 +96,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .selfType, .associated:
                 return false
             case .custom(let n):
-                return typeEnv.lookupStruct(n) != nil || typeEnv.lookupObject(n) != nil ||
-                    typeEnv.lookupUnion(n) != nil || typeEnv.lookupNewtype(n) != nil
+                return reflectMetadata.lookupStruct(n) != nil || reflectMetadata.lookupObject(n) != nil ||
+                    reflectMetadata.lookupUnion(n) != nil || reflectMetadata.lookupNewtype(n) != nil
             case .generic(_, let args):
                 return args.allSatisfy { arg in
                     if case .constant = arg { return true }
@@ -134,8 +132,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             switch val {
             case .closure(let fid, _):
                 let fn = module.functions[fid]
-                if let sig = typeEnv.lookupFunctionByCanonical(fn.name) {
-                    return (sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isTake: $0.isTake) }, sig.returnType, sig.annotations, LilaTypeChecker.effectiveEffects(for: sig))
+                if let sig = reflectMetadata.lookupFunctionByCanonical(fn.name) {
+                    return (sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isTake: $0.isTake) }, sig.returnType, sig.annotations, sig.effectiveEffects)
                 }
                 return (fn.params.map { makeParamInfo(name: $0.name, type: $0.lilaType, isTake: $0.isTake) }, fn.returnType, fn.annotations, fn.effects)
             case .invocationInfo(let desc):
@@ -157,27 +155,10 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         func makeArrayVMValue(_ items: [VMValue], elemType: LilaType) -> VMValue {
             let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
-            var oid = module.objectIDByName[typeName]
-            var activeModule = module
-            if oid == nil, let lowerer {
-                let newID = lowerer.module.objects.count
-                let fields = [
-                    IRObjectFieldLayout(name: "storage", type: .buffer(elemType), irType: .buffer(.any), isMutable: true, visibility: .private),
-                    IRObjectFieldLayout(name: "len", type: .int64, irType: .int64, isMutable: true, visibility: .private),
-                    IRObjectFieldLayout(name: "cap", type: .int64, irType: .int64, isMutable: true, visibility: .private),
-                ]
-                lowerer.module.objects.append(IRObjectLayout(id: newID, name: typeName, isSynchronized: false, fields: fields))
-                lowerer.module.objectIDByName[typeName] = newID
-                var synced = activeModule
-                LilaBytecodeCompiler.sync(from: lowerer.module, into: &synced)
-                vm?.updateModule(synced)
-                activeModule = synced
-                oid = newID
-            }
-            guard let resolvedOID = oid else {
+            guard let resolvedOID = module.objectIDByName[typeName] else {
                 return .buffer(elements: items.map { Optional($0) }, capacity: items.count)
             }
-            let objLayout = activeModule.objects[resolvedOID]
+            let objLayout = module.objects[resolvedOID]
             var fieldVals = Array<VMValue>(repeating: .void, count: objLayout.fields.count)
             let bufVal = VMValue.buffer(elements: items.map { Optional($0) }, capacity: items.count)
             if let sIdx = objLayout.fieldIndex(named: "storage") { fieldVals[sIdx] = bufVal }
@@ -204,15 +185,15 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 return rawT
             }()
             if case .custom(let n) = t {
-                if typeEnv.lookupNewtype(n) != nil { return .string("newtype") }
-                if typeEnv.lookupStruct(n) != nil { return .string("struct") }
-                if typeEnv.lookupObject(n) != nil { return .string("object") }
-                if typeEnv.lookupUnion(n) != nil { return .string("union") }
+                if reflectMetadata.lookupNewtype(n) != nil { return .string("newtype") }
+                if reflectMetadata.lookupStruct(n) != nil { return .string("struct") }
+                if reflectMetadata.lookupObject(n) != nil { return .string("object") }
+                if reflectMetadata.lookupUnion(n) != nil { return .string("union") }
             }
             if case .generic(let base, _) = t {
-                if typeEnv.lookupStruct(base) != nil { return .string("struct") }
-                if typeEnv.lookupObject(base) != nil { return .string("object") }
-                if typeEnv.lookupUnion(base) != nil { return .string("union") }
+                if reflectMetadata.lookupStruct(base) != nil { return .string("struct") }
+                if reflectMetadata.lookupObject(base) != nil { return .string("object") }
+                if reflectMetadata.lookupUnion(base) != nil { return .string("union") }
             }
             if case .function = t { return .string("function") }
             if case .pointer = t { return .string("pointer") }
@@ -230,17 +211,17 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         case "isIsolated":
             return .bool(lookupObjectMeta(try resolveReflectTypeValue())?.isIsolated == true)
         case "isLocal":
-            return .bool(LilaTypeChecker.containsLocalType(try resolveReflectTypeValue(), env: typeEnv))
+            return .bool(reflectMetadata.containsLocalType(try resolveReflectTypeValue()))
         case "hasDeinit":
-            return .bool(!LilaTypeChecker.satisfiesNoDeinit(try resolveReflectTypeValue(), env: typeEnv))
+            return .bool(!reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "isFrozen":
-            return .bool(LilaTypeChecker.isFrozenType(try resolveReflectTypeValue(), env: typeEnv))
+            return .bool(reflectMetadata.isFrozenType(try resolveReflectTypeValue()))
         case "isUnion":
             return .bool(lookupUnionMeta(try resolveReflectTypeValue()) != nil)
         case "isNewtype":
             let t = try resolveReflectTypeValue()
             guard case .custom(let n) = t else { return .bool(false) }
-            return .bool(typeEnv.lookupNewtype(n) != nil)
+            return .bool(reflectMetadata.lookupNewtype(n) != nil)
         case "isFunction":
             if case .function = try resolveReflectTypeValue() { return .bool(true) }
             return .bool(false)
@@ -303,7 +284,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
         case "underlyingType":
             let t = try resolveReflectTypeValue()
-            guard case .custom(let n) = t, let nt = typeEnv.lookupNewtype(n) else {
+            guard case .custom(let n) = t, let nt = reflectMetadata.lookupNewtype(n) else {
                 throw LilaCompileError.comptimeError("reflect.underlyingType requires a newtype, found '\(t.descriptionName)'")
             }
             return .reflectType(nt.immediateUnderlying)
@@ -320,13 +301,13 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             }
             var items: [VMReflectFieldInfo] = []
             if let st = lookupStructMeta(t) {
-                let subMap = uninstantiatedMap(st.typeParams.map(\.name), specializedExists: typeEnv.lookupStruct(LilaTypeChecker.mangleType(t)) != nil)
+                let subMap = uninstantiatedMap(st.typeParams.map(\.name), specializedExists: reflectMetadata.lookupStruct(LilaTypeChecker.mangleType(t)) != nil)
                 items = st.fields.map {
                     let ft = substitute($0.type, map: subMap)
                     return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: true, isPublic: true, isIsolated: false)
                 }
             } else if let obj = lookupObjectMeta(t) {
-                let subMap = uninstantiatedMap(obj.typeParams.map(\.name), specializedExists: typeEnv.lookupObject(LilaTypeChecker.mangleType(t)) != nil)
+                let subMap = uninstantiatedMap(obj.typeParams.map(\.name), specializedExists: reflectMetadata.lookupObject(LilaTypeChecker.mangleType(t)) != nil)
                 items = obj.fields.map {
                     let ft = substitute($0.type, map: subMap)
                     return VMReflectFieldInfo(name: $0.name, typeName: ft.descriptionName, fieldType: ft, isMutable: $0.isMutable, isPublic: $0.visibility == .public, isIsolated: $0.visibility == .isolated)
@@ -340,7 +321,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             if let u = lookupUnionMeta(t) {
                 let subMap: [String: LilaType]?
                 let genericArgs: [LilaType]?
-                if case .generic(_, let typeArgs) = t, typeEnv.lookupUnion(LilaTypeChecker.mangleType(t)) == nil {
+                if case .generic(_, let typeArgs) = t, reflectMetadata.lookupUnion(LilaTypeChecker.mangleType(t)) == nil {
                     subMap = Dictionary(zip(u.typeParams.map(\.name), typeArgs), uniquingKeysWith: { first, _ in first })
                     genericArgs = typeArgs
                 } else {
@@ -349,7 +330,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 }
                 items = u.variants.map { v in
                     if let typeArgs = genericArgs, u.name == "Result", v.name == "Ok", typeArgs.count >= 1,
-                       typeArgs[0] == .void || typeEnv.eraseToRuntimeType(typeArgs[0]) == .void {
+                       typeArgs[0] == .void || reflectMetadata.eraseToRuntimeType(typeArgs[0]) == .void {
                         return VMReflectVariantInfo(name: v.name, fields: [])
                     }
                     return VMReflectVariantInfo(
@@ -554,8 +535,6 @@ public enum LilaVMComptimeEvaluator {
                 module: bcModule,
                 mode: .comptime(host: host, maxSteps: maxSteps, maxCallDepth: maxCallDepth)
             )
-            host.lowerer = lowerer
-            host.vm = vm
             lowererBox = lowerer
             vmBox = vm
             return (lowerer, vm)
@@ -567,7 +546,6 @@ public enum LilaVMComptimeEvaluator {
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
             _ = try vm.runSync(funcID: thunkID)
-            bcModule = vm.module
         }
 
         mutating func runExprValue(_ expr: LilaExpr) throws -> VMValue {
@@ -575,9 +553,7 @@ public enum LilaVMComptimeEvaluator {
             let thunkID = try lowerer.compileComptimeExpr(expr, invParams: currentInvParams)
             LilaBytecodeCompiler.sync(from: lowerer.module, into: &bcModule)
             vm.updateModule(bcModule)
-            let val = try vm.runSync(funcID: thunkID)
-            bcModule = vm.module
-            return val
+            return try vm.runSync(funcID: thunkID)
         }
 
         mutating func runExpr(_ expr: LilaExpr) throws -> LilaExpr {
@@ -731,7 +707,7 @@ public enum LilaVMComptimeEvaluator {
         statements: [LilaStmt],
         typeEnv: LilaTypeEnv
     ) throws -> [LilaStmt] {
-        let host = ComptimeVMHost(typeEnv: typeEnv)
+        let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
         var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host)
         return try rewriter.rewriteStmts(statements)
     }

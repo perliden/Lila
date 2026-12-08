@@ -657,20 +657,17 @@ public struct IRFunction: Equatable, Sendable {
     }
 }
 
-public struct IRModule: Equatable, Sendable {
+public struct IRLayoutTable: Equatable, Sendable {
     public var structs: [IRStructLayout] = []
     public var objects: [IRObjectLayout] = []
     public var unions: [IRUnionLayout] = []
     public var globals: [IRGlobal] = []
-    public var functions: [IRFunction] = []
-    public var mainFuncID: IRFuncID? = nil
     public var globalInitOrder: [IRGlobalID] = []
 
     public var structIDByName: [String: IRTypeID] = [:]
     public var objectIDByName: [String: IRTypeID] = [:]
     public var unionIDByName: [String: IRTypeID] = [:]
     public var globalIDByName: [String: IRGlobalID] = [:]
-    public var funcIDByName: [String: IRFuncID] = [:]
 
     public init() {}
 
@@ -827,6 +824,76 @@ public struct IRModule: Equatable, Sendable {
         case .selfType, .associated, .constant, .inferred:
             return .any
         }
+    }
+}
+
+public struct IRModule: Equatable, Sendable {
+    public var layouts = IRLayoutTable()
+    public var functions: [IRFunction] = []
+    public var mainFuncID: IRFuncID? = nil
+    public var funcIDByName: [String: IRFuncID] = [:]
+
+    public var structs: [IRStructLayout] {
+        get { layouts.structs }
+        set { layouts.structs = newValue }
+    }
+
+    public var objects: [IRObjectLayout] {
+        get { layouts.objects }
+        set { layouts.objects = newValue }
+    }
+
+    public var unions: [IRUnionLayout] {
+        get { layouts.unions }
+        set { layouts.unions = newValue }
+    }
+
+    public var globals: [IRGlobal] {
+        get { layouts.globals }
+        set { layouts.globals = newValue }
+    }
+
+    public var globalInitOrder: [IRGlobalID] {
+        get { layouts.globalInitOrder }
+        set { layouts.globalInitOrder = newValue }
+    }
+
+    public var structIDByName: [String: IRTypeID] {
+        get { layouts.structIDByName }
+        set { layouts.structIDByName = newValue }
+    }
+
+    public var objectIDByName: [String: IRTypeID] {
+        get { layouts.objectIDByName }
+        set { layouts.objectIDByName = newValue }
+    }
+
+    public var unionIDByName: [String: IRTypeID] {
+        get { layouts.unionIDByName }
+        set { layouts.unionIDByName = newValue }
+    }
+
+    public var globalIDByName: [String: IRGlobalID] {
+        get { layouts.globalIDByName }
+        set { layouts.globalIDByName = newValue }
+    }
+
+    public init() {}
+
+    public func typeNeedsDrop(_ lilaType: LilaType) -> Bool {
+        layouts.typeNeedsDrop(lilaType)
+    }
+
+    public func isBorrowedValueType(_ lilaType: LilaType) -> Bool {
+        layouts.isBorrowedValueType(lilaType)
+    }
+
+    public func paramPassMode(for param: LilaParam) -> IRParamPassMode {
+        layouts.paramPassMode(for: param)
+    }
+
+    public func lowerType(_ lilaType: LilaType) -> IRType {
+        layouts.lowerType(lilaType)
     }
 }
 

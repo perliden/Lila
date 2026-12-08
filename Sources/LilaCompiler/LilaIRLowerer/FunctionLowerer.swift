@@ -377,6 +377,9 @@ final class FunctionLowerer {
     }
 
     func emitUnwindCleanup(excludingReg: IRReg? = nil) {
+        if !activePartialTemps.isEmpty {
+            emit(.popDropGuard(count: activePartialTemps.count))
+        }
         for reg in activePartialTemps.reversed() {
             if let excl = excludingReg, reg == excl { continue }
             emit(.dropValue(src: reg))

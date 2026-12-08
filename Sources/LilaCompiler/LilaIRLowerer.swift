@@ -84,6 +84,27 @@ public final class LilaIRLowerer {
         module.unionIDByName["ReflectPointerAccess"] = id
     }
 
+    func registerBuiltInReflectArrayLayouts() {
+        let reflectArrayElementTypes: [LilaType] = [
+            .string,
+            .reflectDescriptor(.fieldInfo),
+            .reflectDescriptor(.variantInfo),
+            .reflectDescriptor(.paramInfo),
+        ]
+        for elemType in reflectArrayElementTypes {
+            let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
+            guard module.objectIDByName[typeName] == nil else { continue }
+            let id = module.objects.count
+            let fields = [
+                IRObjectFieldLayout(name: "storage", type: .buffer(elemType), irType: .buffer(.any), isMutable: true, visibility: .private),
+                IRObjectFieldLayout(name: "len", type: .int64, irType: .int64, isMutable: true, visibility: .private),
+                IRObjectFieldLayout(name: "cap", type: .int64, irType: .int64, isMutable: true, visibility: .private),
+            ]
+            module.objects.append(IRObjectLayout(id: id, name: typeName, isSynchronized: false, fields: fields))
+            module.objectIDByName[typeName] = id
+        }
+    }
+
     public struct Snapshot {
         let module: IRModule
         let structASTDecls: [String: (fields: [LilaStructField], deinitBody: [LilaStmt]?)]
@@ -222,6 +243,7 @@ public final class LilaIRLowerer {
             }
         }
         try registerTopLevelAndNestedTypes(in: declarations + extraDecls, includeTopLevelFunctions: true)
+        registerBuiltInReflectArrayLayouts()
         for g in externalGlobals where module.globalIDByName[g.name] == nil {
             let gid = module.globals.count
             module.globals.append(IRGlobal(
