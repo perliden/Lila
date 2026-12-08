@@ -17,8 +17,8 @@ extension LilaTypeChecker {
         if !ctx.closureCapturedPaths.isEmpty,
            let segs = extractCapturePathSegments(fullExpr),
            let (synName, synType, remaining) = resolveCapturedPathExpr(segs, ctx: ctx) {
-            if let (binding, depth) = ctx.env.lookupVariableWithDepth(synName) {
-                ctx.strictness.markVariableRead(scopeDepth: depth, name: synName)
+            if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(synName) {
+                ctx.program.strictness.markVariableRead(scopeDepth: depth, name: synName)
                 _ = binding
             }
             if remaining.isEmpty {
@@ -31,8 +31,8 @@ extension LilaTypeChecker {
             return try checkExprFull(rebuilt, expectedType: expectedType, ctx: &ctx)
         }
         if case .variable(let typeName) = targetExpr,
-           ctx.env.lookupVariable(typeName) == nil,
-           ctx.env.lookupFunctionOrAlias(typeName) == nil,
+           ctx.program.env.lookupVariable(typeName) == nil,
+           ctx.program.env.lookupFunctionOrAlias(typeName) == nil,
            let (uDef, aliasTypeArgs) = resolveUnionReference(typeName, ctx: ctx) {
             guard let variant = uDef.variants.first(where: { $0.name == member }) else {
                 throw LilaCompileError.invalidMatchVariant(union: uDef.name, variant: member)
@@ -49,23 +49,23 @@ extension LilaTypeChecker {
             return (e, t, nil)
         }
         if case .selfRef = targetExpr {
-            if ctx.selfMode == nil && ctx.enclosingLocalSelfContext {
+            if ctx.callable.selfMode == nil && ctx.callable.enclosingLocalSelfContext {
                 throw LilaCompileError.pointerError("nested function cannot capture 'self' from 'init' or 'deinit'"
                 )
             }
-            if ctx.selfMode == nil && ctx.currentCallableScopeDepth != nil && ctx.currentSelfType != nil {
+            if ctx.callable.selfMode == nil && ctx.callable.scopeDepth != nil && ctx.callable.selfType != nil {
                 throw LilaCompileError.closureError(
                     "'self' is used in the closure or nested function but not in its capture list"
                 )
             }
-            guard let selfType = ctx.currentSelfType, ctx.selfMode != nil else {
+            guard let selfType = ctx.callable.selfType, ctx.callable.selfMode != nil else {
                 throw LilaCompileError.selfOutsideObject
             }
             if let structDef = try lookupCheckedStruct(for: selfType, ctx: &ctx) {
                 guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: selfType.descriptionName, member: member)
                 }
-                let origin: IsolationOrigin? = (ctx.isInStructDeinit && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
+                let origin: IsolationOrigin? = (ctx.callable.isInStructDeinit && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
                     ? IsolationOrigin(objectName: structDef.name, fieldName: member, pathDescription: "self.\(member)")
                     : nil
                 return (.memberAccess(target: .selfRef, member: member), fieldDef.type, origin)
@@ -73,7 +73,7 @@ extension LilaTypeChecker {
                 guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: selfType.descriptionName, member: member)
                 }
-                if let initState = ctx.initState, !initState.definitelyInitialized.contains(member) {
+                if let initState = ctx.flow.initState, !initState.definitelyInitialized.contains(member) {
                     throw LilaCompileError.uninitializedField(type: initState.objectName, field: member)
                 }
                 let isCopyableConfinedInDomain = objDef.isIsolated
@@ -112,11 +112,11 @@ extension LilaTypeChecker {
         }
         let targetType = unwrapPointerPointee(rawTargetType)
         func setMemberProvenance(for fieldType: LilaType) {
-            if containsLocalType(fieldType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if containsLocalType(fieldType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 if !targetProvenance.isEmpty {
                     ctx.lastExprProvenance = targetProvenance
                 } else if let p = resolveAccessPath(for: targetExpr, ctx: ctx) {
-                    let mode: BorrowLockMode = containsLocalMutPtr(fieldType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) ? .exclusive : .read
+                    let mode: BorrowLockMode = containsLocalMutPtr(fieldType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) ? .exclusive : .read
                     ctx.lastExprProvenance = [ProvenanceRoot(path: p, mode: mode)]
                 } else {
                     ctx.lastExprProvenance = []
@@ -151,7 +151,7 @@ extension LilaTypeChecker {
             }
             if fieldDef.visibility == .isolated {
                 throw isolatedFieldAccessError(target: targetExpr, objName: objDef.name, fieldName: member, ctx: ctx)
-            } else if fieldDef.visibility == .private && ctx.currentObjectType != objDef.name {
+            } else if fieldDef.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: member)
             }
             let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldDef.type, ctx: ctx)
@@ -177,8 +177,8 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         if preCheckedTarget == nil,
            case .variable(let typeName) = targetExpr,
-           ctx.env.lookupVariable(typeName) == nil,
-           ctx.env.lookupFunctionOrAlias(typeName) == nil,
+           ctx.program.env.lookupVariable(typeName) == nil,
+           ctx.program.env.lookupFunctionOrAlias(typeName) == nil,
            let (uDef, aliasTypeArgs) = resolveUnionReference(typeName, ctx: ctx) {
             guard let variant = uDef.variants.first(where: { $0.name == methodName }) else {
                 throw LilaCompileError.invalidMatchVariant(union: uDef.name, variant: methodName)
@@ -195,8 +195,8 @@ extension LilaTypeChecker {
             return (e, t, nil)
         }
         if case .selfRef = targetExpr,
-           ctx.initState != nil,
-           let selfType = ctx.currentSelfType,
+           ctx.flow.initState != nil,
+           let selfType = ctx.callable.selfType,
            let objDef = try? lookupCheckedObject(for: selfType, ctx: &ctx),
            objDef.methods[methodName] == nil,
            let fieldType = try? functionFieldType(of: selfType, member: methodName, target: .selfRef, ctx: &ctx),
@@ -225,7 +225,7 @@ extension LilaTypeChecker {
 
         // 0. Compile-time reflection descriptor methods
         if case .reflectDescriptor(let rType) = targetType {
-            guard ctx.isInComptimeContext else {
+            guard ctx.callable.isInComptimeContext else {
                 throw LilaCompileError.comptimeOnlyTypeUsedAtRuntime(
                     "reflection descriptor '\(rType.descriptionName)' cannot be used outside 'comptime'"
                 )
@@ -245,7 +245,7 @@ extension LilaTypeChecker {
            case .generic(let baseName, let typeArgs) = targetType,
            (baseName == LilaStdlibNames.array || baseName == LilaStdlibNames.fixedArray),
            let elemType = typeArgs.first {
-            if let syncHit = containsSyncPtr(elemType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError(
                     "cannot borrow elements of '\(targetType.descriptionName)' (containing '\(syncHit)') via '\(methodName)'"
                 )
@@ -275,7 +275,7 @@ extension LilaTypeChecker {
             }
             if let rPath = recvPath {
                 try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: isMut, ctx: ctx)
-                if isMut && ctx.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
+                if isMut && ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
                     throw LilaCompileError.pointerError("cannot call '\(methodName)' on collection while iterating over it in 'for..in'"
                     )
                 }
@@ -292,14 +292,14 @@ extension LilaTypeChecker {
             let bodyExpectedType: LilaType = .function(
                 params: [viewType],
                 returnType: expectedType ?? .inferred,
-                effects: ctx.currentAllowedEffects,
+                effects: ctx.callable.allowedEffects,
                 isPure: false
             )
-            ctx.env.pushScope()
+            ctx.program.env.pushScope()
             defer { ctx.popScope() }
             if let rPath = recvPath {
-                let lockDepth = ctx.env.scopes.count - 1
-                ctx.activeBorrowLocks.append(ActiveBorrowLock(
+                let lockDepth = ctx.program.env.scopes.count - 1
+                ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
                     ownerScopeDepth: lockDepth,
                     ownerVarName: methodName,
                     roots: [ProvenanceRoot(path: rPath, mode: isMut ? .exclusive : .read)]
@@ -322,7 +322,7 @@ extension LilaTypeChecker {
             }
             try requireEffects(bEffects, operation: "calling '\(methodName)' callback", ctx: ctx)
             try requirePureCall(calleeIsPure: bPure, operation: "'\(methodName)' callback", ctx: &ctx)
-            if containsLocalType(bRet, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if containsLocalType(bRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError("'\(methodName)' callback cannot return local view '\(bRet.descriptionName)'"
                 )
             }
@@ -350,7 +350,7 @@ extension LilaTypeChecker {
                 _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
-            if containsLocalType(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+            if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
                 throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
                 )
@@ -360,7 +360,7 @@ extension LilaTypeChecker {
             }
             if method.isMutating,
                let rPath = recvPath,
-               ctx.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
+               ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
                 throw LilaCompileError.pointerError("cannot call mutating method '\(methodName)' on collection while iterating over it in 'for..in'"
                 )
             }
@@ -380,8 +380,8 @@ extension LilaTypeChecker {
                 isMethod: true,
                 isMutatingMethod: method.isMutating,
                 returnType: method.returnType,
-                env: ctx.env,
-                activeTypeParams: ctx.activeTypeParams
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -397,7 +397,7 @@ extension LilaTypeChecker {
                 receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
-                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 targetExpr: targetExpr,
@@ -417,7 +417,7 @@ extension LilaTypeChecker {
                     "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut"
                 ]
                 if borrowMethodsForSync.contains(methodName),
-                   let syncHit = containsSyncPtr(elemType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                   let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "cannot borrow elements of '\(targetType.descriptionName)' (containing '\(syncHit)') via '\(methodName)'"
                     )
@@ -432,7 +432,7 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if method.visibility == .private && ctx.currentObjectType != objDef.name {
+            if method.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
             }
             let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: objDef)
@@ -441,7 +441,7 @@ extension LilaTypeChecker {
             let isLiteralSelf: Bool
             if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
             if objDef.isIsolated {
-                if ctx.isInComptimeContext {
+                if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation(
                         "isolated object method '\(objDef.name).\(methodName)' cannot be called at compile time"
                     )
@@ -457,27 +457,27 @@ extension LilaTypeChecker {
                 }
             }
             if objDef.isSynchronized {
-                if ctx.isInComptimeContext {
+                if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation(
                         "synchronized object method '\(objDef.name).\(methodName)' cannot be called at compile time"
                     )
                 }
-                if !(isLiteralSelf && ctx.currentSyncObjectName == objDef.name) {
-                    ctx.env.syncCallGraph.recordDirectViolation(
-                        from: ctx.currentCallableKey,
+                if !(isLiteralSelf && ctx.callable.syncObjectName == objDef.name) {
+                    ctx.program.env.syncCallGraph.recordDirectViolation(
+                        from: ctx.callable.key,
                         reason: "calls method '\(objDef.name).\(methodName)' on synchronized object '\(objDef.name)'"
                     )
                 }
-            } else if ctx.activeTypeParams.isEmpty {
+            } else if ctx.callable.activeTypeParams.isEmpty {
                 let calleeKey = "method:\(objDef.callGraphID).\(methodName)"
-                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).\(methodName)", for: calleeKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: calleeKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).\(methodName)", for: calleeKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: calleeKey)
             }
             if method.isMutating && (!objDef.isSynchronized || isLiteralSelf) {
                 _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
-            if containsLocalType(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+            if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
                 throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
                 )
@@ -487,7 +487,7 @@ extension LilaTypeChecker {
             }
             if method.isMutating,
                let rPath = recvPath,
-               ctx.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
+               ctx.flow.iteratedPaths.contains(where: { $0.overlaps(rPath) }) {
                 throw LilaCompileError.pointerError("cannot call mutating method '\(methodName)' on collection while iterating over it in 'for..in'"
                 )
             }
@@ -508,8 +508,8 @@ extension LilaTypeChecker {
                 isMethod: true,
                 isMutatingMethod: method.isMutating,
                 returnType: method.returnType,
-                env: ctx.env,
-                activeTypeParams: ctx.activeTypeParams
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -525,7 +525,7 @@ extension LilaTypeChecker {
                 receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
-                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 targetExpr: targetExpr,
@@ -575,22 +575,22 @@ extension LilaTypeChecker {
 
         // 2c. Concrete or generic union own method
         if let uInfo = try lookupCheckedUnionInfo(for: targetType, ctx: &ctx), let method = uInfo.def.methods[methodName] {
-            if method.visibility == .private && ctx.currentObjectType != uInfo.def.name {
+            if method.visibility == .private && ctx.callable.objectType != uInfo.def.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
             }
             let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: uInfo.def)
             try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
             if LilaStrictnessTracker.isResultType(targetType) {
-                ctx.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.env)
+                ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
             }
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 let calleeKey = "method:\(uInfo.def.callGraphID).\(methodName)"
-                ctx.env.syncCallGraph.setDisplayName("\(uInfo.def.name).\(methodName)", for: calleeKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: calleeKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(uInfo.def.name).\(methodName)", for: calleeKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: calleeKey)
             }
             let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
-            if containsLocalType(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+            if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
                 throw LilaCompileError.pointerError("cannot derive a borrowed view via '\(methodName)' through 'sync mut ptr'"
                 )
@@ -615,8 +615,8 @@ extension LilaTypeChecker {
                 isMethod: true,
                 isMutatingMethod: false,
                 returnType: method.returnType,
-                env: ctx.env,
-                activeTypeParams: ctx.activeTypeParams
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -632,7 +632,7 @@ extension LilaTypeChecker {
                 receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
-                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 targetExpr: targetExpr,
@@ -706,12 +706,12 @@ extension LilaTypeChecker {
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        let arrayVisible = arrayInScope && ctx.env.lookupObject(LilaStdlibNames.array) != nil
+        let arrayVisible = arrayInScope && ctx.program.env.lookupObject(LilaStdlibNames.array) != nil
 
         let effectiveExpected: LilaType? = {
             guard let exp = expectedType else { return nil }
             if case .generic = exp { return exp }
-            if let underlying = ctx.env.immediateNewtypeUnderlying(exp),
+            if let underlying = ctx.program.env.immediateNewtypeUnderlying(exp),
                case .generic(let baseName, _) = underlying,
                (baseName == LilaStdlibNames.fixedArray || baseName == LilaStdlibNames.array) {
                 return underlying
@@ -721,7 +721,7 @@ extension LilaTypeChecker {
 
         if let exp = effectiveExpected, case .generic(let baseName, let typeArgs) = exp {
             if baseName == LilaStdlibNames.fixedArray {
-                guard ctx.env.lookupObject(LilaStdlibNames.fixedArray) != nil else {
+                guard ctx.program.env.lookupObject(LilaStdlibNames.fixedArray) != nil else {
                     throw LilaCompileError.undefinedType("FixedArray")
                 }
                 guard typeArgs.count == 2,
@@ -745,8 +745,8 @@ extension LilaTypeChecker {
                 let expectedElType = elemType.pointeeType ?? elemType
                 for el in elements {
                     let (checkedEl, elType, elIso) = try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
-                    if case .selfRef = el, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = el, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = elIso {
@@ -754,7 +754,7 @@ extension LilaTypeChecker {
                             "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
                         )
                     }
-                    if containsLocalType(elType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                    if containsLocalType(elType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                         throw LilaCompileError.pointerError("local type '\(elType.descriptionName)' cannot be stored in a FixedArray"
                         )
                     }
@@ -785,7 +785,7 @@ extension LilaTypeChecker {
             }
 
             if baseName == LilaStdlibNames.array {
-                guard ctx.env.lookupObject(LilaStdlibNames.array) != nil else {
+                guard ctx.program.env.lookupObject(LilaStdlibNames.array) != nil else {
                     throw LilaCompileError.undefinedType("Array")
                 }
                 guard typeArgs.count == 1 else {
@@ -796,8 +796,8 @@ extension LilaTypeChecker {
                 let expectedElType = elemType.pointeeType ?? elemType
                 for el in elements {
                     let (checkedEl, elType, elIso) = try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
-                    if case .selfRef = el, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = el, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = elIso {
@@ -805,7 +805,7 @@ extension LilaTypeChecker {
                             "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
                         )
                     }
-                    if containsLocalType(elType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                    if containsLocalType(elType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                         throw LilaCompileError.pointerError("local type '\(elType.descriptionName)' cannot be stored in an Array"
                         )
                     }
@@ -854,7 +854,7 @@ extension LilaTypeChecker {
         let seedIdx = elements.firstIndex(where: { !isUntypedNumericExpr($0) }) ?? 0
         let seedChecked = try checkExprFull(elements[seedIdx], expectedType: nil, ctx: &ctx)
         let elemType = seedChecked.type
-        guard elemType != .void && ctx.env.eraseToRuntimeType(elemType) != .void else {
+        guard elemType != .void && ctx.program.env.eraseToRuntimeType(elemType) != .void else {
             throw LilaCompileError.invalidArrayLiteral("array element cannot have type 'Void'")
         }
         var loweredElems: [LilaExpr] = []
@@ -863,8 +863,8 @@ extension LilaTypeChecker {
             let (checkedEl, elType, elIso) = (i == seedIdx)
                 ? seedChecked
                 : try checkExprFull(el, expectedType: expectedElType, ctx: &ctx)
-            if case .selfRef = el, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+            if case .selfRef = el, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                 )
             }
             if let origin = elIso {
@@ -872,7 +872,7 @@ extension LilaTypeChecker {
                     "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in an array literal"
                 )
             }
-            if containsLocalType(elType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if containsLocalType(elType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError("local type '\(elType.descriptionName)' cannot be stored in an Array"
                 )
             }
@@ -912,7 +912,7 @@ extension LilaTypeChecker {
         args rawArgs: [LilaExpr],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        guard ctx.isInComptimeContext else {
+        guard ctx.callable.isInComptimeContext else {
             throw LilaCompileError.comptimeUnsupportedOperation("'reflect.\(method)' can only be used in a 'comptime' context")
         }
 
@@ -923,14 +923,14 @@ extension LilaTypeChecker {
         }
 
         func resolveTargetType(_ t: LilaType) throws -> LilaType {
-            let r = try ctx.env.resolveType(t, activeTypeParams: ctx.activeTypeParams, allowInternalBuffer: ctx.isInsideStdlib)
+            let r = try ctx.program.env.resolveType(t, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
             let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
             return try resolveAssociatedType(selfResolved, ctx: ctx)
         }
 
         func resolveTargetAsTypeHandleExpr(_ t: LilaType?) throws -> LilaExpr? {
-            guard case .custom(let name) = t, ctx.activeTypeParams[name] == nil else { return nil }
-            if let (binding, depth) = ctx.env.lookupVariableWithDepth(name),
+            guard case .custom(let name) = t, ctx.callable.activeTypeParams[name] == nil else { return nil }
+            if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name),
                binding.type == .reflectDescriptor(.typeInfo) {
                 try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
                 return .variable(name)
@@ -947,11 +947,11 @@ extension LilaTypeChecker {
                 return fallbackExpr
             }
             if case .unique(let desc)? = origin {
-                if ctx.isCheckingAbstractComptimeFunction {
+                if ctx.callable.isCheckingAbstractComptimeFunction {
                     return fallbackExpr
                 }
-                let key = ctx.env.freshCanonicalName(for: "__inv_meta")
-                ctx.env.comptimeInvocationLiterals[key] = desc
+                let key = ctx.program.env.freshCanonicalName(for: "__inv_meta")
+                ctx.program.env.comptimeInvocationLiterals[key] = desc
                 return .variable(key)
             }
             if case .unknown(let reason)? = origin {
@@ -969,8 +969,8 @@ extension LilaTypeChecker {
             if let paramT = comptimeParamType(name, ctx: ctx), case .function = paramT {
                 return (.variable(name), paramT)
             }
-            if ctx.activeTypeParams[name] == nil {
-                if let (binding, depth) = ctx.env.lookupVariableWithDepth(name) {
+            if ctx.callable.activeTypeParams[name] == nil {
+                if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) {
                     if case .function = binding.type {
                         try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
                         return (.variable(name), binding.type)
@@ -985,7 +985,7 @@ extension LilaTypeChecker {
                         return (metaExpr, binding.type)
                     }
                 }
-                if let fn = ctx.env.lookupFunctionOrAlias(name) {
+                if let fn = ctx.program.env.lookupFunctionOrAlias(name) {
                     guard fn.typeParams.isEmpty else {
                         throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(name)'")
                     }
@@ -1267,7 +1267,7 @@ extension LilaTypeChecker {
         }
 
         if let objDef = try lookupCheckedObject(for: operandType, ctx: &ctx), let opDecl = objDef.operators[key] {
-            if opDecl.visibility == .private && ctx.currentObjectType != objDef.name {
+            if opDecl.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: operandType.descriptionName, member: "operator \(op.rawValue)")
             }
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
@@ -1288,17 +1288,17 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             recordVariableEscape(rawOperand, type: operandType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
-                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
             }
             let methodName = objectOperatorMethodName(op: op, arity: 1)
             return (.methodCall(target: finalOperand, method: methodName, args: []), opDecl.returnType)
         }
 
         if let uInfo = try lookupCheckedUnionInfo(for: operandType, ctx: &ctx), let opDecl = uInfo.def.operators[key] {
-            if opDecl.visibility == .private && ctx.currentObjectType != uInfo.def.name {
+            if opDecl.visibility == .private && ctx.callable.objectType != uInfo.def.name {
                 throw LilaCompileError.inaccessibleMember(type: operandType.descriptionName, member: "operator \(op.rawValue)")
             }
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: uInfo.def)
@@ -1319,10 +1319,10 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             recordVariableEscape(rawOperand, type: operandType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 let opKey = "op:\(uInfo.def.callGraphID).\(op.mangledName)"
-                ctx.env.syncCallGraph.setDisplayName("\(uInfo.def.name).operator \(op.rawValue)", for: opKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(uInfo.def.name).operator \(op.rawValue)", for: opKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
             }
             let methodName = objectOperatorMethodName(op: op, arity: 1)
             return (.methodCall(target: finalOperand, method: methodName, args: []), opDecl.returnType)
@@ -1376,7 +1376,7 @@ extension LilaTypeChecker {
         if let objDef = try lookupCheckedObject(for: lhsType, ctx: &ctx),
            let opDecl = objDef.operators[key],
            opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType {
-            if opDecl.visibility == .private && ctx.currentObjectType != objDef.name {
+            if opDecl.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: lhsType.descriptionName, member: "operator \(op.rawValue)")
             }
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
@@ -1412,10 +1412,10 @@ extension LilaTypeChecker {
             )
             recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
-                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
             }
             let methodName = objectOperatorMethodName(op: op, arity: 2)
             return (.methodCall(target: finalLhs, method: methodName, args: [LilaCallArg(expr: finalRhs)]), opDecl.returnType)
@@ -1423,7 +1423,7 @@ extension LilaTypeChecker {
         if let objDef = try lookupCheckedObject(for: rhsType, ctx: &ctx),
            let opDecl = objDef.operators[key],
            opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType {
-            if opDecl.visibility == .private && ctx.currentObjectType != objDef.name {
+            if opDecl.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: rhsType.descriptionName, member: "operator \(op.rawValue)")
             }
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: objDef)
@@ -1459,10 +1459,10 @@ extension LilaTypeChecker {
             )
             recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 let opKey = "op:\(objDef.callGraphID).\(op.mangledName)"
-                ctx.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).operator \(op.rawValue)", for: opKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
             }
             let methodName = objectOperatorMethodName(op: op, arity: 2)
             return (.methodCall(target: finalRhs, method: methodName, args: [LilaCallArg(expr: finalLhs)]), opDecl.returnType)
@@ -1475,7 +1475,7 @@ extension LilaTypeChecker {
                   opDecl.params[0].type == lhsType && opDecl.params[1].type == rhsType else {
                 return nil
             }
-            if opDecl.visibility == .private && ctx.currentObjectType != uInfo.def.name {
+            if opDecl.visibility == .private && ctx.callable.objectType != uInfo.def.name {
                 throw LilaCompileError.inaccessibleMember(type: ownerType.descriptionName, member: "operator \(op.rawValue)")
             }
             let (opEff, opPure) = effectiveMemberEffects(opDecl.annotations, on: uInfo.def)
@@ -1511,10 +1511,10 @@ extension LilaTypeChecker {
             )
             recordVariableEscape(rawLhs, type: lhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
             recordVariableEscape(rawRhs, type: rhsType, context: "operator '\(op.rawValue)'", ctx: &ctx)
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 let opKey = "op:\(uInfo.def.callGraphID).\(op.mangledName)"
-                ctx.env.syncCallGraph.setDisplayName("\(uInfo.def.name).operator \(op.rawValue)", for: opKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: opKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(uInfo.def.name).operator \(op.rawValue)", for: opKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
             }
             let methodName = objectOperatorMethodName(op: op, arity: 2)
             let target = targetOperand ? finalLhs : finalRhs

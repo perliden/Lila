@@ -20,15 +20,15 @@ extension LilaTypeChecker {
            args[0].label == nil,
            !isUntypedNumericExpr(args[0].expr) {
             let instantiated = LilaType.generic(name: name, args: explicit)
-            let savedMoved = ctx.movedVariables
+            let savedMoved = ctx.flow.movedVariables
             let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
             let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-            if ctx.env.isNewtypeDescendant(argType, of: instantiated) {
+            if ctx.program.env.isNewtypeDescendant(argType, of: instantiated) {
                 if args[0].marker == .mut {
                     throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
                 }
-                if case .selfRef = rawArgExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                     )
                 }
                 if let origin = argIso {
@@ -37,21 +37,21 @@ extension LilaTypeChecker {
                     )
                 }
                 try verifyTypeArgsAgainstParams(name: name, typeParams: stDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
-                if ctx.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+                if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiated, ctx: &ctx)
                 }
                 let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: rawArgExpr,
                     loweredValue: checkedArg,
-                    inferredType: ctx.env.eraseToRuntimeType(argType),
-                    targetType: ctx.env.eraseToRuntimeType(instantiated),
+                    inferredType: ctx.program.env.eraseToRuntimeType(argType),
+                    targetType: ctx.program.env.eraseToRuntimeType(instantiated),
                     isMutableBinding: false,
                     contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
                     ctx: &ctx
                 )
                 return (finalArg, instantiated)
             }
-            ctx.movedVariables = savedMoved
+            ctx.flow.movedVariables = savedMoved
         }
         let paramTypes = try matchStructArgTypes(stDef: stDef, args: args)
         let selfPattern = LilaType.generic(name: name, args: stDef.typeParams.map { .custom($0.name) })
@@ -77,7 +77,7 @@ extension LilaTypeChecker {
             ctx: ctx
         )
 
-        if !ctx.activeTypeParams.isEmpty || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+        if !ctx.callable.activeTypeParams.isEmpty || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "struct construction '\(instantiatedType.descriptionName)'", ctx: ctx)
             let subFields = try stDef.fields.map {
                 LilaStructField(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx))
@@ -98,7 +98,7 @@ extension LilaTypeChecker {
         try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "struct construction '\(instantiatedType.descriptionName)'", ctx: ctx)
         try ensureTypeReady(instantiatedType, ctx: &ctx)
         let mangled = mangleType(instantiatedType)
-        guard let monoDef = ctx.env.instantiatedStructs[mangled] else {
+        guard let monoDef = ctx.program.env.instantiatedStructs[mangled] else {
             throw LilaCompileError.undefinedType(mangled)
         }
         let loweredArgs = try checkStructConstructor(structDef: monoDef, args: args, preChecked: preChecked, preCheckedProvenances: invMeta.map(\.provenance), ctx: &ctx)
@@ -119,15 +119,15 @@ extension LilaTypeChecker {
            args[0].label == nil,
            !isUntypedNumericExpr(args[0].expr) {
             let instantiated = LilaType.generic(name: name, args: explicit)
-            let savedMoved = ctx.movedVariables
+            let savedMoved = ctx.flow.movedVariables
             let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
             let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-            if ctx.env.isNewtypeDescendant(argType, of: instantiated) {
+            if ctx.program.env.isNewtypeDescendant(argType, of: instantiated) {
                 if args[0].marker == .mut {
                     throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
                 }
-                if case .selfRef = rawArgExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                     )
                 }
                 if let origin = argIso {
@@ -136,21 +136,21 @@ extension LilaTypeChecker {
                     )
                 }
                 try verifyTypeArgsAgainstParams(name: name, typeParams: objDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
-                if ctx.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+                if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiated, ctx: &ctx)
                 }
                 let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: rawArgExpr,
                     loweredValue: checkedArg,
-                    inferredType: ctx.env.eraseToRuntimeType(argType),
-                    targetType: ctx.env.eraseToRuntimeType(instantiated),
+                    inferredType: ctx.program.env.eraseToRuntimeType(argType),
+                    targetType: ctx.program.env.eraseToRuntimeType(instantiated),
                     isMutableBinding: false,
                     contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
                     ctx: &ctx
                 )
                 return (finalArg, instantiated)
             }
-            ctx.movedVariables = savedMoved
+            ctx.flow.movedVariables = savedMoved
         }
         let paramTypes = try matchObjectArgTypes(objDef: objDef, args: args)
         let selfPattern = LilaType.generic(name: name, args: objDef.typeParams.map { .custom($0.name) })
@@ -179,7 +179,7 @@ extension LilaTypeChecker {
             ctx: ctx
         )
 
-        if !ctx.activeTypeParams.isEmpty || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+        if !ctx.callable.activeTypeParams.isEmpty || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             let subFields = try objDef.fields.map {
                 LilaObjectField(
                     visibility: $0.visibility,
@@ -219,7 +219,7 @@ extension LilaTypeChecker {
 
         try ensureTypeReady(instantiatedType, ctx: &ctx)
         let mangled = mangleType(instantiatedType)
-        guard let monoDef = ctx.env.instantiatedObjects[mangled] else {
+        guard let monoDef = ctx.program.env.instantiatedObjects[mangled] else {
             throw LilaCompileError.undefinedType(mangled)
         }
         let loweredArgs = try checkObjectConstructor(objDef: monoDef, args: args, preChecked: preChecked, preCheckedProvenances: invMeta.map(\.provenance), ctx: &ctx)
@@ -397,7 +397,7 @@ extension LilaTypeChecker {
         // Phase C: Untyped numeric literal arguments
         for i in 0..<argExprs.count where i < paramTypes.count && preChecked[i] == nil && isUntypedNumericExpr(argExprs[i]) {
             let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
-            let isUnderlyingNumeric = ctx.env.immediateNewtypeUnderlying(subPat)?.isNumeric == true
+            let isUnderlyingNumeric = ctx.program.env.immediateNewtypeUnderlying(subPat)?.isNumeric == true
             let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (subPat.isNumeric || isAbstractType(subPat, ctx: ctx) || isUnderlyingNumeric)) ? subPat : nil
             ctx.lastExprProvenance = []
             let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
@@ -545,7 +545,7 @@ extension LilaTypeChecker {
                 (checkedArg, argType) = try checkExpr(argExpr, expectedType: nil, ctx: &ctx)
             }
 
-            if ctx.env.isNewtypeDescendant(argType, of: targetType) {
+            if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
                 return (checkedArg, targetType)
             }
             if argType.isNumeric {
@@ -562,7 +562,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: args[0].label!)
             }
             let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
-            if ctx.env.isNewtypeDescendant(argType, of: targetType) {
+            if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
                 return (checkedArg, targetType)
             }
             throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: targetType.descriptionName)
@@ -570,21 +570,21 @@ extension LilaTypeChecker {
 
         // Generic type alias (e.g., `alias IntBox = Box<Int>` -> `IntBox(42)`)
         if case .generic(let baseName, let typeArgs) = targetType {
-            if let st = ctx.env.lookupStruct(baseName) {
+            if let st = ctx.program.env.lookupStruct(baseName) {
                 return try checkGenericStructCall(stDef: st, explicitTypeArgs: typeArgs, args: args, expectedType: nil, ctx: &ctx)
             }
-            if let obj = ctx.env.lookupObject(baseName) {
+            if let obj = ctx.program.env.lookupObject(baseName) {
                 return try checkGenericObjectCall(objDef: obj, explicitTypeArgs: typeArgs, args: args, expectedType: nil, ctx: &ctx)
             }
-            if let uDef = ctx.env.lookupUnion(baseName),
+            if let uDef = ctx.program.env.lookupUnion(baseName),
                typeArgs.count == uDef.typeParams.count,
                args.count == 1,
                args[0].label == nil,
                !isUntypedNumericExpr(args[0].expr) {
                 let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
-                if ctx.env.isNewtypeDescendant(argType, of: targetType) {
+                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
                     try verifyTypeArgsAgainstParams(name: baseName, typeParams: uDef.typeParams, args: typeArgs, selfType: targetType, ctx: ctx)
-                    if ctx.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+                    if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                         try ensureTypeReady(targetType, ctx: &ctx)
                     }
                     return (checkedArg, targetType)
@@ -597,7 +597,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedType(targetType.descriptionName)
         }
 
-        if let ntDef = ctx.env.lookupNewtype(typeName) {
+        if let ntDef = ctx.program.env.lookupNewtype(typeName) {
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
@@ -608,13 +608,13 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(typeName)'")
             }
             let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
-            let baseErased = ctx.env.eraseToRuntimeType(ntDef.baseRuntimeType)
+            let baseErased = ctx.program.env.eraseToRuntimeType(ntDef.baseRuntimeType)
             let hint: LilaType? = (isUntypedNumericExpr(rawArgExpr) && baseErased.isNumeric)
                 ? baseErased
                 : baseErased.pointeeType
             let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: hint, ctx: &ctx)
-            if case .selfRef = rawArgExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+            if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                 )
             }
             if let origin = argIso {
@@ -624,8 +624,8 @@ extension LilaTypeChecker {
             }
 
             let valid = (argType == targetType) ||
-                        ctx.env.isNewtypeDescendant(targetType, of: argType) ||
-                        ctx.env.isNewtypeDescendant(argType, of: targetType) ||
+                        ctx.program.env.isNewtypeDescendant(targetType, of: argType) ||
+                        ctx.program.env.isNewtypeDescendant(argType, of: targetType) ||
                         (baseErased.isPointer && isTypeAssignable(argType, to: baseErased.pointeeType ?? baseErased))
             guard valid else {
                 throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: typeName)
@@ -633,7 +633,7 @@ extension LilaTypeChecker {
             let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                 rawValueExpr: rawArgExpr,
                 loweredValue: checkedArg,
-                inferredType: ctx.env.eraseToRuntimeType(argType),
+                inferredType: ctx.program.env.eraseToRuntimeType(argType),
                 targetType: baseErased,
                 isMutableBinding: false,
                 contextDesc: "newtype '\(typeName)'",
@@ -642,18 +642,18 @@ extension LilaTypeChecker {
             return (finalArg, targetType)
         }
 
-        if let structDef = ctx.env.lookupStruct(typeName) {
+        if let structDef = ctx.program.env.lookupStruct(typeName) {
             if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let savedMoved = ctx.movedVariables
-                let savedStrictness = ctx.strictness
+                let savedMoved = ctx.flow.movedVariables
+                let savedStrictness = ctx.program.strictness
                 let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
                 let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-                if ctx.env.isNewtypeDescendant(argType, of: targetType) {
+                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
                     if args[0].marker == .mut {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
                     }
-                    if case .selfRef = rawArgExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = argIso {
@@ -664,34 +664,34 @@ extension LilaTypeChecker {
                     let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: rawArgExpr,
                         loweredValue: checkedArg,
-                        inferredType: ctx.env.eraseToRuntimeType(argType),
-                        targetType: ctx.env.eraseToRuntimeType(targetType),
+                        inferredType: ctx.program.env.eraseToRuntimeType(argType),
+                        targetType: ctx.program.env.eraseToRuntimeType(targetType),
                         isMutableBinding: false,
                         contextDesc: "newtype unwrap to '\(typeName)'",
                         ctx: &ctx
                     )
                     return (finalArg, targetType)
                 }
-                ctx.movedVariables = savedMoved
-                ctx.strictness = savedStrictness
+                ctx.flow.movedVariables = savedMoved
+                ctx.program.strictness = savedStrictness
             }
             try ensureIsolatedPtrAllowedInContext(targetType, contextDesc: "struct construction '\(typeName)'", ctx: ctx)
             let loweredArgs = try checkStructConstructor(structDef: structDef, args: args, ctx: &ctx)
             return (.call(name: typeName, args: loweredArgs), targetType)
         }
 
-        if let objDef = ctx.env.lookupObject(typeName) {
+        if let objDef = ctx.program.env.lookupObject(typeName) {
             if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let savedMoved = ctx.movedVariables
-                let savedStrictness = ctx.strictness
+                let savedMoved = ctx.flow.movedVariables
+                let savedStrictness = ctx.program.strictness
                 let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
                 let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-                if ctx.env.isNewtypeDescendant(argType, of: targetType) {
+                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
                     if args[0].marker == .mut {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
                     }
-                    if case .selfRef = rawArgExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = argIso {
@@ -702,32 +702,32 @@ extension LilaTypeChecker {
                     let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: rawArgExpr,
                         loweredValue: checkedArg,
-                        inferredType: ctx.env.eraseToRuntimeType(argType),
-                        targetType: ctx.env.eraseToRuntimeType(targetType),
+                        inferredType: ctx.program.env.eraseToRuntimeType(argType),
+                        targetType: ctx.program.env.eraseToRuntimeType(targetType),
                         isMutableBinding: false,
                         contextDesc: "newtype unwrap to '\(typeName)'",
                         ctx: &ctx
                     )
                     return (finalArg, targetType)
                 }
-                ctx.movedVariables = savedMoved
-                ctx.strictness = savedStrictness
+                ctx.flow.movedVariables = savedMoved
+                ctx.program.strictness = savedStrictness
             }
             let loweredArgs = try checkObjectConstructor(objDef: objDef, args: args, ctx: &ctx)
             let ctorResultType: LilaType = objDef.isSynchronized ? .pointer(.sync(isMutable: true), targetType) : targetType
             return (.call(name: typeName, args: loweredArgs), ctorResultType)
         }
 
-        if ctx.env.lookupUnion(typeName) != nil {
+        if ctx.program.env.lookupUnion(typeName) != nil {
             if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
                 let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
                 let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-                if ctx.env.isNewtypeDescendant(argType, of: targetType) {
+                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
                     if args[0].marker == .mut {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
                     }
-                    if case .selfRef = rawArgExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = argIso {
@@ -738,8 +738,8 @@ extension LilaTypeChecker {
                     let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
                         rawValueExpr: rawArgExpr,
                         loweredValue: checkedArg,
-                        inferredType: ctx.env.eraseToRuntimeType(argType),
-                        targetType: ctx.env.eraseToRuntimeType(targetType),
+                        inferredType: ctx.program.env.eraseToRuntimeType(argType),
+                        targetType: ctx.program.env.eraseToRuntimeType(targetType),
                         isMutableBinding: false,
                         contextDesc: "newtype unwrap to '\(typeName)'",
                         ctx: &ctx
@@ -847,8 +847,8 @@ extension LilaTypeChecker {
                 } else {
                     (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                 }
-                if case .selfRef = rawExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                     )
                 }
                 if let origin = valIso {
@@ -856,7 +856,7 @@ extension LilaTypeChecker {
                         "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in struct field '\(name).\(label)'"
                     )
                 }
-                if containsLocalType(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in struct field '\(name).\(label)'"
                     )
                 }
@@ -896,8 +896,8 @@ extension LilaTypeChecker {
                 } else {
                     (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                 }
-                if case .selfRef = rawExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                     )
                 }
                 if let origin = valIso {
@@ -905,7 +905,7 @@ extension LilaTypeChecker {
                         "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in struct field '\(name).\(fieldDef.name)'"
                     )
                 }
-                if containsLocalType(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in struct field '\(name).\(fieldDef.name)'"
                     )
                 }
@@ -946,33 +946,33 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = objDef.name
-        if objDef.isIsolated && ctx.isInComptimeContext {
+        if objDef.isIsolated && ctx.callable.isInComptimeContext {
             throw LilaCompileError.comptimeUnsupportedOperation(
                 "isolated object '\(name)' cannot be constructed at compile time"
             )
         }
         if objDef.isSynchronized {
-            if ctx.isInComptimeContext {
+            if ctx.callable.isInComptimeContext {
                 throw LilaCompileError.comptimeUnsupportedOperation(
                     "synchronized object '\(name)' cannot be constructed at compile time"
                 )
             }
             try requirePureCall(calleeIsPure: false, operation: "constructing synchronized object '\(name)'", ctx: &ctx)
-        } else if ctx.activeTypeParams.isEmpty {
+        } else if ctx.callable.activeTypeParams.isEmpty {
             if objDef.initializer != nil {
                 let initKey = "init:\(objDef.callGraphID)"
-                ctx.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
-                ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: initKey)
+                ctx.program.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
+                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: initKey)
             } else {
                 for field in objDef.fields where field.defaultValue != nil {
                     let fKey = "fieldInit:\(objDef.callGraphID).\(field.name)"
-                    ctx.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fKey)
-                    ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: fKey)
+                    ctx.program.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fKey)
+                    ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: fKey)
                 }
             }
         }
         if let initDef = objDef.initializer {
-            if initDef.visibility == .private && ctx.currentObjectType != name {
+            if initDef.visibility == .private && ctx.callable.objectType != name {
                 throw LilaCompileError.inaccessibleMember(type: name, member: "init")
             }
             let (initEffects, initPure) = effectiveMemberEffects(initDef.annotations, on: objDef)
@@ -1076,8 +1076,8 @@ extension LilaTypeChecker {
                     } else {
                         (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
-                    if case .selfRef = rawExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = valIso {
@@ -1085,7 +1085,7 @@ extension LilaTypeChecker {
                             "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in object field '\(name).\(label)'"
                         )
                     }
-                    if containsLocalType(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                    if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                         throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in object field '\(name).\(label)'"
                         )
                     }
@@ -1121,8 +1121,8 @@ extension LilaTypeChecker {
                     } else {
                         (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
-                    if case .selfRef = rawExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                    if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                        throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                         )
                     }
                     if let origin = valIso {
@@ -1130,7 +1130,7 @@ extension LilaTypeChecker {
                             "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in object field '\(name).\(fieldDef.name)'"
                         )
                     }
-                    if containsLocalType(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                    if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                         throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in object field '\(name).\(fieldDef.name)'"
                         )
                     }

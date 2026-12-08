@@ -193,15 +193,15 @@ extension LilaTypeChecker {
         to expected: LilaType,
         ctx: inout CheckContext
     ) throws {
-        switch LilaStrictnessTracker.implicitNewtypeConversionSeverity(for: ctx.currentStrictness) {
+        switch LilaStrictnessTracker.implicitNewtypeConversionSeverity(for: ctx.callable.strictness) {
         case .off:
             return
         case .warning:
-            ctx.strictness.recordImplicitNewtypeConversionWarning(
+            ctx.program.strictness.recordImplicitNewtypeConversionWarning(
                 from: actual.descriptionName,
                 to: expected.descriptionName,
-                level: ctx.currentStrictness,
-                suppress: ctx.isCheckingMonomorphizedCopy
+                level: ctx.callable.strictness,
+                suppress: ctx.callable.isCheckingMonomorphizedCopy
             )
         case .error:
             throw LilaCompileError.strictnessImplicitNewtypeConversion(
@@ -219,7 +219,7 @@ extension LilaTypeChecker {
         if isTypeAssignable(actual, to: expected) {
             return
         }
-        if ctx.env.isImmediateNewtypeConversion(from: actual, to: expected) {
+        if ctx.program.env.isImmediateNewtypeConversion(from: actual, to: expected) {
             try checkImplicitNewtypeConversion(from: actual, to: expected, ctx: &ctx)
             return
         }
@@ -284,13 +284,13 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         guard let lifetime = annotations.lifetime else { return }
-        if !containsLocalType(returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+        if !containsLocalType(returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            returnType != .localComposite(.selfType) {
             throw LilaCompileError.invalidAnnotation(
                 "'@lifetime(...)' on '\(callableName)' requires a 'local' return type, found '\(returnType.descriptionName)'"
             )
         }
-        let returnIsMutable = containsLocalMutPtr(returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        let returnIsMutable = containsLocalMutPtr(returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         if lifetime.contains(where: { $0.isImmortal }) {
             guard lifetime.count == 1 else {
                 throw LilaCompileError.invalidAnnotation(
@@ -334,10 +334,10 @@ extension LilaTypeChecker {
                 let paramIsMutable: Bool = {
                     if param.isMutable { return true }
                     if let pk = param.type.pointerKind, pk.isMutable { return true }
-                    return containsLocalMutPtr(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                    return containsLocalMutPtr(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
                 }()
                 if src.isCopy {
-                    let isLocalParam = containsLocalType(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                    let isLocalParam = containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
                     guard isLocalParam else {
                         throw LilaCompileError.pointerError("'@lifetime(copy \(src.paramName))' on '\(callableName)' requires '\(src.paramName)' to have a 'view' or 'mut' local borrow type"
                         )
@@ -408,7 +408,7 @@ extension LilaTypeChecker {
         enforceGlobalBorrowLocks: Bool = true,
         ctx: CheckContext
     ) throws {
-        if ctx.isInComptimeContext {
+        if ctx.callable.isInComptimeContext {
             if required != .none {
                 throw LilaCompileError.comptimeUnsupportedOperation(
                     "\(operation) performs '\(required.description)' which is not allowed at compile time"
@@ -416,14 +416,14 @@ extension LilaTypeChecker {
             }
             return
         }
-        if ctx.currentIsPure && required != .none {
+        if ctx.callable.isPure && required != .none {
             throw LilaCompileError.pureViolation(reason: "cannot perform '\(required.description)' via \(operation)")
         }
-        guard required.isSubset(of: ctx.currentAllowedEffects) else {
+        guard required.isSubset(of: ctx.callable.allowedEffects) else {
             throw LilaCompileError.sideEffectNotPermitted(
                 operation: operation,
                 required: required.description,
-                allowed: ctx.currentAllowedEffects.description
+                allowed: ctx.callable.allowedEffects.description
             )
         }
         if enforceGlobalBorrowLocks {
@@ -432,7 +432,7 @@ extension LilaTypeChecker {
     }
 
     static func requirePureCall(calleeIsPure: Bool, operation: String, ctx: inout CheckContext) throws {
-        if ctx.currentIsPure && !calleeIsPure {
+        if ctx.callable.isPure && !calleeIsPure {
             throw LilaCompileError.pureViolation(reason: "pure function cannot call non-pure \(operation)")
         }
         if !calleeIsPure {
@@ -442,7 +442,7 @@ extension LilaTypeChecker {
 
     static func noteCapturedPointerMutation(name: String, ctx: inout CheckContext) throws {
         if ctx.closureCapturedVarNames.contains(name) {
-            if ctx.currentIsPure {
+            if ctx.callable.isPure {
                 throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
             }
             ctx.closureInferredImpure = true
@@ -458,12 +458,12 @@ extension LilaTypeChecker {
     ) throws {
         if depth == 0 && binding.isMutable {
             let verb = isWrite ? "modify" : "read"
-            if ctx.isInComptimeContext {
+            if ctx.callable.isInComptimeContext {
                 throw LilaCompileError.comptimeUnsupportedOperation(
                     "cannot \(verb) mutable global variable '\(name)' at compile time"
                 )
             }
-            if ctx.currentReturnType != nil {
+            if ctx.callable.returnType != nil {
                 try requireEffects(
                     LilaEffectSet(effects: [.state]),
                     operation: "\(isWrite ? "modifying" : "reading") mutable global variable '\(name)'",
@@ -472,13 +472,13 @@ extension LilaTypeChecker {
                 )
             }
         }
-        if isWrite && ctx.currentIsPure,
-           let paramDepth = ctx.currentParamScopeDepth,
+        if isWrite && ctx.callable.isPure,
+           let paramDepth = ctx.callable.paramScopeDepth,
            depth == paramDepth,
-           ctx.currentParamNames.contains(name) {
+           ctx.callable.paramNames.contains(name) {
             throw LilaCompileError.pureViolation(reason: "pure function cannot modify parameter '\(name)'")
         }
-        if isWrite && ctx.currentIsPure && ctx.closureCapturedVarNames.contains(name) {
+        if isWrite && ctx.callable.isPure && ctx.closureCapturedVarNames.contains(name) {
             throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
         }
     }
@@ -564,7 +564,7 @@ extension LilaTypeChecker {
         contextDesc: String,
         ctx: CheckContext
     ) throws {
-        guard ctx.currentIsolatedObjectName == nil && !ctx.isCheckingConfinedGenericContainer && ctx.activeTypeParams.isEmpty else {
+        guard ctx.callable.isolatedObjectName == nil && !ctx.callable.isCheckingConfinedGenericContainer && ctx.callable.activeTypeParams.isEmpty else {
             return
         }
         if let hit = containsIsolatedPtr(type, ctx: ctx) {
@@ -592,7 +592,7 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         for field in fields {
-            if containsIsolatedObject(field.type, env: ctx.env) {
+            if containsIsolatedObject(field.type, env: ctx.program.env) {
                 throw LilaCompileError.synchronizedObjectError(
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain an 'isolated object' inside a 'synchronized object' in v1"
                 )
@@ -602,18 +602,18 @@ extension LilaTypeChecker {
                     "field '\(objectName).\(field.name)' cannot contain '\(hit)' inside a 'synchronized object'"
                 )
             }
-            if let syncHit = containsSyncPtr(field.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if let syncHit = containsSyncPtr(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.synchronizedObjectError(
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain '\(syncHit)' inside a 'synchronized object'"
                 )
             }
-            if !satisfiesNoDeinit(field.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if !satisfiesNoDeinit(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.synchronizedObjectError(
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' is not allowed in a synchronized object: type must satisfy 'NoDeinit'"
                 )
             }
             if field.visibility == .private || field.visibility == .public {
-                if !isFrozenType(field.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                if !isFrozenType(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     let visStr = (field.visibility == .public) ? "public let" : "private let"
                     throw LilaCompileError.synchronizedObjectError(
                         "\(visStr) field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' must satisfy 'Frozen' (deeply immutable and thread-transferable)"

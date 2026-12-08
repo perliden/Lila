@@ -14,100 +14,70 @@ extension LilaTypeChecker {
         originalOperators: [LilaOperatorDecl],
         ctx: inout CheckContext
     ) throws -> LilaStmt? {
-        let scopeIdx = ctx.env.scopes.count - 1
-        guard let def = ctx.env.scopes[scopeIdx].unions[name] else {
+        let scopeIdx = ctx.program.env.scopes.count - 1
+        guard let def = ctx.program.env.scopes[scopeIdx].unions[name] else {
             throw LilaCompileError.undefinedType(name)
         }
         let unionDefault = annotations.effectiveEffects(default: LilaEffectSet.none)
         let unionIsPure = annotations.isPure
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
-            ctx.currentStrictness = ctx.declStrictness[name] ?? ctx.currentStrictness
-            if ctx.env.stdlibCanonicalNames.contains(name) {
-                ctx.isInsideStdlib = true
+            ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.callable.strictness
+            if ctx.program.env.stdlibCanonicalNames.contains(name) {
+                ctx.callable.isInsideStdlib = true
             }
             if !def.typeParams.isEmpty {
-                for tp in def.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                for tp in def.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
             }
             let selfType: LilaType = def.typeParams.isEmpty
                 ? .custom(name)
                 : .generic(name: name, args: def.typeParams.map { .custom($0.name) })
-            ctx.currentAssociatedTypes = def.associatedTypes
-            ctx.isInComptimeContext = false
+            ctx.callable.associatedTypes = def.associatedTypes
+            ctx.callable.isInComptimeContext = false
 
-            ctx.env.pushScope()
+            ctx.program.env.pushScope()
             defer { ctx.popScope() }
-            bindComptimeParams(def.typeParams, scopeIdx: ctx.env.scopes.count - 1, ctx: &ctx)
+            bindComptimeParams(def.typeParams, scopeIdx: ctx.program.env.scopes.count - 1, ctx: &ctx)
 
             var loweredMethods: [LilaObjectMethod] = []
             for rawMethod in originalMethods {
                 guard let methodDef = def.methods[rawMethod.name] else { continue }
                 let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
-                ctx.currentCallableKey = methodKey
-                ctx.isInsideSyncContext = false
-                ctx.currentSyncObjectName = nil
-                ctx.env.syncCallGraph.setDisplayName("\(name).\(methodDef.name)", for: methodKey)
-                ctx.currentReturnType = methodDef.returnType
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = .readOnly
-                ctx.initState = nil
-                ctx.activeLoopInitCheck = nil
-                ctx.movedVariables = []
-                ctx.activeLoopMovedCheck = nil
-                ctx.activeBorrowLocks = []
+                ctx.callable.key = methodKey
+                ctx.callable.isInsideSyncContext = false
+                ctx.callable.syncObjectName = nil
+                ctx.program.env.syncCallGraph.setDisplayName("\(name).\(methodDef.name)", for: methodKey)
+                ctx.callable.returnType = methodDef.returnType
+                ctx.callable.objectType = name
+                ctx.callable.selfType = selfType
+                ctx.callable.selfMode = .readOnly
+                ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = effectiveLifetimeSources(
+                ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: methodDef.annotations.lifetime,
                     isMethod: true,
                     isMutatingMethod: false,
                     returnType: methodDef.returnType,
-                    env: ctx.env,
-                    activeTypeParams: ctx.activeTypeParams
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams
                 )
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
-                ctx.isInComptimeBlockOrExpr = false
-                ctx.currentIsPure = methodDef.annotations.isPure || unionIsPure
-                ctx.currentAllowedEffects = ctx.currentIsPure ? .none : methodDef.annotations.effectiveEffects(default: unionDefault)
-                ctx.currentMethodMutatedSelf = false
-                let loweredBody: [LilaStmt]
-                if !methodDef.whereDecls.isEmpty {
-                    (loweredBody, _) = try checkCallableBodyWithWhere(
-                        whereDecls: methodDef.whereDecls,
-                        body: methodDef.body,
-                        enclosingDisplayName: "\(name).\(methodDef.name)",
-                        enclosingParams: methodDef.params,
-                        enclosingReturnType: methodDef.returnType,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        enclosingSelfMode: ctx.selfMode,
-                        discardEmittedDecls: !def.typeParams.isEmpty,
-                        ctx: &ctx
-                    )
-                } else {
-                    ctx.env.pushScope()
-                    defer { ctx.popScope() }
-                    let mScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentCallableScopeDepth = mScopeIdx
-                    ctx.currentParamNames = Set(methodDef.params.map(\.name))
-                    ctx.currentParamScopeDepth = mScopeIdx
-                    for param in methodDef.params {
-                        let isLocal = param.type.pointerKind?.isLocal ?? false
-                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(for: param, containsLocalAccess: isLocal)
-                        ctx.strictness.registerParameter(
-                            scopeDepth: mScopeIdx,
-                            name: param.name,
-                            callable: "\(name).\(methodDef.name)",
-                            type: param.type,
-                            level: ctx.currentStrictness
-                        )
-                    }
-                    loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
-                }
-                try enforceDefiniteReturn(body: loweredBody, returnType: methodDef.returnType, callableName: "\(name).\(methodDef.name)")
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.isInComptimeBlockOrExpr = false
+                ctx.callable.isPure = methodDef.annotations.isPure || unionIsPure
+                ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: unionDefault)
+                ctx.callable.methodMutatedSelf = false
+                let (loweredBody, _) = try checkCallableBody(
+                    body: methodDef.body,
+                    whereDecls: methodDef.whereDecls,
+                    displayName: "\(name).\(methodDef.name)",
+                    params: methodDef.params,
+                    returnType: methodDef.returnType,
+                    selfMode: ctx.callable.selfMode,
+                    discardEmittedWhereDecls: !def.typeParams.isEmpty,
+                    ctx: &ctx
+                )
                 let erasedParams = methodDef.params.map {
-                    LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
                 }
                 loweredMethods.append(LilaObjectMethod(
                     annotations: methodDef.annotations,
@@ -115,7 +85,7 @@ extension LilaTypeChecker {
                     isMutating: false,
                     name: methodDef.name,
                     params: erasedParams,
-                    returnType: ctx.env.eraseToRuntimeType(methodDef.returnType),
+                    returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),
                     body: loweredBody
                 ))
             }
@@ -125,64 +95,34 @@ extension LilaTypeChecker {
                 let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
                 guard let opDef = def.operators[key] else { continue }
                 let opKey = "op:\(def.callGraphID).\(opDef.op.mangledName)"
-                ctx.currentCallableKey = opKey
-                ctx.isInsideSyncContext = false
-                ctx.currentSyncObjectName = nil
-                ctx.env.syncCallGraph.setDisplayName("\(name).operator \(opDef.op.rawValue)", for: opKey)
-                ctx.currentReturnType = opDef.returnType
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = nil
-                ctx.currentIsolatedObjectName = nil
-                ctx.isInIsolatedMutableContext = false
-                ctx.initState = nil
-                ctx.activeLoopInitCheck = nil
-                ctx.movedVariables = []
-                ctx.activeLoopMovedCheck = nil
-                ctx.activeBorrowLocks = []
+                ctx.callable.key = opKey
+                ctx.callable.isInsideSyncContext = false
+                ctx.callable.syncObjectName = nil
+                ctx.program.env.syncCallGraph.setDisplayName("\(name).operator \(opDef.op.rawValue)", for: opKey)
+                ctx.callable.returnType = opDef.returnType
+                ctx.callable.objectType = name
+                ctx.callable.selfType = selfType
+                ctx.callable.selfMode = nil
+                ctx.callable.isolatedObjectName = nil
+                ctx.callable.isInIsolatedMutableContext = false
+                ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = nil
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
-                ctx.isInComptimeBlockOrExpr = false
-                ctx.currentIsPure = opDef.annotations.isPure || unionIsPure
-                ctx.currentAllowedEffects = ctx.currentIsPure ? .none : opDef.annotations.effectiveEffects(default: unionDefault)
-                let loweredBody: [LilaStmt]
-                if !opDef.whereDecls.isEmpty {
-                    (loweredBody, _) = try checkCallableBodyWithWhere(
-                        whereDecls: opDef.whereDecls,
-                        body: opDef.body,
-                        enclosingDisplayName: "\(name).operator \(opDef.op.rawValue)",
-                        enclosingParams: opDef.params,
-                        enclosingReturnType: opDef.returnType,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        discardEmittedDecls: !def.typeParams.isEmpty,
-                        ctx: &ctx
-                    )
-                } else {
-                    ctx.env.pushScope()
-                    defer { ctx.popScope() }
-                    let oScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentCallableScopeDepth = oScopeIdx
-                    ctx.currentParamNames = Set(opDef.params.map(\.name))
-                    ctx.currentParamScopeDepth = oScopeIdx
-                    for param in opDef.params {
-                        let isLocal = param.type.pointerKind?.isLocal ?? false
-                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(for: param, containsLocalAccess: isLocal)
-                        ctx.strictness.registerParameter(
-                            scopeDepth: oScopeIdx,
-                            name: param.name,
-                            callable: "\(name).operator \(opDef.op.rawValue)",
-                            type: param.type,
-                            level: ctx.currentStrictness
-                        )
-                    }
-                    loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
-                }
-                try enforceDefiniteReturn(body: loweredBody, returnType: opDef.returnType, callableName: "\(name).operator \(opDef.op.rawValue)")
+                ctx.callable.lifetime = nil
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.isInComptimeBlockOrExpr = false
+                ctx.callable.isPure = opDef.annotations.isPure || unionIsPure
+                ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: unionDefault)
+                let (loweredBody, _) = try checkCallableBody(
+                    body: opDef.body,
+                    whereDecls: opDef.whereDecls,
+                    displayName: "\(name).operator \(opDef.op.rawValue)",
+                    params: opDef.params,
+                    returnType: opDef.returnType,
+                    discardEmittedWhereDecls: !def.typeParams.isEmpty,
+                    ctx: &ctx
+                )
                 if def.typeParams.isEmpty {
-                    loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.env, checkedBody: loweredBody))
+                    loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.program.env, checkedBody: loweredBody))
                 }
             }
 
@@ -192,7 +132,7 @@ extension LilaTypeChecker {
             let erasedVariants = def.variants.map { variant in
                 LilaUnionVariant(
                     name: variant.name,
-                    fields: variant.fields.map { LilaStructField(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type)) }
+                    fields: variant.fields.map { LilaStructField(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type)) }
                 )
             }
             return .unionDecl(
@@ -219,36 +159,36 @@ extension LilaTypeChecker {
         originalOperators: [LilaOperatorDecl],
         ctx: inout CheckContext
     ) throws -> LilaStmt? {
-        let scopeIdx = ctx.env.scopes.count - 1
-        guard let def = ctx.env.scopes[scopeIdx].objects[name] else {
+        let scopeIdx = ctx.program.env.scopes.count - 1
+        guard let def = ctx.program.env.scopes[scopeIdx].objects[name] else {
             throw LilaCompileError.undefinedType(name)
         }
         let objDefault = annotations.effectiveEffects(default: LilaEffectSet.none)
         let objIsPure = annotations.isPure
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
-            ctx.currentStrictness = ctx.declStrictness[name] ?? ctx.currentStrictness
-            if ctx.env.stdlibCanonicalNames.contains(name) {
-                ctx.isInsideStdlib = true
+            ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.callable.strictness
+            if ctx.program.env.stdlibCanonicalNames.contains(name) {
+                ctx.callable.isInsideStdlib = true
             }
             if name.hasPrefix(LilaStdlibNames.threadsPrefix) {
-                ctx.isInsideStdThreadsModule = true
+                ctx.callable.isInsideStdThreadsModule = true
             }
             if !def.typeParams.isEmpty {
-                for tp in def.typeParams { ctx.activeTypeParams[tp.name] = tp.activeEntry }
+                for tp in def.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
             }
             let selfType: LilaType = def.typeParams.isEmpty
                 ? .custom(name)
                 : .generic(name: name, args: def.typeParams.map { .custom($0.name) })
-            ctx.currentAssociatedTypes = def.associatedTypes
-            ctx.isInComptimeContext = false
+            ctx.callable.associatedTypes = def.associatedTypes
+            ctx.callable.isInComptimeContext = false
 
             var pushedObjWhere = false
             var objWhereScopeIdx = -1
             if !def.whereDecls.isEmpty {
-                ctx.env.pushScope()
+                ctx.program.env.pushScope()
                 pushedObjWhere = true
-                objWhereScopeIdx = ctx.env.scopes.count - 1
+                objWhereScopeIdx = ctx.program.env.scopes.count - 1
                 ctx.whereCheckContext = WhereCheckContext(
                     enclosingDisplayName: name,
                     enclosingAllowedEffects: objDefault,
@@ -258,19 +198,19 @@ extension LilaTypeChecker {
                     minAllowedScopeDepth: objWhereScopeIdx,
                     enclosingDisplayName: name
                 )
-                let savedTPs = ctx.activeTypeParams
-                ctx.activeTypeParams = [:]
+                let savedTPs = ctx.callable.activeTypeParams
+                ctx.callable.activeTypeParams = [:]
                 let loweredWhere = try checkStatementListWithDeclarations(
                     def.whereDecls,
                     isTopLevelProgram: false,
                     isInteractiveRoot: false,
                     ctx: &ctx
                 )
-                ctx.activeTypeParams = savedTPs
+                ctx.callable.activeTypeParams = savedTPs
                 ctx.whereCheckContext = nil
                 ctx.whereCaptureGuard = nil
-                let whereInternalMonos = ctx.emittedMonoDeclsByDepth.removeValue(forKey: objWhereScopeIdx) ?? []
-                ctx.env.objectWhereScopes[name] = ctx.env.scopes[objWhereScopeIdx]
+                let whereInternalMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: objWhereScopeIdx) ?? []
+                ctx.program.env.objectWhereScopes[name] = ctx.program.env.scopes[objWhereScopeIdx]
                 persistWhereScopeSymbols(
                     scopeIdx: objWhereScopeIdx,
                     whereInternalMonos: whereInternalMonos,
@@ -280,38 +220,38 @@ extension LilaTypeChecker {
             }
             defer {
                 if pushedObjWhere {
-                    _ = ctx.emittedMonoDeclsByDepth.removeValue(forKey: objWhereScopeIdx)
+                    _ = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: objWhereScopeIdx)
                     ctx.popScope()
                 }
             }
 
-            ctx.env.pushScope()
+            ctx.program.env.pushScope()
             defer { ctx.popScope() }
-            bindComptimeParams(def.typeParams, scopeIdx: ctx.env.scopes.count - 1, ctx: &ctx)
+            bindComptimeParams(def.typeParams, scopeIdx: ctx.program.env.scopes.count - 1, ctx: &ctx)
 
             var loweredFields: [LilaObjectField] = []
             for field in def.fields {
                 var loweredDefault: LilaExpr? = nil
                 if let defaultExpr = field.defaultValue {
                     let fieldInitKey = "fieldInit:\(def.callGraphID).\(field.name)"
-                    ctx.currentCallableKey = fieldInitKey
-                    ctx.isInsideSyncContext = def.isSynchronized
-                    ctx.currentSyncObjectName = nil
+                    ctx.callable.key = fieldInitKey
+                    ctx.callable.isInsideSyncContext = def.isSynchronized
+                    ctx.callable.syncObjectName = nil
                     if def.isSynchronized {
-                        ctx.env.syncCallGraph.registerSyncContextNode(fieldInitKey, displayName: "\(name).\(field.name)")
+                        ctx.program.env.syncCallGraph.registerSyncContextNode(fieldInitKey, displayName: "\(name).\(field.name)")
                     } else {
-                        ctx.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fieldInitKey)
+                        ctx.program.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fieldInitKey)
                     }
-                    ctx.currentObjectType = nil
-                    ctx.currentSelfType = nil
-                    ctx.selfMode = nil
-                    ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
-                    ctx.isInIsolatedMutableContext = def.isIsolated
-                    ctx.initState = nil
-                    ctx.activeLoopInitCheck = nil
-                    ctx.isInStructDeinit = false
-                    ctx.currentAllowedEffects = .none
-                    ctx.currentIsPure = !def.isSynchronized
+                    ctx.callable.objectType = nil
+                    ctx.callable.selfType = nil
+                    ctx.callable.selfMode = nil
+                    ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
+                    ctx.callable.isInIsolatedMutableContext = def.isIsolated
+                    ctx.flow.initState = nil
+                    ctx.flow.activeLoopInitCheck = nil
+                    ctx.callable.isInStructDeinit = false
+                    ctx.callable.allowedEffects = .none
+                    ctx.callable.isPure = !def.isSynchronized
                     let expectedDefaultType = field.type.pointeeType ?? field.type
                     let (checkedDefault, defaultType, defaultIsolation) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
                     if let origin = defaultIsolation {
@@ -334,7 +274,7 @@ extension LilaTypeChecker {
                     visibility: field.visibility,
                     isMutable: field.isMutable,
                     name: field.name,
-                    type: ctx.env.eraseToRuntimeType(field.type),
+                    type: ctx.program.env.eraseToRuntimeType(field.type),
                     defaultValue: loweredDefault
                 ))
             }
@@ -342,28 +282,27 @@ extension LilaTypeChecker {
             var loweredInit: LilaObjectInit? = nil
             if let initDef = def.initializer {
                 let initKey = "init:\(def.callGraphID)"
-                ctx.currentCallableKey = initKey
-                ctx.isInsideSyncContext = def.isSynchronized
-                ctx.currentSyncObjectName = def.isSynchronized ? name : nil
+                ctx.callable.key = initKey
+                ctx.callable.isInsideSyncContext = def.isSynchronized
+                ctx.callable.syncObjectName = def.isSynchronized ? name : nil
                 if def.isSynchronized {
-                    ctx.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(name).init")
+                    ctx.program.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(name).init")
                 } else {
-                    ctx.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
+                    ctx.program.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
                 }
-                ctx.currentReturnType = .void
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = .initializing
-                ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
-                ctx.isInIsolatedMutableContext = def.isIsolated
-                ctx.activeBorrowLocks = []
+                ctx.callable.returnType = .void
+                ctx.callable.objectType = name
+                ctx.callable.selfType = selfType
+                ctx.callable.selfMode = .initializing
+                ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
+                ctx.callable.isInIsolatedMutableContext = def.isIsolated
+                ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = nil
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
-                ctx.isInComptimeBlockOrExpr = false
-                ctx.currentIsPure = initDef.annotations.isPure || objIsPure
-                ctx.currentAllowedEffects = ctx.currentIsPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
+                ctx.callable.lifetime = nil
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.isInComptimeBlockOrExpr = false
+                ctx.callable.isPure = initDef.annotations.isPure || objIsPure
+                ctx.callable.allowedEffects = ctx.callable.isPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
                 let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
                 let initStateVal = InitDefiniteState(
                     objectName: name,
@@ -372,56 +311,23 @@ extension LilaTypeChecker {
                     definitelyInitialized: defaultInitFields,
                     maybeAssignedLetFields: []
                 )
-                let loweredInitBody: [LilaStmt]
-                let finalInitState: InitDefiniteState?
-                if !initDef.whereDecls.isEmpty {
-                    (loweredInitBody, finalInitState) = try checkCallableBodyWithWhere(
-                        whereDecls: initDef.whereDecls,
-                        body: initDef.body,
-                        enclosingDisplayName: "\(name).init",
-                        enclosingParams: initDef.params,
-                        enclosingReturnType: .void,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        enclosingInitState: initStateVal,
-                        enclosingSelfMode: .initializing,
-                        discardEmittedDecls: !def.typeParams.isEmpty,
-                        ctx: &ctx
-                    )
-                    ctx.initState = nil
-                    ctx.activeLoopInitCheck = nil
-                } else {
-                    ctx.initState = initStateVal
-                    ctx.activeLoopInitCheck = nil
-                    ctx.env.pushScope()
-                    defer {
-                        ctx.popScope()
-                        ctx.initState = nil
-                        ctx.activeLoopInitCheck = nil
-                    }
-                    let initScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentCallableScopeDepth = initScopeIdx
-                    ctx.currentParamNames = Set(initDef.params.map(\.name))
-                    ctx.currentParamScopeDepth = initScopeIdx
-                    for param in initDef.params {
-                        let isLocal = param.type.pointerKind?.isLocal ?? false
-                        ctx.env.scopes[initScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(for: param, containsLocalAccess: isLocal)
-                        ctx.strictness.registerParameter(
-                            scopeDepth: initScopeIdx,
-                            name: param.name,
-                            callable: "\(name).init",
-                            type: param.type,
-                            level: ctx.currentStrictness
-                        )
-                    }
-                    loweredInitBody = try checkStatementList(initDef.body, ctx: &ctx)
-                    finalInitState = ctx.initState
-                }
+                let (loweredInitBody, finalInitState) = try checkCallableBody(
+                    body: initDef.body,
+                    whereDecls: initDef.whereDecls,
+                    displayName: "\(name).init",
+                    params: initDef.params,
+                    returnType: .void,
+                    initState: initStateVal,
+                    selfMode: .initializing,
+                    discardEmittedWhereDecls: !def.typeParams.isEmpty,
+                    enforceReturn: false,
+                    ctx: &ctx
+                )
                 if !branchAlwaysExits(initDef.body), let missing = finalInitState?.firstUninitializedField() {
                     throw LilaCompileError.uninitializedField(type: name, field: missing)
                 }
                 let erasedInitParams = initDef.params.map {
-                    LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
                 }
                 loweredInit = LilaObjectInit(
                     annotations: initDef.annotations,
@@ -434,52 +340,35 @@ extension LilaTypeChecker {
             var loweredDeinit: LilaObjectDeinit? = nil
             if let deinitDef = def.deinitDecl {
                 let deinitKey = "deinit:\(def.callGraphID)"
-                ctx.currentCallableKey = deinitKey
-                ctx.isInsideSyncContext = false
-                ctx.currentSyncObjectName = nil
-                ctx.env.syncCallGraph.setDisplayName("\(name).deinit", for: deinitKey)
-                ctx.currentReturnType = .void
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = .deinitializing
-                ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
-                ctx.isInIsolatedMutableContext = def.isIsolated
-                ctx.initState = nil
-                ctx.activeLoopInitCheck = nil
-                ctx.movedVariables = []
-                ctx.activeLoopMovedCheck = nil
-                ctx.activeBorrowLocks = []
+                ctx.callable.key = deinitKey
+                ctx.callable.isInsideSyncContext = false
+                ctx.callable.syncObjectName = nil
+                ctx.program.env.syncCallGraph.setDisplayName("\(name).deinit", for: deinitKey)
+                ctx.callable.returnType = .void
+                ctx.callable.objectType = name
+                ctx.callable.selfType = selfType
+                ctx.callable.selfMode = .deinitializing
+                ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
+                ctx.callable.isInIsolatedMutableContext = def.isIsolated
+                ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = nil
-                ctx.isInStructDeinit = false
-                ctx.enclosingLocalSelfContext = false
-                ctx.loopDepth = 0
-                ctx.isInComptimeBlockOrExpr = false
-                ctx.currentIsPure = deinitDef.annotations.isPure || objIsPure
-                ctx.currentAllowedEffects = ctx.currentIsPure ? .none : deinitDef.annotations.effectiveEffects(default: objDefault)
-                let loweredDeinitBody: [LilaStmt]
-                if !deinitDef.whereDecls.isEmpty {
-                    (loweredDeinitBody, _) = try checkCallableBodyWithWhere(
-                        whereDecls: deinitDef.whereDecls,
-                        body: deinitDef.body,
-                        enclosingDisplayName: "\(name).deinit",
-                        enclosingParams: [],
-                        enclosingReturnType: .void,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        enclosingSelfMode: .deinitializing,
-                        discardEmittedDecls: !def.typeParams.isEmpty,
-                        ctx: &ctx
-                    )
-                } else {
-                    ctx.env.pushScope()
-                    defer { ctx.popScope() }
-                    let dScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentCallableScopeDepth = dScopeIdx
-                    ctx.currentParamNames = []
-                    ctx.currentParamScopeDepth = dScopeIdx
-                    loweredDeinitBody = try checkStatementList(deinitDef.body, ctx: &ctx)
-                }
+                ctx.callable.lifetime = nil
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.enclosingLocalSelfContext = false
+                ctx.callable.isInComptimeBlockOrExpr = false
+                ctx.callable.isPure = deinitDef.annotations.isPure || objIsPure
+                ctx.callable.allowedEffects = ctx.callable.isPure ? .none : deinitDef.annotations.effectiveEffects(default: objDefault)
+                let (loweredDeinitBody, _) = try checkCallableBody(
+                    body: deinitDef.body,
+                    whereDecls: deinitDef.whereDecls,
+                    displayName: "\(name).deinit",
+                    params: [],
+                    returnType: .void,
+                    selfMode: .deinitializing,
+                    discardEmittedWhereDecls: !def.typeParams.isEmpty,
+                    enforceReturn: false,
+                    ctx: &ctx
+                )
                 loweredDeinit = LilaObjectDeinit(annotations: deinitDef.annotations, body: loweredDeinitBody)
             }
 
@@ -487,75 +376,45 @@ extension LilaTypeChecker {
             for rawMethod in originalMethods {
                 guard let methodDef = def.methods[rawMethod.name] else { continue }
                 let methodKey = "method:\(def.callGraphID).\(methodDef.name)"
-                ctx.currentCallableKey = methodKey
-                ctx.isInsideSyncContext = def.isSynchronized
-                ctx.currentSyncObjectName = def.isSynchronized ? name : nil
+                ctx.callable.key = methodKey
+                ctx.callable.isInsideSyncContext = def.isSynchronized
+                ctx.callable.syncObjectName = def.isSynchronized ? name : nil
                 if def.isSynchronized {
-                    ctx.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(name).\(methodDef.name)")
+                    ctx.program.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(name).\(methodDef.name)")
                 } else {
-                    ctx.env.syncCallGraph.setDisplayName("\(name).\(methodDef.name)", for: methodKey)
+                    ctx.program.env.syncCallGraph.setDisplayName("\(name).\(methodDef.name)", for: methodKey)
                 }
-                ctx.currentReturnType = methodDef.returnType
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = methodDef.isMutating ? .mutating : .readOnly
-                ctx.currentIsolatedObjectName = def.isIsolated ? name : nil
-                ctx.isInIsolatedMutableContext = def.isIsolated && methodDef.isMutating
-                ctx.initState = nil
-                ctx.activeLoopInitCheck = nil
-                ctx.movedVariables = []
-                ctx.activeLoopMovedCheck = nil
-                ctx.activeBorrowLocks = []
+                ctx.callable.returnType = methodDef.returnType
+                ctx.callable.objectType = name
+                ctx.callable.selfType = selfType
+                ctx.callable.selfMode = methodDef.isMutating ? .mutating : .readOnly
+                ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
+                ctx.callable.isInIsolatedMutableContext = def.isIsolated && methodDef.isMutating
+                ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = effectiveLifetimeSources(
+                ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: methodDef.annotations.lifetime,
                     isMethod: true,
                     isMutatingMethod: methodDef.isMutating,
                     returnType: methodDef.returnType,
-                    env: ctx.env,
-                    activeTypeParams: ctx.activeTypeParams
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams
                 )
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
-                ctx.isInComptimeBlockOrExpr = false
-                ctx.currentIsPure = methodDef.annotations.isPure || objIsPure
-                ctx.currentAllowedEffects = ctx.currentIsPure ? .none : methodDef.annotations.effectiveEffects(default: objDefault)
-                ctx.currentMethodMutatedSelf = false
-                let loweredBody: [LilaStmt]
-                if !methodDef.whereDecls.isEmpty {
-                    (loweredBody, _) = try checkCallableBodyWithWhere(
-                        whereDecls: methodDef.whereDecls,
-                        body: methodDef.body,
-                        enclosingDisplayName: "\(name).\(methodDef.name)",
-                        enclosingParams: methodDef.params,
-                        enclosingReturnType: methodDef.returnType,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        enclosingSelfMode: ctx.selfMode,
-                        discardEmittedDecls: !def.typeParams.isEmpty,
-                        ctx: &ctx
-                    )
-                } else {
-                    ctx.env.pushScope()
-                    defer { ctx.popScope() }
-                    let mScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentCallableScopeDepth = mScopeIdx
-                    ctx.currentParamNames = Set(methodDef.params.map(\.name))
-                    ctx.currentParamScopeDepth = mScopeIdx
-                    for param in methodDef.params {
-                        let isLocal = param.type.pointerKind?.isLocal ?? false
-                        ctx.env.scopes[mScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(for: param, containsLocalAccess: isLocal)
-                        ctx.strictness.registerParameter(
-                            scopeDepth: mScopeIdx,
-                            name: param.name,
-                            callable: "\(name).\(methodDef.name)",
-                            type: param.type,
-                            level: ctx.currentStrictness
-                        )
-                    }
-                    loweredBody = try checkStatementList(methodDef.body, ctx: &ctx)
-                }
-                try enforceDefiniteReturn(body: loweredBody, returnType: methodDef.returnType, callableName: "\(name).\(methodDef.name)")
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.isInComptimeBlockOrExpr = false
+                ctx.callable.isPure = methodDef.annotations.isPure || objIsPure
+                ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: objDefault)
+                ctx.callable.methodMutatedSelf = false
+                let (loweredBody, _) = try checkCallableBody(
+                    body: methodDef.body,
+                    whereDecls: methodDef.whereDecls,
+                    displayName: "\(name).\(methodDef.name)",
+                    params: methodDef.params,
+                    returnType: methodDef.returnType,
+                    selfMode: ctx.callable.selfMode,
+                    discardEmittedWhereDecls: !def.typeParams.isEmpty,
+                    ctx: &ctx
+                )
                 if methodDef.isMutating {
                     let reqMut = typespecRequiresMutatingMethod(
                         conformances: def.conformances,
@@ -564,17 +423,17 @@ extension LilaTypeChecker {
                         assocMap: allAssociatedTypes(for: selfType, ctx: ctx),
                         ctx: ctx
                     )
-                    ctx.strictness.checkMutatingMethodSelfUsage(
+                    ctx.program.strictness.checkMutatingMethodSelfUsage(
                         methodName: methodDef.name,
                         objectName: name,
-                        didMutateSelf: ctx.currentMethodMutatedSelf,
+                        didMutateSelf: ctx.callable.methodMutatedSelf,
                         requiresMutatingViaTypespec: reqMut,
-                        level: ctx.currentStrictness,
-                        suppress: ctx.isCheckingMonomorphizedCopy
+                        level: ctx.callable.strictness,
+                        suppress: ctx.callable.isCheckingMonomorphizedCopy
                     )
                 }
                 let erasedParams = methodDef.params.map {
-                    LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
+                    LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
                 }
                 loweredMethods.append(LilaObjectMethod(
                     annotations: methodDef.annotations,
@@ -582,7 +441,7 @@ extension LilaTypeChecker {
                     isMutating: methodDef.isMutating,
                     name: methodDef.name,
                     params: erasedParams,
-                    returnType: ctx.env.eraseToRuntimeType(methodDef.returnType),
+                    returnType: ctx.program.env.eraseToRuntimeType(methodDef.returnType),
                     body: loweredBody
                 ))
             }
@@ -592,64 +451,34 @@ extension LilaTypeChecker {
                 let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
                 guard let opDef = def.operators[key] else { continue }
                 let opKey = "op:\(def.callGraphID).\(opDef.op.mangledName)"
-                ctx.currentCallableKey = opKey
-                ctx.isInsideSyncContext = false
-                ctx.currentSyncObjectName = nil
-                ctx.env.syncCallGraph.setDisplayName("\(name).operator \(opDef.op.rawValue)", for: opKey)
-                ctx.currentReturnType = opDef.returnType
-                ctx.currentObjectType = name
-                ctx.currentSelfType = selfType
-                ctx.selfMode = nil
-                ctx.currentIsolatedObjectName = nil
-                ctx.isInIsolatedMutableContext = false
-                ctx.initState = nil
-                ctx.activeLoopInitCheck = nil
-                ctx.movedVariables = []
-                ctx.activeLoopMovedCheck = nil
-                ctx.activeBorrowLocks = []
+                ctx.callable.key = opKey
+                ctx.callable.isInsideSyncContext = false
+                ctx.callable.syncObjectName = nil
+                ctx.program.env.syncCallGraph.setDisplayName("\(name).operator \(opDef.op.rawValue)", for: opKey)
+                ctx.callable.returnType = opDef.returnType
+                ctx.callable.objectType = name
+                ctx.callable.selfType = selfType
+                ctx.callable.selfMode = nil
+                ctx.callable.isolatedObjectName = nil
+                ctx.callable.isInIsolatedMutableContext = false
+                ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = nil
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
-                ctx.isInComptimeBlockOrExpr = false
-                ctx.currentIsPure = opDef.annotations.isPure || objIsPure
-                ctx.currentAllowedEffects = ctx.currentIsPure ? .none : opDef.annotations.effectiveEffects(default: objDefault)
-                let loweredBody: [LilaStmt]
-                if !opDef.whereDecls.isEmpty {
-                    (loweredBody, _) = try checkCallableBodyWithWhere(
-                        whereDecls: opDef.whereDecls,
-                        body: opDef.body,
-                        enclosingDisplayName: "\(name).operator \(opDef.op.rawValue)",
-                        enclosingParams: opDef.params,
-                        enclosingReturnType: opDef.returnType,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        discardEmittedDecls: !def.typeParams.isEmpty,
-                        ctx: &ctx
-                    )
-                } else {
-                    ctx.env.pushScope()
-                    defer { ctx.popScope() }
-                    let oScopeIdx = ctx.env.scopes.count - 1
-                    ctx.currentCallableScopeDepth = oScopeIdx
-                    ctx.currentParamNames = Set(opDef.params.map(\.name))
-                    ctx.currentParamScopeDepth = oScopeIdx
-                    for param in opDef.params {
-                        let isLocal = param.type.pointerKind?.isLocal ?? false
-                        ctx.env.scopes[oScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(for: param, containsLocalAccess: isLocal)
-                        ctx.strictness.registerParameter(
-                            scopeDepth: oScopeIdx,
-                            name: param.name,
-                            callable: "\(name).operator \(opDef.op.rawValue)",
-                            type: param.type,
-                            level: ctx.currentStrictness
-                        )
-                    }
-                    loweredBody = try checkStatementList(opDef.body, ctx: &ctx)
-                }
-                try enforceDefiniteReturn(body: loweredBody, returnType: opDef.returnType, callableName: "\(name).operator \(opDef.op.rawValue)")
+                ctx.callable.lifetime = nil
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.isInComptimeBlockOrExpr = false
+                ctx.callable.isPure = opDef.annotations.isPure || objIsPure
+                ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: objDefault)
+                let (loweredBody, _) = try checkCallableBody(
+                    body: opDef.body,
+                    whereDecls: opDef.whereDecls,
+                    displayName: "\(name).operator \(opDef.op.rawValue)",
+                    params: opDef.params,
+                    returnType: opDef.returnType,
+                    discardEmittedWhereDecls: !def.typeParams.isEmpty,
+                    ctx: &ctx
+                )
                 if def.typeParams.isEmpty {
-                    loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.env, checkedBody: loweredBody))
+                    loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.program.env, checkedBody: loweredBody))
                 }
             }
 
@@ -720,18 +549,18 @@ extension LilaTypeChecker {
     }
 
     static func conformsToContiguous(_ type: LilaType, mutable: Bool, ctx: CheckContext) -> Bool {
-        if containsSyncPtr(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) != nil {
+        if containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
             return false
         }
         var base = unwrapPointerPointee(type)
         while case .localComposite(let inner) = base { base = inner }
         let targetSpec = mutable ? LilaStdlibNames.mutContiguous : LilaStdlibNames.contiguous
-        if case .custom(let name) = base, let boundOpt = ctx.activeTypeParams[name], let bound = boundOpt {
+        if case .custom(let name) = base, let boundOpt = ctx.callable.activeTypeParams[name], let bound = boundOpt {
             func exprImplies(_ expr: LilaTypespecExpr) -> Bool {
                 switch expr {
                 case .named(let sName, _):
                     if sName == targetSpec { return true }
-                    if let def = ctx.env.lookupTypespec(sName), let body = def.body {
+                    if let def = ctx.program.env.lookupTypespec(sName), let body = def.body {
                         return exprImplies(body)
                     }
                     return false

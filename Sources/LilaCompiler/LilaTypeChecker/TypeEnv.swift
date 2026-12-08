@@ -614,13 +614,6 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var syncCallGraph = SyncCallGraphTracker()
     public var objectWhereScopes: [String: LilaTypeScope] = [:]
 
-    static let emptyPlaceholder = LilaTypeEnv(emptyPlaceholder: ())
-
-    private init(emptyPlaceholder: ()) {
-        self.scopes = []
-        self.nextUniqueID = 0
-    }
-
     public init() {
         var rootScope = LilaTypeScope()
         let pureAnn = LilaAnnotations(sideEffects: nil, isPure: true)

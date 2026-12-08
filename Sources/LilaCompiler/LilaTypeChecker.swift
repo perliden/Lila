@@ -64,57 +64,11 @@ public enum LilaTypeChecker {
         var resolvedType: LilaType? = nil
     }
 
-    struct CheckContext {
+    final class ProgramCheckState {
         var env: LilaTypeEnv
-        var currentReturnType: LilaType? = nil
-        var currentObjectType: String? = nil
-        var currentSelfType: LilaType? = nil
-        var selfMode: LilaSelfMode? = nil
-        var loopDepth: Int = 0
-        var activeTypeParams: [String: LilaTypespecExpr?] = [:]
-        var currentAssociatedTypes: [String: LilaType] = [:]
-        var currentAllowedEffects: LilaEffectSet = .all
-        var currentIsPure: Bool = false
-        var currentParamNames: Set<String> = []
-        var currentParamScopeDepth: Int? = nil
-        var isInComptimeContext: Bool = false
-        var isInComptimeBlockOrExpr: Bool = false
-        var tryExpectedErrorType: LilaType? = nil
-        var currentMatchVisibleModuleNames: Set<String> = []
-        var movedVariables: Set<VarKey> = []
-        var bufTakeVariables: Set<VarKey> = []
-        var activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)? = nil
-        var initState: InitDefiniteState? = nil
-        var activeLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)? = nil
-        var isolatedVariables: [VarKey: IsolationOrigin] = [:]
-        var escapedVariables: [VarKey: String] = [:]
-        var currentCallableScopeDepth: Int? = nil
-        var isInStructDeinit: Bool = false
-        var structDeinitFields: Set<String> = []
-        var structDeinitFieldScopeDepth: Int? = nil
-        var enclosingLocalSelfContext: Bool = false
-        var iteratedPaths: [AccessPath] = []
-        var isCheckingAbstractComptimeFunction: Bool = false
-        var isInsideStdlib: Bool = false
-        var isInsideStdThreadsModule: Bool = false
-        var lastExprInvocationOrigin: InvocationOrigin? = nil
-        var lastExprContainsLocalAccess: Bool = false
-        var lastExprIsAbstractComptimeInvocation: Bool = false
-        var whereCaptureGuard: WhereCaptureGuard? = nil
-        var whereCheckContext: WhereCheckContext? = nil
-        var currentCallableKey: String? = nil
-        var currentSyncObjectName: String? = nil
-        var isInsideSyncContext: Bool = false
-        var currentIsolatedObjectName: String? = nil
-        var isInIsolatedMutableContext: Bool = false
-        var isCheckingConfinedGenericContainer: Bool = false
-        var currentStrictness: LilaStrictnessLevel = .easy
         var entryStrictness: LilaStrictnessLevel = .easy
         var declStrictness: [String: LilaStrictnessLevel] = [:]
         var topLevelComptimeStrictness: [Int: LilaStrictnessLevel] = [:]
-        var currentMethodMutatedSelf: Bool = false
-        var isCheckingMonomorphizedCopy: Bool = false
-        var currentLoopBodyScopeDepth: Int? = nil
         var strictness = LilaStrictnessTracker()
         var emittedMonoDeclsByDepth: [Int: [LilaStmt]] = [:]
         var activeMonoKeys: [String] = []
@@ -123,6 +77,92 @@ public enum LilaTypeChecker {
         var deferFunctionConstants: Bool = false
         var didDeferInstantiation: Bool = false
         var capabilitiesCache = CapabilitiesCache()
+        var closureCounter: Int = 0
+
+        init(env: LilaTypeEnv) {
+            self.env = env
+        }
+    }
+
+    struct CallableFrame {
+        var returnType: LilaType? = nil
+        var objectType: String? = nil
+        var selfType: LilaType? = nil
+        var selfMode: LilaSelfMode? = nil
+        var activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        var associatedTypes: [String: LilaType] = [:]
+        var allowedEffects: LilaEffectSet = .all
+        var isPure: Bool = false
+        var paramNames: Set<String> = []
+        var paramScopeDepth: Int? = nil
+        var scopeDepth: Int? = nil
+        var key: String? = nil
+        var lifetime: [LilaLifetimeSource]? = nil
+        var isInComptimeContext: Bool = false
+        var isInComptimeBlockOrExpr: Bool = false
+        var isCheckingAbstractComptimeFunction: Bool = false
+        var isInStructDeinit: Bool = false
+        var structDeinitFields: Set<String> = []
+        var structDeinitFieldScopeDepth: Int? = nil
+        var enclosingLocalSelfContext: Bool = false
+        var syncObjectName: String? = nil
+        var isInsideSyncContext: Bool = false
+        var isolatedObjectName: String? = nil
+        var isInIsolatedMutableContext: Bool = false
+        var isCheckingConfinedGenericContainer: Bool = false
+        var isInsideStdlib: Bool = false
+        var isInsideStdThreadsModule: Bool = false
+        var strictness: LilaStrictnessLevel = .easy
+        var methodMutatedSelf: Bool = false
+        var isCheckingMonomorphizedCopy: Bool = false
+    }
+
+    struct FlowState {
+        var movedVariables: Set<VarKey> = []
+        var bufTakeVariables: Set<VarKey> = []
+        var activeLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<VarKey>)? = nil
+        var initState: InitDefiniteState? = nil
+        var activeLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)? = nil
+        var isolatedVariables: [VarKey: IsolationOrigin] = [:]
+        var escapedVariables: [VarKey: String] = [:]
+        var activeBorrowLocks: [ActiveBorrowLock] = []
+        var loopDepth: Int = 0
+        var currentLoopBodyScopeDepth: Int? = nil
+        var iteratedPaths: [AccessPath] = []
+
+        mutating func resetForCallable() {
+            movedVariables = []
+            bufTakeVariables = []
+            activeLoopMovedCheck = nil
+            initState = nil
+            activeLoopInitCheck = nil
+            isolatedVariables = [:]
+            escapedVariables = [:]
+            activeBorrowLocks = []
+            loopDepth = 0
+            currentLoopBodyScopeDepth = nil
+            iteratedPaths = []
+        }
+
+        mutating func popScope(remainingScopeCount count: Int) {
+            isolatedVariables = isolatedVariables.filter { $0.key.scopeDepth < count }
+            escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
+            bufTakeVariables = bufTakeVariables.filter { $0.scopeDepth < count }
+            activeBorrowLocks.removeAll { $0.ownerScopeDepth >= count }
+        }
+    }
+
+    struct CheckContext {
+        let program: ProgramCheckState
+        var callable = CallableFrame()
+        var flow = FlowState()
+        var tryExpectedErrorType: LilaType? = nil
+        var currentMatchVisibleModuleNames: Set<String> = []
+        var lastExprInvocationOrigin: InvocationOrigin? = nil
+        var lastExprContainsLocalAccess: Bool = false
+        var lastExprIsAbstractComptimeInvocation: Bool = false
+        var whereCaptureGuard: WhereCaptureGuard? = nil
+        var whereCheckContext: WhereCheckContext? = nil
         var isCheckingLocalClosureArg: Bool = false
         var closureCapturedVarNames: Set<String> = []
         var closureCapturedPaths: [[String]: String] = [:]
@@ -131,60 +171,28 @@ public enum LilaTypeChecker {
         var pendingStatementWhereDecls: [String: PendingStmtWhereDecl] = [:]
         var emittedStatementWhereStmts: [LilaStmt] = []
         var pendingWhereMovedVars: Set<String> = []
-        var closureCounter: Int = 0
-        var activeBorrowLocks: [ActiveBorrowLock] = []
         var lastExprProvenance: [ProvenanceRoot] = []
         var isCheckingMemberAccessBase: Bool = false
-        var currentCallableLifetime: [LilaLifetimeSource]? = nil
+
+        init(env: LilaTypeEnv) {
+            self.program = ProgramCheckState(env: env)
+        }
 
         mutating func popScope() {
-            let poppedDepth = env.scopes.count - 1
-            if !isCheckingMonomorphizedCopy {
-                strictness.finalizeScopes(atOrAbove: poppedDepth, suppress: false)
+            let poppedDepth = program.env.scopes.count - 1
+            if !callable.isCheckingMonomorphizedCopy {
+                program.strictness.finalizeScopes(atOrAbove: poppedDepth, suppress: false)
             }
-            env.popScope()
-            let count = env.scopes.count
-            isolatedVariables = isolatedVariables.filter { $0.key.scopeDepth < count }
-            escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
-            bufTakeVariables = bufTakeVariables.filter { $0.scopeDepth < count }
-            activeBorrowLocks.removeAll { $0.ownerScopeDepth >= count }
+            program.env.popScope()
+            flow.popScope(remainingScopeCount: program.env.scopes.count)
         }
 
         func saveState() -> SavedContextState {
-            var copy = self
-            copy.env = .emptyPlaceholder
-            copy.declStrictness = [:]
-            copy.topLevelComptimeStrictness = [:]
-            copy.strictness = LilaStrictnessTracker()
-            copy.emittedMonoDeclsByDepth = [:]
-            copy.activeMonoKeys = []
-            return copy
+            self
         }
 
         mutating func restoreState(_ saved: SavedContextState) {
-            let currentEnv = env
-            let currentEntryStrictness = entryStrictness
-            let currentDeclStrictness = declStrictness
-            let currentTopLevelComptimeStrictness = topLevelComptimeStrictness
-            let currentStrictness = strictness
-            let currentEmittedMonoDeclsByDepth = emittedMonoDeclsByDepth
-            let currentActiveMonoKeys = activeMonoKeys
-            let currentDeferFunctionConstants = deferFunctionConstants
-            let currentDidDeferInstantiation = didDeferInstantiation
-            let currentCapabilitiesCache = capabilitiesCache
-            let currentClosureCounter = closureCounter
             self = saved
-            env = currentEnv
-            entryStrictness = currentEntryStrictness
-            declStrictness = currentDeclStrictness
-            topLevelComptimeStrictness = currentTopLevelComptimeStrictness
-            strictness = currentStrictness
-            emittedMonoDeclsByDepth = currentEmittedMonoDeclsByDepth
-            activeMonoKeys = currentActiveMonoKeys
-            deferFunctionConstants = currentDeferFunctionConstants
-            didDeferInstantiation = currentDidDeferInstantiation
-            capabilitiesCache = currentCapabilitiesCache
-            closureCounter = currentClosureCounter
         }
 
         mutating func resetStatementWhereState() {
@@ -200,20 +208,20 @@ public enum LilaTypeChecker {
         }
 
         mutating func withMonomorphizedBody<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
-            let savedStrictness = strictness
-            strictness = LilaStrictnessTracker()
-            defer { strictness = savedStrictness }
+            let savedStrictness = program.strictness
+            program.strictness = LilaStrictnessTracker()
+            defer { program.strictness = savedStrictness }
             return try withSavedState { ctx in
-                ctx.isCheckingMonomorphizedCopy = true
+                ctx.callable.isCheckingMonomorphizedCopy = true
                 ctx.resetStatementWhereState()
                 ctx.whereCaptureGuard = nil
                 ctx.whereCheckContext = nil
                 ctx.closureCapturedVarNames = []
                 ctx.closureCapturedPaths = [:]
                 ctx.isCheckingLocalClosureArg = false
-                ctx.currentIsolatedObjectName = nil
-                ctx.isInIsolatedMutableContext = false
-                ctx.isCheckingConfinedGenericContainer = false
+                ctx.callable.isolatedObjectName = nil
+                ctx.callable.isInIsolatedMutableContext = false
+                ctx.callable.isCheckingConfinedGenericContainer = false
                 return try body(&ctx)
             }
         }
@@ -225,27 +233,27 @@ public enum LilaTypeChecker {
         loweredWhereDecls: [LilaStmt],
         ctx: inout CheckContext
     ) {
-        let scope = ctx.env.scopes[scopeIdx]
+        let scope = ctx.program.env.scopes[scopeIdx]
         for (sName, sDef) in scope.structs where sDef.typeParams.isEmpty {
-            ctx.env.instantiatedStructs[sName] = sDef
+            ctx.program.env.instantiatedStructs[sName] = sDef
         }
         for (uName, uDef) in scope.unions where uDef.typeParams.isEmpty {
-            ctx.env.instantiatedUnions[uName] = uDef
+            ctx.program.env.instantiatedUnions[uName] = uDef
         }
         for (oName, oDef) in scope.objects where oDef.typeParams.isEmpty {
-            ctx.env.instantiatedObjects[oName] = oDef
+            ctx.program.env.instantiatedObjects[oName] = oDef
         }
         for (nName, nDef) in scope.newtypes {
-            ctx.env.persistedNewtypes[nName] = nDef
+            ctx.program.env.persistedNewtypes[nName] = nDef
         }
         for (_, fSig) in scope.functions where fSig.typeParams.isEmpty && !fSig.params.contains(where: \.isComptime) {
-            ctx.env.instantiatedFunctions[fSig.canonicalName] = fSig
-            if fSig.isComptime, ctx.env.comptimeFunctions[fSig.canonicalName] == nil {
-                ctx.env.comptimeFunctions[fSig.canonicalName] = fSig
+            ctx.program.env.instantiatedFunctions[fSig.canonicalName] = fSig
+            if fSig.isComptime, ctx.program.env.comptimeFunctions[fSig.canonicalName] == nil {
+                ctx.program.env.comptimeFunctions[fSig.canonicalName] = fSig
             }
         }
-        ctx.emittedMonoDeclsByDepth[0, default: []].append(contentsOf: whereInternalMonos)
-        ctx.emittedMonoDeclsByDepth[0, default: []].append(contentsOf: loweredWhereDecls)
+        ctx.program.emittedMonoDeclsByDepth[0, default: []].append(contentsOf: whereInternalMonos)
+        ctx.program.emittedMonoDeclsByDepth[0, default: []].append(contentsOf: loweredWhereDecls)
     }
 
     struct LValueInfo {
@@ -262,13 +270,13 @@ public enum LilaTypeChecker {
             case .subscriptAccess(let inner, _):
                 current = inner
             case .variable(let name):
-                if let (_, depth) = ctx.env.lookupVariableWithDepth(name) {
-                    ctx.strictness.markVariableMutated(scopeDepth: depth, name: name)
+                if let (_, depth) = ctx.program.env.lookupVariableWithDepth(name) {
+                    ctx.program.strictness.markVariableMutated(scopeDepth: depth, name: name)
                 }
                 return
             case .selfRef:
-                if ctx.selfMode == .mutating {
-                    ctx.currentMethodMutatedSelf = true
+                if ctx.callable.selfMode == .mutating {
+                    ctx.callable.methodMutatedSelf = true
                 }
                 return
             default:
@@ -347,12 +355,12 @@ public enum LilaTypeChecker {
         env.moduleTree = resolved.moduleTree
         env.stdlibCanonicalNames = resolved.stdlibCanonicalNames
         var ctx = CheckContext(env: env)
-        ctx.declStrictness = resolved.declStrictness
-        ctx.entryStrictness = resolved.entryStrictness
-        ctx.currentStrictness = resolved.entryStrictness
+        ctx.program.declStrictness = resolved.declStrictness
+        ctx.program.entryStrictness = resolved.entryStrictness
+        ctx.callable.strictness = resolved.entryStrictness
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
         for (idx, level) in resolved.comptimeBlockStrictness {
-            ctx.topLevelComptimeStrictness[comptimeOffset + idx] = level
+            ctx.program.topLevelComptimeStrictness[comptimeOffset + idx] = level
         }
 
         let allInputDecls = resolved.moduleConstStmts + resolved.entryGlobalStmts + resolved.otherDeclStmts
@@ -361,29 +369,29 @@ public enum LilaTypeChecker {
             isTopLevelProgram: true,
             ctx: &ctx
         )
-        ctx.strictness.finalizeScopes(atOrAbove: 0, suppress: false)
+        ctx.program.strictness.finalizeScopes(atOrAbove: 0, suppress: false)
 
         try verifyPublicSignatures(
             tree: resolved.moduleTree,
-            env: ctx.env,
+            env: ctx.program.env,
             canonicalAliasTargets: resolved.canonicalAliasTargets
         )
-        try verifySynchronizedDeadlockFreedom(env: ctx.env)
+        try verifySynchronizedDeadlockFreedom(env: ctx.program.env)
 
-        if let strictErr = ctx.strictness.errors.first {
+        if let strictErr = ctx.program.strictness.errors.first {
             throw strictErr
         }
 
         var mainName: String? = nil
         var mainReturnType: LilaType = .void
         if requireEntryFile {
-            guard let mainSig = ctx.env.scopes[0].functions["main"] else {
+            guard let mainSig = ctx.program.env.scopes[0].functions["main"] else {
                 if let entryID = resolved.moduleTree.entryModuleID,
                    let decl = resolved.moduleTree.nodes[entryID].declarations["main"],
                    decl.kind != .funcDecl {
                     throw LilaCompileError.invalidEntryPoint("'main' must be a 'fn' declared directly at the top level of the entry file")
                 }
-                if ctx.env.scopes[0].functionAliases["main"] != nil {
+                if ctx.program.env.scopes[0].functionAliases["main"] != nil {
                     throw LilaCompileError.invalidEntryPoint("'main' must be a 'fn' declared directly at the top level of the entry file")
                 }
                 throw LilaCompileError.missingEntryPoint("main")
@@ -406,8 +414,8 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
-        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
-        return (lowered, mainName, mainReturnType, resolved.warnings + ctx.strictness.warnings)
+        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.program.env)
+        return (lowered, mainName, mainReturnType, resolved.warnings + ctx.program.strictness.warnings)
     }
 
     /// Type-checks and lowers interactive REPL statements against an existing `LilaTypeEnv`.
@@ -444,13 +452,13 @@ public enum LilaTypeChecker {
         var preludeLowered: [LilaStmt] = []
         if let preludeProg {
             warnings.append(contentsOf: preludeProg.warnings)
-            ctx.env.moduleTree = preludeProg.moduleTree
-            ctx.env.stdlibCanonicalNames.formUnion(preludeProg.stdlibCanonicalNames)
-            ctx.declStrictness.merge(preludeProg.declStrictness) { _, new in new }
-            ctx.entryStrictness = preludeProg.entryStrictness
-            ctx.currentStrictness = preludeProg.entryStrictness
+            ctx.program.env.moduleTree = preludeProg.moduleTree
+            ctx.program.env.stdlibCanonicalNames.formUnion(preludeProg.stdlibCanonicalNames)
+            ctx.program.declStrictness.merge(preludeProg.declStrictness) { _, new in new }
+            ctx.program.entryStrictness = preludeProg.entryStrictness
+            ctx.callable.strictness = preludeProg.entryStrictness
             let preludeOffset = preludeProg.moduleConstStmts.count + preludeProg.entryGlobalStmts.count
-            ctx.topLevelComptimeStrictness = Dictionary(
+            ctx.program.topLevelComptimeStrictness = Dictionary(
                 uniqueKeysWithValues: preludeProg.comptimeBlockStrictness.map { (preludeOffset + $0.key, $0.value) }
             )
             let preludeAll = preludeProg.moduleConstStmts + preludeProg.entryGlobalStmts + preludeProg.otherDeclStmts
@@ -461,48 +469,48 @@ public enum LilaTypeChecker {
             )
             try verifyPublicSignatures(
                 tree: preludeProg.moduleTree,
-                env: ctx.env,
+                env: ctx.program.env,
                 canonicalAliasTargets: preludeProg.canonicalAliasTargets
             )
         }
 
         warnings.append(contentsOf: turnProg.warnings)
-        ctx.env.moduleTree = turnProg.moduleTree
-        ctx.env.stdlibCanonicalNames.formUnion(turnProg.stdlibCanonicalNames)
-        ctx.declStrictness.merge(turnProg.declStrictness) { _, new in new }
-        ctx.entryStrictness = turnProg.entryStrictness
-        ctx.currentStrictness = turnProg.entryStrictness
+        ctx.program.env.moduleTree = turnProg.moduleTree
+        ctx.program.env.stdlibCanonicalNames.formUnion(turnProg.stdlibCanonicalNames)
+        ctx.program.declStrictness.merge(turnProg.declStrictness) { _, new in new }
+        ctx.program.entryStrictness = turnProg.entryStrictness
+        ctx.callable.strictness = turnProg.entryStrictness
         let turnOffset = turnProg.moduleConstStmts.count + turnProg.entryGlobalStmts.count
-        ctx.topLevelComptimeStrictness = Dictionary(
+        ctx.program.topLevelComptimeStrictness = Dictionary(
             uniqueKeysWithValues: turnProg.comptimeBlockStrictness.map { (turnOffset + $0.key, $0.value) }
         )
         let turnAll = turnProg.moduleConstStmts + turnProg.entryGlobalStmts + turnProg.otherDeclStmts
         var lowered = try checkStatementList(turnAll, isInteractiveRoot: true, ctx: &ctx)
         try verifyPublicSignatures(
             tree: turnProg.moduleTree,
-            env: ctx.env,
+            env: ctx.program.env,
             canonicalAliasTargets: turnProg.canonicalAliasTargets
         )
-        try verifySynchronizedDeadlockFreedom(env: ctx.env)
-        if let strictErr = ctx.strictness.errors.first {
+        try verifySynchronizedDeadlockFreedom(env: ctx.program.env)
+        if let strictErr = ctx.program.strictness.errors.first {
             throw strictErr
         }
         lowered = preludeLowered + lowered
         for stmt in lowered {
             if case .funcDecl(_, _, isComptime: true, _, _, _, _, _, _) = stmt {
-                ctx.env.cachedComptimeDecls.append(stmt)
+                ctx.program.env.cachedComptimeDecls.append(stmt)
             }
         }
-        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.env)
+        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.program.env)
         for stmt in lowered {
             switch stmt {
             case .letDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl:
-                ctx.env.cachedComptimeDecls.append(stmt)
+                ctx.program.env.cachedComptimeDecls.append(stmt)
             default:
                 break
             }
         }
-        return (lowered, ctx.env, warnings + ctx.strictness.warnings)
+        return (lowered, ctx.program.env, warnings + ctx.program.strictness.warnings)
     }
 
 }

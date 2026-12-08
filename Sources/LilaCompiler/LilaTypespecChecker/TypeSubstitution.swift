@@ -163,10 +163,10 @@ extension LilaTypeChecker {
         case .associated(let base, let member):
             let resolvedBase = try resolveAssociatedType(base, ctx: ctx)
             if resolvedBase == .selfType {
-                if let bound = ctx.currentAssociatedTypes[member] {
+                if let bound = ctx.callable.associatedTypes[member] {
                     return bound
                 }
-                if let selfType = ctx.currentSelfType {
+                if let selfType = ctx.callable.selfType {
                     return try resolveAssociatedType(.associated(base: selfType, member: member), ctx: ctx)
                 }
                 throw LilaCompileError.selfTypeOutsideTypeContext

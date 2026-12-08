@@ -18,7 +18,7 @@ extension LilaTypeChecker {
     ) throws {
         // 1. Validate & verify inline conformances on newtypes, structs, unions, and objects.
         for ntName in newtypeNames {
-            guard let nt = ctx.env.scopes[scopeIdx].newtypes[ntName] else { continue }
+            guard let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] else { continue }
             try validateAndVerifyTypeConformances(
                 type: .custom(ntName),
                 typeParams: [],
@@ -27,13 +27,13 @@ extension LilaTypeChecker {
             )
         }
         for stName in structNames {
-            guard let st = ctx.env.scopes[scopeIdx].structs[stName] else { continue }
+            guard let st = ctx.program.env.scopes[scopeIdx].structs[stName] else { continue }
             let targetType: LilaType = st.typeParams.isEmpty
                 ? .custom(stName)
                 : .generic(name: stName, args: st.typeParams.map { .custom($0.name) })
             var innerCtx = ctx
-            for tp in st.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
-            innerCtx.currentSelfType = targetType
+            for tp in st.typeParams { innerCtx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.callable.selfType = targetType
             try validateAndVerifyTypeConformances(
                 type: targetType,
                 typeParams: st.typeParams,
@@ -42,13 +42,13 @@ extension LilaTypeChecker {
             )
         }
         for uName in unionNames {
-            guard let u = ctx.env.scopes[scopeIdx].unions[uName] else { continue }
+            guard let u = ctx.program.env.scopes[scopeIdx].unions[uName] else { continue }
             let targetType: LilaType = u.typeParams.isEmpty
                 ? .custom(uName)
                 : .generic(name: uName, args: u.typeParams.map { .custom($0.name) })
             var innerCtx = ctx
-            for tp in u.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
-            innerCtx.currentSelfType = targetType
+            for tp in u.typeParams { innerCtx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.callable.selfType = targetType
             try validateAndVerifyTypeConformances(
                 type: targetType,
                 typeParams: u.typeParams,
@@ -57,14 +57,14 @@ extension LilaTypeChecker {
             )
         }
         for objName in objectNames {
-            guard let obj = ctx.env.scopes[scopeIdx].objects[objName] else { continue }
+            guard let obj = ctx.program.env.scopes[scopeIdx].objects[objName] else { continue }
             let targetType: LilaType = obj.typeParams.isEmpty
                 ? .custom(objName)
                 : .generic(name: objName, args: obj.typeParams.map { .custom($0.name) })
             var innerCtx = ctx
-            for tp in obj.typeParams { innerCtx.activeTypeParams[tp.name] = tp.activeEntry }
-            innerCtx.currentSelfType = targetType
-            innerCtx.currentAssociatedTypes = obj.associatedTypes
+            for tp in obj.typeParams { innerCtx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+            innerCtx.callable.selfType = targetType
+            innerCtx.callable.associatedTypes = obj.associatedTypes
             try validateAndVerifyTypeConformances(
                 type: targetType,
                 typeParams: obj.typeParams,
@@ -94,11 +94,11 @@ extension LilaTypeChecker {
         let baseName = baseTypeName(of: type) ?? typeDisplay
 
         for ref in conformances {
-            guard let specDef = ctx.env.lookupTypespec(ref.name) else {
-                if ctx.env.lookupStruct(ref.name) != nil ||
-                   ctx.env.lookupUnion(ref.name) != nil ||
-                   ctx.env.lookupObject(ref.name) != nil ||
-                   ctx.env.lookupNewtype(ref.name) != nil ||
+            guard let specDef = ctx.program.env.lookupTypespec(ref.name) else {
+                if ctx.program.env.lookupStruct(ref.name) != nil ||
+                   ctx.program.env.lookupUnion(ref.name) != nil ||
+                   ctx.program.env.lookupObject(ref.name) != nil ||
+                   ctx.program.env.lookupNewtype(ref.name) != nil ||
                    LilaType.builtInTypeNames.contains(ref.name) {
                     throw LilaCompileError.expectedTypespec(ref.name)
                 }
@@ -120,7 +120,7 @@ extension LilaTypeChecker {
             }
 
             // Union typespecs cannot be directly implemented
-            if let body = specDef.body, isUnionRoot(body, env: ctx.env) {
+            if let body = specDef.body, isUnionRoot(body, env: ctx.program.env) {
                 throw LilaCompileError.cannotImplementUnionTypespec(typespec: ref.name)
             }
 
@@ -135,7 +135,7 @@ extension LilaTypeChecker {
             let specMap = typeParamSubstitutionMap(specDef.typeParams, args: ref.typeArgs)
             for (i, tp) in specDef.typeParams.enumerated() {
                 let arg = ref.typeArgs[i]
-                if arg == .void || ctx.env.eraseToRuntimeType(arg) == .void {
+                if arg == .void || ctx.program.env.eraseToRuntimeType(arg) == .void {
                     throw LilaCompileError.typeMismatch(expected: "non-Void type", actual: "Void")
                 }
                 if let constraint = tp.constraint {
@@ -321,16 +321,16 @@ extension LilaTypeChecker {
                 isMethod: true,
                 isMutatingMethod: methodReq.isMutating,
                 returnType: methodReq.returnType,
-                env: ctx.env,
-                activeTypeParams: ctx.activeTypeParams
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
             )
             let implLifetime = effectiveLifetimeSources(
                 explicit: impl.annotations.lifetime,
                 isMethod: true,
                 isMutatingMethod: impl.isMutating,
                 returnType: impl.returnType,
-                env: ctx.env,
-                activeTypeParams: ctx.activeTypeParams
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
             )
             if let implSources = implLifetime {
                 guard let reqSources = reqLifetime else {
@@ -443,7 +443,7 @@ extension LilaTypeChecker {
                         reason: "operator '\(opReq.op.rawValue)' must be '@pure'"
                     )
                 }
-            } else if let builtIn = builtInOperatorSignature(for: type, op: opReq.op, arity: opReq.params.count, env: ctx.env) {
+            } else if let builtIn = builtInOperatorSignature(for: type, op: opReq.op, arity: opReq.params.count, env: ctx.program.env) {
                 if builtIn.params != reqParamTypes || builtIn.returnType != opReq.returnType {
                     throw LilaCompileError.conformanceViolation(
                         type: type.descriptionName,
@@ -507,7 +507,7 @@ extension LilaTypeChecker {
         case .named(let name, let args):
             if visited.contains(name) { return }
             let subArgs = args.map { resolveReqType($0) }
-            if let def = ctx.env.lookupTypespec(name) {
+            if let def = ctx.program.env.lookupTypespec(name) {
                 if def.isBuiltIn && def.isSealed {
                     reqs.unions.append(.named(name: name, typeArgs: subArgs))
                     return
@@ -537,7 +537,7 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) -> Bool {
         for ref in conformances {
-            guard let specDef = ctx.env.lookupTypespec(ref.name),
+            guard let specDef = ctx.program.env.lookupTypespec(ref.name),
                   let body = specDef.body else { continue }
             let specMap = typeParamSubstitutionMap(specDef.typeParams, args: ref.typeArgs)
             var reqs = FlattenedRequirements()
@@ -601,20 +601,20 @@ extension LilaTypeChecker {
         var result: [String: LilaType] = [:]
         switch type {
         case .custom(let name):
-            if let obj = ctx.env.lookupObject(name) {
+            if let obj = ctx.program.env.lookupObject(name) {
                 for (k, v) in obj.associatedTypes { result[k] = v }
             }
-            if let u = ctx.env.lookupUnion(name) {
+            if let u = ctx.program.env.lookupUnion(name) {
                 for (k, v) in u.associatedTypes { result[k] = v }
             }
         case .generic(let name, let args):
-            if let obj = ctx.env.lookupObject(name) {
+            if let obj = ctx.program.env.lookupObject(name) {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 for (k, v) in obj.associatedTypes {
                     result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
                 }
             }
-            if let u = ctx.env.lookupUnion(name) {
+            if let u = ctx.program.env.lookupUnion(name) {
                 let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 for (k, v) in u.associatedTypes {
                     result[k] = substituteTypeRaw(v, map: subMap, selfType: type)
@@ -633,23 +633,23 @@ extension LilaTypeChecker {
     ) -> (visibility: LilaVisibility, isMutable: Bool, type: LilaType)? {
         switch type {
         case .custom(let typeName):
-            if let st = ctx.env.lookupStruct(typeName),
+            if let st = ctx.program.env.lookupStruct(typeName),
                let f = st.fields.first(where: { $0.name == name }) {
                 return (.public, true, f.type)
             }
-            if let obj = ctx.env.lookupObject(typeName),
+            if let obj = ctx.program.env.lookupObject(typeName),
                let f = obj.fields.first(where: { $0.name == name }) {
                 return (f.visibility, f.isMutable, f.type)
             }
             return nil
         case .generic(let typeName, let args):
-            if let st = ctx.env.lookupStruct(typeName),
+            if let st = ctx.program.env.lookupStruct(typeName),
                let f = st.fields.first(where: { $0.name == name }) {
                 let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
                 let t = substituteTypeRaw(f.type, map: subMap, selfType: type)
                 return (.public, true, t)
             }
-            if let obj = ctx.env.lookupObject(typeName),
+            if let obj = ctx.program.env.lookupObject(typeName),
                let f = obj.fields.first(where: { $0.name == name }) {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let t = substituteTypeRaw(f.type, map: subMap, selfType: type)
@@ -668,16 +668,16 @@ extension LilaTypeChecker {
     ) -> (method: LilaObjectMethod, effectiveEffects: LilaEffectSet, isPure: Bool)? {
         switch type {
         case .custom(let typeName):
-            if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
+            if let obj = ctx.program.env.lookupObject(typeName), let m = obj.methods[name] {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (m, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
-            if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
+            if let u = ctx.program.env.lookupUnion(typeName), let m = u.methods[name] {
                 let uDefault = u.annotations.effectiveEffects(default: .none)
                 return (m, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
             }
         case .generic(let typeName, let args):
-            if let obj = ctx.env.lookupObject(typeName), let m = obj.methods[name] {
+            if let obj = ctx.program.env.lookupObject(typeName), let m = obj.methods[name] {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = m.params.map {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
@@ -695,7 +695,7 @@ extension LilaTypeChecker {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (subM, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
-            if let u = ctx.env.lookupUnion(typeName), let m = u.methods[name] {
+            if let u = ctx.program.env.lookupUnion(typeName), let m = u.methods[name] {
                 let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 let subParams = m.params.map {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
@@ -726,16 +726,16 @@ extension LilaTypeChecker {
     ) -> (decl: LilaOperatorDecl, effectiveEffects: LilaEffectSet, isPure: Bool)? {
         switch type {
         case .custom(let typeName):
-            if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
+            if let obj = ctx.program.env.lookupObject(typeName), let opDecl = obj.operators[key] {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (opDecl, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
             }
-            if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
+            if let u = ctx.program.env.lookupUnion(typeName), let opDecl = u.operators[key] {
                 let uDefault = u.annotations.effectiveEffects(default: .none)
                 return (opDecl, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
             }
         case .generic(let typeName, let args):
-            if let obj = ctx.env.lookupObject(typeName), let opDecl = obj.operators[key] {
+            if let obj = ctx.program.env.lookupObject(typeName), let opDecl = obj.operators[key] {
                 let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
                 let subParams = opDecl.params.map {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake)
@@ -752,7 +752,7 @@ extension LilaTypeChecker {
                 let objDefault = obj.annotations.effectiveEffects(default: .none)
                 return (subOp, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
             }
-            if let u = ctx.env.lookupUnion(typeName), let opDecl = u.operators[key] {
+            if let u = ctx.program.env.lookupUnion(typeName), let opDecl = u.operators[key] {
                 let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
                 let subParams = opDecl.params.map {
                     LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: subMap, selfType: type), isTake: $0.isTake)
@@ -789,16 +789,16 @@ extension LilaTypeChecker {
             var seenInSameList: [LilaTypespecRef] = []
             for ref in conformances {
                 if let prev = seenInSameList.first(where: {
-                    $0 == ref || typespecRefImplies($0, ref, env: ctx.env) || typespecRefImplies(ref, $0, env: ctx.env)
+                    $0 == ref || typespecRefImplies($0, ref, env: ctx.program.env) || typespecRefImplies(ref, $0, env: ctx.program.env)
                 }) {
-                    let dupName = typespecRefImplies(prev, ref, env: ctx.env) ? ref.descriptionName : prev.descriptionName
+                    let dupName = typespecRefImplies(prev, ref, env: ctx.program.env) ? ref.descriptionName : prev.descriptionName
                     throw LilaCompileError.duplicateConformance(type: targetType.descriptionName, typespec: dupName)
                 }
                 seenInSameList.append(ref)
             }
         }
 
-        let scope = ctx.env.scopes[scopeIdx]
+        let scope = ctx.program.env.scopes[scopeIdx]
         for name in newtypeNames {
             if let nt = scope.newtypes[name], !nt.conformances.isEmpty {
                 try verifyList(targetType: .custom(name), conformances: nt.conformances)

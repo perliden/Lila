@@ -31,18 +31,18 @@ extension LilaTypeChecker {
         _ typeName: String,
         ctx: CheckContext
     ) -> (unionDef: CheckedUnionDef, explicitTypeArgs: [LilaType]?)? {
-        for scope in ctx.env.scopes.reversed() {
+        for scope in ctx.program.env.scopes.reversed() {
             if let u = scope.unions[typeName] {
                 return (u, nil)
             }
             if let aliasType = scope.typeAliases[typeName] {
                 switch aliasType {
                 case .custom(let base):
-                    if let u = ctx.env.lookupUnion(base) {
+                    if let u = ctx.program.env.lookupUnion(base) {
                         return (u, nil)
                     }
                 case .generic(let base, let args):
-                    if let u = ctx.env.lookupUnion(base) {
+                    if let u = ctx.program.env.lookupUnion(base) {
                         return (u, args)
                     }
                 default:
@@ -73,21 +73,21 @@ extension LilaTypeChecker {
             }
             let directName = unionNameFromType(exp)
             let baseUnionName: String? = {
-                if let dn = directName, ctx.env.lookupUnion(dn) != nil {
+                if let dn = directName, ctx.program.env.lookupUnion(dn) != nil {
                     return dn
                 }
-                if let u = ctx.env.immediateNewtypeUnderlying(exp) {
+                if let u = ctx.program.env.immediateNewtypeUnderlying(exp) {
                     return unionNameFromType(u)
                 }
                 return directName
             }()
             if let uName = baseUnionName,
-               let uDef = ctx.env.lookupUnion(uName),
+               let uDef = ctx.program.env.lookupUnion(uName),
                let variant = uDef.variants.first(where: { $0.name == name }) {
                 return (uDef, variant)
             }
         }
-        let candidates = ctx.env.lookupVariants(named: name)
+        let candidates = ctx.program.env.lookupVariants(named: name)
         if candidates.isEmpty {
             return nil
         }
@@ -156,7 +156,7 @@ extension LilaTypeChecker {
                 }
             }
             if matchesUnion(exp) { return exp }
-            if let u = ctx.env.immediateNewtypeUnderlying(exp), matchesUnion(u) {
+            if let u = ctx.program.env.immediateNewtypeUnderlying(exp), matchesUnion(u) {
                 return u
             }
             return exp
@@ -173,12 +173,12 @@ extension LilaTypeChecker {
                             actual: explicit.count
                         )
                     }
-                    guard explicit[0] == .void || ctx.env.eraseToRuntimeType(explicit[0]) == .void else {
+                    guard explicit[0] == .void || ctx.program.env.eraseToRuntimeType(explicit[0]) == .void else {
                         throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 0)
                     }
                     inferredE = explicit[1]
                 } else if case .generic(let b, let expArgs)? = effectiveExpected, b == "Result", expArgs.count == 2 {
-                    guard expArgs[0] == .void || ctx.env.eraseToRuntimeType(expArgs[0]) == .void else {
+                    guard expArgs[0] == .void || ctx.program.env.eraseToRuntimeType(expArgs[0]) == .void else {
                         throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 0)
                     }
                     inferredE = expArgs[1]
@@ -197,20 +197,20 @@ extension LilaTypeChecker {
                     selfType: instantiatedType,
                     ctx: ctx
                 )
-                if ctx.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+                if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiatedType, ctx: &ctx)
                 }
                 try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant 'Result.Ok'", ctx: ctx)
                 return (.constructUnion(typeName: mangleType(instantiatedType), variant: "Ok", args: []), instantiatedType)
             } else {
                 if let explicit = explicitTypeArgs, explicit.count == 2,
-                   (explicit[0] == .void || ctx.env.eraseToRuntimeType(explicit[0]) == .void) {
+                   (explicit[0] == .void || ctx.program.env.eraseToRuntimeType(explicit[0]) == .void) {
                     throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
                 }
                 if explicitTypeArgs == nil,
                    case .generic("Result", let expArgs)? = effectiveExpected,
                    expArgs.count == 2,
-                   (expArgs[0] == .void || ctx.env.eraseToRuntimeType(expArgs[0]) == .void) {
+                   (expArgs[0] == .void || ctx.program.env.eraseToRuntimeType(expArgs[0]) == .void) {
                     throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
                 }
             }
@@ -239,8 +239,8 @@ extension LilaTypeChecker {
                 let fieldType = argFieldTypes[i]
                 let rawExpr: LilaExpr = (args[i].marker == .take) ? .take(args[i].expr) : args[i].expr
                 let (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
-                if case .selfRef = rawExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+                if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                     )
                 }
                 if let origin = valIso {
@@ -318,8 +318,8 @@ extension LilaTypeChecker {
             } else {
                 (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: subFieldType.pointeeType ?? subFieldType, ctx: &ctx)
             }
-            if case .selfRef = rawExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+            if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                 )
             }
             if let origin = valIso {
@@ -352,7 +352,7 @@ extension LilaTypeChecker {
             }
         }
 
-        if ctx.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+        if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             try ensureTypeReady(instantiatedType, ctx: &ctx)
         }
         try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
@@ -384,7 +384,7 @@ extension LilaTypeChecker {
         if isReadOnlyBorrow {
             if let subjPath = resolveAccessPath(for: subjectExpr, ctx: ctx) {
                 try checkBorrowLocks(accessing: subjPath, through: subjectExpr, isWrite: false, ctx: ctx)
-                ctx.activeBorrowLocks.append(ActiveBorrowLock(
+                ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
                     ownerScopeDepth: armScopeIdx,
                     ownerVarName: "__match_arm",
                     roots: [ProvenanceRoot(path: subjPath, mode: .read)]
@@ -396,7 +396,7 @@ extension LilaTypeChecker {
             let bindIso: IsolationOrigin?
             let isBorrowed: Bool
             if isReadOnlyBorrow && isNonCopyable(bType, ctx: ctx) {
-                if let syncHit = containsSyncPtr(bType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                if let syncHit = containsSyncPtr(bType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "cannot borrow '\(syncHit)' as 'view' in 'match'"
                     )
@@ -410,19 +410,19 @@ extension LilaTypeChecker {
                 bindIso = nil
                 isBorrowed = false
             }
-            ctx.env.scopes[armScopeIdx].variables[bName] = CheckedVarBinding(
+            ctx.program.env.scopes[armScopeIdx].variables[bName] = CheckedVarBinding(
                 type: bindType,
                 isMutable: false,
                 isolationOrigin: bindIso,
                 containsLocalAccess: isBorrowed
             )
-            ctx.strictness.registerLocal(
+            ctx.program.strictness.registerLocal(
                 scopeDepth: armScopeIdx,
                 name: bName,
                 isMutable: false,
                 isEntryGlobal: false,
                 type: bindType,
-                level: ctx.currentStrictness,
+                level: ctx.callable.strictness,
                 trackUnexaminedResult: true
             )
         }
@@ -438,7 +438,7 @@ extension LilaTypeChecker {
         let effectiveSubjectType = (subjectType.pointerKind == .isolated ? subjectType.pointeeType ?? subjectType : subjectType)
         let isResultMatch = LilaStrictnessTracker.isResultType(effectiveSubjectType)
         if isResultMatch {
-            ctx.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.env)
+            ctx.program.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.program.env)
         }
         guard (try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)) != nil else {
             throw LilaCompileError.invalidMatchTarget(effectiveSubjectType.descriptionName)
@@ -447,8 +447,8 @@ extension LilaTypeChecker {
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchArm] = []
-        let baseline = FlowSnapshot.capture(from: ctx)
-        var armResults: [(state: FlowSnapshot, exits: Bool)] = []
+        let baseline = ctx.flow.branch(program: ctx.program)
+        var armResults: [(state: FlowState.BranchSnapshot, exits: Bool)] = []
         var seenCatchAllResultArm = false
 
         for arm in arms {
@@ -462,7 +462,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             ctx.currentMatchVisibleModuleNames = []
-            if isResultMatch && ctx.currentStrictness == .laborious {
+            if isResultMatch && ctx.callable.strictness == .laborious {
                 switch loweredPattern {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
                     break
@@ -478,9 +478,9 @@ extension LilaTypeChecker {
                 matrix.append([loweredPattern])
             }
 
-            baseline.restore(into: &ctx)
-            ctx.env.pushScope()
-            let armScopeIdx = ctx.env.scopes.count - 1
+            ctx.flow.restore(baseline, program: ctx.program)
+            ctx.program.env.pushScope()
+            let armScopeIdx = ctx.program.env.scopes.count - 1
             let armPrep: (borrowedBindings: [String: LilaType], isReadOnlyBorrow: Bool)
             do {
                 armPrep = try prepareMatchArmBindings(
@@ -498,13 +498,13 @@ extension LilaTypeChecker {
             }
             var loweredGuard: LilaExpr? = nil
             if let gExpr = arm.guardExpr {
-                let preGuardMoved = ctx.movedVariables
+                let preGuardMoved = ctx.flow.movedVariables
                 let (checkedG, gType) = try checkExpr(gExpr, expectedType: .bool, ctx: &ctx)
                 guard gType == .bool else {
                     ctx.popScope()
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: gType.descriptionName)
                 }
-                if ctx.movedVariables != preGuardMoved {
+                if ctx.flow.movedVariables != preGuardMoved {
                     ctx.popScope()
                     throw LilaCompileError.pointerError("cannot move variable via 'take' inside a 'match' guard"
                     )
@@ -513,7 +513,7 @@ extension LilaTypeChecker {
             }
             let loweredBody = try checkStatementList(arm.body, ctx: &ctx)
             ctx.popScope()
-            let armState = FlowSnapshot.capture(from: ctx, filterBelowScopeCount: ctx.env.scopes.count)
+            let armState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
             armResults.append((state: armState, exits: branchAlwaysExits(loweredBody)))
 
             loweredArms.append(LilaMatchArm(
@@ -524,13 +524,13 @@ extension LilaTypeChecker {
             ))
         }
         if seenCatchAllResultArm {
-            ctx.strictness.recordUnexaminedResult(
+            ctx.program.strictness.recordUnexaminedResult(
                 reason: "match on 'Result' must explicitly match 'Ok' and 'Err' variants instead of a catch-all pattern",
-                level: ctx.currentStrictness,
-                suppress: ctx.isCheckingMonomorphizedCopy
+                level: ctx.callable.strictness,
+                suppress: ctx.callable.isCheckingMonomorphizedCopy
             )
         }
-        FlowSnapshot.joinArms(baseline: baseline, arms: armResults, into: &ctx)
+        ctx.flow.joinArms(baseline: baseline, arms: armResults, program: ctx.program)
 
         if try isPatternUseful(row: [.wildcard], against: matrix, types: [effectiveSubjectType], ctx: &ctx) {
             let missing = try missingMatchPatterns(against: matrix, type: effectiveSubjectType, ctx: &ctx)
@@ -550,7 +550,7 @@ extension LilaTypeChecker {
         let effectiveSubjectType = (subjectType.pointerKind == .isolated ? subjectType.pointeeType ?? subjectType : subjectType)
         let isResultMatch = LilaStrictnessTracker.isResultType(effectiveSubjectType)
         if isResultMatch {
-            ctx.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.env)
+            ctx.program.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.program.env)
         }
         guard (try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)) != nil else {
             throw LilaCompileError.invalidMatchTarget(effectiveSubjectType.descriptionName)
@@ -560,8 +560,8 @@ extension LilaTypeChecker {
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchExprArm] = []
         var inferredResultType: LilaType? = nil
-        let baseline = FlowSnapshot.capture(from: ctx)
-        var armResults: [(state: FlowSnapshot, exits: Bool)] = []
+        let baseline = ctx.flow.branch(program: ctx.program)
+        var armResults: [(state: FlowState.BranchSnapshot, exits: Bool)] = []
         var seenCatchAllResultArm = false
 
         for arm in arms {
@@ -575,7 +575,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             ctx.currentMatchVisibleModuleNames = []
-            if isResultMatch && ctx.currentStrictness == .laborious {
+            if isResultMatch && ctx.callable.strictness == .laborious {
                 switch loweredPattern {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
                     break
@@ -591,9 +591,9 @@ extension LilaTypeChecker {
                 matrix.append([loweredPattern])
             }
 
-            baseline.restore(into: &ctx)
-            ctx.env.pushScope()
-            let armScopeIdx = ctx.env.scopes.count - 1
+            ctx.flow.restore(baseline, program: ctx.program)
+            ctx.program.env.pushScope()
+            let armScopeIdx = ctx.program.env.scopes.count - 1
             let armPrep: (borrowedBindings: [String: LilaType], isReadOnlyBorrow: Bool)
             do {
                 armPrep = try prepareMatchArmBindings(
@@ -611,12 +611,12 @@ extension LilaTypeChecker {
             }
             var loweredGuard: LilaExpr? = nil
             if let gExpr = arm.guardExpr {
-                let preGuardMoved = ctx.movedVariables
+                let preGuardMoved = ctx.flow.movedVariables
                 let (checkedG, gType) = try checkExpr(gExpr, expectedType: .bool, ctx: &ctx)
                 guard gType == .bool else {
                     throw LilaCompileError.typeMismatch(expected: "Bool", actual: gType.descriptionName)
                 }
-                if ctx.movedVariables != preGuardMoved {
+                if ctx.flow.movedVariables != preGuardMoved {
                     throw LilaCompileError.pointerError("cannot move variable via 'take' inside a 'match' guard"
                     )
                 }
@@ -686,7 +686,7 @@ extension LilaTypeChecker {
             }
 
             ctx.popScope()
-            let armState = FlowSnapshot.capture(from: ctx, filterBelowScopeCount: ctx.env.scopes.count)
+            let armState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
             armResults.append((state: armState, exits: armDiverges))
 
             loweredArms.append(LilaMatchExprArm(
@@ -698,13 +698,13 @@ extension LilaTypeChecker {
             ))
         }
         if seenCatchAllResultArm {
-            ctx.strictness.recordUnexaminedResult(
+            ctx.program.strictness.recordUnexaminedResult(
                 reason: "match on 'Result' must explicitly match 'Ok' and 'Err' variants instead of a catch-all pattern",
-                level: ctx.currentStrictness,
-                suppress: ctx.isCheckingMonomorphizedCopy
+                level: ctx.callable.strictness,
+                suppress: ctx.callable.isCheckingMonomorphizedCopy
             )
         }
-        FlowSnapshot.joinArms(baseline: baseline, arms: armResults, into: &ctx)
+        ctx.flow.joinArms(baseline: baseline, arms: armResults, program: ctx.program)
 
         if try isPatternUseful(row: [.wildcard], against: matrix, types: [effectiveSubjectType], ctx: &ctx) {
             let missing = try missingMatchPatterns(against: matrix, type: effectiveSubjectType, ctx: &ctx)
@@ -724,16 +724,16 @@ extension LilaTypeChecker {
         if qualifier == baseName {
             return
         }
-        if let aliasTarget = ctx.env.lookupTypeAlias(qualifier) {
+        if let aliasTarget = ctx.program.env.lookupTypeAlias(qualifier) {
             if aliasTarget == expectedType {
                 return
             }
             throw LilaCompileError.typeMismatch(expected: expectedType.descriptionName, actual: qualifier)
         }
-        if ctx.env.lookupUnion(qualifier) != nil ||
-           ctx.env.lookupStruct(qualifier) != nil ||
-           ctx.env.lookupObject(qualifier) != nil ||
-           ctx.env.lookupNewtype(qualifier) != nil ||
+        if ctx.program.env.lookupUnion(qualifier) != nil ||
+           ctx.program.env.lookupStruct(qualifier) != nil ||
+           ctx.program.env.lookupObject(qualifier) != nil ||
+           ctx.program.env.lookupNewtype(qualifier) != nil ||
            LilaType.builtInTypeNames.contains(qualifier) {
             throw LilaCompileError.typeMismatch(expected: expectedType.descriptionName, actual: qualifier)
         }
@@ -1097,7 +1097,7 @@ extension LilaTypeChecker {
 
     static func resolveSelfTypeIfValid(_ type: LilaType, ctx: CheckContext) throws -> LilaType {
         guard containsSelfType(type) else { return type }
-        guard let selfType = ctx.currentSelfType else {
+        guard let selfType = ctx.callable.selfType else {
             throw LilaCompileError.selfTypeOutsideTypeContext
         }
         return substituteTypeRaw(type, map: [:], selfType: selfType)

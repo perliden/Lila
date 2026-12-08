@@ -11,7 +11,7 @@ extension LilaTypeChecker {
     static func isAbstractType(_ type: LilaType, ctx: CheckContext) -> Bool {
         switch type {
         case .custom(let name):
-            return ctx.activeTypeParams[name] != nil
+            return ctx.callable.activeTypeParams[name] != nil
         case .associated(let base, _):
             return isAbstractType(base, ctx: ctx)
         default:
@@ -128,7 +128,7 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         ctx.lastExprProvenance = []
         let result = try checkExprFullInner(expr, expectedType: expectedType, ctx: &ctx)
-        if !containsLocalType(result.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        if !containsLocalType(result.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
             && !(ctx.lastExprContainsLocalAccess && isInvocationType(result.type)) {
             ctx.lastExprProvenance = []
         }
@@ -165,7 +165,7 @@ extension LilaTypeChecker {
             if let exp = expectedType {
                 if exp.isInteger {
                     targetType = exp
-                } else if let underlying = ctx.env.immediateNewtypeUnderlying(exp), underlying.isInteger {
+                } else if let underlying = ctx.program.env.immediateNewtypeUnderlying(exp), underlying.isInteger {
                     targetType = underlying
                 } else {
                     targetType = .int64
@@ -231,7 +231,7 @@ extension LilaTypeChecker {
                     return (.floatLiteral(raw), exp, nil)
                 }
             }
-            let isFloat32Hint = (expectedType == .float32) || (expectedType.flatMap { ctx.env.immediateNewtypeUnderlying($0) } == .float32)
+            let isFloat32Hint = (expectedType == .float32) || (expectedType.flatMap { ctx.program.env.immediateNewtypeUnderlying($0) } == .float32)
             if isFloat32Hint {
                 guard let f = LilaNumericLiteralParser.parseFloat(raw), f.isFinite else {
                     throw LilaCompileError.invalidFloatLiteral(raw)
@@ -274,24 +274,24 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
             }
-            if let (binding, depth) = ctx.env.lookupVariableWithDepth(name) {
+            if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) {
                 try checkWhereCaptureAllowed(name: name, depth: depth, ctx: ctx)
-                ctx.strictness.markVariableRead(scopeDepth: depth, name: name)
-                if depth == ctx.structDeinitFieldScopeDepth && ctx.structDeinitFields.contains(name) {
-                    if ctx.isInStructDeinit {
+                ctx.program.strictness.markVariableRead(scopeDepth: depth, name: name)
+                if depth == ctx.callable.structDeinitFieldScopeDepth && ctx.callable.structDeinitFields.contains(name) {
+                    if ctx.callable.isInStructDeinit {
                         return try checkExprFull(.memberAccess(target: .selfRef, member: name), expectedType: expectedType, ctx: &ctx)
                     }
-                    if ctx.enclosingLocalSelfContext {
+                    if ctx.callable.enclosingLocalSelfContext {
                         throw LilaCompileError.pointerError("nested function cannot capture field '\(name)' of 'self' from 'deinit'"
                         )
                     }
                 }
                 let varKey = VarKey(scopeDepth: depth, name: name)
-                if ctx.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(name) {
+                if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(name) {
                     throw LilaCompileError.pointerError("use of moved variable '\(name)' after 'take'"
                     )
                 }
-                if let callableDepth = ctx.currentCallableScopeDepth, depth > 0 && depth < callableDepth,
+                if let callableDepth = ctx.callable.scopeDepth, depth > 0 && depth < callableDepth,
                    comptimeParamType(name, ctx: ctx) == nil,
                    !(name.contains(".where.") && !binding.isMutable) {
                     throw LilaCompileError.closureError(
@@ -307,7 +307,7 @@ extension LilaTypeChecker {
                 if isCopyableAndPointerFree(binding.type, ctx: ctx) {
                     origin = nil
                 } else {
-                    origin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin
+                    origin = ctx.flow.isolatedVariables[varKey] ?? binding.isolationOrigin
                 }
                 let isInvBinding = isInvocationType(binding.type)
                 ctx.lastExprInvocationOrigin = isInvBinding ? binding.invocationOrigin : nil
@@ -315,9 +315,9 @@ extension LilaTypeChecker {
                 ctx.lastExprIsAbstractComptimeInvocation = isInvBinding && binding.isAbstractComptimeInvocation
                 if !binding.localProvenance.isEmpty {
                     ctx.lastExprProvenance = binding.localProvenance
-                } else if containsLocalType(binding.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
-                    let mode: BorrowLockMode = (binding.isMutable && isLocalCompositeType(binding.type, env: ctx.env))
-                        || containsLocalMutPtr(binding.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                } else if containsLocalType(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    let mode: BorrowLockMode = (binding.isMutable && isLocalCompositeType(binding.type, env: ctx.program.env))
+                        || containsLocalMutPtr(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
                         ? .exclusive
                         : .read
                     ctx.lastExprProvenance = [ProvenanceRoot(path: AccessPath(rootScopeDepth: depth, rootName: name, fields: []), mode: mode)]
@@ -327,7 +327,7 @@ extension LilaTypeChecker {
                 return (.variable(name), binding.type, origin)
             }
             // Generic function alias used as a first-class function value.
-            if let gfa = ctx.env.lookupGenericFunctionAlias(name) {
+            if let gfa = ctx.program.env.lookupGenericFunctionAlias(name) {
                 if gfa.aliasTypeParams.isEmpty {
                     let (monoName, fnType) = try specializeFunctionValue(
                         sig: gfa.targetFunction,
@@ -356,7 +356,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(name)'")
             }
             // A bare named function used as a value (no special syntax required).
-            if let fn = ctx.env.lookupFunctionOrAlias(name) {
+            if let fn = ctx.program.env.lookupFunctionOrAlias(name) {
                 if !fn.typeParams.isEmpty {
                     if let exp = expectedType?.pointeeType ?? expectedType,
                        case .function(let expParams, let expRet, _, _) = exp,
@@ -372,7 +372,7 @@ extension LilaTypeChecker {
                     }
                     throw LilaCompileError.typeMismatch(expected: "non-generic function", actual: "generic function '\(name)'")
                 }
-                if fn.isComptime && !ctx.isInComptimeContext {
+                if fn.isComptime && !ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation(
                         "compile-time function '\(name)' cannot be used as a runtime value"
                     )
@@ -401,10 +401,10 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedVariable(name)
 
         case .functionRef(let canonical):
-            guard let fn = ctx.env.lookupFunctionByCanonical(canonical) else {
+            guard let fn = ctx.program.env.lookupFunctionByCanonical(canonical) else {
                 throw LilaCompileError.undefinedFunction(canonical)
             }
-            if fn.isComptime && !ctx.isInComptimeContext {
+            if fn.isComptime && !ctx.callable.isInComptimeContext {
                 throw LilaCompileError.comptimeUnsupportedOperation(
                     "compile-time function '\(canonical)' cannot be used as a runtime value"
                 )
@@ -427,8 +427,8 @@ extension LilaTypeChecker {
             try requireEffects(effects, operation: "calling function value", ctx: ctx)
             try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: &ctx)
             if !isPure {
-                ctx.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.currentCallableKey,
+                ctx.program.env.syncCallGraph.recordDirectViolation(
+                    from: ctx.callable.key,
                     reason: "invokes non-@pure function value of type '\(calleeType.descriptionName)'"
                 )
             }
@@ -444,26 +444,26 @@ extension LilaTypeChecker {
             return (.callValue(callee: loweredCallee, args: loweredArgs), returnType, nil)
 
         case .selfRef:
-            if ctx.selfMode == nil {
+            if ctx.callable.selfMode == nil {
                 if let synName = ctx.closureCapturedPaths[["self"]],
-                   let (binding, depth) = ctx.env.lookupVariableWithDepth(synName) {
-                    ctx.strictness.markVariableRead(scopeDepth: depth, name: synName)
+                   let (binding, depth) = ctx.program.env.lookupVariableWithDepth(synName) {
+                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: synName)
                     return (.variable(synName), binding.type, nil)
                 }
-                if ctx.enclosingLocalSelfContext {
+                if ctx.callable.enclosingLocalSelfContext {
                     throw LilaCompileError.pointerError("nested function cannot capture 'self' from 'init' or 'deinit'"
                     )
                 }
-                if ctx.currentCallableScopeDepth != nil && ctx.currentSelfType != nil {
+                if ctx.callable.scopeDepth != nil && ctx.callable.selfType != nil {
                     throw LilaCompileError.closureError(
                         "'self' is used in the closure or nested function but not in its capture list"
                     )
                 }
             }
-            guard let selfType = ctx.currentSelfType, ctx.selfMode != nil else {
+            guard let selfType = ctx.callable.selfType, ctx.callable.selfMode != nil else {
                 throw LilaCompileError.selfOutsideObject
             }
-            if let initState = ctx.initState, let missing = initState.firstUninitializedField() {
+            if let initState = ctx.flow.initState, let missing = initState.firstUninitializedField() {
                 throw LilaCompileError.selfUsedBeforeInit(type: initState.objectName, uninitializedField: missing)
             }
             var origin: IsolationOrigin? = nil
@@ -472,7 +472,7 @@ extension LilaTypeChecker {
                let isoField = objDef.fields.first(where: { $0.visibility == .isolated && !isCopyableAndPointerFree($0.type, ctx: ctx) }) {
                 origin = IsolationOrigin(objectName: objDef.name, fieldName: isoField.name, pathDescription: "self")
             }
-            if ctx.currentSyncObjectName != nil && ctx.selfMode != .initializing {
+            if ctx.callable.syncObjectName != nil && ctx.callable.selfMode != .initializing {
                 return (.selfRef, .pointer(.sync(isMutable: true), selfType), origin)
             }
             return (.selfRef, selfType, origin)
@@ -530,7 +530,7 @@ extension LilaTypeChecker {
                     let effectiveIntHint: LilaType? = {
                         guard let exp = expectedType else { return nil }
                         if exp.isSignedInteger || exp.isUnsignedInteger { return exp }
-                        if let u = ctx.env.immediateNewtypeUnderlying(exp), (u.isSignedInteger || u.isUnsignedInteger) {
+                        if let u = ctx.program.env.immediateNewtypeUnderlying(exp), (u.isSignedInteger || u.isUnsignedInteger) {
                             return u
                         }
                         return nil
@@ -592,23 +592,23 @@ extension LilaTypeChecker {
 
         case .qualifiedVariant(let typeName, let rawTypeArgs, let variantName, let rawArgs):
             let resolvedTypeArgs = try rawTypeArgs.map {
-                let r = try ctx.env.resolveGenericArg($0, activeTypeParams: ctx.activeTypeParams)
+                let r = try ctx.program.env.resolveGenericArg($0, activeTypeParams: ctx.callable.activeTypeParams)
                 let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
                 return try resolveAssociatedType(selfResolved, ctx: ctx)
             }
             let unionDef: CheckedUnionDef
             let finalTypeArgs: [LilaType]
-            if let ga = ctx.env.lookupGenericAlias(typeName) {
+            if let ga = ctx.program.env.lookupGenericAlias(typeName) {
                 let expanded = try LilaTypeEnv.expandGenericAlias(ga, args: resolvedTypeArgs)
                 switch expanded {
                 case .generic(let base, let args):
-                    guard let u = ctx.env.lookupUnion(base) else {
+                    guard let u = ctx.program.env.lookupUnion(base) else {
                         throw LilaCompileError.undefinedType(expanded.descriptionName)
                     }
                     unionDef = u
                     finalTypeArgs = args
                 case .custom(let base):
-                    guard let u = ctx.env.lookupUnion(base) else {
+                    guard let u = ctx.program.env.lookupUnion(base) else {
                         throw LilaCompileError.undefinedType(expanded.descriptionName)
                     }
                     unionDef = u
@@ -616,7 +616,7 @@ extension LilaTypeChecker {
                 default:
                     throw LilaCompileError.undefinedType(expanded.descriptionName)
                 }
-            } else if let u = ctx.env.lookupUnion(typeName) {
+            } else if let u = ctx.program.env.lookupUnion(typeName) {
                 unionDef = u
                 finalTypeArgs = resolvedTypeArgs
             } else {
@@ -646,7 +646,7 @@ extension LilaTypeChecker {
                 }
                 if let uName = baseUnionName,
                    unionNames.contains(uName),
-                   let uDef = ctx.env.lookupUnion(uName),
+                   let uDef = ctx.program.env.lookupUnion(uName),
                    let variant = uDef.variants.first(where: { $0.name == variantName }) {
                     let (e, t) = try checkUnionVariantConstruction(
                         unionDef: uDef,
@@ -663,7 +663,7 @@ extension LilaTypeChecker {
             if expectedType == nil,
                tryErrHint != nil,
                unionNames.contains("Result"),
-               let rDef = ctx.env.lookupUnion("Result"),
+               let rDef = ctx.program.env.lookupUnion("Result"),
                let variant = rDef.variants.first(where: { $0.name == variantName }) {
                 let (e, t) = try checkUnionVariantConstruction(
                     unionDef: rDef,
@@ -873,11 +873,11 @@ extension LilaTypeChecker {
 
         case .comptimeExpr(let inner):
             let (loweredInner, innerType) = try ctx.withSavedState { ctx -> (LilaExpr, LilaType) in
-                ctx.currentReturnType = nil
-                ctx.isInComptimeContext = true
-                ctx.isInComptimeBlockOrExpr = true
-                ctx.currentAllowedEffects = .none
-                ctx.currentIsPure = false
+                ctx.callable.returnType = nil
+                ctx.callable.isInComptimeContext = true
+                ctx.callable.isInComptimeBlockOrExpr = true
+                ctx.callable.allowedEffects = .none
+                ctx.callable.isPure = false
                 return try checkExpr(inner, expectedType: expectedType, ctx: &ctx)
             }
             if containsComptimeOnlyType(innerType) {
@@ -888,7 +888,7 @@ extension LilaTypeChecker {
             return (.comptimeExpr(loweredInner), innerType, nil)
 
         case .compileError(let msgExpr):
-            guard ctx.isInComptimeContext else {
+            guard ctx.callable.isInComptimeContext else {
                 throw LilaCompileError.comptimeUnsupportedOperation("'compileError' can only be used in a 'comptime' context")
             }
             let (loweredMsg, msgType) = try checkExpr(msgExpr, expectedType: .string, ctx: &ctx)
@@ -906,8 +906,8 @@ extension LilaTypeChecker {
 
         case .take(let inner):
             if case .selfRef = inner {
-                if ctx.selfMode == .initializing || ctx.selfMode == .deinitializing {
-                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")' via 'take'"
+                if ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing {
+                    throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")' via 'take'"
                     )
                 }
                 throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place"
@@ -917,7 +917,7 @@ extension LilaTypeChecker {
                 let (optExpr, optType) = try checkOptionalTake(targetExpr: inner, expectedType: expectedType, ctx: &ctx)
                 return (optExpr, optType, nil)
             }
-            guard let (binding, depth) = ctx.env.lookupVariableWithDepth(varName) else {
+            guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
                 throw LilaCompileError.undefinedVariable(varName)
             }
             if isOptionalSinglePtr(binding.type) != nil {
@@ -928,16 +928,16 @@ extension LilaTypeChecker {
                 let (optExpr, optType) = try checkOptionalTake(targetExpr: inner, expectedType: expectedType, ctx: &ctx)
                 return (optExpr, optType, nil)
             }
-            if ctx.isInStructDeinit, depth == ctx.structDeinitFieldScopeDepth, ctx.structDeinitFields.contains(varName) {
+            if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName) {
                 throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place"
                 )
             }
-            if depth == ctx.structDeinitFieldScopeDepth, ctx.structDeinitFields.contains(varName), ctx.enclosingLocalSelfContext {
+            if depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName), ctx.callable.enclosingLocalSelfContext {
                 throw LilaCompileError.pointerError("nested function cannot capture field '\(varName)' of 'self' from 'deinit'"
                 )
             }
             let varKey = VarKey(scopeDepth: depth, name: varName)
-            if ctx.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
+            if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
                 throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'"
                 )
             }
@@ -948,11 +948,11 @@ extension LilaTypeChecker {
             }
             let takePath = binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: varName, fields: [])
             try checkBorrowLocks(accessing: takePath, isWrite: true, ctx: ctx)
-            if ctx.iteratedPaths.contains(where: { $0.overlaps(takePath) }) {
+            if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(takePath) }) {
                 throw LilaCompileError.pointerError("cannot transfer '\(varName)' via 'take' while iterating over it in 'for..in'"
                 )
             }
-            if let callableDepth = ctx.currentCallableScopeDepth, depth > 0 && depth < callableDepth {
+            if let callableDepth = ctx.callable.scopeDepth, depth > 0 && depth < callableDepth {
                 throw LilaCompileError.closureError(
                     "'\(varName)' is used in the closure or nested function but not in its capture list"
                 )
@@ -975,8 +975,8 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("'take' requires a 'single (const | mut) ptr' variable or 'Optional<single (const | mut) ptr>' place, found '\(binding.type.descriptionName)'"
                 )
             }
-            ctx.movedVariables.insert(varKey)
-            let origin = ctx.isolatedVariables[varKey] ?? binding.isolationOrigin
+            ctx.flow.movedVariables.insert(varKey)
+            let origin = ctx.flow.isolatedVariables[varKey] ?? binding.isolationOrigin
             ctx.lastExprInvocationOrigin = binding.invocationOrigin
             ctx.lastExprContainsLocalAccess = binding.containsLocalAccess
             ctx.lastExprIsAbstractComptimeInvocation = binding.isAbstractComptimeInvocation
@@ -1003,7 +1003,7 @@ extension LilaTypeChecker {
             return try checkInvocationExpr(inner, expectedType: expectedType, ctx: &ctx)
 
         case .createInvocation(let fnName, let args, let movedVars):
-            guard let fn = ctx.env.lookupFunctionByCanonical(fnName) else {
+            guard let fn = ctx.program.env.lookupFunctionByCanonical(fnName) else {
                 throw LilaCompileError.undefinedFunction(fnName)
             }
             var checkedArgs: [LilaExpr] = []
@@ -1013,8 +1013,8 @@ extension LilaTypeChecker {
                 checkedArgs.append(cExpr)
             }
             for mv in movedVars {
-                if let (_, depth) = ctx.env.lookupVariableWithDepth(mv.varName) {
-                    ctx.movedVariables.insert(VarKey(scopeDepth: depth, name: mv.varName))
+                if let (_, depth) = ctx.program.env.lookupVariableWithDepth(mv.varName) {
+                    ctx.flow.movedVariables.insert(VarKey(scopeDepth: depth, name: mv.varName))
                 }
             }
             let fnEff = effectiveEffects(for: fn)
@@ -1051,14 +1051,14 @@ extension LilaTypeChecker {
             return (expr, fnType, nil)
 
         case .tryExpr(let inner, _):
-            guard !ctx.isInComptimeBlockOrExpr, let rawRetType = ctx.currentReturnType else {
+            guard !ctx.callable.isInComptimeBlockOrExpr, let rawRetType = ctx.callable.returnType else {
                 throw LilaCompileError.tryOutsideResultFunction(enclosingReturnType: nil)
             }
             guard case .generic("Result", let retArgs) = rawRetType, retArgs.count == 2 else {
                 throw LilaCompileError.tryOutsideResultFunction(enclosingReturnType: rawRetType.descriptionName)
             }
-            ctx.strictness.recordTryExpr(level: ctx.currentStrictness, suppress: ctx.isCheckingMonomorphizedCopy)
-            ctx.strictness.consumeResultValueIfVariable(inner, env: ctx.env)
+            ctx.program.strictness.recordTryExpr(level: ctx.callable.strictness, suppress: ctx.callable.isCheckingMonomorphizedCopy)
+            ctx.program.strictness.consumeResultValueIfVariable(inner, env: ctx.program.env)
             let enclosingE = retArgs[1]
             let (loweredInner, innerType, innerIso): (LilaExpr, LilaType, IsolationOrigin?)
             if let expT = expectedType {
@@ -1094,7 +1094,7 @@ extension LilaTypeChecker {
                 )
             }
             recordVariableEscape(inner, type: actualE, context: "'try' expression", ctx: &ctx)
-            if ctx.activeTypeParams.isEmpty {
+            if ctx.callable.activeTypeParams.isEmpty {
                 if isConcreteType(innerType, ctx: ctx) {
                     try ensureTypeReady(innerType, ctx: &ctx)
                 }
@@ -1324,19 +1324,19 @@ extension LilaTypeChecker {
             ) {
                 return (custom.0, custom.1, nil)
             }
-            guard lType != .void && ctx.env.eraseToRuntimeType(lType) != .void else {
+            guard lType != .void && ctx.program.env.eraseToRuntimeType(lType) != .void else {
                 throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
             }
-            let allowReflectTypeEq = ctx.isInComptimeContext && lType == .reflectDescriptor(.typeInfo)
-            if !allowReflectTypeEq && (containsFunctionType(lType, env: ctx.env) || containsComptimeOnlyType(lType)) {
+            let allowReflectTypeEq = ctx.callable.isInComptimeContext && lType == .reflectDescriptor(.typeInfo)
+            if !allowReflectTypeEq && (containsFunctionType(lType, env: ctx.program.env) || containsComptimeOnlyType(lType)) {
                 throw LilaCompileError.typeMismatch(expected: "comparable value (function equality is not supported)", actual: lType.descriptionName)
             }
-            if containsSynchronizedObject(lType, env: ctx.env) {
+            if containsSynchronizedObject(lType, env: ctx.program.env) {
                 throw LilaCompileError.synchronizedObjectError(
                     "equality operator '\(op.symbol)' is not supported for synchronized object type '\(lType.descriptionName)'"
                 )
             }
-            if containsIsolatedObject(lType, env: ctx.env) {
+            if containsIsolatedObject(lType, env: ctx.program.env) {
                 throw LilaCompileError.isolationError(
                     "built-in equality operator '\(op.symbol)' is not supported for isolated object type '\(lType.descriptionName)'"
                 )

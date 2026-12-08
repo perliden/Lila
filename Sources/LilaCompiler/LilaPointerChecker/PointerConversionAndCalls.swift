@@ -11,7 +11,7 @@ extension LilaTypeChecker {
     /// Returns `true` when an ordinary (non-pointer) parameter of `type` is passed as an
     /// automatic read-only borrow rather than a small register/scalar value copy.
     static func isBorrowedValueType(_ type: LilaType, ctx: CheckContext) -> Bool {
-        if containsSyncPtr(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) != nil {
+        if containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
             return false
         }
         var visited = Set<LilaType>()
@@ -34,30 +34,30 @@ extension LilaTypeChecker {
         case .selfType, .associated, .localComposite:
             return true
         case .custom(let name):
-            if ctx.activeTypeParams[name] != nil {
+            if ctx.callable.activeTypeParams[name] != nil {
                 return true
             }
             guard visited.insert(type).inserted else { return false }
-            if let aliasT = ctx.env.lookupTypeAlias(name) {
+            if let aliasT = ctx.program.env.lookupTypeAlias(name) {
                 return isBorrowedValueType(aliasT, ctx: ctx, visited: &visited)
             }
-            if let nt = ctx.env.lookupNewtype(name) {
+            if let nt = ctx.program.env.lookupNewtype(name) {
                 return isBorrowedValueType(nt.baseRuntimeType, ctx: ctx, visited: &visited)
             }
-            if let obj = ctx.env.instantiatedObjects[name] ?? ctx.env.lookupObject(name) {
+            if let obj = ctx.program.env.instantiatedObjects[name] ?? ctx.program.env.lookupObject(name) {
                 return !obj.isSynchronized
             }
-            if ctx.env.instantiatedStructs[name] != nil || ctx.env.lookupStruct(name) != nil {
+            if ctx.program.env.instantiatedStructs[name] != nil || ctx.program.env.lookupStruct(name) != nil {
                 return true
             }
-            if ctx.env.instantiatedUnions[name] != nil || ctx.env.lookupUnion(name) != nil {
+            if ctx.program.env.instantiatedUnions[name] != nil || ctx.program.env.lookupUnion(name) != nil {
                 return true
             }
             return false
         case .generic(let baseName, _):
             guard visited.insert(type).inserted else { return false }
             let mangled = mangleType(type)
-            if let obj = ctx.env.instantiatedObjects[mangled] ?? ctx.env.lookupObject(baseName) {
+            if let obj = ctx.program.env.instantiatedObjects[mangled] ?? ctx.program.env.lookupObject(baseName) {
                 return !obj.isSynchronized
             }
             return true
@@ -73,7 +73,7 @@ extension LilaTypeChecker {
                 return .takeOptionalSinglePtr
             }
         }
-        if param.isMutable && isLocalCompositeType(param.type, env: ctx.env) {
+        if param.isMutable && isLocalCompositeType(param.type, env: ctx.program.env) {
             return .localMutableView
         }
         if case .pointer(let kind, _) = param.type {
@@ -216,7 +216,7 @@ extension LilaTypeChecker {
     static func isAddressablePath(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
         switch expr {
         case .variable(let name):
-            return ctx.env.lookupVariable(name) != nil
+            return ctx.program.env.lookupVariable(name) != nil
         case .selfRef:
             return true
         case .memberAccess(let inner, _):
@@ -229,7 +229,7 @@ extension LilaTypeChecker {
     static func resolveAccessPath(for expr: LilaExpr, ctx: CheckContext) -> AccessPath? {
         switch expr {
         case .variable(let name):
-            guard let (binding, depth) = ctx.env.lookupVariableWithDepth(name) else {
+            guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) else {
                 return nil
             }
             return binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: name, fields: [])
@@ -245,8 +245,8 @@ extension LilaTypeChecker {
     }
 
     static func isPathRootedAtIsolatedSelfField(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
-        guard let objName = ctx.currentObjectType else { return false }
-        let objDef = ctx.env.instantiatedObjects[objName] ?? ctx.env.lookupObject(objName)
+        guard let objName = ctx.callable.objectType else { return false }
+        let objDef = ctx.program.env.instantiatedObjects[objName] ?? ctx.program.env.lookupObject(objName)
         var curr = expr
         while true {
             switch curr {
@@ -266,19 +266,19 @@ extension LilaTypeChecker {
     static func recordVariableEscape(_ expr: LilaExpr, type: LilaType, context: String, ctx: inout CheckContext) {
         guard case .variable(let name) = expr else { return }
         guard !isCopyableAndPointerFree(type, ctx: ctx) else { return }
-        guard let (_, depth) = ctx.env.lookupVariableWithDepth(name) else { return }
+        guard let (_, depth) = ctx.program.env.lookupVariableWithDepth(name) else { return }
         let key = VarKey(scopeDepth: depth, name: name)
-        if ctx.escapedVariables[key] == nil {
-            ctx.escapedVariables[key] = context
+        if ctx.flow.escapedVariables[key] == nil {
+            ctx.flow.escapedVariables[key] = context
         }
     }
 
     static func sourceKind(for expr: LilaExpr, type: LilaType, ctx: CheckContext) -> PointerSourceKind {
-        if case .selfRef = expr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
+        if case .selfRef = expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
             return .mut
         }
         if case .pointer(let kind, _) = type {
-            if ctx.selfMode == .readOnly,
+            if ctx.callable.selfMode == .readOnly,
                case .single(true) = kind,
                isPathRootedAtIsolatedSelfField(expr, ctx: ctx) {
                 return .singleConstPtr
@@ -295,7 +295,7 @@ extension LilaTypeChecker {
             case .sync: return .syncMutPtr
             case .local(false): return .view
             case .local(true): return .mut
-            case .isolated: return ctx.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
+            case .isolated: return ctx.callable.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
             }
         }
         return isAddressablePathMutable(expr, ctx: ctx)
@@ -304,16 +304,16 @@ extension LilaTypeChecker {
     static func isAddressablePathMutable(_ expr: LilaExpr, ctx: CheckContext) -> PointerSourceKind {
         switch expr {
         case .variable(let name):
-            guard let binding = ctx.env.lookupVariable(name) else { return .temporary }
+            guard let binding = ctx.program.env.lookupVariable(name) else { return .temporary }
             if case .pointer(let pk, _) = binding.type {
                 if pk == .isolated {
-                    return ctx.isInIsolatedMutableContext ? .ordinaryVar : .ordinaryLet
+                    return ctx.callable.isInIsolatedMutableContext ? .ordinaryVar : .ordinaryLet
                 }
                 return pk.isMutable ? .ordinaryVar : .ordinaryLet
             }
             return binding.isMutable ? .ordinaryVar : .ordinaryLet
         case .selfRef:
-            return ctx.selfMode == .readOnly ? .ordinaryLet : .ordinaryVar
+            return ctx.callable.selfMode == .readOnly ? .ordinaryLet : .ordinaryVar
         case .memberAccess(let inner, let member):
             let innerKind = isAddressablePathMutable(inner, ctx: ctx)
             if innerKind == .temporary { return .temporary }
@@ -329,7 +329,7 @@ extension LilaTypeChecker {
             }
             if case .pointer(let ptrKind, let pointee) = innerType {
                 if ptrKind == .isolated {
-                    if !ctx.isInIsolatedMutableContext { return .ordinaryLet }
+                    if !ctx.callable.isInIsolatedMutableContext { return .ordinaryLet }
                 } else if !ptrKind.isMutable {
                     return .ordinaryLet
                 }
@@ -371,10 +371,10 @@ extension LilaTypeChecker {
     static func isSlotMutablePath(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
         switch expr {
         case .variable(let name):
-            guard let b = ctx.env.lookupVariable(name) else { return false }
+            guard let b = ctx.program.env.lookupVariable(name) else { return false }
             return b.isMutable
         case .selfRef:
-            return ctx.selfMode != .readOnly
+            return ctx.callable.selfMode != .readOnly
         case .memberAccess(let inner, let member):
             guard isAddressablePathMutable(inner, ctx: ctx) == .ordinaryVar,
                   !isPathThroughDeeplyImmutablePointer(inner, ctx: ctx),
@@ -399,9 +399,9 @@ extension LilaTypeChecker {
     static func inferredPathType(_ expr: LilaExpr, ctx: CheckContext) -> LilaType? {
         switch expr {
         case .variable(let name):
-            return ctx.env.lookupVariable(name)?.type
+            return ctx.program.env.lookupVariable(name)?.type
         case .selfRef:
-            return ctx.currentSelfType
+            return ctx.callable.selfType
         case .memberAccess(let inner, let member):
             guard let innerType = inferredPathType(inner, ctx: ctx) else { return nil }
             let target = innerType.pointeeType ?? innerType
@@ -420,9 +420,9 @@ extension LilaTypeChecker {
     static func lookupCheckedStructReadOnly(for type: LilaType, ctx: CheckContext) throws -> CheckedStructDef? {
         switch type {
         case .custom(let name):
-            return ctx.env.lookupStruct(name)
+            return ctx.program.env.lookupStruct(name)
         case .generic(let baseName, _):
-            return ctx.env.instantiatedStructs[mangleType(type)] ?? ctx.env.lookupStruct(baseName)
+            return ctx.program.env.instantiatedStructs[mangleType(type)] ?? ctx.program.env.lookupStruct(baseName)
         default:
             return nil
         }
@@ -431,9 +431,9 @@ extension LilaTypeChecker {
     static func lookupCheckedObjectReadOnly(for type: LilaType, ctx: CheckContext) throws -> CheckedObjectDef? {
         switch type {
         case .custom(let name):
-            return ctx.env.lookupObject(name)
+            return ctx.program.env.lookupObject(name)
         case .generic(let baseName, _):
-            return ctx.env.instantiatedObjects[mangleType(type)] ?? ctx.env.lookupObject(baseName)
+            return ctx.program.env.instantiatedObjects[mangleType(type)] ?? ctx.program.env.lookupObject(baseName)
         default:
             return nil
         }
@@ -496,7 +496,7 @@ extension LilaTypeChecker {
             let targetMode = paramAccessMode(for: param, ctx: ctx)
             let isTemp = !isAddressablePath(arg.expr, ctx: ctx)
             let isLocalSelfRef: Bool
-            if case .selfRef = arg.expr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
+            if case .selfRef = arg.expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                 isLocalSelfRef = true
             } else {
                 isLocalSelfRef = false
@@ -558,7 +558,7 @@ extension LilaTypeChecker {
                             }
                         }
                     }
-                    if !valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type) {
+                    if !valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type) {
                         try checkImplicitNewtypeConversion(from: valType, to: param.type, ctx: &ctx)
                         return
                     }
@@ -638,14 +638,14 @@ extension LilaTypeChecker {
                                 )
                             }
                             if targetMode == .takeSingleConstPtr,
-                               let offending = containsSyncPtr(srcPointee, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                               let offending = containsSyncPtr(srcPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                                 throw LilaCompileError.pointerError(
                                     "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                                 )
                             }
                             if srcMut && targetMode == .takeSingleConstPtr {
                                 if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                                   let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                                   let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
                                     takeVarKey = VarKey(scopeDepth: mDepth, name: mangledName)
                                     outExpr = .convertPointer(kind: .single(isMutable: false), expr: .take(checkedExpr))
                                 } else {
@@ -653,7 +653,7 @@ extension LilaTypeChecker {
                                 }
                             } else {
                                 if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                                   let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                                   let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
                                     takeVarKey = VarKey(scopeDepth: mDepth, name: mangledName)
                                     outExpr = .take(checkedExpr)
                                 } else {
@@ -666,7 +666,7 @@ extension LilaTypeChecker {
                     } else {
                         let targetKind: LilaPointerKind = (targetMode == .takeSingleMutPtr) ? .single(isMutable: true) : .single(isMutable: false)
                         if !targetKind.isMutable,
-                           let offending = containsSyncPtr(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                           let offending = containsSyncPtr(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                             throw LilaCompileError.pointerError(
                                 "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                             )
@@ -684,11 +684,11 @@ extension LilaTypeChecker {
                     valType = evaluatedType
                     let resolvedNameAndDepth: (String, Int)? = {
                         if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
                             return (mangledName, mDepth)
                         }
                         if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.env.lookupVariableWithDepth(vName) {
+                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
                             return (vName, vDepth)
                         }
                         return nil
@@ -698,7 +698,7 @@ extension LilaTypeChecker {
                             "'take' can only move out of a whole variable of 'single const ptr' / 'single mut ptr' or a mutable 'Optional<single (const | mut) ptr T>' place"
                         )
                     }
-                    if ctx.isInStructDeinit && depth == ctx.structDeinitFieldScopeDepth && ctx.structDeinitFields.contains(varName) {
+                    if ctx.callable.isInStructDeinit && depth == ctx.callable.structDeinitFieldScopeDepth && ctx.callable.structDeinitFields.contains(varName) {
                         throw LilaCompileError.pointerError(
                             "'take' cannot move out of field '\(varName)'"
                         )
@@ -708,8 +708,8 @@ extension LilaTypeChecker {
                             "'\(varName)' is captured by the closure and cannot be moved inside it, because the closure may be called more than once"
                         )
                     }
-                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                        ? ctx.env.eraseToRuntimeType(valType)
+                    let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.program.env.eraseToRuntimeType(valType)
                         : valType
                     let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
                     if case .view = srcKind {
@@ -732,7 +732,7 @@ extension LilaTypeChecker {
                     }
                     if targetMode == .takeSingleConstPtr,
                        case .pointer(_, let pt) = effectiveValType,
-                       let offending = containsSyncPtr(pt, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                       let offending = containsSyncPtr(pt, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                         throw LilaCompileError.pointerError(
                             "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                         )
@@ -803,8 +803,8 @@ extension LilaTypeChecker {
                     let (checkedExpr, evaluatedType, _) = try evaluateArg()
                     valType = evaluatedType
                     try verifyBaseType(valType)
-                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                        ? ctx.env.eraseToRuntimeType(valType)
+                    let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.program.env.eraseToRuntimeType(valType)
                         : valType
                     let isTwoLevelParam = param.type.pointeeType?.isPointer == true
                     let srcKind: PointerSourceKind
@@ -834,7 +834,7 @@ extension LilaTypeChecker {
                 }
 
             case .isolatedPtr:
-                guard ctx.currentIsolatedObjectName != nil || ctx.isCheckingConfinedGenericContainer || !ctx.activeTypeParams.isEmpty else {
+                guard ctx.callable.isolatedObjectName != nil || ctx.callable.isCheckingConfinedGenericContainer || !ctx.callable.activeTypeParams.isEmpty else {
                     throw LilaCompileError.isolationError(
                         "'isolated ptr' parameter '\(param.name)' cannot be used outside an 'isolated object'"
                     )
@@ -854,11 +854,11 @@ extension LilaTypeChecker {
                     valType = evaluatedType
                     let resolvedNameAndDepth: (String, Int)? = {
                         if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
                             return (mangledName, mDepth)
                         }
                         if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.env.lookupVariableWithDepth(vName) {
+                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
                             return (vName, vDepth)
                         }
                         return nil
@@ -946,11 +946,11 @@ extension LilaTypeChecker {
                     valType = evaluatedType
                     let resolvedNameAndDepth: (String, Int)? = {
                         if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.env.lookupVariableWithDepth(mangledName) {
+                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
                             return (mangledName, mDepth)
                         }
                         if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.env.lookupVariableWithDepth(vName) {
+                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
                             return (vName, vDepth)
                         }
                         return nil
@@ -1009,8 +1009,8 @@ extension LilaTypeChecker {
                             )
                         }
                     } else {
-                        let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                            ? ctx.env.eraseToRuntimeType(valType)
+                        let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                            ? ctx.program.env.eraseToRuntimeType(valType)
                             : valType
                         let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
                         if srcKind == .singleConstPtr || srcKind == .singleMutPtr {
@@ -1076,7 +1076,7 @@ extension LilaTypeChecker {
 
             case .view, .borrowed, .byValue:
                 let isNonPointerMode = (targetMode == .byValue || targetMode == .borrowed)
-                let isLocalViewParam = containsLocalType(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+                let isLocalViewParam = containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
                 if arg.marker != .none {
                     let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
                     throw LilaCompileError.pointerError(
@@ -1097,7 +1097,7 @@ extension LilaTypeChecker {
                     )
                 }
                 if case .view = targetMode,
-                   containsSyncPtr(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) != nil || isSynchronizedObjectType(valType, env: ctx.env) {
+                   containsSyncPtr(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil || isSynchronizedObjectType(valType, env: ctx.program.env) {
                     throw LilaCompileError.pointerError(
                         "cannot form 'view' borrow from synchronized type '\(valType.descriptionName)'"
                     )
@@ -1124,7 +1124,7 @@ extension LilaTypeChecker {
                     case .sync: srcKind = .syncMutPtr
                     case .local(false): srcKind = .view
                     case .local(true): srcKind = .mut
-                    case .isolated: srcKind = ctx.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
+                    case .isolated: srcKind = ctx.callable.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
                     }
                     let nonCopyable = isNonCopyable(valType, ctx: ctx)
                     if let msg = checkPointerConversion(
@@ -1143,8 +1143,8 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError(msg)
                     }
                 } else {
-                    let effectiveValType = (!valType.isPointer && ctx.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                        ? ctx.env.eraseToRuntimeType(valType)
+                    let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
+                        ? ctx.program.env.eraseToRuntimeType(valType)
                         : valType
                     let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
                     let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
@@ -1167,7 +1167,7 @@ extension LilaTypeChecker {
                 outExpr = checkedExpr
             }
 
-            if !targetMode.isLocal && !containsLocalType(param.type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if !targetMode.isLocal && !containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
             }
 
@@ -1176,7 +1176,7 @@ extension LilaTypeChecker {
             if (cap.isMutableAccess || arg.marker == .mut), !valType.isPointer {
                 LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
             }
-            ctx.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.env)
+            ctx.program.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.program.env)
             let isStatefulSingleClosureBorrow: Bool = {
                 guard case .pointer(let pk, .function(_, _, _, let isPure)) = valType,
                       pk.isSingle, !isPure else {
@@ -1191,7 +1191,7 @@ extension LilaTypeChecker {
             argAccesses.append(CallAccessRecord(
                 capability: cap,
                 path: path,
-                rootKey: syntacticRootVarKey(arg.expr, env: ctx.env),
+                rootKey: syntacticRootVarKey(arg.expr, env: ctx.program.env),
                 provenance: capturedArgProvenance,
                 isExclusive: argIsExclusive,
                 isTemp: isTemp,
@@ -1215,7 +1215,7 @@ extension LilaTypeChecker {
         // Apply moves for `take` arguments now that exclusivity and conversions have succeeded.
         for access in argAccesses {
             if let key = access.takeVar {
-                ctx.movedVariables.insert(key)
+                ctx.flow.movedVariables.insert(key)
             }
         }
 
@@ -1249,14 +1249,14 @@ extension LilaTypeChecker {
         for access in args {
             if let argPath = access.path {
                 if access.isExclusive,
-                   ctx.iteratedPaths.contains(where: { $0.overlaps(argPath) }) {
+                   ctx.flow.iteratedPaths.contains(where: { $0.overlaps(argPath) }) {
                     throw LilaCompileError.pointerError(
                         "cannot mutate or transfer '\(argPath.rootName)' while it is being iterated in a 'for..in' loop"
                     )
                 }
                 if access.capability.isSharedBorrow, !access.isTemp, calleeEffects.permits(.state),
                    argPath.rootScopeDepth == 0,
-                   let globalBinding = ctx.env.scopes.first?.variables[argPath.rootName],
+                   let globalBinding = ctx.program.env.scopes.first?.variables[argPath.rootName],
                    globalBinding.isMutable {
                     throw LilaCompileError.pointerError(
                         "cannot pass mutable global '\(argPath.rootName)' to a read-only borrowed parameter of a function with '@sideEffects(State)'; copy it into a local variable first"
@@ -1265,7 +1265,7 @@ extension LilaTypeChecker {
             }
             for root in access.provenance where root.path.rootScopeDepth != tempRootDepth {
                 if (root.mode == .exclusive || access.isExclusive),
-                   ctx.iteratedPaths.contains(where: { $0.overlaps(root.path) }) {
+                   ctx.flow.iteratedPaths.contains(where: { $0.overlaps(root.path) }) {
                     throw LilaCompileError.pointerError(
                         "cannot mutably borrow '\(root.path.rootName)' while it is being iterated in a 'for..in' loop"
                     )

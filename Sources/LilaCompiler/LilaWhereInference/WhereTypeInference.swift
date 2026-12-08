@@ -65,8 +65,8 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (loweredBody: [LilaStmt], finalInitState: InitDefiniteState?) {
         // 1. Push the `where` scope below the enclosing callable's parameter scope.
-        ctx.env.pushScope()
-        let whereScopeIdx = ctx.env.scopes.count - 1
+        ctx.program.env.pushScope()
+        let whereScopeIdx = ctx.program.env.scopes.count - 1
         if !bindComptimeTypeParams.isEmpty {
             bindComptimeParams(bindComptimeTypeParams, scopeIdx: whereScopeIdx, ctx: &ctx)
         }
@@ -74,29 +74,29 @@ extension LilaTypeChecker {
         func cleanupWhereScope() {
             if !cleanedUpWhereScope {
                 cleanedUpWhereScope = true
-                _ = ctx.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx)
+                _ = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx)
                 ctx.popScope()
             }
         }
         defer { cleanupWhereScope() }
 
         // Save enclosing callable context before checking `whereDecls`.
-        let savedSelfMode = ctx.selfMode
-        let savedActiveLoopInit = ctx.activeLoopInitCheck
-        let savedReturnType = ctx.currentReturnType
-        let savedAllowedEffects = ctx.currentAllowedEffects
-        let savedIsPure = ctx.currentIsPure
-        let savedParamNames = ctx.currentParamNames
-        let savedParamDepth = ctx.currentParamScopeDepth
-        let savedCallableDepth = ctx.currentCallableScopeDepth
+        let savedSelfMode = ctx.callable.selfMode
+        let savedActiveLoopInit = ctx.flow.activeLoopInitCheck
+        let savedReturnType = ctx.callable.returnType
+        let savedAllowedEffects = ctx.callable.allowedEffects
+        let savedIsPure = ctx.callable.isPure
+        let savedParamNames = ctx.callable.paramNames
+        let savedParamDepth = ctx.callable.paramScopeDepth
+        let savedCallableDepth = ctx.callable.scopeDepth
         let savedWhereGuard = ctx.whereCaptureGuard
         let savedWhereCtx = ctx.whereCheckContext
-        let savedSyncObjectName = ctx.currentSyncObjectName
+        let savedSyncObjectName = ctx.callable.syncObjectName
 
-        ctx.selfMode = nil
-        ctx.initState = nil
-        ctx.activeLoopInitCheck = nil
-        ctx.currentSyncObjectName = nil
+        ctx.callable.selfMode = nil
+        ctx.flow.initState = nil
+        ctx.flow.activeLoopInitCheck = nil
+        ctx.callable.syncObjectName = nil
         ctx.whereCheckContext = WhereCheckContext(
             enclosingDisplayName: enclosingDisplayName,
             enclosingAllowedEffects: enclosingAllowedEffects,
@@ -127,7 +127,7 @@ extension LilaTypeChecker {
         )
 
         // Drain any monomorphizations produced inside `whereScope` before running body.
-        let whereInternalMonos = ctx.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx) ?? []
+        let whereInternalMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx) ?? []
 
         // Persist non-generic checked `where` symbols for comptime evaluation and `reflect.*`,
         // and emit lowered runtime declarations to depth 0 unless checking an abstract generic.
@@ -143,34 +143,65 @@ extension LilaTypeChecker {
         // Restore enclosing callable state before entering enclosing parameter scope + body.
         ctx.whereCheckContext = savedWhereCtx
         ctx.whereCaptureGuard = savedWhereGuard
-        ctx.currentSyncObjectName = savedSyncObjectName
-        ctx.selfMode = enclosingSelfMode ?? savedSelfMode
-        ctx.initState = enclosingInitState
-        ctx.activeLoopInitCheck = savedActiveLoopInit
-        ctx.currentReturnType = savedReturnType
-        ctx.currentAllowedEffects = savedAllowedEffects
-        ctx.currentIsPure = savedIsPure
-        ctx.currentParamNames = savedParamNames
-        ctx.currentParamScopeDepth = savedParamDepth
-        ctx.currentCallableScopeDepth = savedCallableDepth
+        ctx.callable.syncObjectName = savedSyncObjectName
+        ctx.callable.selfMode = enclosingSelfMode ?? savedSelfMode
+        ctx.flow.initState = enclosingInitState
+        ctx.flow.activeLoopInitCheck = savedActiveLoopInit
+        ctx.callable.returnType = savedReturnType
+        ctx.callable.allowedEffects = savedAllowedEffects
+        ctx.callable.isPure = savedIsPure
+        ctx.callable.paramNames = savedParamNames
+        ctx.callable.paramScopeDepth = savedParamDepth
+        ctx.callable.scopeDepth = savedCallableDepth
 
         // 2. Push enclosing callable's parameter scope on top of `whereScope`.
-        ctx.env.pushScope()
-        let bodyScopeIdx = ctx.env.scopes.count - 1
+        ctx.program.env.pushScope()
+        let bodyScopeIdx = ctx.program.env.scopes.count - 1
         defer { ctx.popScope() }
 
-        ctx.currentCallableScopeDepth = bodyScopeIdx
-        ctx.currentParamNames = Set(enclosingParams.map(\.name))
-        ctx.currentParamScopeDepth = bodyScopeIdx
+        try bindCallableParameters(
+            enclosingParams,
+            bodyScopeIdx: bodyScopeIdx,
+            displayName: enclosingDisplayName,
+            bindComptimeTypeParams: bindComptimeTypeParams,
+            forbidComptimeParamIsolation: forbidComptimeParamIsolation,
+            comptimeParamDescriptors: comptimeParamDescriptors,
+            ensureParamTypesReady: !discardEmittedDecls,
+            ctx: &ctx
+        )
 
+        let loweredBody = try checkStatementList(enclosingBody, ctx: &ctx)
+        let resultingInitState = ctx.flow.initState
+
+        // Drain any generic instantiations of `where`-declared generics triggered from `enclosingBody`.
+        let bodyTriggeredMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx) ?? []
+        if !discardEmittedDecls && !bodyTriggeredMonos.isEmpty {
+            ctx.program.emittedMonoDeclsByDepth[0, default: []].append(contentsOf: bodyTriggeredMonos)
+        }
+
+        return (loweredBody, resultingInitState)
+    }
+
+    /// Binds callable parameters (and optional abstract comptime type parameters) into `bodyScopeIdx`.
+    static func bindCallableParameters(
+        _ params: [LilaParam],
+        bodyScopeIdx: Int,
+        displayName: String,
+        bindComptimeTypeParams: [LilaTypeParam] = [],
+        forbidComptimeParamIsolation: Bool = false,
+        comptimeParamDescriptors: [String: InvocationDescriptor] = [:],
+        ensureParamTypesReady: Bool = false,
+        registerStrictnessParams: Bool = true,
+        ctx: inout CheckContext
+    ) throws {
+        ctx.callable.scopeDepth = bodyScopeIdx
+        ctx.callable.paramNames = Set(params.map(\.name))
+        ctx.callable.paramScopeDepth = bodyScopeIdx
         if !bindComptimeTypeParams.isEmpty {
             bindComptimeParams(bindComptimeTypeParams, scopeIdx: bodyScopeIdx, ctx: &ctx)
         }
-
-        for param in enclosingParams {
-            if discardEmittedDecls {
-                // Abstract check: ensure parameter types validated without concrete mono side effects if already done.
-            } else {
+        for param in params {
+            if ensureParamTypesReady {
                 try ensureTypeReady(param.type, ctx: &ctx)
             }
             let isLocal = param.type.pointerKind?.isLocal ?? false
@@ -179,38 +210,111 @@ extension LilaTypeChecker {
             if let desc = comptimeParamDescriptors[param.name] {
                 paramOrigin = .unique(desc)
                 paramContainsLocal = desc.containsLocalAccess
-            } else if case .pointer(_, .invocation) = param.type {
+            } else if case .pointer(_, .invocation) = param.type, !(forbidComptimeParamIsolation && param.isComptime) {
                 paramOrigin = .unknown(reason: "parameter '\(param.name)' is not marked 'comptime'")
                 paramContainsLocal = isLocal
             } else {
                 paramOrigin = nil
                 paramContainsLocal = isLocal
             }
-            ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(
+            ctx.program.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(
                 for: param,
                 invocationOrigin: paramOrigin,
                 containsLocalAccess: paramContainsLocal,
                 isAbstractComptimeInvocation: forbidComptimeParamIsolation && param.isComptime
             )
-            ctx.strictness.registerParameter(
-                scopeDepth: bodyScopeIdx,
-                name: param.name,
-                callable: enclosingDisplayName,
-                type: param.type,
-                level: ctx.currentStrictness
+            if registerStrictnessParams {
+                ctx.program.strictness.registerParameter(
+                    scopeDepth: bodyScopeIdx,
+                    name: param.name,
+                    callable: displayName,
+                    type: param.type,
+                    level: ctx.callable.strictness
+                )
+            }
+        }
+    }
+
+    /// Unified callable body checking wrapper handling optional `where` blocks, parameter scope
+    /// setup/teardown, initializer field state, and definite-return enforcement.
+    static func checkCallableBody(
+        body: [LilaStmt],
+        whereDecls: [LilaStmt] = [],
+        displayName: String,
+        params: [LilaParam],
+        returnType: LilaType,
+        initState: InitDefiniteState? = nil,
+        selfMode: LilaSelfMode? = nil,
+        bindComptimeTypeParams: [LilaTypeParam] = [],
+        forbidComptimeParamIsolation: Bool = false,
+        discardEmittedWhereDecls: Bool = false,
+        comptimeParamDescriptors: [String: InvocationDescriptor] = [:],
+        ensureParamTypesReady: Bool = false,
+        registerStrictnessParams: Bool = true,
+        enforceReturn: Bool = true,
+        definiteReturnDisplayName: String? = nil,
+        ctx: inout CheckContext
+    ) throws -> (loweredBody: [LilaStmt], finalInitState: InitDefiniteState?) {
+        let loweredBody: [LilaStmt]
+        let finalInitState: InitDefiniteState?
+        if !whereDecls.isEmpty {
+            if ensureParamTypesReady {
+                for param in params { try ensureTypeReady(param.type, ctx: &ctx) }
+            }
+            (loweredBody, finalInitState) = try checkCallableBodyWithWhere(
+                whereDecls: whereDecls,
+                body: body,
+                enclosingDisplayName: displayName,
+                enclosingParams: params,
+                enclosingReturnType: returnType,
+                enclosingAllowedEffects: ctx.callable.allowedEffects,
+                enclosingIsPure: ctx.callable.isPure,
+                enclosingInitState: initState,
+                enclosingSelfMode: selfMode,
+                bindComptimeTypeParams: bindComptimeTypeParams,
+                forbidComptimeParamIsolation: forbidComptimeParamIsolation,
+                discardEmittedDecls: discardEmittedWhereDecls,
+                comptimeParamDescriptors: comptimeParamDescriptors,
+                ctx: &ctx
+            )
+            if initState != nil {
+                ctx.flow.initState = nil
+                ctx.flow.activeLoopInitCheck = nil
+            }
+        } else {
+            ctx.flow.initState = initState
+            ctx.flow.activeLoopInitCheck = nil
+            ctx.program.env.pushScope()
+            defer {
+                ctx.popScope()
+                if initState != nil {
+                    ctx.flow.initState = nil
+                    ctx.flow.activeLoopInitCheck = nil
+                }
+            }
+            let bodyScopeIdx = ctx.program.env.scopes.count - 1
+            try bindCallableParameters(
+                params,
+                bodyScopeIdx: bodyScopeIdx,
+                displayName: displayName,
+                bindComptimeTypeParams: bindComptimeTypeParams,
+                forbidComptimeParamIsolation: forbidComptimeParamIsolation,
+                comptimeParamDescriptors: comptimeParamDescriptors,
+                ensureParamTypesReady: ensureParamTypesReady,
+                registerStrictnessParams: registerStrictnessParams,
+                ctx: &ctx
+            )
+            loweredBody = try checkStatementList(body, ctx: &ctx)
+            finalInitState = ctx.flow.initState
+        }
+        if enforceReturn {
+            try enforceDefiniteReturn(
+                body: loweredBody,
+                returnType: returnType,
+                callableName: definiteReturnDisplayName ?? displayName
             )
         }
-
-        let loweredBody = try checkStatementList(enclosingBody, ctx: &ctx)
-        let resultingInitState = ctx.initState
-
-        // Drain any generic instantiations of `where`-declared generics triggered from `enclosingBody`.
-        let bodyTriggeredMonos = ctx.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx) ?? []
-        if !discardEmittedDecls && !bodyTriggeredMonos.isEmpty {
-            ctx.emittedMonoDeclsByDepth[0, default: []].append(contentsOf: bodyTriggeredMonos)
-        }
-
-        return (loweredBody, resultingInitState)
+        return (loweredBody, finalInitState)
     }
 
     // MARK: - Fixed-Point Monomorphic Type Inference
@@ -234,7 +338,7 @@ extension LilaTypeChecker {
                     whereLetDecls.append((name: name, rawType: rawType, value: value))
                 case .funcDecl(_, let ann, let isComptime, let name, let typeParams, let params, let ret, let body, let nestedWhere):
                     if typeParams.isEmpty {
-                        let resolvedSig = isDirectScope ? ctx.env.scopes[whereScopeIdx].functions[name] : nil
+                        let resolvedSig = isDirectScope ? ctx.program.env.scopes[whereScopeIdx].functions[name] : nil
                         let effectiveParams = resolvedSig?.params ?? params
                         let effectiveRet = resolvedSig?.returnType ?? ret
                         let effectiveAnn = resolvedSig?.annotations ?? ann
@@ -291,7 +395,7 @@ extension LilaTypeChecker {
             // 1. Walk `where` `let` initializers.
             for (lName, lRawType, lVal) in whereLetDecls {
                 var expSlot: WhereSlotState = .unknown
-                if let rt = lRawType, let resolved = try? ctx.env.resolveType(rt, activeTypeParams: ctx.activeTypeParams) {
+                if let rt = lRawType, let resolved = try? ctx.program.env.resolveType(rt, activeTypeParams: ctx.callable.activeTypeParams) {
                     let sResolved = (try? resolveSelfTypeIfValid(resolved, ctx: ctx)) ?? resolved
                     expSlot = .concrete(sResolved)
                 }
@@ -383,7 +487,7 @@ extension LilaTypeChecker {
                 guard let pType = entry.paramSlots[i].concreteType else {
                     throw LilaCompileError.cannotInferWhereParamType(funcName: entry.displayName, paramName: pName)
                 }
-                if pType == .void || ctx.env.eraseToRuntimeType(pType) == .void {
+                if pType == .void || ctx.program.env.eraseToRuntimeType(pType) == .void {
                     throw LilaCompileError.voidVariable(pName)
                 }
                 try forbidComptimeOnlyTypeAtRuntime(pType, contextDesc: "function '\(entry.displayName)'", allowComptimeOnly: entry.isComptime)
@@ -403,7 +507,7 @@ extension LilaTypeChecker {
         // Apply resolved signatures back onto AST (`whereDecls`) and `whereScope.functions` + `functionAliases`.
         whereDecls = rewriteInferredFuncDecls(whereDecls, resolved: finalSignatures)
         for (fnName, resolvedSig) in finalSignatures {
-            if let existing = ctx.env.scopes[whereScopeIdx].functions[fnName] {
+            if let existing = ctx.program.env.scopes[whereScopeIdx].functions[fnName] {
                 let updated = CheckedFunctionSig(
                     annotations: existing.annotations,
                     isComptime: existing.isComptime,
@@ -417,9 +521,9 @@ extension LilaTypeChecker {
                     comptimeBody: existing.comptimeBody,
                     definingScopeDepth: existing.definingScopeDepth
                 )
-                ctx.env.scopes[whereScopeIdx].functions[fnName] = updated
-                for (aliasName, aliasTarget) in ctx.env.scopes[whereScopeIdx].functionAliases where aliasTarget.canonicalName == existing.canonicalName {
-                    ctx.env.scopes[whereScopeIdx].functionAliases[aliasName] = updated
+                ctx.program.env.scopes[whereScopeIdx].functions[fnName] = updated
+                for (aliasName, aliasTarget) in ctx.program.env.scopes[whereScopeIdx].functionAliases where aliasTarget.canonicalName == existing.canonicalName {
+                    ctx.program.env.scopes[whereScopeIdx].functionAliases[aliasName] = updated
                 }
             }
         }
@@ -570,7 +674,7 @@ extension LilaTypeChecker {
                 var expSlot: WhereSlotState = .unknown
                 if let rt = rawType,
                    rt != .inferred,
-                   let resolved = try? ctx.env.resolveType(rt, activeTypeParams: ctx.activeTypeParams) {
+                   let resolved = try? ctx.program.env.resolveType(rt, activeTypeParams: ctx.callable.activeTypeParams) {
                     let sResolved = (try? resolveSelfTypeIfValid(resolved, ctx: ctx)) ?? resolved
                     let deref = sResolved.pointeeType ?? sResolved
                     expSlot = .concrete(deref)
@@ -586,7 +690,7 @@ extension LilaTypeChecker {
                 )
                 if let rt = rawType,
                    rt != .inferred,
-                   let resolved = try? ctx.env.resolveType(rt, activeTypeParams: ctx.activeTypeParams) {
+                   let resolved = try? ctx.program.env.resolveType(rt, activeTypeParams: ctx.callable.activeTypeParams) {
                     let sResolved = (try? resolveSelfTypeIfValid(resolved, ctx: ctx)) ?? resolved
                     localVars[name] = .concrete(sResolved)
                 } else if valSlot.isKnownConcrete {
@@ -594,7 +698,7 @@ extension LilaTypeChecker {
                 }
 
             case .assignment(let name, let val):
-                let targetSlot = localVars[name] ?? (ctx.env.lookupVariable(name).map { .concrete($0.type.pointeeType ?? $0.type) } ?? .unknown)
+                let targetSlot = localVars[name] ?? (ctx.program.env.lookupVariable(name).map { .concrete($0.type.pointeeType ?? $0.type) } ?? .unknown)
                 let valSlot = try inferWalkExpr(
                     val,
                     expected: targetSlot,
@@ -778,7 +882,7 @@ extension LilaTypeChecker {
 
     static func resolveKnownType(_ type: LilaType, ctx: CheckContext) -> LilaType {
         if type == .inferred { return type }
-        let resolved = (try? ctx.env.resolveType(type, activeTypeParams: ctx.activeTypeParams)) ?? type
+        let resolved = (try? ctx.program.env.resolveType(type, activeTypeParams: ctx.callable.activeTypeParams)) ?? type
         return (try? resolveSelfTypeIfValid(resolved, ctx: ctx)) ?? resolved
     }
 
@@ -889,12 +993,12 @@ extension LilaTypeChecker {
                 }
                 return .unknown
             }
-            if let fn = ctx.env.lookupFunctionOrAlias(name), fn.typeParams.isEmpty {
+            if let fn = ctx.program.env.lookupFunctionOrAlias(name), fn.typeParams.isEmpty {
                 let pTypes = resolveCandidateParamTypes(params: fn.params, ctx: ctx)
                 let rType = resolveKnownType(fn.returnType, ctx: ctx)
                 return .concrete(.function(params: pTypes, returnType: rType, effects: effectiveEffects(for: fn), isPure: fn.annotations.isPure))
             }
-            if let gfa = ctx.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.isEmpty {
+            if let gfa = ctx.program.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.isEmpty {
                 let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
                 let subParams = gfa.targetFunction.params.compactMap { p -> LilaParam? in
                     guard let st = try? substituteType(p.type, map: map, selfType: nil, ctx: ctx) else { return nil }
@@ -906,7 +1010,7 @@ extension LilaTypeChecker {
                     return .concrete(.function(params: pTypes, returnType: resolveKnownType(subRet, ctx: ctx), effects: effectiveEffects(for: gfa.targetFunction), isPure: gfa.targetFunction.annotations.isPure))
                 }
             }
-            if let binding = ctx.env.lookupVariable(name) {
+            if let binding = ctx.program.env.lookupVariable(name) {
                 return .concrete(binding.type)
             }
             if let ctType = comptimeParamType(name, ctx: ctx) {
@@ -919,7 +1023,7 @@ extension LilaTypeChecker {
             return .unknown
 
         case .functionRef(let canon):
-            if let fn = ctx.env.lookupFunctionByCanonical(canon), fn.typeParams.isEmpty {
+            if let fn = ctx.program.env.lookupFunctionByCanonical(canon), fn.typeParams.isEmpty {
                 return .concrete(.function(params: fn.params.map(\.type), returnType: fn.returnType, effects: effectiveEffects(for: fn), isPure: fn.annotations.isPure))
             }
             return .unknown
@@ -961,14 +1065,14 @@ extension LilaTypeChecker {
                 }
                 return inferredFuncs[calleeName]?.returnSlot ?? .unknown
             }
-            if let fn = ctx.env.lookupFunctionOrAlias(calleeName), fn.typeParams.isEmpty {
+            if let fn = ctx.program.env.lookupFunctionOrAlias(calleeName), fn.typeParams.isEmpty {
                 for (i, arg) in args.enumerated() {
                     let pExp: WhereSlotState = i < fn.params.count ? .concrete(fn.params[i].type.pointeeType ?? fn.params[i].type) : .unknown
                     _ = try inferWalkExpr(arg.expr, expected: pExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 }
                 return .concrete(resolveKnownType(fn.returnType, ctx: ctx))
             }
-            if let fn = ctx.env.lookupFunctionOrAlias(calleeName), !fn.typeParams.isEmpty {
+            if let fn = ctx.program.env.lookupFunctionOrAlias(calleeName), !fn.typeParams.isEmpty {
                 let typeParamNames = Set(fn.typeParams.map(\.name))
                 for (i, arg) in args.enumerated() {
                     let argExp: WhereSlotState
@@ -984,7 +1088,7 @@ extension LilaTypeChecker {
                 }
                 return .unknown
             }
-            if let gfa = ctx.env.lookupGenericFunctionAlias(calleeName), gfa.aliasTypeParams.isEmpty {
+            if let gfa = ctx.program.env.lookupGenericFunctionAlias(calleeName), gfa.aliasTypeParams.isEmpty {
                 let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
                 for (i, arg) in args.enumerated() {
                     let pType = i < gfa.targetFunction.params.count ? ((try? substituteType(gfa.targetFunction.params[i].type, map: map, selfType: nil, ctx: ctx)) ?? .inferred) : .inferred
@@ -995,7 +1099,7 @@ extension LilaTypeChecker {
                     return .concrete(resolveKnownType(subRet, ctx: ctx))
                 }
             }
-            if let stDef = ctx.env.lookupStruct(calleeName), stDef.typeParams.isEmpty {
+            if let stDef = ctx.program.env.lookupStruct(calleeName), stDef.typeParams.isEmpty {
                 for (i, arg) in args.enumerated() {
                     let fieldType: LilaType?
                     if let label = arg.label {
@@ -1010,7 +1114,7 @@ extension LilaTypeChecker {
                 }
                 return .concrete(.custom(stDef.name))
             }
-            if let objDef = ctx.env.lookupObject(calleeName), objDef.typeParams.isEmpty {
+            if let objDef = ctx.program.env.lookupObject(calleeName), objDef.typeParams.isEmpty {
                 for (i, arg) in args.enumerated() {
                     let fieldType: LilaType?
                     if let initDef = objDef.initializer {
@@ -1027,7 +1131,7 @@ extension LilaTypeChecker {
                 }
                 return .concrete(.custom(objDef.name))
             }
-            if let ntDef = ctx.env.lookupNewtype(calleeName) {
+            if let ntDef = ctx.program.env.lookupNewtype(calleeName) {
                 for arg in args {
                     _ = try inferWalkExpr(arg.expr, expected: .concrete(ntDef.immediateUnderlying), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 }
@@ -1061,7 +1165,7 @@ extension LilaTypeChecker {
             return .unknown
 
         case .genericCall(let name, let typeArgs, let args):
-            if let gfa = ctx.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.count == typeArgs.count {
+            if let gfa = ctx.program.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.count == typeArgs.count {
                 let aliasMap = Dictionary(uniqueKeysWithValues: zip(gfa.aliasTypeParams.map(\.name), typeArgs))
                 let mappedArgs = gfa.targetTypeArgs.compactMap { try? substituteType($0, map: aliasMap, selfType: nil, ctx: ctx) }
                 if mappedArgs.count == gfa.targetFunction.typeParams.count {
@@ -1076,7 +1180,7 @@ extension LilaTypeChecker {
                     }
                 }
             }
-            if let fn = ctx.env.lookupFunctionOrAlias(name), fn.typeParams.count == typeArgs.count {
+            if let fn = ctx.program.env.lookupFunctionOrAlias(name), fn.typeParams.count == typeArgs.count {
                 let map = Dictionary(uniqueKeysWithValues: zip(fn.typeParams.map(\.name), typeArgs))
                 for (i, arg) in args.enumerated() {
                     let pType = i < fn.params.count ? ((try? substituteType(fn.params[i].type, map: map, selfType: nil, ctx: ctx)) ?? .inferred) : .inferred
@@ -1094,7 +1198,7 @@ extension LilaTypeChecker {
 
         case .memberAccess(let target, let member):
             if case .variable(let uName) = target,
-               let uDef = ctx.env.lookupUnion(uName),
+               let uDef = ctx.program.env.lookupUnion(uName),
                let variant = uDef.variants.first(where: { $0.name == member }),
                variant.fields.isEmpty, uDef.typeParams.isEmpty {
                 return .concrete(.custom(uDef.name))
@@ -1121,7 +1225,7 @@ extension LilaTypeChecker {
 
         case .methodCall(let target, let method, let args):
             if case .variable(let uName) = target,
-               let uDef = ctx.env.lookupUnion(uName),
+               let uDef = ctx.program.env.lookupUnion(uName),
                let variant = uDef.variants.first(where: { $0.name == method }),
                uDef.typeParams.isEmpty {
                 for (i, arg) in args.enumerated() {
@@ -1209,10 +1313,10 @@ extension LilaTypeChecker {
                 if let expT = expected.concreteType,
                    case .custom(let expName) = expT,
                    unionNames.contains(expName) {
-                    return ctx.env.lookupUnion(expName)
+                    return ctx.program.env.lookupUnion(expName)
                 }
                 if unionNames.count == 1 {
-                    return ctx.env.lookupUnion(unionNames[0])
+                    return ctx.program.env.lookupUnion(unionNames[0])
                 }
                 return nil
             }()

@@ -13,8 +13,8 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaType {
         if case .custom(let argName) = type,
-           ctx.activeTypeParams[argName] == nil,
-           let gfa = ctx.env.lookupGenericFunctionAlias(argName) {
+           ctx.callable.activeTypeParams[argName] == nil,
+           let gfa = ctx.program.env.lookupGenericFunctionAlias(argName) {
             guard gfa.aliasTypeParams.isEmpty else {
                 throw LilaCompileError.invalidComptimeArgument(
                     param: argName,
@@ -30,7 +30,7 @@ extension LilaTypeChecker {
             )
             return .constant(.function(monoName))
         }
-        let r = try ctx.env.resolveGenericArg(type, activeTypeParams: ctx.activeTypeParams)
+        let r = try ctx.program.env.resolveGenericArg(type, activeTypeParams: ctx.callable.activeTypeParams)
         let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
         return try resolveAssociatedType(selfResolved, ctx: ctx)
     }
@@ -103,7 +103,7 @@ extension LilaTypeChecker {
         callName: String,
         ctx: inout CheckContext
     ) throws -> (monoName: String, fnType: LilaType) {
-        if sig.isComptime && !ctx.isInComptimeContext {
+        if sig.isComptime && !ctx.callable.isInComptimeContext {
             throw LilaCompileError.comptimeUnsupportedOperation(
                 "compile-time function '\(callName)' cannot be used as a runtime value"
             )
@@ -205,7 +205,7 @@ extension LilaTypeChecker {
         tryErrorHint: LilaType? = nil,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        if ctx.activeTypeParams.keys.contains(name), comptimeParamType(name, ctx: ctx) == nil {
+        if ctx.callable.activeTypeParams.keys.contains(name), comptimeParamType(name, ctx: ctx) == nil {
             throw LilaCompileError.undefinedFunction(name)
         }
 
@@ -215,10 +215,10 @@ extension LilaTypeChecker {
 
         if name == "execute" || name == "__spawnUnchecked" {
             if name == "__spawnUnchecked" {
-                guard ctx.isInsideStdlib else {
+                guard ctx.callable.isInsideStdlib else {
                     throw LilaCompileError.intrinsicRestrictedToStdlib(name)
                 }
-                if !ctx.isInsideStdThreadsModule {
+                if !ctx.callable.isInsideStdThreadsModule {
                     throw LilaCompileError.undefinedFunction(name)
                 }
             }
@@ -247,14 +247,14 @@ extension LilaTypeChecker {
                 try requireEffects(invEff, operation: "executing invocation", ctx: ctx)
                 try requirePureCall(calleeIsPure: invPure, operation: "invocation", ctx: &ctx)
                 if !invPure {
-                    ctx.env.syncCallGraph.recordDirectViolation(
-                        from: ctx.currentCallableKey,
+                    ctx.program.env.syncCallGraph.recordDirectViolation(
+                        from: ctx.callable.key,
                         reason: "executes non-@pure invocation of type '\(argType.descriptionName)'"
                     )
                 }
             } else {
-                ctx.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.currentCallableKey,
+                ctx.program.env.syncCallGraph.recordDirectViolation(
+                    from: ctx.callable.key,
                     reason: "calls thread operation '\(name)'"
                 )
             }
@@ -283,15 +283,15 @@ extension LilaTypeChecker {
         }
 
         if name == "__joinThread" {
-            guard ctx.isInsideStdlib else {
+            guard ctx.callable.isInsideStdlib else {
                 throw LilaCompileError.intrinsicRestrictedToStdlib(name)
             }
-            if !ctx.isInsideStdThreadsModule {
+            if !ctx.callable.isInsideStdThreadsModule {
                 throw LilaCompileError.undefinedFunction(name)
             }
             try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: &ctx)
-            ctx.env.syncCallGraph.recordDirectViolation(
-                from: ctx.currentCallableKey,
+            ctx.program.env.syncCallGraph.recordDirectViolation(
+                from: ctx.callable.key,
                 reason: "calls thread operation '\(name)'"
             )
             guard args.count == 1 else {
@@ -344,8 +344,8 @@ extension LilaTypeChecker {
             try requireEffects(effects, operation: "calling function value", ctx: ctx)
             try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: &ctx)
             if !isPure {
-                ctx.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.currentCallableKey,
+                ctx.program.env.syncCallGraph.recordDirectViolation(
+                    from: ctx.callable.key,
                     reason: "invokes non-@pure function value of type '\(calleeType.descriptionName)'"
                 )
             }
@@ -358,7 +358,7 @@ extension LilaTypeChecker {
         }
 
         // Calling a variable (or parameter) holding a function value.
-        if let binding = ctx.env.lookupVariable(name) {
+        if let binding = ctx.program.env.lookupVariable(name) {
             let fnSigType = binding.type.pointeeType ?? binding.type
             if case .function = fnSigType {
                 if let typeArgs = explicitTypeArgs {
@@ -379,7 +379,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.typespecUsedAsConcreteType(name)
         }
 
-        for scope in ctx.env.scopes.reversed() {
+        for scope in ctx.program.env.scopes.reversed() {
             if scope.typespecs[name] != nil || scope.typespecAliases[name] != nil {
                 throw LilaCompileError.typespecUsedAsConcreteType(name)
             }
@@ -488,10 +488,10 @@ extension LilaTypeChecker {
     }
 
     static func validatePrintableType(_ argType: LilaType, operation: String, ctx: CheckContext) throws {
-        guard argType != .void && ctx.env.eraseToRuntimeType(argType) != .void else {
+        guard argType != .void && ctx.program.env.eraseToRuntimeType(argType) != .void else {
             throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
         }
-        let erasedArg = ctx.env.eraseToRuntimeType(argType)
+        let erasedArg = ctx.program.env.eraseToRuntimeType(argType)
         let baseArg = erasedArg.pointeeType ?? erasedArg
         if case .function = baseArg {
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
@@ -502,12 +502,12 @@ extension LilaTypeChecker {
         if case .threadHandle = baseArg {
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
         }
-        if isSynchronizedObjectType(baseArg, env: ctx.env) {
+        if isSynchronizedObjectType(baseArg, env: ctx.program.env) {
             throw LilaCompileError.synchronizedObjectError(
                 "synchronized object '\(argType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
             )
         }
-        if containsIsolatedObject(erasedArg, env: ctx.env) {
+        if containsIsolatedObject(erasedArg, env: ctx.program.env) {
             throw LilaCompileError.isolationError(
                 "isolated object '\(argType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
             )
@@ -636,7 +636,7 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        guard ctx.isInsideStdlib else {
+        guard ctx.callable.isInsideStdlib else {
             throw LilaCompileError.intrinsicRestrictedToStdlib(name)
         }
         if let label = args.first(where: { $0.label != nil })?.label {
@@ -647,7 +647,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: ta.count)
             }
             if let eff = sig.effect {
-                if ctx.isInComptimeContext {
+                if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation("effectful intrinsic '\(name)' cannot execute at compile time")
                 }
                 try requireEffects(LilaEffectSet(effects: [eff]), operation: "calling '\(name)'", ctx: ctx)
@@ -720,10 +720,10 @@ extension LilaTypeChecker {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: explicitTypeArgs?.count ?? 0)
             }
             let elemType = ta[0]
-            guard elemType != .void && ctx.env.eraseToRuntimeType(elemType) != .void else {
+            guard elemType != .void && ctx.program.env.eraseToRuntimeType(elemType) != .void else {
                 throw LilaCompileError.voidVariable("__Buffer element")
             }
-            try forbidComptimeOnlyTypeAtRuntime(elemType, contextDesc: "__bufAlloc", allowComptimeOnly: ctx.isInComptimeContext)
+            try forbidComptimeOnlyTypeAtRuntime(elemType, contextDesc: "__bufAlloc", allowComptimeOnly: ctx.callable.isInComptimeContext)
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
@@ -852,8 +852,8 @@ extension LilaTypeChecker {
             }
             let rawValExpr: LilaExpr = (args[2].marker == .take) ? .take(args[2].expr) : args[2].expr
             let (valExpr, valType, valIso) = try checkExprFull(rawValExpr, expectedType: elemType.pointeeType ?? elemType, ctx: &ctx)
-            if case .selfRef = rawValExpr, (ctx.selfMode == .initializing || ctx.selfMode == .deinitializing) {
-                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.selfMode == .initializing ? "init" : "deinit")'"
+            if case .selfRef = rawValExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+                throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
                 )
             }
             if let origin = valIso {
@@ -861,7 +861,7 @@ extension LilaTypeChecker {
                     "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be stored in buffer"
                 )
             }
-            if containsLocalType(valType, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError("local type '\(valType.descriptionName)' cannot be stored in buffer"
                 )
             }
@@ -1085,7 +1085,7 @@ extension LilaTypeChecker {
         if let typeArgs = explicitTypeArgs {
             throw LilaCompileError.genericArgumentCountMismatch(name: callName, expected: 0, actual: typeArgs.count)
         }
-        if sig.isComptime && !ctx.isInComptimeContext {
+        if sig.isComptime && !ctx.callable.isInComptimeContext {
             throw LilaCompileError.comptimeUnsupportedOperation(
                 "compile-time function '\(callName)' can only be called inside a 'comptime' context"
             )
@@ -1094,14 +1094,14 @@ extension LilaTypeChecker {
         try requireEffects(fnEff, operation: "calling '\(callName)'", ctx: ctx)
         try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(callName)'", ctx: &ctx)
         if sig.canonicalName == LilaStdlibNames.threadsLaunch || sig.canonicalName == LilaStdlibNames.threadsJoin {
-            ctx.env.syncCallGraph.recordDirectViolation(
-                from: ctx.currentCallableKey,
+            ctx.program.env.syncCallGraph.recordDirectViolation(
+                from: ctx.callable.key,
                 reason: "calls thread operation '\(sig.canonicalName)'"
             )
         } else {
             let fnKey = "func:\(sig.callGraphID)"
-            ctx.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
-            ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: fnKey)
+            ctx.program.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
+            ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: fnKey)
         }
         if !sig.params.contains(where: \.isComptime) {
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(args, params: sig.params, calleeEffects: fnEff, ctx: &ctx)
@@ -1111,8 +1111,8 @@ extension LilaTypeChecker {
                 isMethod: false,
                 isMutatingMethod: false,
                 returnType: sig.returnType,
-                env: ctx.env,
-                activeTypeParams: ctx.activeTypeParams
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -1126,7 +1126,7 @@ extension LilaTypeChecker {
                 params: sig.params,
                 receiverPath: nil,
                 receiverProvenance: [],
-                returnIsMutable: containsLocalMutPtr(sig.returnType, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+                returnIsMutable: containsLocalMutPtr(sig.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 argExprs: args.map(\.expr),
@@ -1178,15 +1178,15 @@ extension LilaTypeChecker {
             isMethod: false,
             isMutatingMethod: false,
             returnType: specializedRet,
-            env: ctx.env,
-            activeTypeParams: ctx.activeTypeParams
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams
         )
         ctx.lastExprProvenance = computeCallProvenance(
             lifetimeSources: lifetimeSources,
             params: sig.params,
             receiverPath: nil,
             receiverProvenance: [],
-            returnIsMutable: containsLocalMutPtr(specializedRet, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+            returnIsMutable: containsLocalMutPtr(specializedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
             argPaths: argPaths,
             argProvenances: argProvenances,
             argExprs: args.map(\.expr),
@@ -1266,7 +1266,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
         }
-        if sig.isComptime && !ctx.isInComptimeContext {
+        if sig.isComptime && !ctx.callable.isInComptimeContext {
             throw LilaCompileError.comptimeUnsupportedOperation(
                 "compile-time function '\(callName)' can only be called inside a 'comptime' context"
             )
@@ -1333,7 +1333,7 @@ extension LilaTypeChecker {
         )? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, returnType: LilaType, params: [LilaParam], invMeta: [ArgInvocationMeta]) {
-        if sig.isComptime && !ctx.isInComptimeContext {
+        if sig.isComptime && !ctx.callable.isInComptimeContext {
             throw LilaCompileError.comptimeUnsupportedOperation(
                 "compile-time function '\(sig.canonicalName)' can only be called inside a 'comptime' context"
             )
@@ -1344,8 +1344,8 @@ extension LilaTypeChecker {
             try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(sig.canonicalName)'", ctx: &ctx)
         }
         if sig.canonicalName == LilaStdlibNames.threadsLaunch || sig.canonicalName == LilaStdlibNames.threadsJoin {
-            ctx.env.syncCallGraph.recordDirectViolation(
-                from: ctx.currentCallableKey,
+            ctx.program.env.syncCallGraph.recordDirectViolation(
+                from: ctx.callable.key,
                 reason: "calls thread operation '\(sig.canonicalName)'"
             )
         }
@@ -1447,8 +1447,8 @@ extension LilaTypeChecker {
             isMethod: false,
             isMutatingMethod: false,
             returnType: finalRet,
-            env: ctx.env,
-            activeTypeParams: ctx.activeTypeParams
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams
         )
         try checkLifetimeArgsNotMultipleMut(
             lifetimeSources: lifetimeSources,
@@ -1462,7 +1462,7 @@ extension LilaTypeChecker {
             params: subParams,
             receiverPath: nil,
             receiverProvenance: [],
-            returnIsMutable: containsLocalMutPtr(finalRet, env: ctx.env, activeTypeParams: ctx.activeTypeParams),
+            returnIsMutable: containsLocalMutPtr(finalRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
             argPaths: argPaths,
             argProvenances: argProvenances,
             argExprs: args.map(\.expr),
@@ -1482,9 +1482,9 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         let hasComptimeParams = subParams.contains(where: \.isComptime)
-        let isAbstractContext = !ctx.activeTypeParams.isEmpty
+        let isAbstractContext = !ctx.callable.activeTypeParams.isEmpty
             || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) })
-            || (hasComptimeParams && ctx.isCheckingAbstractComptimeFunction)
+            || (hasComptimeParams && ctx.callable.isCheckingAbstractComptimeFunction)
 
         if isAbstractContext {
             if hasComptimeParams {
@@ -1536,7 +1536,7 @@ extension LilaTypeChecker {
             }
         }
 
-        let callerAllowedEffects = ctx.currentAllowedEffects
+        let callerAllowedEffects = ctx.callable.allowedEffects
         var monoName = sig.canonicalName
         if !typeArgs.isEmpty {
             monoName += "__mono<\(typeArgs.map(mangleType).joined(separator: ","))>"
@@ -1547,21 +1547,21 @@ extension LilaTypeChecker {
             monoName += "__inv<\(invFp)>__eff<\(effFp)>"
         }
         let monoKey = "func:\(monoName)"
-        ctx.env.syncCallGraph.setDisplayName(monoName, for: monoKey)
+        ctx.program.env.syncCallGraph.setDisplayName(monoName, for: monoKey)
         if sig.canonicalName != LilaStdlibNames.threadsLaunch && sig.canonicalName != LilaStdlibNames.threadsJoin {
-            ctx.env.syncCallGraph.recordEdge(from: ctx.currentCallableKey, to: monoKey)
+            ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: monoKey)
         }
 
-        if ctx.env.instantiatedFunctions[monoName] == nil {
-            guard !ctx.activeMonoKeys.contains(monoName) else {
+        if ctx.program.env.instantiatedFunctions[monoName] == nil {
+            guard !ctx.program.activeMonoKeys.contains(monoName) else {
                 // Recursive call to currently monomorphizing function
                 return (.call(name: monoName, args: loweredArgs), subRet)
             }
-            guard ctx.activeMonoKeys.count < 32 else {
+            guard ctx.program.activeMonoKeys.count < 32 else {
                 throw LilaCompileError.genericRecursionLimitExceeded(monoName)
             }
-            ctx.activeMonoKeys.append(monoName)
-            defer { ctx.activeMonoKeys.removeLast() }
+            ctx.program.activeMonoKeys.append(monoName)
+            defer { ctx.program.activeMonoKeys.removeLast() }
 
             for ta in typeArgs {
                 try ensureIsolatedPtrAllowedInContext(ta, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
@@ -1574,7 +1574,7 @@ extension LilaTypeChecker {
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
 
-            ctx.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
+            ctx.program.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
                 annotations: sig.annotations,
                 isComptime: sig.isComptime,
                 canonicalName: monoName,
@@ -1585,56 +1585,50 @@ extension LilaTypeChecker {
                 definingScopeDepth: sig.definingScopeDepth
             )
             if !comptimeParamDescriptors.isEmpty {
-                ctx.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
-                ctx.env.specializedCallerEffects[monoName] = callerAllowedEffects
+                ctx.program.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
+                ctx.program.env.specializedCallerEffects[monoName] = callerAllowedEffects
             }
 
-            let depth = min(sig.definingScopeDepth, ctx.env.scopes.count - 1)
-            let savedScopes = Array(ctx.env.scopes.dropFirst(depth + 1))
-            ctx.env.scopes = Array(ctx.env.scopes.prefix(depth + 1))
-            defer { ctx.env.scopes.append(contentsOf: savedScopes) }
+            let depth = min(sig.definingScopeDepth, ctx.program.env.scopes.count - 1)
+            let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
+            ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
+            defer { ctx.program.env.scopes.append(contentsOf: savedScopes) }
 
             let hasConfinedArgs = typeArgs.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
                 || subParams.contains { containsIsolatedPtr($0.type, ctx: ctx) != nil }
                 || containsIsolatedPtr(subRet, ctx: ctx) != nil
 
             let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
-                ctx.isCheckingConfinedGenericContainer = hasConfinedArgs
-                ctx.currentCallableKey = monoKey
-                ctx.currentSyncObjectName = nil
-                ctx.isInsideSyncContext = false
-                ctx.activeTypeParams = [:]
-                ctx.currentReturnType = subRet
-                ctx.currentObjectType = nil
-                ctx.currentSelfType = nil
-                ctx.selfMode = nil
-                ctx.initState = nil
-                ctx.activeLoopInitCheck = nil
-                ctx.movedVariables = []
-                ctx.activeLoopMovedCheck = nil
-                ctx.activeBorrowLocks = []
+                ctx.flow.resetForCallable()
+                ctx.callable.isCheckingConfinedGenericContainer = hasConfinedArgs
+                ctx.callable.key = monoKey
+                ctx.callable.syncObjectName = nil
+                ctx.callable.isInsideSyncContext = false
+                ctx.callable.activeTypeParams = [:]
+                ctx.callable.returnType = subRet
+                ctx.callable.objectType = nil
+                ctx.callable.selfType = nil
+                ctx.callable.selfMode = nil
                 ctx.lastExprProvenance = []
-                ctx.currentCallableLifetime = effectiveLifetimeSources(
+                ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: sig.annotations.lifetime,
                     isMethod: false,
                     isMutatingMethod: false,
                     returnType: subRet,
-                    env: ctx.env,
-                    activeTypeParams: ctx.activeTypeParams
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams
                 )
-                ctx.isInStructDeinit = false
-                ctx.loopDepth = 0
-                ctx.isolatedVariables = [:]
-                ctx.currentAssociatedTypes = [:]
-                ctx.isInComptimeContext = sig.isComptime
-                ctx.currentIsPure = sig.annotations.isPure
-                ctx.currentAllowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .none)
-                ctx.isCheckingAbstractComptimeFunction = false
-                if ctx.env.stdlibCanonicalNames.contains(sig.canonicalName) {
-                    ctx.isInsideStdlib = true
+                ctx.callable.isInStructDeinit = false
+                ctx.callable.associatedTypes = [:]
+                ctx.callable.isInComptimeContext = sig.isComptime
+                ctx.callable.isPure = sig.annotations.isPure
+                ctx.callable.allowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .none)
+                ctx.callable.isCheckingAbstractComptimeFunction = false
+                if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
+                    ctx.callable.isInsideStdlib = true
                 }
                 if sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix) {
-                    ctx.isInsideStdThreadsModule = true
+                    ctx.callable.isInsideStdThreadsModule = true
                 }
 
                 let rawBody = sig.rawBody ?? []
@@ -1643,51 +1637,28 @@ extension LilaTypeChecker {
                 let rawWhere = sig.rawWhereDecls ?? []
                 let oldWherePrefix = "\(sig.canonicalName).where"
                 let newWherePrefix = "\(monoName).where"
+                let subWhere: [LilaStmt]
+                let subBody: [LilaStmt]
                 if !rawWhere.isEmpty {
                     let subWhereRaw = try rawWhere.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
-                    let subWhere = rewriteWherePrefix(in: subWhereRaw, from: oldWherePrefix, to: newWherePrefix)
-                    let subBody = rewriteWherePrefix(in: subBodyRaw, from: oldWherePrefix, to: newWherePrefix)
-                    let (loweredMonoBody, _) = try checkCallableBodyWithWhere(
-                        whereDecls: subWhere,
-                        body: subBody,
-                        enclosingDisplayName: monoName,
-                        enclosingParams: subParams,
-                        enclosingReturnType: subRet,
-                        enclosingAllowedEffects: ctx.currentAllowedEffects,
-                        enclosingIsPure: ctx.currentIsPure,
-                        comptimeParamDescriptors: comptimeParamDescriptors,
-                        ctx: &ctx
-                    )
-                    return loweredMonoBody
+                    subWhere = rewriteWherePrefix(in: subWhereRaw, from: oldWherePrefix, to: newWherePrefix)
+                    subBody = rewriteWherePrefix(in: subBodyRaw, from: oldWherePrefix, to: newWherePrefix)
+                } else {
+                    subWhere = []
+                    subBody = subBodyRaw
                 }
-
-                ctx.env.pushScope()
-                defer { ctx.popScope() }
-                let bodyScopeIdx = ctx.env.scopes.count - 1
-                ctx.currentCallableScopeDepth = bodyScopeIdx
-                ctx.currentParamNames = Set(subParams.map(\.name))
-                ctx.currentParamScopeDepth = bodyScopeIdx
-                for param in subParams {
-                    let isLocal = param.type.pointerKind?.isLocal ?? false
-                    let paramOrigin: InvocationOrigin?
-                    let paramContainsLocal: Bool
-                    if let desc = comptimeParamDescriptors[param.name] {
-                        paramOrigin = .unique(desc)
-                        paramContainsLocal = desc.containsLocalAccess
-                    } else if case .pointer(_, .invocation) = param.type {
-                        paramOrigin = .unknown(reason: "parameter '\(param.name)' is not marked 'comptime'")
-                        paramContainsLocal = isLocal
-                    } else {
-                        paramOrigin = nil
-                        paramContainsLocal = isLocal
-                    }
-                    ctx.env.scopes[bodyScopeIdx].variables[param.name] = CheckedVarBinding.parameterBinding(
-                        for: param,
-                        invocationOrigin: paramOrigin,
-                        containsLocalAccess: paramContainsLocal
-                    )
-                }
-                return try checkStatementList(subBodyRaw, ctx: &ctx)
+                let (checkedMonoBody, _) = try checkCallableBody(
+                    body: subBody,
+                    whereDecls: subWhere,
+                    displayName: monoName,
+                    params: subParams,
+                    returnType: subRet,
+                    comptimeParamDescriptors: comptimeParamDescriptors,
+                    registerStrictnessParams: false,
+                    enforceReturn: false,
+                    ctx: &ctx
+                )
+                return checkedMonoBody
             }
             try enforceDefiniteReturn(body: loweredBody, returnType: subRet, callableName: sig.canonicalName)
 
@@ -1703,19 +1674,19 @@ extension LilaTypeChecker {
                     comptimeBody: loweredBody,
                     definingScopeDepth: sig.definingScopeDepth
                 )
-                ctx.env.comptimeFunctions[monoName] = fullSig
-                ctx.env.instantiatedFunctions[monoName] = fullSig
+                ctx.program.env.comptimeFunctions[monoName] = fullSig
+                ctx.program.env.instantiatedFunctions[monoName] = fullSig
             } else {
-                let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
-                let erasedRet = ctx.env.eraseToRuntimeType(subRet)
+                let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
+                let erasedRet = ctx.program.env.eraseToRuntimeType(subRet)
                 // Emit where every function referenced by compile-time arguments is also visible.
                 var emitDepth = sig.definingScopeDepth
                 for ta in typeArgs {
-                    if case .constant(.function(let fname)) = ta, let fsig = ctx.env.comptimeFunctions[fname] {
+                    if case .constant(.function(let fname)) = ta, let fsig = ctx.program.env.comptimeFunctions[fname] {
                         emitDepth = max(emitDepth, fsig.definingScopeDepth)
                     }
                 }
-                ctx.emittedMonoDeclsByDepth[emitDepth, default: []].append(
+                ctx.program.emittedMonoDeclsByDepth[emitDepth, default: []].append(
                     .funcDecl(
                         annotations: sig.annotations,
                         isComptime: false,

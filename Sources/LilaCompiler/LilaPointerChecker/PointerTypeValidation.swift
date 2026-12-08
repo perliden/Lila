@@ -621,7 +621,7 @@ extension LilaTypeChecker {
     /// Returns a description if `type` contains or reaches an `isolated ptr` outside an `isolated object` boundary.
     /// Stops at `isolated object` itself because an `isolated object` encapsulates its own internal pointers.
     static func containsIsolatedPtr(_ type: LilaType, ctx: CheckContext) -> String? {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
@@ -666,7 +666,7 @@ extension LilaTypeChecker {
                 "pointer-to-pointer types ('isolated ptr \(pointee.descriptionName)') are not permitted"
             )
         }
-        if isSynchronizedObjectType(pointee, env: ctx.env) {
+        if isSynchronizedObjectType(pointee, env: ctx.program.env) {
             throw LilaCompileError.pointerError(
                 "synchronized object '\(pointee.descriptionName)' cannot be wrapped in 'isolated ptr'"
             )
@@ -682,7 +682,7 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> String? {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .string, .int8, .int16, .int32, .int64,
@@ -814,7 +814,7 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         if isMutable {
-            guard isLocalCompositeType(type, env: ctx.env) else {
+            guard isLocalCompositeType(type, env: ctx.program.env) else {
                 throw LilaCompileError.pointerError(
                     "'var' parameter modifier is only supported for 'local' composite view types, found '\(type.descriptionName)'"
                 )
@@ -835,7 +835,7 @@ extension LilaTypeChecker {
                         "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
                     )
                 }
-                if isSynchronizedObjectType(optPointee, env: ctx.env) {
+                if isSynchronizedObjectType(optPointee, env: ctx.program.env) {
                     throw LilaCompileError.pointerError(
                         "synchronized object '\(optPointee.descriptionName)' must use 'sync mut ptr \(optPointee.descriptionName)'"
                     )
@@ -869,12 +869,12 @@ extension LilaTypeChecker {
                     "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
                 )
             }
-            if isSynchronizedObjectType(pointee, env: ctx.env) {
+            if isSynchronizedObjectType(pointee, env: ctx.program.env) {
                 throw LilaCompileError.pointerError(
                     "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync mut ptr \(pointee.descriptionName)'"
                 )
             }
-            if !kind.isMutable, let offending = containsSyncPtr(pointee, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if !kind.isMutable, let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError(
                     "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                 )
@@ -900,7 +900,7 @@ extension LilaTypeChecker {
                 }
             }
             if kind.isSync {
-                if !isSynchronizedObjectType(pointee, env: ctx.env) && ctx.activeTypeParams[pointee.descriptionName] == nil {
+                if !isSynchronizedObjectType(pointee, env: ctx.program.env) && ctx.callable.activeTypeParams[pointee.descriptionName] == nil {
                     throw LilaCompileError.pointerError(
                         "'sync mut ptr' pointee must be a 'synchronized object', found '\(pointee.descriptionName)'"
                     )
@@ -908,13 +908,13 @@ extension LilaTypeChecker {
                 try validatePointerType(pointee, position: .syncPointee, isTake: false, ctx: ctx)
                 return
             }
-            if isSynchronizedObjectType(pointee, env: ctx.env) {
+            if isSynchronizedObjectType(pointee, env: ctx.program.env) {
                 throw LilaCompileError.pointerError(
                     "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync mut ptr \(pointee.descriptionName)'"
                 )
             }
             if kind.isLocal {
-                if let offending = containsSyncPtr(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                if let offending = containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "cannot form '\(kind.modifierDescription)' borrow targeting synchronized type '\(offending)'"
                     )
@@ -928,7 +928,7 @@ extension LilaTypeChecker {
                     )
                 }
             } else if case .single(let isMut) = kind {
-                if !isMut, let offending = containsSyncPtr(pointee, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+                if !isMut, let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "'\(type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                     )
@@ -949,7 +949,7 @@ extension LilaTypeChecker {
             try validatePointerType(pointee, position: pointeePos, isTake: false, ctx: ctx)
 
         case .generic(_, let args):
-            if isSynchronizedObjectType(type, env: ctx.env) {
+            if isSynchronizedObjectType(type, env: ctx.program.env) {
                 if case .syncPointee = position {
                     // Valid as direct pointee of `sync mut ptr`
                 } else {
@@ -958,7 +958,7 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if containsLocalType(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if containsLocalType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 switch position {
                 case .param, .localField, .variable, .returnTypeWithLifetime, .localPointerPointee:
                     break
@@ -985,7 +985,7 @@ extension LilaTypeChecker {
             }
 
         case .custom, .localComposite:
-            if isSynchronizedObjectType(type, env: ctx.env) {
+            if isSynchronizedObjectType(type, env: ctx.program.env) {
                 if case .syncPointee = position {
                     // Valid as direct pointee of `sync mut ptr`
                 } else {
@@ -994,7 +994,7 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if containsLocalType(type, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+            if containsLocalType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 switch position {
                 case .param, .localField, .variable, .returnTypeWithLifetime, .localPointerPointee:
                     break
@@ -1045,7 +1045,7 @@ extension LilaTypeChecker {
         pointerType: LilaType,
         ctx: CheckContext
     ) throws {
-        if isFrozenType(pointee, env: ctx.env, activeTypeParams: ctx.activeTypeParams) {
+        if isFrozenType(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             return
         }
         let reason = findResourceViolationForMultiplePtr(pointee, ctx: ctx)
@@ -1059,7 +1059,7 @@ extension LilaTypeChecker {
         _ type: LilaType,
         ctx: CheckContext
     ) -> String? {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .string, .int8, .int16, .int32, .int64,
@@ -1094,8 +1094,8 @@ extension LilaTypeChecker {
                 }
             case .custom, .generic:
                 if case .custom(let name) = current, case .activeTypeParam = info {
-                    if let bound = ctx.activeTypeParams[name] ?? nil,
-                       constraintImplies(bound, .named(name: "Frozen", typeArgs: []), env: ctx.env) {
+                    if let bound = ctx.callable.activeTypeParams[name] ?? nil,
+                       constraintImplies(bound, .named(name: "Frozen", typeArgs: []), env: ctx.program.env) {
                         return .skip
                     }
                     return .stop("type parameter '\(name)' must conform to 'Frozen'")
@@ -1137,7 +1137,7 @@ extension LilaTypeChecker {
     }
 
     static func typeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(_, let inner):
@@ -1167,7 +1167,7 @@ extension LilaTypeChecker {
     }
 
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .invocation, .threadHandle:
@@ -1218,7 +1218,7 @@ extension LilaTypeChecker {
     }
 
     static func containsDisallowedIsolatedFieldPtr(_ type: LilaType, ctx: CheckContext) -> String? {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
@@ -1259,7 +1259,7 @@ extension LilaTypeChecker {
     }
 
     static func isPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
-        var walker = NominalCycleWalker(env: ctx.env, activeTypeParams: ctx.activeTypeParams)
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, _):
