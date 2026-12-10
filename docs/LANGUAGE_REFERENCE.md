@@ -215,10 +215,11 @@ Operators are evaluated according to the following precedence levels (highest to
 | Function types (`(P) -> R`) | Not supported (compile-time error) |
 
 > [!NOTE]
-> **Short-Circuit Evaluation**:
+> **Short-Circuit Evaluation & Level 1 Pure-Read RHS**:
 > - `and` evaluates its left operand first; if `false`, the right operand is not evaluated.
 > - `or` evaluates its left operand first; if `true`, the right operand is not evaluated.
-> - `xor` evaluates both operands.
+> - **Pure-read short-circuit RHS (Level 1)**: In any expression position (`let`, `var`, assignment, `return`, `while`, function call, etc.), the right-hand operand of `and` and `or` is a restricted pure-read condition context: `take`, `mut` arguments, `mutating fn` calls, `@sideEffects(State.Write)` / `@sideEffects(State)` calls, passing `sync mut ptr T` (or built-in containers holding it) as an argument, and higher-order callback methods on built-in containers holding `sync mut ptr T` are forbidden on the RHS. Reads, `view` borrows, direct non-mutating `fn` calls on `sync mut ptr T`, `@sideEffects(State.Read)` helpers, and non-`State` external effects (`IO`, `Environment`, `Time`, `Random`) remain permitted. Outside `if` / `else if` / `match` guards, the leftmost LHS of `and` / `or` evaluates unconditionally and is unrestricted.
+> - `xor` evaluates both operands unconditionally and does not restrict either operand outside `if` / `else if` / `match` guards.
 >
 > **Unary Minus & Negative Literals**:
 > - In prefix / expression-start position (such as `-42`, `-0x80`, `f(-5)`, or `1 + -2`), `-` immediately followed by digits parses as a negative literal (allowing minimum signed literals like `-128`, `-32768`, `-2147483648`, and `-9223372036854775808`).
@@ -535,6 +536,20 @@ if count > 0 {
 
 - Every condition must evaluate to a `Bool`.
 - **Same-line `else` / `else if` rule**: `else` must appear on the same line as the closing `}` of the preceding `if` block (`} else {` or `} else if ... {`), and `if` must appear on the same line as `else`, because statements are newline-terminated and a newline after `}` closes the `if` statement.
+- **Pure-Read Conditions (Level 1)**: The entire condition expression of every `if` and `else if` clause enforces Level 1 memory and ownership safety:
+  - **Forbidden**: `take` moves/extractions (including closure `[take x]` captures), `mut` borrow arguments, `mutating fn` method calls (including on `sync mut ptr T` and generic `typespec` requirements), calls with `@sideEffects(State.Write)` or `@sideEffects(State)`, passing `sync mut ptr T` (or `Array`/`FixedArray`/`Optional`/`Result` holding it) as an argument, and higher-order callback methods on containers holding `sync mut ptr T` (e.g., `optCounter.filter(...)`).
+  - **Permitted**: Reads, comparisons, indexing, slicing, `view` borrows, direct non-mutating `fn` calls on `sync mut ptr T` (e.g., `counter.get()`), `@sideEffects(State.Read)` helpers, non-`State` external effects (`IO`, `Time`, `Environment`, `Random`), and local `var` mutations strictly inside a closure literal body defined within the condition.
+  - Because `else if` conditions are also pure-read, lazy mutating fallbacks must be written inside a nested `else` block:
+    ```lila
+    if fastCheck(data) {
+        // ...
+    } else {
+        let ok := tryMut(mut data)
+        if ok {
+            // ...
+        }
+    }
+    ```
 
 ### Console Output Functions (`print` / `println`)
 - `print<T>(value: T) -> Void` and `println<T>(value: T) -> Void` are regular `@sideEffects(IO.Console)` generic functions defined in `std.io` and auto-opened via `std.prelude` (not parser keywords):
@@ -786,12 +801,12 @@ LILA enforces exclusivity both within individual call expressions and across the
 
 - **Within-call exclusivity**: A mutable access (`mut x`, a `mutating` method receiver, a `mut` argument, or a `var` mutable view parameter) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
 - **Method receiver vs. arguments**: A mutating method call checks its receiver against its arguments: arguments rooted at `self` may not overlap the data the method modifies.
-- **Mutable globals & `@sideEffects(State)`**: A mutable global may not be passed into a call whose effects include `@sideEffects(State)`, because the callee could reach the same global through a second route.
+- **Mutable globals & `@sideEffects(State)` / `State.Write`**: A mutable global may not be passed as a read-only borrowed parameter (or receiver) into a call whose effects include `@sideEffects(State.Write)` or `@sideEffects(State)` (calls with only `@sideEffects(State.Read)` are allowed), and may not be passed as a `mut` argument (or `mutating` receiver) into a call with any `State` effect (`State`, `State.Read`, or `State.Write`).
 - **Lexical borrow locks**: Binding a `view`, `mut`, or `local` slice returned under `@lifetime(...)` (or via direct `let v: view T := ...` / `let m: mut T := mut ...`) locks its root provenance for the remainder of the binding's lexical scope:
   - **Read lock** (e.g., `let v: view T := x`, `let win := nums.slice(1, 3)`, `nums[1..<3]`, `nums.at(0)`, `let ss := asSlice(s)`, `for view item in c`, or a read-only borrow `match` arm): multiple concurrent reads and additional read-only views are allowed, while any mutation (`nums.add(4)`), `mutSlice`, `atMut`, `splitAtMut`, or ownership transfer (`take`) is rejected.
   - **Exclusive lock** (e.g., `let m: mut Data := mut x`, `let win := nums.mutSlice(1, 3)`, `nums.atMut(0)`, `let p := nums.splitAtMut(2)`, or `for mut item in c`): direct reads and mutations on the locked root fail while the exclusive borrow is in scope (access proceeds solely through the exclusive borrow or a nested reborrow).
   - **Field-path-disjoint exclusivity**: Accessing distinct non-overlapping fields of a `local struct` (such as `pair.left` and `pair.right` produced by `splitAtMut`) in the same call or alongside recursive sub-splits is allowed, while overlapping paths (`pair.left` with `pair.left` or whole `pair`) remain rejected.
-  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read or Exclusive borrow lock, calling any function whose effective side effects include `@sideEffects(State)` fails; `@pure` calls and calls with non-`State` effects (such as `@sideEffects(IO.Console)`) remain allowed.
+  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read borrow lock, calling functions whose effective side effects include `State.Write` (or parent `State`) fails, while `@sideEffects(State.Read)`, `@pure`, and non-`State` calls remain allowed. While a mutable `var` global holds an active Exclusive borrow lock, any call with `State`, `State.Read`, or `State.Write` fails.
 - Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed.
 
 ---
@@ -997,9 +1012,9 @@ union ParseError =
     | EmptyInput
     | OutOfBounds {
     public fn isEOF() -> Bool {
-        return match self {
-            EmptyInput => true
-            _ => false
+        match self {
+            EmptyInput => return true
+            _ => return false
         }
     }
 }
@@ -1016,32 +1031,32 @@ union List<T> =
 - **Construction**: Variants can be constructed unqualified (`Ok(42)`, `EmptyInput`, `UnexpectedToken(line: 12, token: ";")`) when unambiguous or guided by expected type, or qualified (`Result.Ok(42)`, `Result<Int, String>.Ok(42)`, `List<Int>.Empty`). Variant constructors accept all-labeled arguments (in any order) or all-positional arguments (in field declaration order).
 - **Recursive & Mutually Recursive Unions**: Self-referential and mutually recursive unions (including generic unions and recursion passing through `struct`/`object` fields) are supported directly without manual `Box` or `indirect` wrappers; recursive indirection is managed automatically while preserving value semantics.
 - **Union Methods & Operators**: A `union` may optionally declare `fn` methods (with read-only `self`), `associated` type bindings (`type Assoc = Type`), and `operator`s (`==`, `+`, unary `-`, etc.) inside `{ ... }` after its variants. Unions remain immutable algebraic values: `mutating fn`, stored `let`/`var` fields, `init`, `deinit`, `isolated`, and method names colliding with variant names are rejected.
-- **Pattern Matching (`match` Statements & `match` Expressions)**:
-  `match` works both as a statement (`match res { ... }`) and as a value-producing expression (`let msg := match res { ... }`, `return match opt { ... }`, `fn f(...) -> T = match x { ... }`), with arms separated by newlines, `;`, or `,`. Patterns support variants (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), literal subpatterns (`Int`, `Bool`, `String`, such as `Some(0)` or `Some(true)`), wildcards (`_`), and optional boolean guards (`pattern if cond => ...`):
+- **Pattern Matching (`match` Statements)**:
+  `match` is strictly a statement (`match res { ... }`)—mirroring `if`—with arms separated by newlines, `;`, or `,`. To produce a value from a `match`, place `return` inside each arm, assign to an outer `var` inside each arm, or extract a `where` helper function. Patterns support variants (`Variant(bindings...)`), zero-field variants (`EmptyInput`), qualified patterns (`Result.Ok(v)`), nested union patterns (`Node(head, Node(second, _))`), literal subpatterns (`Int`, `Bool`, `String`, such as `Some(0)` or `Some(true)`), wildcards (`_`), and optional boolean guards (`pattern if cond => ...`):
   ```lila
   fn describeResult(res: Result<List<Int>, ParseError>) -> String {
-      return match res {
-          Ok(Empty) => "empty list"
-          Ok(Node(head, _)) if head > 0 => "positive head"
-          Ok(Node(_, _)) => "non-positive head"
-          Result.Err(UnexpectedToken(tok, 0)) => "bad token at line 0: " ++ tok
-          Result.Err(UnexpectedToken(tok, _)) => "bad token: " ++ tok
+      match res {
+          Ok(Empty) => return "empty list"
+          Ok(Node(head, _)) if head > 0 => return "positive head"
+          Ok(Node(_, _)) => return "non-positive head"
+          Result.Err(UnexpectedToken(tok, 0)) => return "bad token at line 0: " ++ tok
+          Result.Err(UnexpectedToken(tok, _)) => return "bad token: " ++ tok
           _ => {
               println("other error")
-              "other error"
+              return "other error"
           }
       }
   }
   ```
   - Subpatterns bind variant fields **positionally** in declaration order; individual fields can be ignored with `_` or matched against integer, boolean, or string literals.
   - When `match` inspects an addressable place of non-copyable union type (e.g., `match opt` on `var opt: Optional<single mut ptr T>`), it acts as a **read-only borrow `match`**: non-copyable payload bindings are bound as `view` borrows scoped to the arm under a Read lock. When matching an rvalue or `take opt`, it acts as a **consuming `match`**: payload bindings receive ownership, empty wildcard arms like `Some(_)` drop immediately, and `if` guards are rejected on consuming arms that bind owned non-copyable values.
-  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and do not allow `take`. Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
-  - Expression `match` arms accept either a single expression (`pattern => expr`), a `{ ... }` block whose last item is a value expression, or a `{ ... }` block that diverges on all paths (`return`, `__trap`, `panic`, `compileError`, infinite loop). All value-producing arms must agree on a compatible type.
+  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and enforce the unified Level 1 pure-read condition rules (forbidding `take`, `mut` arguments, `mutating fn` calls, `State.Write` / `State` calls, and `sync mut ptr T` capability passing). Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
+  - Each arm (`pattern [if guard] => body`) accepts either a braced `{ ... }` block of zero or more statements (a lexical scope with no implicit trailing value-expression semantics) or a single non-block statement (such as `return expr`, `break`, `continue`, an assignment, a variable declaration, a call statement such as `panic("empty")`, or nested control flow). An exhaustive `match` statement satisfies definite return if and only if every arm diverges (`return`, `panic`, `__trap`, `compileError`, or an infinite loop).
   - In nested patterns, an identifier matching a variant name of the expected union is treated as a variant pattern (so omitting `(...)` on a variant that carries fields produces an arity mismatch error rather than binding a variable).
   - Bound variables are **immutable** (`let`) and scoped to their matching branch.
   - Each variable name can be bound **at most once** within the same pattern arm (reusing a binding name in the same arm is a compile-time error).
   - Wildcard `_` at the top level of an arm matches all remaining uncovered variants; nested `_` matches any value for that field.
-  - `break` and `continue` inside a statement `match` arm target the innermost enclosing loop (`while` or `for`).
+  - `break` and `continue` inside a `match` arm target the innermost enclosing loop (`while` or `for`).
 - **Exhaustiveness & Reachability**: The compiler rejects non-exhaustive matches (reporting missing variants, including boolean literal coverage) and unreachable/duplicate branches at compile time.
 - **Operations & Printing**: Unions support structural equality (`==`, `!=`, unless a variant contains a function type or custom `operator ==` / `!=` overrides it), `print`/`println` (formatting as `VariantName` or `VariantName(field1: val1, ...)` in field declaration order), and inline `implements`.
 - **Built-In Prelude Unions & Methods**: `Optional<T>` (`| Some(value: T) | None`) and `Result<T, E>` (`| Ok(value: T) | Err(error: E)`) are built-in generic unions available everywhere without imports and expose `@pure` methods directly (`Optional`: `isSome`, `isNone`, `unwrapOr`, `unwrapOrElse`, `expect`, `orElse`, `filter`; `Result`: `isOk`, `isErr`, `unwrapOr`, `unwrapOrElse`, `expect`, `ok`, `err`, with `Result<Void, E>` exposing `isOk`, `isErr`, `err`). `Optional` and `Result` cannot be redefined.
@@ -1065,7 +1080,10 @@ Built-in effect categories are hierarchical:
 - `Environment`
 - `Time`
 - `Random`
-- `State` (required inside functions, methods, initializers, and operators to read or modify mutable top-level `var` globals; reading immutable top-level `let` globals requires no effect)
+- `State` (permits both `State.Read` and `State.Write`, equivalent to `@sideEffects(State.Read, State.Write)`)
+  - `State.Read` (reading or read-only borrowing a mutable top-level `var` global via reads, indexing/slicing, non-mutating methods, `view`, `for` / `for view`, or read-only `match`)
+  - `State.Write` (whole-variable reassignment `g := expr` on a mutable `var` global when `expr` does not read `g`, or mutating through an immutable `let` global owning a `single mut ptr T`; field/element mutation `g.f := v` / `g[i] := v`, `mutating fn` on `g`, `mut g`, `for mut`, and `take g` / `take g.slot` on a mutable `var` global require both `State.Read` and `State.Write`, satisfied by `State` or `State.Read, State.Write`)
+  - Reading immutable top-level `let` globals requires no effect (except mutating through a `let` global owning `single mut ptr T`, which requires `State.Write`). `std.threads.launch`, `@pure`, `synchronized object`, and `comptime` reject all `State` effects (`State`, `State.Read`, and `State.Write`).
 - `none` (cannot be combined with other categories)
 
 Multiple categories may be comma-separated: `@sideEffects(IO.Console, State)`.
@@ -1134,9 +1152,9 @@ Inside `comptime` contexts (and abstractly inside generic functions or `take com
 | `reflect.annotations(target)` | `Array<String>` annotation names |
 | `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(f)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
-| `reflect.hasSideEffect(target, name)` | `Bool` (hierarchy-aware; `"IO"` satisfies `"IO.Console"`, etc.) |
+| `reflect.hasSideEffect(target, name)` | `Bool` (hierarchy-aware; `"IO"` satisfies `"IO.Console"`, `"State"` satisfies `"State.Read"` and `"State.Write"`, and `"State.Read, State.Write"` satisfies `"State"`, etc.) |
 | `reflect.callerSideEffects()` | `Array<String>` side-effect names permitted in the enclosing caller |
-| `reflect.callerPermitsSideEffect(name)` | `Bool` (hierarchy-aware; checks whether the enclosing caller permits `name`) |
+| `reflect.callerPermitsSideEffect(name)` | `Bool` (hierarchy-aware; checks whether the enclosing caller permits `name`, including `"State"` / `"State.Read"` / `"State.Write"`) |
 | `reflect.isPure(target)` | `Bool` |
 
 ```lila

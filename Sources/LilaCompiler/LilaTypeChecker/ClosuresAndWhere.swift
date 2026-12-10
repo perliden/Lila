@@ -323,6 +323,7 @@ extension LilaTypeChecker {
         for cap in captures {
             switch cap {
             case .moveVar(let varName):
+                try PureReadConditionValidator.forbidTake(ctx: ctx)
                 guard introducedNames.insert(varName).inserted else {
                     throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
                 }
@@ -352,7 +353,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("cannot transfer '\(varName)' via 'take' while iterating over it in 'for..in'"
                     )
                 }
-                try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+                try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
                 try checkBorrowLocks(
                     accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
                     isWrite: true,
@@ -470,7 +471,7 @@ extension LilaTypeChecker {
                             throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'"
                             )
                         }
-                        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+                        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .read, ctx: ctx)
                         try checkBorrowLocks(
                             accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
                             isWrite: false,
@@ -547,6 +548,8 @@ extension LilaTypeChecker {
             bodyCtx.lastExprProvenance = []
             bodyCtx.callable.lifetime = nil
             bodyCtx.isCheckingLocalClosureArg = false
+            bodyCtx.readOnlyConditionContext = nil
+            bodyCtx.isCheckingElseIfBranch = false
             bodyCtx.closureCapturedVarNames = capturedVarNames
             bodyCtx.closureCapturedPaths = capturedPathMap
             bodyCtx.closureInferredImpure = false

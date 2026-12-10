@@ -228,9 +228,10 @@ final class LilaIsolatedObjectsTests: XCTestCase {
                     match opt {
                         None => { return 0 }
                         Some(cell) => {
-                            let ok := match expectedParent {
-                                None => cell.parent.isNone()
-                                Some(_) => cell.parent == expectedParent
+                            var ok := false
+                            match expectedParent {
+                                None => ok := cell.parent.isNone()
+                                Some(_) => ok := cell.parent == expectedParent
                             }
                             if not ok { return -9999 }
                             return cell.value + verifyCell(cell.left, expectedParent: Some(cell)) + verifyCell(cell.right, expectedParent: Some(cell))

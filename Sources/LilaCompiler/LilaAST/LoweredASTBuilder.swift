@@ -737,7 +737,15 @@ public enum LoweredASTBuilder {
                 if case .reflectDescriptor = targetType {
                     resType = reflectMethodType(method)
                 } else if let typeName = unwrappedNominalName(of: targetType) {
-                    resType = objectMethods[typeName]?[method] ?? unionMethods[typeName]?[method] ?? .void
+                    if let mRet = objectMethods[typeName]?[method] ?? unionMethods[typeName]?[method] {
+                        resType = mRet
+                    } else if (method == "isSome" || method == "isNone"),
+                              let variants = unionVariants[typeName],
+                              variants["Some"] != nil && variants["None"] != nil {
+                        resType = .bool
+                    } else {
+                        resType = .void
+                    }
                 } else {
                     resType = .void
                 }
@@ -898,51 +906,12 @@ public enum LoweredASTBuilder {
                 let loweredTarget = try convertExpr(target)
                 return allocExpr(.optionalTake(target: loweredTarget, unionType: unionType), type: unionType)
 
-            case .matchExpr(let subject, let arms):
-                let loweredSubject = try convertExpr(subject)
-                let subjectType = exprTypes[loweredSubject.id] ?? .void
-                var loweredArms: [LoweredMatchExprArm] = []
-                loweredArms.reserveCapacity(arms.count)
-                var resultType: LilaType = .void
-                for arm in arms {
-                    pushScope()
-                    bindPattern(arm.pattern, subjectType: subjectType, borrowed: arm.borrowedBindings)
-                    let loweredGuard = try arm.guardExpr.map { try convertExpr($0) }
-                    let loweredStmts = try convertStmts(arm.statements)
-                    let loweredVal = try arm.valueExpr.map { try convertExpr($0) }
-                    popScope()
-                    if let loweredVal, !isDiverging(loweredVal.kind), let t = exprTypes[loweredVal.id], t != .void {
-                        resultType = t
-                    }
-                    loweredArms.append(LoweredMatchExprArm(
-                        pattern: arm.pattern,
-                        guardExpr: loweredGuard,
-                        statements: loweredStmts,
-                        valueExpr: loweredVal,
-                        borrowedBindings: arm.borrowedBindings
-                    ))
-                }
-                return allocExpr(.matchExpr(subject: loweredSubject, arms: loweredArms), type: resultType)
-
             case .closureExpr:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered closure expression")
 
             case .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
                  .genericCall, .qualifiedVariant, .variantCandidates, .invocation:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
-            }
-        }
-
-        private func isDiverging(_ kind: LoweredExprKind) -> Bool {
-            switch kind {
-            case .compileError:
-                return true
-            case .intrinsicCall(let n, _, _):
-                return n == "__trap"
-            case .call(let n, _):
-                return n == LilaStdlibNames.assertPanic
-            default:
-                return false
             }
         }
 

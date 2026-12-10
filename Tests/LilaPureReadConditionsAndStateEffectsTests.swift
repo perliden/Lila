@@ -1,0 +1,1007 @@
+import XCTest
+@testable import LilaCompiler
+
+final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
+    private func run(_ source: String) async throws -> String {
+        try await LilaRunner.runAndCaptureOutput(source: source)
+    }
+
+    private func assertCompileError(
+        _ source: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        check: (LilaCompileError) -> Void
+    ) async {
+        await assertThrowsAsync(try await run(source), file: file, line: line) { error in
+            guard let compileError = error as? LilaCompileError else {
+                XCTFail("expected LilaCompileError, got \(error)", file: file, line: line)
+                return
+            }
+            check(compileError)
+        }
+    }
+
+    private func assertPureReadViolation(
+        _ source: String,
+        contains expectedFragments: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        await assertCompileError(source, file: file, line: line) { err in
+            guard case .pureReadConditionViolation(let msg) = err else {
+                XCTFail("expected pureReadConditionViolation, got \(err)", file: file, line: line)
+                return
+            }
+            for frag in expectedFragments {
+                XCTAssertTrue(
+                    msg.contains(frag),
+                    "expected diagnostic '\(msg)' to contain '\(frag)'",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+    }
+
+    // MARK: - Part 1: Hierarchical State.Read & State.Write
+
+    func testStateReadAndStateWriteAcceptedOperations() async throws {
+        let source = """
+        object Box {
+            public var x: Int
+            public fn init(x: Int) { self.x := x }
+            public fn getX() -> Int = self.x
+            public mutating fn setX(v: Int) { self.x := v }
+        }
+
+        var gCount: Int := 10
+        var gArr: Array<Int> := [1, 2, 3]
+        var gBoxes: Array<Box> := [Box(x: 1), Box(x: 2)]
+        var gBox: Box := Box(x: 5)
+        var gOpt: Optional<Int> := Some(7)
+        var gSlot: Optional<single mut ptr Box> := Some(Box(x: 42))
+        var gPtr: single mut ptr Box := Box(x: 9)
+        let kPtr: single mut ptr Box := Box(x: 100)
+
+        @sideEffects(State.Read)
+        fn inspectGlobals() -> Int {
+            var sum := gCount + gBox.getX() + gPtr.getX()
+            let win := gArr.slice(0, 2)
+            for view b in gBoxes {
+                sum := sum + b.getX()
+            }
+            for item in gArr {
+                sum := sum + item
+            }
+            match gOpt {
+                Some(v) => { sum := sum + v }
+                None => {}
+            }
+            return sum + win.count()
+        }
+
+        @sideEffects(State.Write)
+        fn resetCount() {
+            gCount := 0
+        }
+
+        @sideEffects(State.Write)
+        fn bumpLetSingleMutPtr() {
+            kPtr.setX(101)
+            kPtr.x := 102
+        }
+
+        @sideEffects(State.Read, State.Write)
+        fn mutateWithReadAndWrite() -> Int {
+            gCount := gCount + 1
+            gArr.add(4)
+            gBox.x := 8
+            gArr[0] := 99
+            let moved := take gPtr
+            gPtr := take moved
+            let extracted := take gSlot
+            match extracted {
+                Some(b) => { return b.x + gCount + gArr.count() + gBox.x }
+                None => { return -1 }
+            }
+        }
+
+        @sideEffects(State)
+        fn mutateWithParentState(take arg: single mut ptr Box) -> Int {
+            gCount := gCount + 5
+            gArr.add(arg.x)
+            return gCount + gArr.count()
+        }
+
+        fn readViaView(arr: Array<Int>) -> Int = arr.count()
+        fn mutViaArg(arr: mut Array<Int>) { arr.add(77) }
+
+        @sideEffects(State.Read, State.Write)
+        fn testMutArg() -> Int {
+            mutViaArg(mut gArr)
+            return gArr.count()
+        }
+
+        @sideEffects(State)
+        fn callReadFromParent() -> Int = inspectGlobals()
+
+        fn main() {
+            println(kPtr.getX())
+            println(inspectGlobals())
+            resetCount()
+            println(gCount)
+            bumpLetSingleMutPtr()
+            println(kPtr.getX())
+            println(mutateWithReadAndWrite())
+            println(testMutArg())
+            println(mutateWithParentState(Box(x: 11)))
+            println(callReadFromParent())
+            println(readViaView(gArr))
+        }
+        """
+        let out = try await run(source)
+        // kPtr: 100
+        // inspectGlobals: 10 + 5 + 9 + (1+2) + (1+2+3) + 7 + 2 = 42
+        // resetCount -> 0
+        // kPtr -> 102
+        // mutateWithReadAndWrite: 42 + 1 + 4 + 8 = 55
+        // testMutArg: gArr count 5
+        // mutateWithParentState: gCount=6, gArr count=6 -> 12
+        // callReadFromParent: 6 + 8 + 9 + (1+2) + (99+2+3+4+77+11) + 7 + 2 = 23 + 3 + 196 + 9 = 231
+        // readViaView: 6
+        XCTAssertEqual(out, "100\n42\n0\n102\n55\n5\n12\n231\n6\n")
+    }
+
+    func testStateReadAndStateWriteSubtypingAndInvocations() async throws {
+        let validSubtyping = """
+        var gVal: Int := 7
+
+        @sideEffects(State.Read)
+        fn readG() -> Int = gVal
+
+        @sideEffects(State.Write)
+        fn writeG() { gVal := 12 }
+
+        @sideEffects(State)
+        fn applyWithState(f: @sideEffects(State) () -> Int) -> Int = f()
+
+        @sideEffects(State.Read, State.Write)
+        fn applyWithPair(f: @sideEffects(State.Read, State.Write) () -> Int) -> Int = f()
+
+        @sideEffects(State)
+        fn runInv(take inv: single const ptr @sideEffects(State) Invocation<Int>) -> Int = execute(take inv)
+
+        @sideEffects(IO.Console, State)
+        fn main() {
+            println(applyWithState(readG))
+            println(applyWithPair(readG))
+            let fnState: @sideEffects(State) () -> Int := readG
+            println(fnState())
+            let inv: single const ptr @sideEffects(State) Invocation<Int> := invocation readG()
+            println(runInv(take inv))
+            writeG()
+            println(readG())
+        }
+        """
+        try await assertEqualAsync(try await run(validSubtyping), "7\n7\n7\n7\n12\n")
+
+        // State.Write function cannot satisfy @sideEffects(State.Read) function type
+        let writeIntoReadRejected = """
+        var gVal: Int := 0
+        @sideEffects(State.Write)
+        fn writeG() -> Int {
+            gVal := 1
+            return 1
+        }
+        @sideEffects(State.Read)
+        fn takeRead(f: @sideEffects(State.Read) () -> Int) -> Int = f()
+        fn main() {
+            println(takeRead(writeG))
+        }
+        """
+        await assertCompileError(writeIntoReadRejected) { err in
+            guard case .typeMismatch = err else {
+                XCTFail("expected typeMismatch, got \(err)")
+                return
+            }
+        }
+
+        // State.Read function cannot satisfy @sideEffects(State.Write) function type
+        let readIntoWriteRejected = """
+        var gVal: Int := 0
+        @sideEffects(State.Read)
+        fn readG() -> Int = gVal
+        @sideEffects(State.Write)
+        fn takeWrite(f: @sideEffects(State.Write) () -> Int) -> Int = f()
+        fn main() {
+            println(takeWrite(readG))
+        }
+        """
+        await assertCompileError(readIntoWriteRejected) { err in
+            guard case .typeMismatch = err else {
+                XCTFail("expected typeMismatch, got \(err)")
+                return
+            }
+        }
+    }
+
+    func testStateReadAndStateWriteRejectedCrossOperations() async throws {
+        // State.Read cannot write, mutate fields, call mutating methods, pass mut, for mut, or take
+        let stateReadRejections = [
+            "var g: Int := 0\n@sideEffects(State.Read) fn bad() { g := 1 }\nfn main() {}",
+            "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(State.Read) fn bad() { g.x := 1 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(State.Read) fn bad() { g[0] := 2 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(State.Read) fn bad() { g.add(2) }\nfn main() {}",
+            "var g: Array<Int> := [1]\nfn touch(a: mut Array<Int>) {}\n@sideEffects(State.Read) fn bad() { touch(mut g) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(State.Read) fn bad() { for mut x in g {} }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: single mut ptr B := B(v: 1)\nfn eat(take p: single mut ptr B) {}\n@sideEffects(State.Read) fn bad() { eat(take g) }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(State.Read) fn bad() { let _ := take g }\nfn main() {}",
+            "object B { public var v: Int\npublic mutating fn inc() { self.v := self.v + 1 } }\nlet g: single mut ptr B := B(v: 1)\n@sideEffects(State.Read) fn bad() { g.inc() }\nfn main() {}",
+        ]
+        for src in stateReadRejections {
+            await assertCompileError(src) { err in
+                guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                    XCTFail("expected sideEffectNotPermitted for State.Read violation, got \(err) in:\n\(src)")
+                    return
+                }
+                XCTAssertTrue(req.contains("State.Write"), "expected State.Write in '\(req)'")
+                XCTAssertEqual(allowed, "State.Read")
+            }
+        }
+
+        // State.Write cannot read, read-modify-write, call mutating methods, pass mut, for mut, or take
+        let stateWriteRejections = [
+            "var g: Int := 0\n@sideEffects(State.Write) fn bad() -> Int = g\nfn main() {}",
+            "var g: Int := 0\n@sideEffects(State.Write) fn bad() { g := g + 1 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(State.Write) fn bad() { g.add(2) }\nfn main() {}",
+            "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(State.Write) fn bad() { g.x := 1 }\nfn main() {}",
+            "var g: Array<Int> := [1]\nfn touch(a: mut Array<Int>) {}\n@sideEffects(State.Write) fn bad() { touch(mut g) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(State.Write) fn bad() { for mut x in g {} }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(State.Write) fn bad() { let _ := take g }\nfn main() {}",
+        ]
+        for src in stateWriteRejections {
+            await assertCompileError(src) { err in
+                guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                    XCTFail("expected sideEffectNotPermitted for State.Write violation, got \(err) in:\n\(src)")
+                    return
+                }
+                XCTAssertTrue(req.contains("State.Read"), "expected State.Read in '\(req)'")
+                XCTAssertEqual(allowed, "State.Write")
+            }
+        }
+
+        // let global single mut ptr rejected in @sideEffects(none) and @pure
+        let letSingleMutNoState = """
+        object B {
+            public var v: Int
+            public mutating fn inc() { self.v := self.v + 1 }
+        }
+        let g: single mut ptr B := B(v: 0)
+        fn bad() { g.inc() }
+        fn main() {}
+        """
+        await assertCompileError(letSingleMutNoState) { err in
+            guard case .sideEffectNotPermitted(_, let req, _) = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+            XCTAssertTrue(req.contains("State.Write"))
+        }
+    }
+
+    func testPuritySynchronizedComptimeThreadsAndReflectWithStateHierarchy() async throws {
+        // @pure, synchronized object, and comptime reject mutable var globals
+        let pureReadRejected = "var g: Int := 0\n@pure fn f() -> Int = g\nfn main() {}"
+        await assertCompileError(pureReadRejected) { err in
+            guard case .pureViolation = err else {
+                XCTFail("expected pureViolation, got \(err)")
+                return
+            }
+        }
+
+        let syncReadRejected = """
+        var g: Int := 0
+        @sideEffects(none)
+        synchronized object S {
+            isolated var v: Int := 0
+            public fn readG() -> Int = g
+        }
+        fn main() {}
+        """
+        await assertCompileError(syncReadRejected) { err in
+            guard case .sideEffectNotPermitted = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+        }
+
+        let comptimeReadRejected = "var g: Int := 0\nlet x := comptime g\nfn main() {}"
+        await assertCompileError(comptimeReadRejected) { err in
+            guard case .comptimeUnsupportedOperation = err else {
+                XCTFail("expected comptimeUnsupportedOperation, got \(err)")
+                return
+            }
+        }
+
+        // std.threads.launch rejects State, State.Read, and State.Write
+        for eff in ["State", "State.Read", "State.Write"] {
+            let body = eff == "State.Read" ? "return g" : (eff == "State.Write" ? "g := 1\nreturn 1" : "g := g + 1\nreturn g")
+            let src = """
+            var g: Int := 0
+            @sideEffects(\(eff))
+            fn worker() -> Int {
+                \(body)
+            }
+            fn main() {
+                let _ := std.threads.launch(invocation worker())
+            }
+            """
+            await assertCompileError(src) { err in
+                guard case .typeMismatch = err else {
+                    XCTFail("expected typeMismatch from std.threads.launch for \(eff), got \(err)")
+                    return
+                }
+            }
+        }
+
+        // reflect.* hierarchy checks for State, State.Read, State.Write
+        let reflectSource = """
+        @sideEffects(State)
+        fn fnBoth() {}
+
+        @sideEffects(State.Read)
+        fn fnRead() {}
+
+        @sideEffects(State.Write)
+        fn fnWrite() {}
+
+        @sideEffects(State.Read, State.Write)
+        fn fnPair() {}
+
+        @sideEffects(State)
+        object StateObj {
+            public fn a() {}
+        }
+
+        @sideEffects(State.Read)
+        fn checkFromRead() -> Bool {
+            comptime {
+                if not reflect.callerPermitsSideEffect("State.Read") {
+                    compileError("expected caller to permit State.Read")
+                }
+                if reflect.callerPermitsSideEffect("State.Write") {
+                    compileError("expected caller NOT to permit State.Write")
+                }
+                if reflect.callerPermitsSideEffect("State") {
+                    compileError("expected caller NOT to permit State")
+                }
+                if not reflect.hasSideEffect(fnBoth, "State.Read") or not reflect.hasSideEffect(fnBoth, "State.Write") {
+                    compileError("expected State to permit State.Read and State.Write")
+                }
+                if not reflect.hasSideEffect(fnPair, "State") {
+                    compileError("expected State.Read+State.Write to permit State")
+                }
+                if reflect.hasSideEffect(fnRead, "State.Write") or reflect.hasSideEffect(fnRead, "State") {
+                    compileError("expected State.Read NOT to permit State.Write or State")
+                }
+                if reflect.hasSideEffect(fnWrite, "State.Read") or reflect.hasSideEffect(fnWrite, "State") {
+                    compileError("expected State.Write NOT to permit State.Read or State")
+                }
+                if reflect.getFuncSideEffects(fnRead).get(0) != "State.Read" {
+                    compileError("expected State.Read name")
+                }
+                if reflect.getObjSideEffects(StateObj).get(0) != "State" {
+                    compileError("expected State obj name")
+                }
+            }
+            return true
+        }
+
+        fn main() {
+            println(checkFromRead())
+        }
+        """
+        try await assertEqualAsync(try await run(reflectSource), "true\n")
+    }
+
+    func testMutableGlobalBorrowLocksAndWithinCallExclusivity() async throws {
+        // Active Read lock permits State.Read and rejects State.Write / State
+        let readLockAllowsStateRead = """
+        var gArr: Array<Int> := [10, 20, 30]
+
+        @sideEffects(State.Read)
+        fn readLen() -> Int = gArr.count()
+
+        @sideEffects(State.Read)
+        fn inspectView(xs: Array<Int>) -> Int = xs.count() + gArr.get(0)
+
+        fn main() {
+            {
+                let win := gArr.slice(0, 2)
+                println(win.count() + readLen())
+            }
+            println(inspectView(gArr))
+        }
+        """
+        try await assertEqualAsync(try await run(readLockAllowsStateRead), "5\n13\n")
+
+        // Active Read lock rejects State.Write and State
+        for eff in ["State.Write", "State"] {
+            let body = (eff == "State.Write") ? "gArr := [1]" : "gArr.clear()"
+            let src = """
+            var gArr: Array<Int> := [1, 2, 3]
+            @sideEffects(\(eff))
+            fn mutateG() { \(body) }
+            fn main() {
+                let win := gArr.slice(0, 2)
+                mutateG()
+                println(win.count())
+            }
+            """
+            await assertCompileError(src) { err in
+                guard case .pointerError(let msg) = err else {
+                    XCTFail("expected pointerError for Read lock + \(eff), got \(err)")
+                    return
+                }
+                XCTAssertTrue(msg.contains("borrowed"))
+            }
+        }
+
+        // Active Exclusive lock rejects State.Read, State.Write, and State
+        for eff in ["State.Read", "State.Write", "State"] {
+            let body = (eff == "State.Read") ? "return gArr.count()" : ((eff == "State.Write") ? "gArr := [1]\nreturn 1" : "gArr.clear()\nreturn 0")
+            let src = """
+            var gArr: Array<Int> := [1, 2, 3]
+            @sideEffects(\(eff))
+            fn touchG() -> Int { \(body) }
+            fn main() {
+                let win := gArr.mutSlice(0, 2)
+                println(touchG())
+                println(win.count())
+            }
+            """
+            await assertCompileError(src) { err in
+                guard case .pointerError(let msg) = err else {
+                    XCTFail("expected pointerError for Exclusive lock + \(eff), got \(err)")
+                    return
+                }
+                XCTAssertTrue(msg.contains("exclusively borrowed"))
+            }
+        }
+
+        // Within-call exclusivity: passing mut gArr to a State.Read callee is rejected
+        let mutArgWithStateReadRejected = """
+        var gArr: Array<Int> := [1, 2, 3]
+        @sideEffects(State.Read)
+        fn mutAndRead(a: mut Array<Int>) -> Int {
+            a.add(4)
+            return gArr.count()
+        }
+        fn main() {
+            println(mutAndRead(mut gArr))
+        }
+        """
+        await assertCompileError(mutArgWithStateReadRejected) { err in
+            guard case .pointerError = err else {
+                XCTFail("expected pointerError, got \(err)")
+                return
+            }
+        }
+    }
+
+    // MARK: - Part 2: Pure-Read Conditions & Short-Circuit RHS (Level 1)
+
+    func testPureReadConditionsAcceptedCases() async throws {
+        let source = """
+        var gLimit: Int := 10
+        var gHits: Int := 12
+
+        @sideEffects(State.Read)
+        fn isThresholdReached() -> Bool = gHits > gLimit
+
+        @sideEffects(IO.Console)
+        fn logCheck(tag: String) -> Bool {
+            println(tag)
+            return true
+        }
+
+        @sideEffects(Time)
+        fn checkTime() -> Bool = true
+
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public fn init(v: Int) { self.v := v }
+            public mutating fn increment() -> Int {
+                self.v := self.v + 1
+                return self.v
+            }
+            public fn get() -> Int = self.v
+        }
+
+        object Box {
+            public var v: Int
+            public fn init(v: Int) { self.v := v }
+            public fn isPositive() -> Bool = self.v > 0
+            public mutating fn popCheck() -> Bool {
+                if self.v > 0 {
+                    self.v := self.v - 1
+                    return true
+                }
+                return false
+            }
+        }
+
+        fn takeAndCheck(take p: single mut ptr Box) -> Bool = p.v > 0
+        fn tryPopBox(b: mut Box) -> Bool = b.popCheck()
+        fn readView(b: view Box) -> Bool = b.isPositive()
+
+        fn main() {
+            let nums := [10, 20, 30, 40]
+            let i := 1
+            if i < nums.count() and nums[i] == 20 {
+                println("bounds-ok")
+            }
+
+            if nums[0..<3].count() == 3 and readView(Box(v: 5)) {
+                println("slice-view-ok")
+            }
+
+            if isThresholdReached() and checkTime() and logCheck("io-in-cond") {
+                println("effects-ok")
+            } else if isThresholdReached() {
+                println("unreachable")
+            }
+
+            let optNum := Some(5)
+            match optNum {
+                Some(n) if n > 0 and isThresholdReached() => { println("guard-ok") }
+                _ => {}
+            }
+
+            let c := Counter(7)
+            let counters := [c]
+            let optC: Optional<sync mut ptr Counter> := Some(c)
+            let resC: Result<sync mut ptr Counter, String> := Ok(c)
+            if counters.count() > 0 and counters[0].get() == 7 and optC.isSome() and resC.isOk() and not optC.isNone() and not resC.isErr() {
+                println("sync-read-ok")
+            }
+
+            // Unconditional LHS of `and` / `or` outside conditions
+            var owned: single mut ptr Box := Box(v: 9)
+            let movedAndFlag := takeAndCheck(take owned) and isThresholdReached() and true
+            println(movedAndFlag)
+
+            var stack := Box(v: 2)
+            let poppedAndOk := tryPopBox(mut stack) and stack.isPositive()
+            println(poppedAndOk)
+
+            // Non-short-circuiting `xor` outside conditions
+            var a := Box(v: 1)
+            var b := Box(v: 0)
+            let one := tryPopBox(mut a) xor tryPopBox(mut b)
+            println(one)
+
+            // Top-level while condition (without restricted RHS)
+            var countdown := Box(v: 2)
+            while tryPopBox(mut countdown) {
+                println("tick")
+            }
+
+            // Closure literal inside `if` mutating its own local var
+            if std.collections.any(nums, fn (x: Int) -> Bool {
+                var t := x
+                t := t + 1
+                return t > 35
+            }) {
+                println("closure-var-ok")
+            }
+        }
+        """
+        let expected = """
+        bounds-ok
+        slice-view-ok
+        io-in-cond
+        effects-ok
+        guard-ok
+        sync-read-ok
+        true
+        true
+        true
+        tick
+        tick
+        closure-var-ok
+
+        """
+        try await assertEqualAsync(try await run(source), expected)
+    }
+
+    func testPureReadConditionRejectsTakeAndMut() async throws {
+        let preamble = """
+        object Res {
+            public var v: Int
+            public fn init(v: Int) { self.v := v }
+            public mutating fn bump() -> Bool {
+                self.v := self.v + 1
+                return true
+            }
+        }
+        fn send(take r: single mut ptr Res) -> Bool = r.v > 0
+        fn tryMut(r: mut Res) -> Bool = r.bump()
+        """
+
+        // take in if, else if, match guard, and RHS of and/or in let, var, return, while
+        let takeCases: [(String, String)] = [
+            ("if send(take res) {}", "an 'if' condition"),
+            ("if false {} else if send(take res) {}", "an 'else if' condition"),
+            ("match Some(1) { Some(_) if send(take res) => {}\n_ => {} }", "a 'match' guard"),
+            ("let ok := ready and send(take res)", "short-circuiting 'and'"),
+            ("var ok := false or send(take res)", "short-circuiting 'or'"),
+            ("fn helper(ready: Bool, take r: single mut ptr Res) -> Bool { return ready and send(take r) }", "short-circuiting 'and'"),
+            ("while ready and send(take res) {}", "short-circuiting 'and'"),
+        ]
+        for (stmt, ctxDesc) in takeCases {
+            let src = if stmt.hasPrefix("fn helper") {
+                """
+                \(preamble)
+                \(stmt)
+                fn main() {}
+                """
+            } else {
+                """
+                \(preamble)
+                fn main() {
+                    let ready := true
+                    var res: single mut ptr Res := Res(v: 1)
+                    \(stmt)
+                }
+                """
+            }
+            await assertPureReadViolation(src, contains: ["'take'", ctxDesc])
+        }
+
+        // Destructive take slot in if, else if, RHS of or
+        let slotCases: [(String, String)] = [
+            ("if takeOpt(take h.slot) {}", "an 'if' condition"),
+            ("if false {} else if takeOpt(take h.slot) {}", "an 'else if' condition"),
+            ("let ok := false or takeOpt(take h.slot)", "short-circuiting 'or'"),
+        ]
+        for (stmt, ctxDesc) in slotCases {
+            let src = """
+            \(preamble)
+            object Holder {
+                public var slot: Optional<single mut ptr Res>
+                public fn init() { self.slot := Some(Res(v: 1)) }
+            }
+            fn takeOpt(take opt: Optional<single mut ptr Res>) -> Bool = opt.isSome()
+            fn main() {
+                var h := Holder()
+                \(stmt)
+            }
+            """
+            await assertPureReadViolation(src, contains: ["'take'", ctxDesc])
+        }
+
+        // No cascading false "use of moved variable" error when take is rejected on RHS
+        let noCascadingMovedError = """
+        \(preamble)
+        fn main() {
+            let ready := true
+            var res: single mut ptr Res := Res(v: 1)
+            let ok := ready and send(take res)
+            println(res.v)
+            println(ok)
+        }
+        """
+        await assertPureReadViolation(noCascadingMovedError, contains: ["'take'", "short-circuiting 'and'"])
+
+        // mut argument in if, else if, match guard, RHS of and/or
+        let mutCases: [(String, String)] = [
+            ("if tryMut(mut r) {}", "an 'if' condition"),
+            ("if false {} else if tryMut(mut r) {}", "an 'else if' condition"),
+            ("match Some(1) { Some(_) if tryMut(mut r) => {}\n_ => {} }", "a 'match' guard"),
+            ("let ok := ready and tryMut(mut r)", "short-circuiting 'and'"),
+            ("let ok := ready or tryMut(mut r)", "short-circuiting 'or'"),
+            ("while ready and tryMut(mut r) {}", "short-circuiting 'and'"),
+        ]
+        for (stmt, ctxDesc) in mutCases {
+            let src = """
+            \(preamble)
+            fn main() {
+                let ready := true
+                var r := Res(v: 1)
+                \(stmt)
+            }
+            """
+            await assertPureReadViolation(src, contains: ["'mut'", ctxDesc])
+        }
+    }
+
+    func testPureReadConditionRejectsMutatingMethodsAndGenericTypespecBounds() async throws {
+        // mutating fn on var, mut T param, single mut ptr, self, sync mut ptr (binding & rvalue)
+        let varMutating = """
+        object Stack {
+            public var n: Int := 1
+            public mutating fn popCheck() -> Bool { self.n := 0; return true }
+        }
+        fn main() {
+            var s := Stack()
+            if s.popCheck() { println("no") }
+        }
+        """
+        await assertPureReadViolation(varMutating, contains: ["mutating method 'popCheck'", "an 'if' condition"])
+
+        let mutParamMutating = """
+        object Stack {
+            public var n: Int := 1
+            public mutating fn popCheck() -> Bool { self.n := 0; return true }
+        }
+        fn check(s: mut Stack) -> Bool = true and s.popCheck()
+        fn main() {}
+        """
+        await assertPureReadViolation(mutParamMutating, contains: ["mutating method 'popCheck'", "short-circuiting 'and'"])
+
+        let singleMutPtrMutating = """
+        object Stack {
+            public var n: Int := 1
+            public mutating fn popCheck() -> Bool { self.n := 0; return true }
+        }
+        fn main() {
+            let p: single mut ptr Stack := Stack()
+            if false {
+            } else if p.popCheck() {
+                println("no")
+            }
+        }
+        """
+        await assertPureReadViolation(singleMutPtrMutating, contains: ["mutating method 'popCheck'", "an 'else if' condition"])
+
+        let selfMutating = """
+        object Stack {
+            public var n: Int := 1
+            public mutating fn step() -> Bool { self.n := 0; return true }
+            public mutating fn test() {
+                match Some(1) {
+                    Some(_) if self.step() => {}
+                    _ => {}
+                }
+            }
+        }
+        fn main() {}
+        """
+        await assertPureReadViolation(selfMutating, contains: ["mutating method 'step'", "a 'match' guard"])
+
+        let syncBindingMutating = """
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public mutating fn increment() -> Int { self.v := self.v + 1; return self.v }
+        }
+        fn main() {
+            let ready := true
+            let c := Counter()
+            if ready and c.increment() > 0 {}
+        }
+        """
+        await assertPureReadViolation(syncBindingMutating, contains: ["mutating method 'increment'", "an 'if' condition"])
+
+        let syncRvalueMutating = """
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public mutating fn increment() -> Int { self.v := self.v + 1; return self.v }
+        }
+        fn main() {
+            let ready := true
+            let counters := [Counter()]
+            let ok := ready and counters[0].increment() > 0
+            println(ok)
+        }
+        """
+        await assertPureReadViolation(syncRvalueMutating, contains: ["mutating method 'increment'", "short-circuiting 'and'"])
+
+        // Parametric generic typespec mutating fn rejected at declaration time WITHOUT instantiation
+        let genericMutContiguousRejected = """
+        fn badGeneric<C: MutContiguous<Int>>(c: mut C) -> Bool {
+            if c.atMut(0) > 0 {
+                return true
+            }
+            return false
+        }
+        fn main() {}
+        """
+        await assertPureReadViolation(genericMutContiguousRejected, contains: ["mutating method 'atMut'", "an 'if' condition"])
+
+        let genericCustomTypespecRejected = """
+        typespec Resettable = object {
+            mutating fn reset() -> Bool
+        }
+        fn checkReset<R: Resettable>(r: mut R) -> Bool = true or r.reset()
+        fn main() {}
+        """
+        await assertPureReadViolation(genericCustomTypespecRejected, contains: ["mutating method 'reset'", "short-circuiting 'or'"])
+    }
+
+    func testPureReadConditionRejectsStateWriteAndSyncMutPtrCapabilities() async throws {
+        // State.Write and State calls rejected; State.Read allowed
+        for eff in ["State.Write", "State"] {
+            let body = (eff == "State.Write") ? "g := 1\nreturn true" : "g := g + 1\nreturn true"
+            let src = """
+            var g: Int := 0
+            @sideEffects(\(eff))
+            fn hit() -> Bool { \(body) }
+            fn main() {
+                let ready := true
+                let ok := ready and hit()
+                println(ok)
+            }
+            """
+            await assertPureReadViolation(src, contains: ["hit", eff, "short-circuiting 'and'"])
+        }
+
+        // Passing sync mut ptr or container holding it as an argument inside condition rejected
+        let syncArgCases = [
+            """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            fn bumpAndCheck(c: sync mut ptr Counter) -> Bool = true
+            fn main() {
+                let c := Counter()
+                if true and bumpAndCheck(c) {}
+            }
+            """,
+            """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            fn inspectCounters(cs: Array<sync mut ptr Counter>) -> Bool = cs.count() > 0
+            fn main() {
+                let cs := [Counter()]
+                if inspectCounters(cs) {}
+            }
+            """,
+            """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            fn inspectOpt(o: Optional<sync mut ptr Counter>) -> Bool = o.isSome()
+            fn main() {
+                let o: Optional<sync mut ptr Counter> := Some(Counter())
+                let ok := true or inspectOpt(o)
+                println(ok)
+            }
+            """,
+        ]
+        for src in syncArgCases {
+            await assertPureReadViolation(src, contains: ["sync mut ptr Counter"])
+        }
+
+        // Higher-order callback methods on containers holding sync mut ptr rejected inside condition
+        let optFilterRejected = """
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public mutating fn increment() -> Int { self.v := self.v + 1; return self.v }
+        }
+        fn main() {
+            let optC: Optional<sync mut ptr Counter> := Some(Counter())
+            if optC.filter(fn (c: sync mut ptr Counter) -> Bool = c.increment() > 0).isSome() {}
+        }
+        """
+        await assertPureReadViolation(optFilterRejected, contains: ["filter", "sync mut ptr", "an 'if' condition"])
+
+        let optUnwrapOrElseRejected = """
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public fn get() -> Int = self.v
+        }
+        fn main() {
+            let optC: Optional<sync mut ptr Counter> := Some(Counter())
+            if optC.unwrapOrElse(fn () -> sync mut ptr Counter = Counter()).get() >= 0 {}
+        }
+        """
+        await assertPureReadViolation(optUnwrapOrElseRejected, contains: ["unwrapOrElse", "sync mut ptr", "an 'if' condition"])
+    }
+
+    func testPureReadConditionPrecedenceInvocationsClosuresComptimeAndDeepChain() async throws {
+        // Precedence & chaining
+        let precedenceCases: [(String, String)] = [
+            ("let ok := a and (b or tryMut(mut x))", "short-circuiting 'and'"),
+            ("let ok := (a and tryMut(mut x)) and c", "short-circuiting 'and'"),
+            ("let ok := a or b and tryMut(mut x)", "short-circuiting 'or'"),
+            ("let ok := a or tryMut(mut x) and c", "short-circuiting 'or'"),
+        ]
+        for (stmt, ctxDesc) in precedenceCases {
+            let src = """
+            object X {
+                public var v: Int := 0
+                public mutating fn bump() -> Bool { self.v := 1; return true }
+            }
+            fn tryMut(x: mut X) -> Bool = x.bump()
+            fn main() {
+                let a := true
+                let b := false
+                let c := true
+                var x := X()
+                \(stmt)
+                println(ok)
+            }
+            """
+            await assertPureReadViolation(src, contains: ["'mut'", ctxDesc])
+        }
+
+        // take / mut inside invocation inside restricted context
+        let invocationTakeRejected = """
+        object Job { public let id: Int }
+        fn worker(take j: single mut ptr Job) -> Int = j.id
+        fn accept(take inv: single const ptr Invocation<Int>) -> Bool = execute(take inv) > 0
+        fn main() {
+            var j: single mut ptr Job := Job(id: 1)
+            let ok := true and accept(invocation worker(take j))
+            println(ok)
+        }
+        """
+        await assertPureReadViolation(invocationTakeRejected, contains: ["'take'", "short-circuiting 'and'"])
+
+        let invocationMutRejected = """
+        object Job { public var id: Int }
+        fn worker(j: mut Job) -> Int { j.id := 2; return j.id }
+        fn accept(take inv: single const ptr Invocation<Int>) -> Bool = execute(take inv) > 0
+        fn main() {
+            var j := Job(id: 1)
+            if accept(invocation worker(mut j)) {}
+        }
+        """
+        await assertPureReadViolation(invocationMutRejected, contains: ["'mut'", "an 'if' condition"])
+
+        // Closure [take item] capture inside restricted context
+        let closureMoveCaptureRejected = """
+        object Item { public let id: Int }
+        fn runCheck(f: view @pure () -> Bool) -> Bool = f()
+        fn main() {
+            var item: single mut ptr Item := Item(id: 1)
+            let ok := true and runCheck(fn [take item] () -> Bool = item.id > 0)
+            println(ok)
+        }
+        """
+        await assertPureReadViolation(closureMoveCaptureRejected, contains: ["'take'", "short-circuiting 'and'"])
+
+        // comptime (flag and mutHelper(mut x)) inside if and in let
+        let comptimeMutCases = [
+            """
+            struct S { v: Int }
+            comptime fn mutHelper(s: mut S) -> Bool { s.v := 1; return true }
+            fn main() {
+                var x := S(v: 0)
+                let flag := true
+                if comptime (flag and mutHelper(mut x)) {}
+            }
+            """,
+            """
+            struct S { v: Int }
+            comptime fn mutHelper(s: mut S) -> Bool { s.v := 1; return true }
+            fn main() {
+                var x := S(v: 0)
+                let flag := true
+                let b := comptime (flag and mutHelper(mut x))
+                println(b)
+            }
+            """,
+        ]
+        for src in comptimeMutCases {
+            await assertPureReadViolation(src, contains: ["'mut'"])
+        }
+
+        // Deeply nested and/or chain stress test in -Onone debug mode
+        let terms = (0..<64).map { i in "((x + \(i)) >= \(i))" }
+        let chain = terms.joined(separator: " and ")
+        let stressSource = """
+        fn main() {
+            let x := 10
+            if \(chain) {
+                println("deep-ok")
+            }
+        }
+        """
+        try await assertEqualAsync(try await run(stressSource), "deep-ok\n")
+    }
+}

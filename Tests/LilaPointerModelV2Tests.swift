@@ -477,12 +477,9 @@ final class LilaPointerModelV2Tests: XCTestCase {
             }
             println("after")
 
-            // Expected-type propagation into Some(take p) freeze conversion
+            // Expected-type propagation into Some(take p) freeze conversion via where helper
             var mutNodeSlot: Optional<single mut ptr Node> := Some(Node(val: 99, next: None))
-            let frozen: Optional<single const ptr Node> := match take mutNodeSlot {
-                Some(p) => Some(take p)
-                None => None
-            }
+            let frozen := freezeSlot(take mutNodeSlot)
             match frozen {
                 Some(n) => { println(n.val) }
                 None => { println(0) }
@@ -491,6 +488,13 @@ final class LilaPointerModelV2Tests: XCTestCase {
             // Holder deinit runs take self.slot cleanly
             if true {
                 let h := SlotHolder(slot: Some(OwnedRes(id: 55)))
+            }
+        } where {
+            fn freezeSlot(take s: Optional<single mut ptr Node>) -> Optional<single const ptr Node> {
+                match take s {
+                    Some(p) => return Some(take p)
+                    None => return None
+                }
             }
         }
         """

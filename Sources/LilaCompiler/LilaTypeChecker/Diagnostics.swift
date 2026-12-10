@@ -178,6 +178,9 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     // Closures
     case closureError(String)
 
+    // Pure-Read Condition Restrictions (Level 1)
+    case pureReadConditionViolation(String)
+
     // Definite Return Analysis
     case missingReturn(function: String, expectedReturnType: String)
 
@@ -495,6 +498,8 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
                 "compile error: [implicitNewtypeConversion] implicit conversion from '\(from)' to '\(to)' is not permitted in 'laborious' strictness mode; use explicit '\(to)(...)' conversion"
         case .closureError(let message):
             return "compile error: \(message)"
+        case .pureReadConditionViolation(let message):
+            return "compile error: \(message)"
         case .missingReturn(let function, let expectedReturnType):
             return
                 "compile error: missing return in '\(function)' expected to return '\(expectedReturnType)'"
@@ -555,8 +560,28 @@ public enum DiagnosticBuilder {
         .pointerError("user-defined \(kind) '\(typeName)' cannot store '\(syncHit)' in \(memberKind) '\(memberName)'")
     }
 
-    public static func cannotMoveInMatchGuard() -> LilaCompileError {
-        .pointerError("cannot move variable via 'take' inside a 'match' guard")
+    public static func pureReadConditionTake(context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot use 'take' inside \(context); \(fixHint)")
+    }
+
+    public static func pureReadConditionMutArg(paramName: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot pass 'mut' argument for parameter '\(paramName)' inside \(context); \(fixHint)")
+    }
+
+    public static func pureReadConditionMutatingMethod(methodName: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot call mutating method '\(methodName)' inside \(context); \(fixHint)")
+    }
+
+    public static func pureReadConditionStateWrite(operation: String, required: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot perform \(operation) (requires '@sideEffects(\(required))') inside \(context); \(fixHint)")
+    }
+
+    public static func pureReadConditionSyncMutPtrArg(typeName: String, syncHit: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot pass '\(typeName)' (containing '\(syncHit)') as an argument inside \(context) because the callee may mutate the shared monitor; call a non-mutating method directly or \(fixHint)")
+    }
+
+    public static func pureReadConditionContainerCallback(containerType: String, methodName: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot call higher-order method '\(methodName)' on '\(containerType)' containing 'sync mut ptr' inside \(context) because the callback may mutate the shared monitor; \(fixHint)")
     }
 
     public static func unexpectedMutInVariant(union: String, variant: String) -> LilaCompileError {

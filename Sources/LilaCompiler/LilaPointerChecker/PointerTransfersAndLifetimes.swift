@@ -712,15 +712,23 @@ extension LilaTypeChecker {
     }
 
     static func checkMutableGlobalLocksForCall(calleeEffects: LilaEffectSet, ctx: CheckContext) throws {
-        guard calleeEffects.permits(.state) else { return }
+        let hasStateRead = calleeEffects.permitsStateRead
+        let hasStateWrite = calleeEffects.permitsStateWrite
+        guard hasStateRead || hasStateWrite else { return }
         for lock in ctx.flow.activeBorrowLocks {
             for root in lock.roots {
                 guard root.path.rootScopeDepth == 0 else { continue }
                 if let globalBinding = ctx.program.env.scopes.first?.variables[root.path.rootName],
                    globalBinding.isMutable {
-                    throw LilaCompileError.pointerError(
-                        "cannot call '@sideEffects(State)' function while mutable global '\(root.path.rootName)' is borrowed by '\(lock.ownerVarName)'"
-                    )
+                    if root.mode == .exclusive {
+                        throw LilaCompileError.pointerError(
+                            "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\(root.path.rootName)' is exclusively borrowed by '\(lock.ownerVarName)'"
+                        )
+                    } else if hasStateWrite {
+                        throw LilaCompileError.pointerError(
+                            "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\(root.path.rootName)' is borrowed by '\(lock.ownerVarName)'"
+                        )
+                    }
                 }
             }
         }

@@ -60,10 +60,10 @@ final class LilaASTVisitorTests: XCTestCase {
                     LilaMatchArm(
                         pattern: .binding("b"),
                         guardExpr: .variable("guardVar"),
-                        body: [.returnStmt(.matchExpr(
+                        body: [.matchStmt(
                             subject: .variable("innerSubj"),
-                            arms: [LilaMatchExprArm(pattern: .wildcard, statements: [], valueExpr: .variable("armVal"))]
-                        ))]
+                            arms: [LilaMatchArm(pattern: .wildcard, body: [.returnStmt(.variable("armVal"))])]
+                        )]
                     ),
                 ]
             ),

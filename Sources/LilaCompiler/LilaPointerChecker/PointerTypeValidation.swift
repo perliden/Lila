@@ -796,6 +796,48 @@ extension LilaTypeChecker {
         }
     }
 
+    static func containsSyncMutPtr(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> String? {
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, let inner):
+                if case .sync(isMutable: true) = kind {
+                    return .stop(current.descriptionName)
+                }
+                return .descend([inner])
+            case .buffer(let elem), .localComposite(let elem):
+                return .descend([elem])
+            case .invocation, .threadHandle, .function:
+                return .skip
+            case .custom, .generic:
+                if case .activeTypeParam = info { return .skip }
+                var children: [LilaType] = []
+                if case .generic(_, let args) = current {
+                    children.append(contentsOf: args)
+                }
+                switch info {
+                case .activeTypeParam, .none:
+                    break
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                case .nominal(let flags, let fieldTypes):
+                    if !flags.isSynchronized {
+                        children.append(contentsOf: fieldTypes)
+                    }
+                }
+                return .descend(children)
+            default:
+                return .skip
+            }
+        }
+    }
+
     static func isOptionalSinglePtr(_ type: LilaType) -> (isMutable: Bool, pointee: LilaType)? {
         guard case .generic(let baseName, let args) = type,
               baseName == "Optional", args.count == 1,

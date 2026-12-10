@@ -7,6 +7,100 @@
 import Foundation
 
 extension LilaTypeChecker {
+    enum VariableAccessKind {
+        case read
+        case write
+        case readWrite
+    }
+
+    enum PureReadConditionValidator {
+        static func forbidTake(ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            throw DiagnosticBuilder.pureReadConditionTake(
+                context: condCtx.description,
+                fixHint: condCtx.fixHint
+            )
+        }
+
+        static func forbidMutArgument(paramName: String, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            throw DiagnosticBuilder.pureReadConditionMutArg(
+                paramName: paramName,
+                context: condCtx.description,
+                fixHint: condCtx.fixHint
+            )
+        }
+
+        static func forbidMutatingMethod(methodName: String, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            throw DiagnosticBuilder.pureReadConditionMutatingMethod(
+                methodName: methodName,
+                context: condCtx.description,
+                fixHint: condCtx.fixHint
+            )
+        }
+
+        static func forbidStateWrite(operation: String, required: LilaEffectSet, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext, required.permitsStateWrite else { return }
+            throw DiagnosticBuilder.pureReadConditionStateWrite(
+                operation: operation,
+                required: required.description,
+                context: condCtx.description,
+                fixHint: condCtx.fixHint
+            )
+        }
+
+        static func forbidSyncMutPtrArgument(type: LilaType, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            if let syncHit = LilaTypeChecker.containsSyncMutPtr(
+                type,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
+            ) {
+                throw DiagnosticBuilder.pureReadConditionSyncMutPtrArg(
+                    typeName: type.descriptionName,
+                    syncHit: syncHit,
+                    context: condCtx.description,
+                    fixHint: condCtx.fixHint
+                )
+            }
+        }
+
+        static func forbidBuiltInContainerCallbackIfSyncMutPtr(
+            receiverType: LilaType,
+            methodName: String,
+            params: [LilaParam],
+            ctx: CheckContext
+        ) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            let base = LilaTypeChecker.unwrapPointerPointee(receiverType)
+            guard case .generic(let baseName, let args) = base,
+                  [LilaStdlibNames.array, LilaStdlibNames.fixedArray, "Optional", "Result"].contains(baseName),
+                  args.contains(where: {
+                      LilaTypeChecker.containsSyncMutPtr(
+                          $0,
+                          env: ctx.program.env,
+                          activeTypeParams: ctx.callable.activeTypeParams
+                      ) != nil
+                  }) else {
+                return
+            }
+            let takesCallback = params.contains { param in
+                let pBase = LilaTypeChecker.unwrapPointerPointee(param.type)
+                if case .function = pBase { return true }
+                return false
+            }
+            if takesCallback {
+                throw DiagnosticBuilder.pureReadConditionContainerCallback(
+                    containerType: base.descriptionName,
+                    methodName: methodName,
+                    context: condCtx.description,
+                    fixHint: condCtx.fixHint
+                )
+            }
+        }
+    }
+
     enum BorrowLockValidator {
         static func checkAccess(
             to path: AccessPath,
@@ -167,6 +261,11 @@ extension LilaTypeChecker {
             enforceGlobalBorrowLocks: Bool = true,
             ctx: CheckContext
         ) throws {
+            try PureReadConditionValidator.forbidStateWrite(
+                operation: operation,
+                required: required,
+                ctx: ctx
+            )
             if ctx.callable.isInComptimeContext {
                 if required != .none {
                     throw LilaCompileError.comptimeUnsupportedOperation(
@@ -224,20 +323,49 @@ extension LilaTypeChecker {
             name: String,
             depth: Int,
             binding: CheckedVarBinding,
-            isWrite: Bool,
+            access: VariableAccessKind,
             ctx: CheckContext
         ) throws {
-            if depth == 0 && binding.isMutable {
+            let isWrite = (access != .read)
+            let isMutableGlobal = (depth == 0 && binding.isMutable)
+            let isLetGlobalSingleMutPtr: Bool = {
+                guard depth == 0 && !binding.isMutable && isWrite else { return false }
+                if case .pointer(.single(isMutable: true), _) = binding.type {
+                    return true
+                }
+                return false
+            }()
+            if isMutableGlobal || isLetGlobalSingleMutPtr {
                 let verb = isWrite ? "modify" : "read"
                 if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation(
-                        "cannot \(verb) mutable global variable '\(name)' at compile time"
+                        isMutableGlobal
+                            ? "cannot \(verb) mutable global variable '\(name)' at compile time"
+                            : "cannot \(verb) global 'single mut ptr' variable '\(name)' at compile time"
                     )
                 }
                 if ctx.callable.returnType != nil {
+                    let required: LilaEffectSet
+                    let opVerb: String
+                    if isLetGlobalSingleMutPtr {
+                        required = LilaEffectSet(effects: [.stateWrite])
+                        opVerb = "modifying through global 'single mut ptr' '\(name)'"
+                    } else {
+                        switch access {
+                        case .read:
+                            required = LilaEffectSet(effects: [.stateRead])
+                            opVerb = "reading mutable global variable '\(name)'"
+                        case .write:
+                            required = LilaEffectSet(effects: [.stateWrite])
+                            opVerb = "modifying mutable global variable '\(name)'"
+                        case .readWrite:
+                            required = LilaEffectSet(effects: [.stateRead, .stateWrite])
+                            opVerb = "modifying mutable global variable '\(name)'"
+                        }
+                    }
                     try requireEffects(
-                        LilaEffectSet(effects: [.state]),
-                        operation: "\(isWrite ? "modifying" : "reading") mutable global variable '\(name)'",
+                        required,
+                        operation: opVerb,
                         enforceGlobalBorrowLocks: false,
                         ctx: ctx
                     )

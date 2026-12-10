@@ -302,7 +302,7 @@ extension LilaTypeChecker {
                 if !ctx.isCheckingMemberAccessBase {
                     try checkBorrowLocks(accessing: readPath, throughKey: varKey, isWrite: false, ctx: ctx)
                 }
-                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
                 let origin: IsolationOrigin?
                 if isCopyableAndPointerFree(binding.type, ctx: ctx) {
                     origin = nil
@@ -869,6 +869,7 @@ extension LilaTypeChecker {
             )
 
         case .take(let inner):
+            try PureReadConditionValidator.forbidTake(ctx: ctx)
             if case .selfRef = inner {
                 if ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing {
                     throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")' via 'take'"
@@ -921,7 +922,7 @@ extension LilaTypeChecker {
                     "'\(varName)' is used in the closure or nested function but not in its capture list"
                 )
             }
-            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
             guard case .pointer(let kind, _) = binding.type else {
                 throw LilaCompileError.pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found '\(binding.type.descriptionName)'"
                 )
@@ -1068,14 +1069,6 @@ extension LilaTypeChecker {
             }
             let targetTag: String? = isConcreteType(rawRetType, ctx: ctx) ? mangleType(rawRetType) : nil
             return (.tryExpr(loweredInner, targetResultType: targetTag), actualT, nil)
-
-        case .matchExpr(let subject, let arms):
-            return try checkMatchExpression(
-                subjectExpr: subject,
-                arms: arms,
-                expectedType: expectedType,
-                ctx: &ctx
-            )
         }
     }
 
@@ -1351,7 +1344,23 @@ extension LilaTypeChecker {
                 }
                 throw LilaCompileError.typeMismatch(expected: "Bool", actual: lType.descriptionName)
             }
-            let (rExpr, rType) = try checkExpr(rhsExpr, expectedType: .bool, ctx: &ctx)
+            let rExpr: LilaExpr
+            let rType: LilaType
+            if op == .logicalAnd || op == .logicalOr {
+                let savedCondCtx = ctx.readOnlyConditionContext
+                if savedCondCtx == nil {
+                    ctx.readOnlyConditionContext = (op == .logicalAnd) ? .shortCircuitAndRHS : .shortCircuitOrRHS
+                }
+                do {
+                    (rExpr, rType) = try checkExpr(rhsExpr, expectedType: .bool, ctx: &ctx)
+                    ctx.readOnlyConditionContext = savedCondCtx
+                } catch {
+                    ctx.readOnlyConditionContext = savedCondCtx
+                    throw error
+                }
+            } else {
+                (rExpr, rType) = try checkExpr(rhsExpr, expectedType: .bool, ctx: &ctx)
+            }
             if !(rType == .bool || (isAbstractType(rType, ctx: ctx) && capabilities(for: rType, ctx: ctx).isBool)) {
                 if isIntegerOrAbstractInteger(rType, ctx: ctx) {
                     throw LilaCompileError.invalidOperatorOperands(

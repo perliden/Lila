@@ -932,9 +932,12 @@ public struct LilaTypeEnv: Equatable, Sendable {
                                 pattern: .variant(
                                     typeName: nil, name: "Some", subpatterns: [.identifier("v")]),
                                 body: [
+                                    .letDecl(
+                                        name: "$__keep",
+                                        type: .bool,
+                                        value: .call(name: "pred", args: [LilaCallArg(expr: .variable("v"))])),
                                     .ifElse(
-                                        cond: .call(
-                                            name: "pred", args: [LilaCallArg(expr: .variable("v"))]),
+                                        cond: .variable("$__keep"),
                                         thenBranch: [.returnStmt(.selfRef)], elseBranch: nil),
                                     .returnStmt(
                                         .qualifiedVariant(

@@ -109,38 +109,6 @@ public struct LilaMatchArm: Equatable, Sendable {
     }
 }
 
-public struct LilaMatchExprArm: Equatable, Sendable {
-    public let pattern: LilaPattern
-    public let guardExpr: LilaExpr?
-    public let statements: [LilaStmt]
-    public let valueExpr: LilaExpr?
-    public let visibleModuleNames: Set<String>
-    public let borrowedBindings: [String: LilaType]
-
-    public init(
-        pattern: LilaPattern,
-        guardExpr: LilaExpr? = nil,
-        statements: [LilaStmt] = [],
-        valueExpr: LilaExpr?,
-        visibleModuleNames: Set<String> = [],
-        borrowedBindings: [String: LilaType] = [:]
-    ) {
-        self.pattern = pattern
-        self.guardExpr = guardExpr
-        self.statements = statements
-        self.valueExpr = valueExpr
-        self.visibleModuleNames = visibleModuleNames
-        self.borrowedBindings = borrowedBindings
-    }
-
-    public static func == (lhs: LilaMatchExprArm, rhs: LilaMatchExprArm) -> Bool {
-        lhs.pattern == rhs.pattern
-            && lhs.guardExpr == rhs.guardExpr
-            && lhs.statements == rhs.statements
-            && lhs.valueExpr == rhs.valueExpr
-    }
-}
-
 public enum LilaVisibility: Equatable, Sendable {
     case `public`
     case `private`

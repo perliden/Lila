@@ -101,8 +101,6 @@ public indirect enum LilaExpr: Equatable, Sendable {
     )
     /// Lowered `Optional<T>.take()` destructive swap with `None`.
     case optionalTake(target: LilaExpr, unionType: LilaType)
-    /// `match subject { Pattern [if guard] => expr | { ... } ... }` expression.
-    case matchExpr(subject: LilaExpr, arms: [LilaMatchExprArm])
 }
 
 public indirect enum LilaStmt: Equatable, Sendable {

@@ -653,18 +653,6 @@ extension LilaExpr {
                 try visitor.walk(cap.initExpr)
             }
             try visitor.walk(body)
-
-        case .matchExpr(let subject, let arms):
-            try visitor.walk(subject)
-            for arm in arms {
-                if let guardExpr = arm.guardExpr {
-                    try visitor.walk(guardExpr)
-                }
-                try visitor.walk(arm.statements)
-                if let valueExpr = arm.valueExpr {
-                    try visitor.walk(valueExpr)
-                }
-            }
         }
     }
 
@@ -843,20 +831,6 @@ extension LilaExpr {
                 target: try rewriter.rewriteExpr(target),
                 unionType: try rewriter.rewriteType(unionType)
             )
-
-        case .matchExpr(let subject, let arms):
-            let mappedSubject = try rewriter.rewriteExpr(subject)
-            let mappedArms = try arms.map { arm in
-                LilaMatchExprArm(
-                    pattern: try rewriter.rewritePattern(arm.pattern),
-                    guardExpr: try arm.guardExpr.map { try rewriter.rewriteExpr($0) },
-                    statements: try rewriter.rewriteStmts(arm.statements),
-                    valueExpr: try arm.valueExpr.map { try rewriter.rewriteExpr($0) },
-                    visibleModuleNames: arm.visibleModuleNames,
-                    borrowedBindings: arm.borrowedBindings
-                )
-            }
-            return .matchExpr(subject: mappedSubject, arms: mappedArms)
         }
     }
 }

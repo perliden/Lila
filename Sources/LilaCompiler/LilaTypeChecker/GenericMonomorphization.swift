@@ -1604,7 +1604,14 @@ extension LilaTypeChecker {
             preChecked.reserveCapacity(rawArgs.count)
             preCheckedProvenances.reserveCapacity(rawArgs.count)
             for (i, arg) in rawArgs.enumerated() {
-                let expectedArgT = sig.params[i].type.pointeeType ?? sig.params[i].type
+                if arg.marker == .take {
+                    try PureReadConditionValidator.forbidTake(ctx: ctx)
+                }
+                let p = sig.params[i]
+                if arg.marker == .mut || p.type.pointerKind == .local(isMutable: true) || (p.isMutable && isLocalCompositeType(p.type, env: ctx.program.env)) {
+                    try PureReadConditionValidator.forbidMutArgument(paramName: p.name, ctx: ctx)
+                }
+                let expectedArgT = p.type.pointeeType ?? p.type
                 ctx.lastExprProvenance = []
                 let (cExpr, cType, cIso): (LilaExpr, LilaType, IsolationOrigin?)
                 if arg.marker == .take && sig.params[i].isTake && isOptionalSinglePtr(sig.params[i].type) != nil {

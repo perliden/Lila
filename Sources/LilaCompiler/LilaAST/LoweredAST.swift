@@ -114,36 +114,6 @@ public struct LoweredMatchArm: Equatable, Sendable {
     }
 }
 
-public struct LoweredMatchExprArm: Equatable, Sendable {
-    public let pattern: LilaPattern
-    public let guardExpr: LoweredExpr?
-    public let statements: [LoweredStmt]
-    public let valueExpr: LoweredExpr?
-    public let borrowedBindings: [String: LilaType]
-
-    public init(
-        pattern: LilaPattern,
-        guardExpr: LoweredExpr? = nil,
-        statements: [LoweredStmt] = [],
-        valueExpr: LoweredExpr?,
-        borrowedBindings: [String: LilaType] = [:]
-    ) {
-        self.pattern = pattern
-        self.guardExpr = guardExpr
-        self.statements = statements
-        self.valueExpr = valueExpr
-        self.borrowedBindings = borrowedBindings
-    }
-
-    public static func == (lhs: LoweredMatchExprArm, rhs: LoweredMatchExprArm) -> Bool {
-        lhs.pattern == rhs.pattern
-            && lhs.guardExpr == rhs.guardExpr
-            && lhs.statements == rhs.statements
-            && lhs.valueExpr == rhs.valueExpr
-            && lhs.borrowedBindings == rhs.borrowedBindings
-    }
-}
-
 public struct LoweredObjectField: Equatable, Sendable {
     public let visibility: LilaVisibility
     public let isMutable: Bool
@@ -289,7 +259,6 @@ public indirect enum LoweredExprKind: Equatable, Sendable {
         body: [LoweredStmt]
     )
     case optionalTake(target: LoweredExpr, unionType: LilaType)
-    case matchExpr(subject: LoweredExpr, arms: [LoweredMatchExprArm])
 }
 
 public indirect enum LoweredStmt: Equatable, Sendable {
@@ -516,17 +485,6 @@ extension LoweredExpr {
                 try visitor.walk(cap.initExpr)
             }
             try visitor.walk(body)
-        case .matchExpr(let subject, let arms):
-            try visitor.walk(subject)
-            for arm in arms {
-                if let g = arm.guardExpr {
-                    try visitor.walk(g)
-                }
-                try visitor.walk(arm.statements)
-                if let v = arm.valueExpr {
-                    try visitor.walk(v)
-                }
-            }
         }
     }
 }

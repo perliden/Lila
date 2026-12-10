@@ -24,21 +24,19 @@ final class LilaVMTests: XCTestCase {
 
     func testVMArithmeticConversionsAndShortCircuit() async throws {
         let source = """
-        var sideCounter: Int := 0
-
-        @sideEffects(State)
+        @sideEffects(IO.Console)
         fn bumpAndTrue() -> Bool {
-            sideCounter := sideCounter + 1
+            println("bumpTrue")
             return true
         }
 
-        @sideEffects(State)
+        @sideEffects(IO.Console)
         fn bumpAndFalse() -> Bool {
-            sideCounter := sideCounter + 10
+            println("bumpFalse")
             return false
         }
 
-        @sideEffects(IO.Console, State)
+        @sideEffects(IO.Console)
         fn main() -> Int32 {
             let a: Int16 := Int16(12)
             let b: Int16 := Int16(5)
@@ -49,13 +47,11 @@ final class LilaVMTests: XCTestCase {
             println(Float(7) / Float(2))
             println(false and bumpAndTrue())
             println(true or bumpAndFalse())
-            println(sideCounter)
             println(true and bumpAndFalse())
-            println(sideCounter)
             return Int32(42)
         }
         """
-        try await assertVMOutput(source, expectedOutput: "17\n7\n60\n2\n3.5\nfalse\ntrue\n0\nfalse\n10\n")
+        try await assertVMOutput(source, expectedOutput: "17\n7\n60\n2\n3.5\nfalse\ntrue\nbumpFalse\nfalse\n")
         try await assertVMExitCode(source, expectedCode: 42)
     }
 

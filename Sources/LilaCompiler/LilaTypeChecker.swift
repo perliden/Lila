@@ -16,6 +16,37 @@ import Foundation
 // MARK: - Type Checker & Lowerer
 
 public enum LilaTypeChecker {
+    enum ConditionRestrictionContext: Equatable, Sendable {
+        case ifCondition
+        case elseIfCondition
+        case matchGuard
+        case shortCircuitAndRHS
+        case shortCircuitOrRHS
+
+        var description: String {
+            switch self {
+            case .ifCondition: return "an 'if' condition"
+            case .elseIfCondition: return "an 'else if' condition"
+            case .matchGuard: return "a 'match' guard"
+            case .shortCircuitAndRHS: return "the right-hand side of short-circuiting 'and'"
+            case .shortCircuitOrRHS: return "the right-hand side of short-circuiting 'or'"
+            }
+        }
+
+        var fixHint: String {
+            switch self {
+            case .ifCondition:
+                return "evaluate it in a statement before the 'if'"
+            case .elseIfCondition:
+                return "extract it into an explicit 'else { ... if ... }' block"
+            case .matchGuard:
+                return "evaluate it before the 'match' or inside the arm body"
+            case .shortCircuitAndRHS, .shortCircuitOrRHS:
+                return "extract it into an explicit 'if' statement"
+            }
+        }
+    }
+
     final class CapabilitiesCache: @unchecked Sendable {
         struct Key: Hashable {
             let type: LilaType
@@ -173,6 +204,8 @@ public enum LilaTypeChecker {
         var pendingWhereMovedVars: Set<String> = []
         var lastExprProvenance: [ProvenanceRoot] = []
         var isCheckingMemberAccessBase: Bool = false
+        var readOnlyConditionContext: ConditionRestrictionContext? = nil
+        var isCheckingElseIfBranch: Bool = false
 
         init(env: LilaTypeEnv) {
             self.program = ProgramCheckState(env: env)
@@ -222,6 +255,8 @@ public enum LilaTypeChecker {
                 ctx.callable.isolatedObjectName = nil
                 ctx.callable.isInIsolatedMutableContext = false
                 ctx.callable.isCheckingConfinedGenericContainer = false
+                ctx.readOnlyConditionContext = nil
+                ctx.isCheckingElseIfBranch = false
                 return try body(&ctx)
             }
         }

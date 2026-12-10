@@ -255,6 +255,14 @@ extension LilaTypeChecker {
         definiteReturnDisplayName: String? = nil,
         ctx: inout CheckContext
     ) throws -> (loweredBody: [LilaStmt], finalInitState: InitDefiniteState?) {
+        let savedCondCtx = ctx.readOnlyConditionContext
+        let savedElseIf = ctx.isCheckingElseIfBranch
+        ctx.readOnlyConditionContext = nil
+        ctx.isCheckingElseIfBranch = false
+        defer {
+            ctx.readOnlyConditionContext = savedCondCtx
+            ctx.isCheckingElseIfBranch = savedElseIf
+        }
         let loweredBody: [LilaStmt]
         let finalInitState: InitDefiniteState?
         if !whereDecls.isEmpty {
@@ -1437,31 +1445,6 @@ extension LilaTypeChecker {
             if let start { _ = try inferWalkExpr(start, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx) }
             if let end { _ = try inferWalkExpr(end, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx) }
             return .unknown
-
-        case .matchExpr(let subject, let arms):
-            let subSlot = try inferWalkExpr(subject, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            var resultSlot: WhereSlotState = expected
-            for arm in arms {
-                var armLocals = localVars
-                if let subType = subSlot.concreteType {
-                    bindInferencePattern(arm.pattern, expectedUnion: subType, into: &armLocals, ctx: &ctx)
-                }
-                if let guardExpr = arm.guardExpr {
-                    _ = try inferWalkExpr(guardExpr, expected: .concrete(.bool), localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                }
-                try inferWalkStatements(arm.statements, expectedReturn: .unknown, localVars: &armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                if let valueExpr = arm.valueExpr {
-                    let valSlot = try inferWalkExpr(valueExpr, expected: resultSlot, localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                    if valSlot != .unknown {
-                        if resultSlot == .unknown {
-                            resultSlot = valSlot
-                        } else if let merged = try? unifySlot(resultSlot, with: valSlot, funcName: currentFnName ?? "where", subject: "match arm") {
-                            resultSlot = merged
-                        }
-                    }
-                }
-            }
-            return resultSlot
 
         default:
             return .unknown

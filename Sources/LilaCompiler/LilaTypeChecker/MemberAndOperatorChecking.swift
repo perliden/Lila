@@ -253,6 +253,9 @@ extension LilaTypeChecker {
                 )
             }
             let isMut = (methodName == "withMutSlice")
+            if isMut {
+                try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
+            }
             guard args.count == 3 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
             }
@@ -343,6 +346,9 @@ extension LilaTypeChecker {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
             }
             let method = candidateMethods.first(where: { !$0.isMutating }) ?? candidateMethods[0]
+            if method.isMutating {
+                try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
+            }
             let reqEffects = method.annotations.effectiveEffects(default: .none)
             try requireEffects(reqEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: method.annotations.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
@@ -435,6 +441,15 @@ extension LilaTypeChecker {
             if method.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
             }
+            if method.isMutating {
+                try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
+            }
+            try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncMutPtr(
+                receiverType: targetType,
+                methodName: methodName,
+                params: method.params,
+                ctx: ctx
+            )
             let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: objDef)
             try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
@@ -549,25 +564,7 @@ extension LilaTypeChecker {
                 guard args.isEmpty else {
                     throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
                 }
-                let someResult = (methodName == "isSome")
-                let matchAst: LilaExpr = .matchExpr(
-                    subject: loweredTarget,
-                    arms: [
-                        LilaMatchExprArm(
-                            pattern: .variant(typeName: uInfo.runtimeName, name: "Some", subpatterns: [.wildcard]),
-                            guardExpr: nil,
-                            statements: [],
-                            valueExpr: .boolean(someResult)
-                        ),
-                        LilaMatchExprArm(
-                            pattern: .variant(typeName: uInfo.runtimeName, name: "None", subpatterns: []),
-                            guardExpr: nil,
-                            statements: [],
-                            valueExpr: .boolean(!someResult)
-                        ),
-                    ]
-                )
-                return (matchAst, .bool, nil)
+                return (.methodCall(target: loweredTarget, method: methodName, args: []), .bool, nil)
             }
         }
 
@@ -576,6 +573,15 @@ extension LilaTypeChecker {
             if method.visibility == .private && ctx.callable.objectType != uInfo.def.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
             }
+            if method.isMutating {
+                try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
+            }
+            try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncMutPtr(
+                receiverType: targetType,
+                methodName: methodName,
+                params: method.params,
+                ctx: ctx
+            )
             let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: uInfo.def)
             try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
             try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
@@ -917,7 +923,7 @@ extension LilaTypeChecker {
             guard case .custom(let name) = t, ctx.callable.activeTypeParams[name] == nil else { return nil }
             if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name),
                binding.type == .reflectDescriptor(.typeInfo) {
-                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
                 return .variable(name)
             }
             return nil
@@ -957,11 +963,11 @@ extension LilaTypeChecker {
             if ctx.callable.activeTypeParams[name] == nil {
                 if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) {
                     if case .function = binding.type {
-                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
                         return (.variable(name), binding.type)
                     }
                     if case .pointer(_, .invocation) = binding.type {
-                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: false, ctx: ctx)
+                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
                         let metaExpr = try registerInvocationMetaIfUnique(
                             origin: binding.invocationOrigin,
                             isAbstract: binding.isAbstractComptimeInvocation,

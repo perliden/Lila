@@ -860,18 +860,5 @@ public final class LilaIRLowerer {
         ))
         return id
     }
-
-    static func isDivergingExpr(_ expr: LoweredExpr) -> Bool {
-        switch expr.kind {
-        case .compileError:
-            return true
-        case .intrinsicCall(let n, _, _):
-            return n == "__trap"
-        case .call(let n, _):
-            return n == LilaStdlibNames.assertPanic
-        default:
-            return false
-        }
-    }
 }
 

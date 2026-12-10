@@ -450,14 +450,20 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         let source = """
         var evalCount: Int := 0
 
-        @sideEffects(State)
+        @sideEffects(IO.Console)
         fn hitTrue() -> Bool {
-            evalCount := evalCount + 1
+            println("hitTrue")
             return true
         }
 
-        @sideEffects(State)
+        @sideEffects(IO.Console)
         fn hitFalse() -> Bool {
+            println("hitFalse")
+            return false
+        }
+
+        @sideEffects(State)
+        fn xorHitFalse() -> Bool {
             evalCount := evalCount + 10
             return false
         }
@@ -488,8 +494,10 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             let sc2 := true or hitFalse()
             println(sc1)
             println(sc2)
+            let sc2b := true and hitTrue()
+            println(sc2b)
             println(evalCount)
-            let sc3 := true xor hitFalse()
+            let sc3 := true xor xorHitFalse()
             println(sc3)
             println(evalCount)
 
@@ -517,6 +525,8 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         true
         safe
         false
+        true
+        hitTrue
         true
         0
         true

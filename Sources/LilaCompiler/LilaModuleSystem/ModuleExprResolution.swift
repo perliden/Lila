@@ -351,32 +351,6 @@ extension ModuleResolutionContext {
 
         case .loweredClosure:
             return expr
-
-        case .matchExpr(let subject, let arms):
-            let resSub = try resolveExpr(subject, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
-            let armStrictness = openScopeID.map { tree.openScopes[$0].strictness } ?? .easy
-            let resArms: [LilaMatchExprArm] = try arms.map { arm in
-                var bound = Set<String>()
-                let resPat = try resolvePattern(arm.pattern, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, boundNames: &bound)
-                var armScopes = localScopes
-                armScopes.append(LocalScope(valueLocals: bound))
-                let resGuard = try arm.guardExpr.map {
-                    try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams)
-                }
-                let combined = arm.statements + (arm.valueExpr.map { [LilaStmt.expr($0)] } ?? [])
-                let resolvedCombined = try resolveBlockStatements(combined, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams, strictness: armStrictness)
-                let resStmts: [LilaStmt]
-                let resVal: LilaExpr?
-                if arm.valueExpr != nil, let last = resolvedCombined.last, case .expr(let e) = last {
-                    resStmts = Array(resolvedCombined.dropLast())
-                    resVal = e
-                } else {
-                    resStmts = resolvedCombined
-                    resVal = nil
-                }
-                return LilaMatchExprArm(pattern: resPat, guardExpr: resGuard, statements: resStmts, valueExpr: resVal, visibleModuleNames: [])
-            }
-            return .matchExpr(subject: resSub, arms: resArms)
         }
     }
 

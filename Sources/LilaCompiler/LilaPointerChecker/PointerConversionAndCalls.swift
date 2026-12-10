@@ -494,6 +494,12 @@ extension LilaTypeChecker {
             }
 
             let targetMode = paramAccessMode(for: param, ctx: ctx)
+            if arg.marker == .take {
+                try PureReadConditionValidator.forbidTake(ctx: ctx)
+            }
+            if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView {
+                try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
+            }
             let isTemp = !isAddressablePath(arg.expr, ctx: ctx)
             let isLocalSelfRef: Bool
             if case .selfRef = arg.expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
@@ -1167,11 +1173,25 @@ extension LilaTypeChecker {
                 outExpr = checkedExpr
             }
 
+            try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
+
             if !targetMode.isLocal && !containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
             }
 
             let path = resolveAccessPath(for: arg.expr, ctx: ctx)
+            if (arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView || arg.marker == .take),
+               let path,
+               path.rootScopeDepth == 0,
+               let globalBinding = ctx.program.env.scopes.first?.variables[path.rootName] {
+                try checkVariableAccessEffects(
+                    name: path.rootName,
+                    depth: 0,
+                    binding: globalBinding,
+                    access: .readWrite,
+                    ctx: ctx
+                )
+            }
             let cap = targetMode.borrowCapability
             if (cap.isMutableAccess || arg.marker == .mut), !valType.isPointer {
                 LilaTypeChecker.markTargetRootMutated(arg.expr, ctx: &ctx)
@@ -1254,13 +1274,19 @@ extension LilaTypeChecker {
                         "cannot mutate or transfer '\(argPath.rootName)' while it is being iterated in a 'for..in' loop"
                     )
                 }
-                if access.capability.isSharedBorrow, !access.isTemp, calleeEffects.permits(.state),
-                   argPath.rootScopeDepth == 0,
+                if argPath.rootScopeDepth == 0,
                    let globalBinding = ctx.program.env.scopes.first?.variables[argPath.rootName],
                    globalBinding.isMutable {
-                    throw LilaCompileError.pointerError(
-                        "cannot pass mutable global '\(argPath.rootName)' to a read-only borrowed parameter of a function with '@sideEffects(State)'; copy it into a local variable first"
-                    )
+                    if access.capability.isSharedBorrow && !access.isTemp && calleeEffects.permitsStateWrite {
+                        throw LilaCompileError.pointerError(
+                            "cannot pass mutable global '\(argPath.rootName)' to a read-only borrowed parameter of a function with '@sideEffects(\(calleeEffects.description))'; copy it into a local variable first"
+                        )
+                    }
+                    if case .exclusiveBorrow = access.capability, !access.isTemp && calleeEffects.hasAnyState {
+                        throw LilaCompileError.pointerError(
+                            "cannot pass mutable global '\(argPath.rootName)' as a 'mut' argument to a function with '@sideEffects(\(calleeEffects.description))'"
+                        )
+                    }
                 }
             }
             for root in access.provenance where root.path.rootScopeDepth != tempRootDepth {
@@ -1268,6 +1294,47 @@ extension LilaTypeChecker {
                    ctx.flow.iteratedPaths.contains(where: { $0.overlaps(root.path) }) {
                     throw LilaCompileError.pointerError(
                         "cannot mutably borrow '\(root.path.rootName)' while it is being iterated in a 'for..in' loop"
+                    )
+                }
+                if root.path.rootScopeDepth == 0,
+                   let globalBinding = ctx.program.env.scopes.first?.variables[root.path.rootName],
+                   globalBinding.isMutable {
+                    if (root.mode == .exclusive || access.isExclusive) && calleeEffects.hasAnyState {
+                        throw LilaCompileError.pointerError(
+                            "cannot pass mutable global '\(root.path.rootName)' as an exclusive borrow to a function with '@sideEffects(\(calleeEffects.description))'"
+                        )
+                    } else if calleeEffects.permitsStateWrite {
+                        throw LilaCompileError.pointerError(
+                            "cannot pass borrow of mutable global '\(root.path.rootName)' to a function with '@sideEffects(\(calleeEffects.description))'"
+                        )
+                    }
+                }
+            }
+        }
+        if let recvPath = receiverPath,
+           recvPath.rootScopeDepth == 0,
+           let globalBinding = ctx.program.env.scopes.first?.variables[recvPath.rootName],
+           globalBinding.isMutable {
+            if receiverCapability.isExclusive && calleeEffects.hasAnyState {
+                throw LilaCompileError.pointerError(
+                    "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on mutable global '\(recvPath.rootName)'"
+                )
+            } else if receiverCapability.isSharedBorrow && calleeEffects.permitsStateWrite {
+                throw LilaCompileError.pointerError(
+                    "cannot call method with '@sideEffects(\(calleeEffects.description))' on mutable global '\(recvPath.rootName)'; copy it into a local variable first"
+                )
+            }
+        }
+        for root in receiverProvenance where root.path.rootScopeDepth == 0 {
+            if let globalBinding = ctx.program.env.scopes.first?.variables[root.path.rootName],
+               globalBinding.isMutable {
+                if (root.mode == .exclusive || receiverCapability.isExclusive) && calleeEffects.hasAnyState {
+                    throw LilaCompileError.pointerError(
+                        "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\(root.path.rootName)'"
+                    )
+                } else if calleeEffects.permitsStateWrite {
+                    throw LilaCompileError.pointerError(
+                        "cannot call method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\(root.path.rootName)'"
                     )
                 }
             }

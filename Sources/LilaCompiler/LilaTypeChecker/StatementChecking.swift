@@ -350,7 +350,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("cannot assign to '\(name)' while iterating over it in 'for..in'"
                 )
             }
-            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: true, ctx: ctx)
+            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: ctx)
             let expectedExprType = binding.type.pointeeType ?? binding.type
             ctx.lastExprProvenance = []
             let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
@@ -660,7 +660,21 @@ extension LilaTypeChecker {
             )
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
-            let (loweredCond, condType) = try checkExpr(condExpr, expectedType: .bool, ctx: &ctx)
+            let isElseIf = ctx.isCheckingElseIfBranch
+            ctx.isCheckingElseIfBranch = false
+            let savedCondCtx = ctx.readOnlyConditionContext
+            if savedCondCtx == nil {
+                ctx.readOnlyConditionContext = isElseIf ? .elseIfCondition : .ifCondition
+            }
+            let loweredCond: LilaExpr
+            let condType: LilaType
+            do {
+                (loweredCond, condType) = try checkExpr(condExpr, expectedType: .bool, ctx: &ctx)
+                ctx.readOnlyConditionContext = savedCondCtx
+            } catch {
+                ctx.readOnlyConditionContext = savedCondCtx
+                throw error
+            }
             try checkTypeAssignableOrImplicitNewtype(actual: condType, expected: .bool, ctx: &ctx)
             let baseline = ctx.flow.branch(program: ctx.program)
             ctx.program.env.pushScope()
@@ -676,7 +690,22 @@ extension LilaTypeChecker {
             if let elseBranch = elseBranch {
                 ctx.flow.restore(baseline, program: ctx.program)
                 ctx.program.env.pushScope()
-                loweredElse = try checkStatementList(elseBranch, ctx: &ctx)
+                let isChainedElseIf: Bool
+                if elseBranch.count == 1, case .ifElse = elseBranch[0] {
+                    isChainedElseIf = true
+                } else {
+                    isChainedElseIf = false
+                }
+                let savedElseIf = ctx.isCheckingElseIfBranch
+                ctx.isCheckingElseIfBranch = isChainedElseIf
+                do {
+                    loweredElse = try checkStatementList(elseBranch, ctx: &ctx)
+                    ctx.isCheckingElseIfBranch = savedElseIf
+                } catch {
+                    ctx.isCheckingElseIfBranch = savedElseIf
+                    ctx.popScope()
+                    throw error
+                }
                 ctx.popScope()
                 elseState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
                 elseExits = branchAlwaysExits(elseBranch)
@@ -1269,6 +1298,7 @@ extension LilaTypeChecker {
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType) {
+        try PureReadConditionValidator.forbidTake(ctx: ctx)
         if case .subscriptAccess = targetExpr {
             throw LilaCompileError.pointerError(
                 "'take' cannot extract from array indexing 'a[i]'; store in a local 'var' slot or object field instead"
@@ -1321,7 +1351,7 @@ extension LilaTypeChecker {
                     "'\(varName)' is used in the closure or nested function but not in its capture list"
                 )
             }
-            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, isWrite: true, ctx: ctx)
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
             validatedViaTakeParam = true
         }
         if !validatedViaTakeParam {
@@ -1632,7 +1662,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("cannot mutate through read-only pointer '\(name)' ('\(ptrKind.modifierDescription)')"
                     )
                 }
-                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: true, ctx: ctx)
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
                 try noteCapturedPointerMutation(name: name, ctx: &ctx)
                 if case .pointer(let innerK, let innerPt) = pointee {
                     guard innerK.isMutable else {
@@ -1652,7 +1682,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.cannotAssignToImmutableVariable(name)
             }
             ctx.program.strictness.markVariableMutated(scopeDepth: depth, name: name)
-            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, isWrite: true, ctx: ctx)
+            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
             return LValueInfo(type: binding.type, canAssignLetField: false)
 
         case .memberAccess(let innerTarget, let member):

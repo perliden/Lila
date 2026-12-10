@@ -449,20 +449,33 @@ extension FunctionLowerer {
 
             if case .unionType(let uid) = targetType {
                 let uLayout = lowerer.module.unions[uid]
-                guard let methodEntry = uLayout.methods[methodName] else {
+                if let methodEntry = uLayout.methods[methodName] {
+                    if !Self.isAddressableExpr(targetExpr) && needsDropForIRType(rawTargetType) {
+                        recordTemp(rawTargetReg, needsDrop: true)
+                    }
+                    let argRegs = try lowerCallArgs(args, paramTypes: methodEntry.params.map(\.type))
+                    let retIR = lowerer.module.lowerType(methodEntry.returnType)
+                    let dst = allocReg(type: retIR)
+                    emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [targetReg] + argRegs))
+                    if recordIfTemp && lowerer.module.typeNeedsDrop(methodEntry.returnType) {
+                        recordTemp(dst, needsDrop: true)
+                    }
+                    return (dst, retIR)
+                } else if (methodName == "isSome" || methodName == "isNone"),
+                          args.isEmpty,
+                          let variantIdx = uLayout.variantIndex(named: methodName == "isSome" ? "Some" : "None") {
+                    if !Self.isAddressableExpr(targetExpr) && needsDropForIRType(rawTargetType) {
+                        recordTemp(rawTargetReg, needsDrop: true)
+                    }
+                    let tagReg = allocReg(type: .int64)
+                    emit(.getUnionTag(dst: tagReg, target: targetReg))
+                    let expectedTagReg = emitConst(.int64(Int64(variantIdx)), type: .int64)
+                    let dst = allocReg(type: .bool)
+                    emit(.binary(dst: dst, op: .equal, lhs: tagReg, rhs: expectedTagReg))
+                    return (dst, .bool)
+                } else {
                     throw LilaIRLowererError.unsupportedConstruct("unknown method '\(methodName)' on union '\(uLayout.name)'")
                 }
-                if !Self.isAddressableExpr(targetExpr) && needsDropForIRType(rawTargetType) {
-                    recordTemp(rawTargetReg, needsDrop: true)
-                }
-                let argRegs = try lowerCallArgs(args, paramTypes: methodEntry.params.map(\.type))
-                let retIR = lowerer.module.lowerType(methodEntry.returnType)
-                let dst = allocReg(type: retIR)
-                emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [targetReg] + argRegs))
-                if recordIfTemp && lowerer.module.typeNeedsDrop(methodEntry.returnType) {
-                    recordTemp(dst, needsDrop: true)
-                }
-                return (dst, retIR)
             }
 
             let oid: IRTypeID
@@ -855,104 +868,6 @@ extension FunctionLowerer {
             let dst = allocReg(type: resType)
             emit(.reflect(dst: dst, method: method, targetType: targetType, args: argRegs))
             return (dst, resType)
-
-        case .matchExpr(let subjectExpr, let arms):
-            let (subjectReg, subjectIRType, dropUnusedRvalueSubject) = try lowerMatchSubject(subjectExpr)
-
-            let resReg = allocReg(type: .void)
-            var resultIRType: IRType? = nil
-            let mergeBlock = newBlock(label: "match_expr_end")
-            var allArmsTerminated = true
-
-            var nextTestBlock = newBlock(label: "match_expr_arm0_test")
-            terminate(.jump(nextTestBlock))
-
-            for (armIdx, arm) in arms.enumerated() {
-                switchToBlock(nextTestBlock)
-                let armMatchBlock = newBlock(label: "match_expr_arm\(armIdx)_match")
-                let failBlock = (armIdx + 1 < arms.count)
-                    ? newBlock(label: "match_expr_arm\(armIdx + 1)_test")
-                    : newBlock(label: "match_expr_trap")
-
-                let subjectLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
-                    let unwrapped = $0.pointeeType ?? $0
-                    return unwrapped != .void ? unwrapped : nil
-                } ?? inferLilaType(from: subjectIRType)
-                var bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)] = []
-                try emitPatternCheck(
-                    pattern: arm.pattern,
-                    valueReg: subjectReg,
-                    valueIRType: subjectIRType,
-                    valueLilaType: subjectLilaType,
-                    onMatch: armMatchBlock,
-                    onFail: failBlock,
-                    bindings: &bindings
-                )
-
-                switchToBlock(armMatchBlock)
-                try enterMatchArmAndBind(
-                    armIdx: armIdx,
-                    labelPrefix: "match_expr_arm\(armIdx)",
-                    bindings: bindings,
-                    borrowedBindings: arm.borrowedBindings,
-                    guardExpr: arm.guardExpr,
-                    failBlock: failBlock,
-                    dropUnusedRvalueSubject: dropUnusedRvalueSubject,
-                    subjectReg: subjectReg
-                )
-                try lowerStatements(arm.statements)
-                var armTerminated = isCurrentBlockTerminated
-                if !armTerminated {
-                    if let valExpr = arm.valueExpr {
-                        pushTempFrame()
-                        let (valReg, valIRType) = try lowerExpr(valExpr, recordIfTemp: true)
-                        flushCurrentTempFrame(excludingReg: valReg)
-                        if !isCurrentBlockTerminated {
-                            if LilaIRLowerer.isDivergingExpr(valExpr) {
-                                armTerminated = true
-                            } else {
-                                if resultIRType == nil {
-                                    resultIRType = valIRType
-                                    locals[resReg] = IRLocal(
-                                        reg: resReg,
-                                        name: locals[resReg].name,
-                                        type: valIRType,
-                                        needsDrop: needsDropForIRType(valIRType),
-                                        isMoveFlag: false
-                                    )
-                                }
-                                emit(.copy(dst: resReg, src: valReg))
-                            }
-                        } else {
-                            armTerminated = true
-                        }
-                    } else {
-                        if resultIRType == nil {
-                            resultIRType = .void
-                        }
-                        emit(.loadConst(dst: resReg, value: .void))
-                    }
-                }
-                popScope(emitCleanup: !armTerminated)
-                if !armTerminated {
-                    allArmsTerminated = false
-                    terminate(.jump(mergeBlock))
-                }
-
-                nextTestBlock = failBlock
-            }
-
-            switchToBlock(nextTestBlock)
-            emitMatchTrap()
-
-            switchToBlock(mergeBlock)
-            let finalIRType = resultIRType ?? .void
-            if allArmsTerminated {
-                terminate(.unreachable)
-            } else if recordIfTemp && needsDropForIRType(finalIRType) {
-                recordTemp(resReg, needsDrop: true)
-            }
-            return (resReg, finalIRType)
         }
     }
 

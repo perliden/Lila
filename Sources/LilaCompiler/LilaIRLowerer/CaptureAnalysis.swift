@@ -81,19 +81,6 @@ enum CaptureAnalyzer {
                     try walk(cap.initExpr)
                 }
                 return false
-            case .matchExpr(let subject, let arms):
-                try walk(subject)
-                for arm in arms {
-                    let depth = scopes.count
-                    var armScope: [String: VarEntry] = [:]
-                    collectPatternNames(arm.pattern, depth: depth, into: &armScope)
-                    scopes.append(armScope)
-                    if let g = arm.guardExpr { try walk(g) }
-                    try walk(arm.statements)
-                    if let v = arm.valueExpr { try walk(v) }
-                    scopes.removeLast()
-                }
-                return false
             default:
                 return true
             }

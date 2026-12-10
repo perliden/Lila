@@ -256,14 +256,6 @@ extension LilaModuleSystem {
             for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
             collectCanonicalRefs(in: ret, into: &refs)
             for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        case .matchExpr(let sub, let arms):
-            collectCanonicalRefs(in: sub, into: &refs)
-            for arm in arms {
-                collectCanonicalRefs(in: arm.pattern, into: &refs)
-                if let g = arm.guardExpr { collectCanonicalRefs(in: g, into: &refs) }
-                for s in arm.statements { collectCanonicalRefs(in: s, into: &refs) }
-                if let v = arm.valueExpr { collectCanonicalRefs(in: v, into: &refs) }
-            }
         default:
             break
         }
@@ -546,13 +538,6 @@ extension LilaModuleSystem {
         case .loweredClosure(_, _, let captures, _, _, let body):
             for c in captures { collectExprReferences(c.initExpr, into: &refs) }
             collectExprReferences(in: body, into: &refs)
-        case .matchExpr(let sub, let arms):
-            collectExprReferences(sub, into: &refs)
-            for arm in arms {
-                if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
-                collectExprReferences(in: arm.statements, into: &refs)
-                if let v = arm.valueExpr { collectExprReferences(v, into: &refs) }
-            }
         default:
             break
         }

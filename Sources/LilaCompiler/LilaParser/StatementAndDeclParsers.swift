@@ -652,7 +652,7 @@ struct ReturnStatementParser: Parser {
         try Keyword("return").parse(&input)
         var probe = input
         try Spaces(includesLineBreaks: false).parse(&probe)
-        if probe.isEmpty || probe.first?.isNewline == true || probe.first == ";" || probe.first == LilaLexicon.blockClose {
+        if probe.isEmpty || probe.first?.isNewline == true || probe.first == ";" || probe.first == "," || probe.first == LilaLexicon.blockClose {
             input = probe
             return .returnStmt(nil)
         }
@@ -1632,7 +1632,7 @@ func consumeMatchArmSeparator(_ input: inout Substring) throws -> Bool {
     return true
 }
 
-/// `match expr { Pattern [if guard] => { ... } | expr ... }`
+/// `match expr { Pattern [if guard] => { stmt* } | stmt ... }`
 struct MatchStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
@@ -1651,8 +1651,7 @@ struct MatchStatementParser: Parser {
             if input.first == LilaLexicon.blockOpen {
                 body = try BlockParser().parse(&input)
             } else {
-                let expr = try ExpressionParser(multiline: false).parse(&input)
-                body = [.expr(expr)]
+                body = [try StatementParser(allowStatementWhere: true).parse(&input)]
             }
             arms.append(LilaMatchArm(pattern: pattern, guardExpr: guardExpr, body: body))
             if try !consumeMatchArmSeparator(&input) { break }
@@ -1660,45 +1659,6 @@ struct MatchStatementParser: Parser {
 
         try BlockClose().parse(&input)
         return .matchStmt(subject: subject, arms: arms)
-    }
-}
-
-/// `match expr { Pattern [if guard] => expr | { ... } ... }` in expression position.
-struct MatchExpressionParser: Parser {
-    func parse(_ input: inout Substring) throws -> LilaExpr {
-        try Spaces().parse(&input)
-        try Keyword("match").parse(&input)
-        let subject = try ExpressionParser(multiline: false).parse(&input)
-        try BlockOpen().parse(&input)
-
-        var arms: [LilaMatchExprArm] = []
-        _ = try StatementSeparators().parse(&input)
-        while !isAtBlockClose(input) {
-            let pattern = try PatternParser(multiline: false).parse(&input)
-            let guardExpr = try parseOptionalMatchGuard(&input)
-            try Symbol("=>").parse(&input)
-            try Spaces().parse(&input)
-            let statements: [LilaStmt]
-            let valueExpr: LilaExpr?
-            if input.first == LilaLexicon.blockOpen {
-                let blockStmts = try BlockParser().parse(&input)
-                if let last = blockStmts.last, case .expr(let tailExpr) = last {
-                    statements = Array(blockStmts.dropLast())
-                    valueExpr = tailExpr
-                } else {
-                    statements = blockStmts
-                    valueExpr = nil
-                }
-            } else {
-                statements = []
-                valueExpr = try ExpressionParser(multiline: false).parse(&input)
-            }
-            arms.append(LilaMatchExprArm(pattern: pattern, guardExpr: guardExpr, statements: statements, valueExpr: valueExpr))
-            if try !consumeMatchArmSeparator(&input) { break }
-        }
-
-        try BlockClose().parse(&input)
-        return .matchExpr(subject: subject, arms: arms)
     }
 }
 
@@ -1823,25 +1783,6 @@ func isStatementWhereEligible(_ stmt: LilaStmt) -> Bool {
     default:
         return false
     }
-}
-
-func startsExpressionContinuation(_ input: Substring) -> Bool {
-    guard let first = input.first else { return false }
-    if first == "(" || first == "[" { return true }
-    if first == "." && !input.hasPrefix("..") { return true }
-    if first == "+" || first == "-" || first == "*" || first == "/" || first == "<" || first == ">" {
-        return true
-    }
-    if input.hasPrefix("==") || input.hasPrefix("!=") { return true }
-    if let (word, _) = LilaLexicon.peekWord(input) {
-        switch word {
-        case "div", "mod", "shl", "shr", "bitAnd", "bitXor", "bitOr", "and", "xor", "or":
-            return true
-        default:
-            return false
-        }
-    }
-    return false
 }
 
 /// Statement dispatcher.
@@ -2086,15 +2027,7 @@ struct StatementParser: Parser {
             case "struct": return try StructDeclarationParser().parse(&input)
             case "union": return try UnionDeclarationParser().parse(&input)
             case "match":
-                var matchProbe = input
-                let matchStmt = try MatchStatementParser().parse(&matchProbe)
-                var afterMatch = matchProbe
-                try Spaces().parse(&afterMatch)
-                if startsExpressionContinuation(afterMatch) {
-                    break
-                }
-                input = matchProbe
-                return matchStmt
+                return try MatchStatementParser().parse(&input)
             case "object": return try ObjectDeclarationParser().parse(&input)
             case "local":
                 var afterLocal = wordProbe

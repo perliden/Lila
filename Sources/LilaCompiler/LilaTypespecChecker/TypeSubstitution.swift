@@ -812,20 +812,6 @@ extension LilaTypeChecker {
                 returnType: subRet,
                 body: subBody
             )
-
-        case .matchExpr(let subject, let arms):
-            let subSubject = try substituteExpr(subject, map: map, selfType: selfType, ctx: ctx)
-            let subArms = try arms.map { arm in
-                LilaMatchExprArm(
-                    pattern: arm.pattern,
-                    guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                    statements: try arm.statements.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
-                    valueExpr: try arm.valueExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                    visibleModuleNames: arm.visibleModuleNames,
-                    borrowedBindings: arm.borrowedBindings
-                )
-            }
-            return .matchExpr(subject: subSubject, arms: subArms)
         }
     }
 

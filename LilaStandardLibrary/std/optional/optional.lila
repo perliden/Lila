@@ -57,7 +57,8 @@ public fn andThen<T, U>(opt: Optional<T>, f: @pure (T) -> Optional<U>) -> Option
 public fn filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> {
     match opt {
         Some(v) => {
-            if pred(v) {
+            let matched := pred(v)
+            if matched {
                 return Some(v)
             }
             return None

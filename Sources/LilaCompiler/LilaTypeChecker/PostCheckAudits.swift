@@ -42,10 +42,6 @@ extension LilaTypeChecker {
                 return true
             case .call(let name, _) where name == LilaStdlibNames.assertPanic:
                 return true
-            case .matchExpr(_, let arms):
-                return !arms.isEmpty && arms.allSatisfy { arm in
-                    definitelyReturns(arm.statements) || (arm.valueExpr.map { exprDefinitelyDiverges($0) } ?? false)
-                }
             default:
                 return false
             }

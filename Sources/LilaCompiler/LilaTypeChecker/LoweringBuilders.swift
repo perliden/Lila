@@ -68,6 +68,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             for operand in operands {
+                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: operand.type, ctx: ctx)
                 try IsolationTransferValidator.checkNoEscape(
                     origin: operand.isolation,
                     action: "cannot be passed to custom operator '\(op.rawValue)'"
@@ -420,6 +421,11 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError(
                         "cannot mutably borrow elements of read-only '\(collType.descriptionName)' in 'for mut'"
                     )
+                }
+                if let gPath = resolveAccessPath(for: collectionExpr, ctx: ctx),
+                   gPath.rootScopeDepth == 0,
+                   let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
+                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: ctx)
                 }
             }
 

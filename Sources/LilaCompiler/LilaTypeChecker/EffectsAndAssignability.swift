@@ -412,14 +412,14 @@ extension LilaTypeChecker {
         name: String,
         depth: Int,
         binding: CheckedVarBinding,
-        isWrite: Bool,
+        access: VariableAccessKind,
         ctx: CheckContext
     ) throws {
         try EffectContractValidator.checkVariableAccess(
             name: name,
             depth: depth,
             binding: binding,
-            isWrite: isWrite,
+            access: access,
             ctx: ctx
         )
     }

@@ -829,6 +829,7 @@ extension LilaTypeChecker {
                 } else {
                     (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                 }
+                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
                 if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                     throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
@@ -874,6 +875,7 @@ extension LilaTypeChecker {
                 } else {
                     (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                 }
+                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
                 if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                     throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
@@ -1050,6 +1052,7 @@ extension LilaTypeChecker {
                     } else {
                         (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
+                    try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
                     if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                         throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }
@@ -1091,6 +1094,7 @@ extension LilaTypeChecker {
                     } else {
                         (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
                     }
+                    try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
                     if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                         throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                     }

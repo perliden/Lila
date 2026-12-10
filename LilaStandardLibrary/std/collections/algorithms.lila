@@ -46,7 +46,8 @@ public fn filter<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Array<T> {
     var i := 0
     while i < items.count() {
         let item := items.get(i)
-        if pred(item) {
+        let matched := pred(item)
+        if matched {
             out.add(item)
         }
         i := i + 1
@@ -69,7 +70,8 @@ public fn fold<T, Acc>(items: Array<T>, initial: Acc, combine: view @pure (Acc, 
 public fn any<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
-        if pred(items.get(i)) {
+        let matched := pred(items.get(i))
+        if matched {
             return true
         }
         i := i + 1
@@ -81,7 +83,8 @@ public fn any<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
 public fn all<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
-        if not pred(items.get(i)) {
+        let matched := pred(items.get(i))
+        if not matched {
             return false
         }
         i := i + 1
@@ -94,7 +97,8 @@ public fn find<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Optional<T> 
     var i := 0
     while i < items.count() {
         let item := items.get(i)
-        if pred(item) {
+        let matched := pred(item)
+        if matched {
             return Some(item)
         }
         i := i + 1
@@ -107,7 +111,8 @@ public fn countWhere<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Int {
     var n := 0
     var i := 0
     while i < items.count() {
-        if pred(items.get(i)) {
+        let matched := pred(items.get(i))
+        if matched {
             n := n + 1
         }
         i := i + 1
@@ -183,12 +188,16 @@ public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
         while root * 2 + 1 < n {
             let left := root * 2 + 1
             var swapIdx := root
-            if cmp(arr.get(swapIdx), arr.get(left)) < 0 {
+            let leftCmp := cmp(arr.get(swapIdx), arr.get(left))
+            if leftCmp < 0 {
                 swapIdx := left
             }
             let right := left + 1
-            if right < n and cmp(arr.get(swapIdx), arr.get(right)) < 0 {
-                swapIdx := right
+            if right < n {
+                let rightCmp := cmp(arr.get(swapIdx), arr.get(right))
+                if rightCmp < 0 {
+                    swapIdx := right
+                }
             }
             if swapIdx == root {
                 break
@@ -205,12 +214,16 @@ public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
         while root * 2 + 1 < end {
             let left := root * 2 + 1
             var swapIdx := root
-            if cmp(arr.get(swapIdx), arr.get(left)) < 0 {
+            let leftCmp := cmp(arr.get(swapIdx), arr.get(left))
+            if leftCmp < 0 {
                 swapIdx := left
             }
             let right := left + 1
-            if right < end and cmp(arr.get(swapIdx), arr.get(right)) < 0 {
-                swapIdx := right
+            if right < end {
+                let rightCmp := cmp(arr.get(swapIdx), arr.get(right))
+                if rightCmp < 0 {
+                    swapIdx := right
+                }
             }
             if swapIdx == root {
                 break

@@ -242,7 +242,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
     // MARK: - 3. `match` Expressions, Pattern Guards & Literal Subpatterns
 
-    func testMatchExpressionsPatternGuardsAndLiteralSubpatterns() async throws {
+    func testMatchStatementsPatternGuardsAndLiteralSubpatterns() async throws {
         let source = """
         union Eval =
             | Num(n: Int)
@@ -250,43 +250,48 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             | Text(s: String)
             | Pair(a: Int, b: Int)
 
-        fn score(e: Eval) -> Int = match e {
-            Num(0) => 100
-            Num(n) if n > 10 => n * 2
-            Num(n) => n
-            Flag(true) => 1
-            Flag(false) => 0
-            Text("vip") => 999
-            Text(_) => 10
-            Pair(a, b) if a == b => a * 10
-            Pair(a, b) => a + b
+        fn score(e: Eval) -> Int {
+            match e {
+                Num(0) => return 100
+                Num(n) if n > 10 => return n * 2
+                Num(n) => return n
+                Flag(true) => return 1
+                Flag(false) => return 0
+                Text("vip") => return 999
+                Text(_) => return 10
+                Pair(a, b) if a == b => return a * 10
+                Pair(a, b) => return a + b
+            }
         }
 
         @pure
         fn comptimeScore(x: Int) -> Int {
-            return match Some(x) {
-                Some(0) => 42
+            match Some(x) {
+                Some(0) => return 42
                 Some(n) if n < 0 => {
                     let negated := -n
-                    negated + 1
+                    return negated + 1
                 }
-                Some(n) => n
+                Some(n) => return n
                 None => panic("never")
             }
         }
 
         fn withWhereAndClosure(opt: Optional<Int>) -> Int {
-            let fnMatch := @pure fn(o: Optional<Int>) -> Int = match o {
-                Some(x) => x + 1
-                None => 0
+            let fnMatch := @pure fn(o: Optional<Int>) -> Int {
+                match o {
+                    Some(x) => return x + 1
+                    None => return 0
+                }
             }
             return helper(opt) + fnMatch(opt)
         } where {
             fn helper(o: Optional<Int>) -> Int {
-                let res := match o {
-                    Some(v) if v > 5 => v
-                    Some(_) => 5
-                    None => 0
+                var res := 0
+                match o {
+                    Some(v) if v > 5 => res := v
+                    Some(_) => res := 5
+                    None => res := 0
                 }
                 return res
             }
@@ -321,9 +326,11 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
     func testMatchGuardAndLiteralSubpatternErrors() async throws {
         let guardedNotExhaustive = """
-        fn f(o: Optional<Int>) -> Int = match o {
-            Some(x) if x > 0 => x
-            None => 0
+        fn f(o: Optional<Int>) -> Int {
+            match o {
+                Some(x) if x > 0 => return x
+                None => return 0
+            }
         }
         fn main() {}
         """
@@ -336,8 +343,10 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
         let boolNotExhaustive = """
         union Wrap = | B(v: Bool)
-        fn f(w: Wrap) -> Int = match w {
-            B(true) => 1
+        fn f(w: Wrap) -> Int {
+            match w {
+                B(true) => return 1
+            }
         }
         fn main() {}
         """
@@ -349,11 +358,13 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
 
         let duplicateLiteralArm = """
-        fn f(o: Optional<Int>) -> Int = match o {
-            Some(0) => 1
-            Some(0) => 2
-            Some(_) => 3
-            None => 4
+        fn f(o: Optional<Int>) -> Int {
+            match o {
+                Some(0) => return 1
+                Some(0) => return 2
+                Some(_) => return 3
+                None => return 4
+            }
         }
         fn main() {}
         """
@@ -365,9 +376,11 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
 
         let nonBoolGuard = """
-        fn f(o: Optional<Int>) -> Int = match o {
-            Some(x) if x => x
-            None => 0
+        fn f(o: Optional<Int>) -> Int {
+            match o {
+                Some(x) if x => return x
+                None => return 0
+            }
         }
         fn main() {}
         """
@@ -381,18 +394,20 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         fn main() {
             var p: single const ptr Data := Data(v: 1)
             let o := Some(4)
-            let x := match o {
-                Some(_) if consume(take p) => 1
-                _ => 0
+            var x := 0
+            match o {
+                Some(_) if consume(take p) => x := 1
+                _ => x := 0
             }
             println(x)
         }
         """
         await assertCompileError(takeInGuardRejected) { err in
-            guard case .pointerError = err else {
-                XCTFail("expected pointerError for take inside match guard, got \(err)")
+            guard case .pureReadConditionViolation(let msg) = err else {
+                XCTFail("expected pureReadConditionViolation for take inside match guard, got \(err)")
                 return
             }
+            XCTAssertTrue(msg.contains("'take'") && msg.contains("match"), "Unexpected message: \(msg)")
         }
     }
 
@@ -416,9 +431,9 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             public fn tag() -> String = self.prefix()
 
             public fn describe() -> String {
-                return match self {
-                    Lit(_) => self.prefix() ++ ".Lit"
-                    Pair(_, _) => self.prefix() ++ ".Pair"
+                match self {
+                    Lit(_) => return self.prefix() ++ ".Lit"
+                    Pair(_, _) => return self.prefix() ++ ".Pair"
                 }
             }
         }
@@ -787,6 +802,270 @@ final class LilaLanguageImprovementsTests: XCTestCase {
                 XCTFail("expected printable value error, got \(err)")
                 return
             }
+        }
+    }
+
+    // MARK: - 7. Statement-Only `match` Parse Rejections & Acceptance Coverage
+
+    func testMatchRejectedInExpressionPositions() throws {
+        let cases: [(name: String, source: String)] = [
+            ("let initializer", """
+            fn f(opt: Optional<Int>) -> Int {
+                let x := match opt {
+                    Some(v) => v
+                    None => 0
+                }
+                return x
+            }
+            """),
+            ("var initializer", """
+            fn f(opt: Optional<Int>) -> Int {
+                var x := match opt {
+                    Some(v) => v
+                    None => 0
+                }
+                return x
+            }
+            """),
+            ("return expression", """
+            fn f(opt: Optional<Int>) -> Int {
+                return match opt {
+                    Some(v) => v
+                    None => 0
+                }
+            }
+            """),
+            ("expression-bodied function", """
+            fn f(x: Optional<Int>) -> Int = match x {
+                Some(v) => v
+                None => 0
+            }
+            """),
+            ("assignment rhs", """
+            fn f(opt: Optional<Int>) -> Int {
+                var x := 0
+                x := match opt {
+                    Some(v) => v
+                    None => 0
+                }
+                return x
+            }
+            """),
+            ("call argument", """
+            fn foo(v: Int) {}
+            fn f(opt: Optional<Int>) {
+                foo(match opt {
+                    Some(v) => v
+                    None => 0
+                })
+            }
+            """),
+        ]
+
+        for (name, source) in cases {
+            XCTAssertThrowsError(try parseLila(source: source), "expected parse error for \(name)") { err in
+                guard let parseErr = err as? LilaParseError else {
+                    XCTFail("expected LilaParseError for \(name), got \(err)")
+                    return
+                }
+                XCTAssertTrue(parseErr.message.contains("statement"), "missing statement explanation for \(name): \(parseErr.message)")
+                XCTAssertTrue(parseErr.message.contains("return"), "missing return suggestion for \(name): \(parseErr.message)")
+                XCTAssertTrue(parseErr.message.contains("var"), "missing var suggestion for \(name): \(parseErr.message)")
+                XCTAssertTrue(parseErr.message.contains("where"), "missing where suggestion for \(name): \(parseErr.message)")
+            }
+        }
+    }
+
+    func testStatementMatchArmsDefiniteReturnLoopsAndOwnership() async throws {
+        let source = """
+        open std.convert { intToString }
+
+        struct DropItem {
+            id: Int
+            deinit {
+                println("drop:" ++ intToString(id))
+            }
+        }
+
+        fn makeDropOpt(id: Int) -> Optional<single mut ptr DropItem> {
+            return Some(DropItem(id: id))
+        }
+
+        fn bracedAndSingleStmtReturn(opt: Optional<Int>) -> Int {
+            match opt {
+                Some(v) if v > 10 => {
+                    return v + 1
+                }
+                Some(v) => return v
+                None => return -1
+            }
+        }
+
+        @sideEffects(IO)
+        fn commaSeparatedVoidReturn(opt: Optional<Int>) {
+            match opt {
+                Some(_) => return,
+                None => println("none")
+            }
+        }
+
+        fn nestedUnbracedMatchAndIf(res: Result<Optional<Int>, String>) -> Int {
+            match res {
+                Ok(opt) => match opt {
+                    Some(v) => if v > 0 {
+                        return dbl(v) where @pure fn dbl(n: Int) -> Int = n * 2
+                    } else {
+                        return 0
+                    }
+                    None => return -2
+                }
+                Err(_) => return -3
+            }
+        }
+
+        fn singleStmtLocalDeclAndOuterVar(opt: Optional<Int>) -> Int {
+            var acc := 10
+            match opt {
+                Some(v) => let unused := v + 1
+                None => {}
+            }
+            match opt {
+                Some(v) => acc := acc + v
+                None => acc := acc - 1
+            }
+            return acc
+        }
+
+        @sideEffects(IO)
+        fn divergeViaPanicOrLoop(mode: Int, opt: Optional<Int>) -> Int {
+            match opt {
+                Some(v) => return v
+                None => {
+                    if mode == 0 {
+                        panic("empty")
+                    }
+                    while true {}
+                }
+            }
+        }
+
+        @sideEffects(IO)
+        fn loopBreakContinueInMatch() -> Int {
+            var sum := 0
+            var i := 0
+            while i < 6 {
+                i := i + 1
+                var cur: Optional<Int> := Some(i)
+                if i == 3 {
+                    cur := Some(0)
+                } else if i == 5 {
+                    cur := None
+                }
+                match cur {
+                    Some(0) => continue
+                    Some(v) => sum := sum + v
+                    None => break
+                }
+            }
+            for j in 1..4 {
+                var tag: Optional<Int> := Some(j)
+                if j == 2 {
+                    tag := None
+                }
+                match tag {
+                    Some(v) => sum := sum + v
+                    None => continue
+                }
+            }
+            return sum
+        }
+
+        @sideEffects(IO)
+        fn ownershipAndNonCopyableIsSome() {
+            var slot: Optional<single mut ptr DropItem> := Some(DropItem(id: 7))
+            // Read-only borrow match
+            match slot {
+                Some(item) => println("borrow:" ++ intToString(item.id))
+                None => println("empty")
+            }
+            println(slot.isSome())
+            // Consuming match
+            match take slot {
+                Some(item) => println("owned:" ++ intToString(item.id))
+                None => println("empty")
+            }
+            println(slot.isNone())
+            // Rvalue non-copyable Optional.isSome() drops temporary payload cleanly
+            println(makeDropOpt(9).isSome())
+            println(makeDropOpt(10).isNone())
+            println("after-rvalue-checks")
+        }
+
+        @sideEffects(IO)
+        fn panicArmStmt(opt: Optional<Int>) -> Int {
+            match opt {
+                Some(v) => return v
+                None => panic("empty")
+            }
+        }
+
+        fn main() {
+            println(bracedAndSingleStmtReturn(Some(15)))
+            println(bracedAndSingleStmtReturn(Some(4)))
+            println(bracedAndSingleStmtReturn(None))
+            commaSeparatedVoidReturn(Some(1))
+            commaSeparatedVoidReturn(None)
+            println(nestedUnbracedMatchAndIf(Ok(Some(5))))
+            println(nestedUnbracedMatchAndIf(Ok(Some(-1))))
+            println(nestedUnbracedMatchAndIf(Ok(None)))
+            println(nestedUnbracedMatchAndIf(Err("x")))
+            println(singleStmtLocalDeclAndOuterVar(Some(7)))
+            println(singleStmtLocalDeclAndOuterVar(None))
+            println(divergeViaPanicOrLoop(0, Some(99)))
+            println(panicArmStmt(Some(42)))
+            println(loopBreakContinueInMatch())
+            ownershipAndNonCopyableIsSome()
+        }
+        """
+        let expected = """
+        16
+        4
+        -1
+        none
+        10
+        0
+        -2
+        -3
+        17
+        9
+        99
+        42
+        15
+        borrow:7
+        true
+        owned:7
+        drop:7
+        true
+        true
+        drop:9
+        false
+        drop:10
+        after-rvalue-checks
+        """
+        try await assertEqualAsync(try await run(source), expected + "\n")
+
+        let missingReturnInMatch = """
+        fn f(opt: Optional<Int>) -> Int {
+            var x := 0
+            match opt {
+                Some(v) => return v
+                None => x := 1
+            }
+        }
+        fn main() {}
+        """
+        await assertCompileError(missingReturnInMatch) { err in
+            XCTAssertEqual(err, .missingReturn(function: "f", expectedReturnType: "Int64"))
         }
     }
 }

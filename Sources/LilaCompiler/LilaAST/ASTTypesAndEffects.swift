@@ -32,6 +32,8 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case time = "Time"
     case random = "Random"
     case state = "State"
+    case stateRead = "State.Read"
+    case stateWrite = "State.Write"
 
     public init?(sourceName: String) {
         self.init(rawValue: sourceName)
@@ -58,10 +60,18 @@ public struct LilaEffectSet: Equatable, Hashable, Sendable {
         switch required {
         case .ioConsole, .ioFileSystem, .ioNetwork:
             return effects.contains(.io)
-        default:
+        case .stateRead, .stateWrite:
+            return effects.contains(.state)
+        case .state:
+            return effects.contains(.stateRead) && effects.contains(.stateWrite)
+        case .io, .environment, .time, .random:
             return false
         }
     }
+
+    public var permitsStateRead: Bool { permits(.stateRead) }
+    public var permitsStateWrite: Bool { permits(.stateWrite) }
+    public var hasAnyState: Bool { permits(.stateRead) || permits(.stateWrite) }
 
     public func isSubset(of allowed: LilaEffectSet) -> Bool {
         effects.allSatisfy { allowed.permits($0) }

@@ -176,8 +176,10 @@ struct AtomicParser: Parser {
             case "fn":
                 return try parseClosureExpr(annotations: .empty, multiline: multiline, input: &input)
             case "match":
-                input = start
-                return try MatchExpressionParser().parse(&input)
+                throw LilaSyntaxError(
+                    "'match' is a statement in LILA and cannot be used as an expression; place 'return' or an assignment to an outer 'var' inside each arm, or extract a 'where' helper",
+                    at: start
+                )
             default:
                 guard !LilaLexicon.keywords.contains(word) else {
                     throw LilaSyntaxError("keyword '\(word)' cannot be used as an expression", at: start)
