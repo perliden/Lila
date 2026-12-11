@@ -185,6 +185,27 @@ extension LilaTypeChecker {
                 roots: roots
             ))
         }
+
+        static func checkMutableGlobalCallConflict(
+            path: AccessPath,
+            isExclusive: Bool,
+            calleeEffects: LilaEffectSet,
+            exclusiveMessage: (String) -> String,
+            sharedMessage: (String) -> String,
+            ctx: CheckContext
+        ) throws {
+            guard calleeEffects.hasAnyState else { return }
+            guard path.rootScopeDepth == 0,
+                  let globalBinding = ctx.program.env.scopes.first?.variables[path.rootName],
+                  globalBinding.isMutable else {
+                return
+            }
+            if isExclusive {
+                throw LilaCompileError.pointerError(exclusiveMessage(path.rootName))
+            } else if calleeEffects.permitsStateWrite {
+                throw LilaCompileError.pointerError(sharedMessage(path.rootName))
+            }
+        }
     }
 
     enum IsolationTransferValidator {

@@ -6,11 +6,17 @@
 import Foundation
 
 extension FunctionLowerer {
+    struct PatternBinding {
+        let name: String
+        let reg: IRReg
+        let lilaType: LilaType
+        let irType: IRType
+    }
+
     // MARK: - Statements
 
     func lowerStatements(_ stmts: [LoweredStmt]) throws {
-        // Pre-declare nested functions in this block? No, declare at their statement site
-        // (matching interpreter, EXCEPT forward calls inside same block? Wait: in interpreter, nested functions are defined when executed in order, unless hoisted).
+        // Nested functions are lowered at their declaration site in statement order, matching runtime execution order.
         for stmt in stmts {
             if isCurrentBlockTerminated { break }
             try lowerStatement(stmt)
@@ -20,67 +26,13 @@ extension FunctionLowerer {
     func lowerStatement(_ stmt: LoweredStmt) throws {
         switch stmt {
         case .letDecl(_, let name, let type, let valueExpr):
-            pushTempFrame()
-            let (valReg, valIRType) = try lowerLetValue(type: type, valueExpr: valueExpr)
-            flushCurrentTempFrame(excludingReg: valReg)
-            let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
-            let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
-            bindLocalSlot(
-                name: name,
-                lilaType: resolvedType,
-                irType: irType,
-                valueReg: valReg,
-                isMutable: false,
-                needsDrop: lowerer.module.typeNeedsDrop(resolvedType)
-            )
+            try lowerVarBinding(name: name, type: type, valueExpr: valueExpr, isLet: true)
 
         case .varDecl(let name, let type, let valueExpr):
-            pushTempFrame()
-            let (valReg, valIRType) = try lowerExpr(valueExpr)
-            flushCurrentTempFrame(excludingReg: valReg)
-            let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
-            let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
-            bindLocalSlot(
-                name: name,
-                lilaType: resolvedType,
-                irType: irType,
-                valueReg: valReg,
-                isMutable: true,
-                needsDrop: lowerer.module.typeNeedsDrop(resolvedType)
-            )
+            try lowerVarBinding(name: name, type: type, valueExpr: valueExpr, isLet: false)
 
         case .assignment(let name, let valueExpr):
-            pushTempFrame()
-            let (valReg, _) = try lowerExpr(valueExpr)
-            flushCurrentTempFrame(excludingReg: valReg)
-            if let v = lookupVar(name) {
-                if v.isCaptured {
-                    emit(.storeCell(cell: v.reg, src: valReg, dropOld: lowerer.module.typeNeedsDrop(v.lilaType)))
-                } else if v.needsDrop {
-                    let oldReg = allocReg(type: v.irType)
-                    emit(.copy(dst: oldReg, src: v.reg))
-                    if let flag = v.moveFlagReg {
-                        emit(.dropIfLive(src: oldReg, flag: flag))
-                        emit(.copy(dst: v.reg, src: valReg))
-                        emit(.markLive(flag: flag))
-                    } else {
-                        emit(.dropValue(src: oldReg))
-                        emit(.copy(dst: v.reg, src: valReg))
-                    }
-                } else {
-                    emit(.copy(dst: v.reg, src: valReg))
-                }
-            } else if let gid = lowerer.module.globalIDByName[name] {
-                let g = lowerer.module.globals[gid]
-                if lowerer.module.typeNeedsDrop(g.type) {
-                    let oldReg = allocReg(type: g.irType)
-                    emit(.loadGlobal(dst: oldReg, globalID: gid))
-                    emit(.dropValue(src: oldReg))
-                }
-                emit(.storeGlobal(globalID: gid, src: valReg))
-            } else {
-                throw LilaIRLowererError.unsupportedConstruct("undefined variable '\(name)' in assignment")
-            }
+            try lowerAssignment(name: name, valueExpr: valueExpr)
 
         case .memberAssignment(let target, let member, let valueExpr):
             pushTempFrame()
@@ -91,71 +43,10 @@ extension FunctionLowerer {
             emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
-            pushTempFrame()
-            let (condReg, _) = try lowerExpr(condExpr)
-            flushCurrentTempFrame()
-
-            let thenBlock = newBlock(label: "if_then")
-            let elseBlock = elseBranch != nil ? newBlock(label: "if_else") : nil
-            let mergeBlock = newBlock(label: "if_end")
-
-            terminate(.branch(cond: condReg, thenBlock: thenBlock, elseBlock: elseBlock ?? mergeBlock))
-
-            switchToBlock(thenBlock)
-            pushScope()
-            try lowerStatements(thenBranch)
-            let thenTerminated = isCurrentBlockTerminated
-            popScope(emitCleanup: !thenTerminated)
-            if !thenTerminated {
-                terminate(.jump(mergeBlock))
-            }
-
-            var elseTerminated = false
-            if let elseBranch, let elseBlock {
-                switchToBlock(elseBlock)
-                pushScope()
-                try lowerStatements(elseBranch)
-                elseTerminated = isCurrentBlockTerminated
-                popScope(emitCleanup: !elseTerminated)
-                if !elseTerminated {
-                    terminate(.jump(mergeBlock))
-                }
-            }
-
-            if thenTerminated && (elseBranch != nil && elseTerminated) {
-                // Both branches exited; mergeBlock stays unreachable
-                switchToBlock(mergeBlock)
-                terminate(.unreachable)
-            } else {
-                switchToBlock(mergeBlock)
-            }
+            try lowerIfElse(condExpr: condExpr, thenBranch: thenBranch, elseBranch: elseBranch)
 
         case .whileLoop(let condExpr, let body):
-            let condBlock = newBlock(label: "while_cond")
-            let bodyBlock = newBlock(label: "while_body")
-            let exitBlock = newBlock(label: "while_end")
-
-            terminate(.jump(condBlock))
-
-            switchToBlock(condBlock)
-            pushTempFrame()
-            let (condReg, _) = try lowerExpr(condExpr)
-            flushCurrentTempFrame()
-            terminate(.branch(cond: condReg, thenBlock: bodyBlock, elseBlock: exitBlock))
-
-            switchToBlock(bodyBlock)
-            let entryDepth = scopeStack.count
-            loopStack.append(LoopContext(scopeDepthAtEntry: entryDepth, continueBlock: condBlock, breakBlock: exitBlock))
-            pushScope()
-            try lowerStatements(body)
-            let bodyTerminated = isCurrentBlockTerminated
-            popScope(emitCleanup: !bodyTerminated)
-            loopStack.removeLast()
-            if !bodyTerminated {
-                terminate(.jump(condBlock))
-            }
-
-            switchToBlock(exitBlock)
+            try lowerWhileLoop(condExpr: condExpr, body: body)
 
         case .forRangeLoop(let varName, let startExpr, let endExpr, let isInclusive, let body):
             try lowerForRangeLoop(varName: varName, startExpr: startExpr, endExpr: endExpr, isInclusive: isInclusive, body: body)
@@ -175,151 +66,20 @@ extension FunctionLowerer {
             terminate(.jump(loop.continueBlock))
 
         case .returnStmt(let expr):
-            if let expr {
-                pushTempFrame()
-                let (retReg, _) = try lowerExpr(expr)
-                flushCurrentTempFrame(excludingReg: retReg)
-                emitCleanupAllScopes(excludingReg: retReg)
-                for mon in heldMonitors.reversed() {
-                    emit(.unlockMonitor(syncObj: mon))
-                }
-                terminate(.returnValue(retReg))
-            } else {
-                emitCleanupAllScopes(excludingReg: nil)
-                for mon in heldMonitors.reversed() {
-                    emit(.unlockMonitor(syncObj: mon))
-                }
-                terminate(.returnValue(emitConst(.void, type: .void)))
-            }
+            try lowerReturnStmt(expr)
 
         case .matchStmt(let subjectExpr, let arms):
-            let (subjectReg, subjectIRType, dropUnusedRvalueSubject) = try lowerMatchSubject(subjectExpr)
-            let mergeBlock = newBlock(label: "match_end")
-            var allArmsTerminated = true
-
-            var nextTestBlock = newBlock(label: "match_arm0_test")
-            terminate(.jump(nextTestBlock))
-
-            for (armIdx, arm) in arms.enumerated() {
-                switchToBlock(nextTestBlock)
-                let armMatchBlock = newBlock(label: "match_arm\(armIdx)_match")
-                let failBlock = (armIdx + 1 < arms.count)
-                    ? newBlock(label: "match_arm\(armIdx + 1)_test")
-                    : newBlock(label: "match_trap")
-
-                let subjectLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
-                    let unwrapped = $0.pointeeType ?? $0
-                    return unwrapped != .void ? unwrapped : nil
-                } ?? inferLilaType(from: subjectIRType)
-                var bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)] = []
-                try emitPatternCheck(
-                    pattern: arm.pattern,
-                    valueReg: subjectReg,
-                    valueIRType: subjectIRType,
-                    valueLilaType: subjectLilaType,
-                    onMatch: armMatchBlock,
-                    onFail: failBlock,
-                    bindings: &bindings
-                )
-
-                switchToBlock(armMatchBlock)
-                try enterMatchArmAndBind(
-                    armIdx: armIdx,
-                    labelPrefix: "match_arm\(armIdx)",
-                    bindings: bindings,
-                    borrowedBindings: arm.borrowedBindings,
-                    guardExpr: arm.guardExpr,
-                    failBlock: failBlock,
-                    dropUnusedRvalueSubject: dropUnusedRvalueSubject,
-                    subjectReg: subjectReg
-                )
-                try lowerStatements(arm.body)
-                let armTerminated = isCurrentBlockTerminated
-                popScope(emitCleanup: !armTerminated)
-                if !armTerminated {
-                    allArmsTerminated = false
-                    terminate(.jump(mergeBlock))
-                }
-
-                nextTestBlock = failBlock
-            }
-
-            // Trap block if none matched
-            switchToBlock(nextTestBlock)
-            emitMatchTrap()
-
-            switchToBlock(mergeBlock)
-            if allArmsTerminated {
-                terminate(.unreachable)
-            }
+            try lowerMatchStmt(subjectExpr: subjectExpr, arms: arms)
 
         case .funcDecl(_, let annotations, let isComptime, let name, let fnParams, let fnRet, let fnBody):
-            let myNestedIdx = nextNestedFuncIndex
-            nextNestedFuncIndex += 1
-            let capList = capturesByNestedFuncIndex[myNestedIdx] ?? []
-
-            let irParams = fnParams.map {
-                IRParam(name: $0.name, lilaType: $0.type, irType: lowerer.module.lowerType($0.type), isTake: $0.isTake, passMode: lowerer.module.paramPassMode(for: $0))
-            }
-            let hoistedName = "\(lowerer.module.functions[funcID].name).__nested_\(name)_\(myNestedIdx)"
-            let hoistedID = lowerer.allocateFunctionStub(
-                name: hoistedName,
-                displayName: name,
-                params: irParams,
-                returnType: fnRet,
-                returnIRType: lowerer.module.lowerType(fnRet),
-                effects: annotations.effectiveEffects(default: .none),
-                isPure: annotations.isPure,
+            try lowerNestedFuncDecl(
                 annotations: annotations,
-                captureCount: capList.count,
-                isComptimeOnly: isComptime
-            )
-
-            // Resolve capture cell registers from current scope stack
-            var capCellRegs: [IRReg] = []
-            for cap in capList {
-                if let v = lookupVar(cap.key.name), v.isCaptured {
-                    capCellRegs.append(v.reg)
-                } else if let cReg = captureRegByKey[cap.key] {
-                    capCellRegs.append(cReg)
-                } else {
-                    throw LilaIRLowererError.unsupportedConstruct("missing capture cell for '\(cap.key.name)'")
-                }
-            }
-
-            let closureReg = allocReg(name: name, type: .function)
-            emit(.makeClosure(dst: closureReg, funcID: hoistedID, captures: capCellRegs))
-            let fnDepth = scopeStack.count
-            if capturedKeys.contains(CaptureKey(scopeDepth: fnDepth, name: name)) {
-                let cellReg = allocReg(name: "\(name)_cell", type: .captureCell(.function))
-                emit(.allocCell(dst: cellReg, initial: closureReg))
-                scopeStack[scopeStack.count - 1].vars.append(VarSlot(
-                    name: name,
-                    lilaType: .function(params: fnParams.map(\.type), returnType: fnRet),
-                    irType: .function,
-                    reg: cellReg,
-                    moveFlagReg: nil,
-                    isMutable: false,
-                    isCaptured: true,
-                    needsDrop: false
-                ))
-            } else {
-                scopeStack[scopeStack.count - 1].nestedFuncs[name] = (reg: closureReg, funcID: hoistedID)
-            }
-
-            // Lower the hoisted nested function immediately
-            let nestedLowerer = FunctionLowerer(
-                lowerer: lowerer,
-                funcID: hoistedID,
+                isComptime: isComptime,
+                name: name,
                 params: fnParams,
                 returnType: fnRet,
-                returnIRType: lowerer.module.lowerType(fnRet),
-                selfContext: nil,
-                captures: capList,
-                comptimeInvParams: [:],
-                selfClosureName: name
+                body: fnBody
             )
-            try nestedLowerer.lowerFunctionBody(fnBody)
 
         case .comptimeBlock(let body), .block(let body):
             pushScope()
@@ -332,19 +92,287 @@ extension FunctionLowerer {
 
         case .expr(let expr):
             pushTempFrame()
-            let (valReg, valIRType) = try lowerExpr(expr, recordIfTemp: true)
-            _ = valIRType
-            _ = valReg
+            _ = try lowerExpr(expr, recordIfTemp: true)
             flushCurrentTempFrame()
         }
     }
 
+    // MARK: - Statement Case Helpers
+
+    private func lowerVarBinding(name: String, type: LilaType, valueExpr: LoweredExpr, isLet: Bool) throws {
+        pushTempFrame()
+        let (valReg, valIRType) = isLet
+            ? try lowerLetValue(type: type, valueExpr: valueExpr)
+            : try lowerExpr(valueExpr)
+        flushCurrentTempFrame(excludingReg: valReg)
+        let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
+        let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
+        bindLocalSlot(
+            name: name,
+            lilaType: resolvedType,
+            irType: irType,
+            valueReg: valReg,
+            needsDrop: lowerer.module.typeNeedsDrop(resolvedType)
+        )
+    }
+
+    private func lowerAssignment(name: String, valueExpr: LoweredExpr) throws {
+        pushTempFrame()
+        let (valReg, _) = try lowerExpr(valueExpr)
+        flushCurrentTempFrame(excludingReg: valReg)
+        if let v = lookupVar(name) {
+            if v.isCaptured {
+                emit(.storeCell(cell: v.reg, src: valReg, dropOld: lowerer.module.typeNeedsDrop(v.lilaType)))
+            } else if v.needsDrop {
+                let oldReg = allocReg(type: v.irType)
+                emit(.copy(dst: oldReg, src: v.reg))
+                if let flag = v.moveFlagReg {
+                    emit(.dropIfLive(src: oldReg, flag: flag))
+                    emit(.copy(dst: v.reg, src: valReg))
+                    emit(.markLive(flag: flag))
+                } else {
+                    emit(.dropValue(src: oldReg))
+                    emit(.copy(dst: v.reg, src: valReg))
+                }
+            } else {
+                emit(.copy(dst: v.reg, src: valReg))
+            }
+        } else if let gid = lowerer.module.globalIDByName[name] {
+            let g = lowerer.module.globals[gid]
+            if lowerer.module.typeNeedsDrop(g.type) {
+                let oldReg = allocReg(type: g.irType)
+                emit(.loadGlobal(dst: oldReg, globalID: gid))
+                emit(.dropValue(src: oldReg))
+            }
+            emit(.storeGlobal(globalID: gid, src: valReg))
+        } else {
+            throw LilaIRLowererError.unsupportedConstruct("undefined variable '\(name)' in assignment")
+        }
+    }
+
+    private func lowerIfElse(condExpr: LoweredExpr, thenBranch: [LoweredStmt], elseBranch: [LoweredStmt]?) throws {
+        pushTempFrame()
+        let (condReg, _) = try lowerExpr(condExpr)
+        flushCurrentTempFrame()
+
+        let thenBlock = newBlock(label: "if_then")
+        let elseBlock = elseBranch != nil ? newBlock(label: "if_else") : nil
+        let mergeBlock = newBlock(label: "if_end")
+
+        terminate(.branch(cond: condReg, thenBlock: thenBlock, elseBlock: elseBlock ?? mergeBlock))
+
+        switchToBlock(thenBlock)
+        pushScope()
+        try lowerStatements(thenBranch)
+        let thenTerminated = isCurrentBlockTerminated
+        popScope(emitCleanup: !thenTerminated)
+        if !thenTerminated {
+            terminate(.jump(mergeBlock))
+        }
+
+        var elseTerminated = false
+        if let elseBranch, let elseBlock {
+            switchToBlock(elseBlock)
+            pushScope()
+            try lowerStatements(elseBranch)
+            elseTerminated = isCurrentBlockTerminated
+            popScope(emitCleanup: !elseTerminated)
+            if !elseTerminated {
+                terminate(.jump(mergeBlock))
+            }
+        }
+
+        if thenTerminated && (elseBranch != nil && elseTerminated) {
+            // Both branches exited; mergeBlock stays unreachable.
+            switchToBlock(mergeBlock)
+            terminate(.unreachable)
+        } else {
+            switchToBlock(mergeBlock)
+        }
+    }
+
+    private func lowerWhileLoop(condExpr: LoweredExpr, body: [LoweredStmt]) throws {
+        let condBlock = newBlock(label: "while_cond")
+        let bodyBlock = newBlock(label: "while_body")
+        let exitBlock = newBlock(label: "while_end")
+
+        terminate(.jump(condBlock))
+
+        switchToBlock(condBlock)
+        pushTempFrame()
+        let (condReg, _) = try lowerExpr(condExpr)
+        flushCurrentTempFrame()
+        terminate(.branch(cond: condReg, thenBlock: bodyBlock, elseBlock: exitBlock))
+
+        switchToBlock(bodyBlock)
+        let entryDepth = scopeStack.count
+        loopStack.append(LoopContext(scopeDepthAtEntry: entryDepth, continueBlock: condBlock, breakBlock: exitBlock))
+        pushScope()
+        try lowerStatements(body)
+        let bodyTerminated = isCurrentBlockTerminated
+        popScope(emitCleanup: !bodyTerminated)
+        loopStack.removeLast()
+        if !bodyTerminated {
+            terminate(.jump(condBlock))
+        }
+
+        switchToBlock(exitBlock)
+    }
+
+    private func lowerReturnStmt(_ expr: LoweredExpr?) throws {
+        if let expr {
+            pushTempFrame()
+            let (retReg, _) = try lowerExpr(expr)
+            flushCurrentTempFrame(excludingReg: retReg)
+            emitCleanupAllScopes(excludingReg: retReg)
+            emitUnlockHeldMonitors()
+            terminate(.returnValue(retReg))
+        } else {
+            emitCleanupAllScopes(excludingReg: nil)
+            emitUnlockHeldMonitors()
+            emitVoidReturn()
+        }
+    }
+
+    private func lowerMatchStmt(subjectExpr: LoweredExpr, arms: [LoweredMatchArm]) throws {
+        let (subjectReg, subjectIRType, dropUnusedRvalueSubject) = try lowerMatchSubject(subjectExpr)
+        let mergeBlock = newBlock(label: "match_end")
+        var allArmsTerminated = true
+
+        var nextTestBlock = newBlock(label: "match_arm0_test")
+        terminate(.jump(nextTestBlock))
+
+        let subjectLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
+            let unwrapped = $0.pointeeType ?? $0
+            return unwrapped != .void ? unwrapped : nil
+        } ?? inferLilaType(from: subjectIRType)
+
+        for (armIdx, arm) in arms.enumerated() {
+            switchToBlock(nextTestBlock)
+            let armMatchBlock = newBlock(label: "match_arm\(armIdx)_match")
+            let failBlock = (armIdx + 1 < arms.count)
+                ? newBlock(label: "match_arm\(armIdx + 1)_test")
+                : newBlock(label: "match_trap")
+
+            var bindings: [PatternBinding] = []
+            try emitPatternCheck(
+                pattern: arm.pattern,
+                valueReg: subjectReg,
+                valueIRType: subjectIRType,
+                valueLilaType: subjectLilaType,
+                onMatch: armMatchBlock,
+                onFail: failBlock,
+                bindings: &bindings
+            )
+
+            switchToBlock(armMatchBlock)
+            try enterMatchArmAndBind(
+                labelPrefix: "match_arm\(armIdx)",
+                bindings: bindings,
+                borrowedBindings: arm.borrowedBindings,
+                guardExpr: arm.guardExpr,
+                failBlock: failBlock,
+                dropUnusedRvalueSubject: dropUnusedRvalueSubject,
+                subjectReg: subjectReg
+            )
+            try lowerStatements(arm.body)
+            let armTerminated = isCurrentBlockTerminated
+            popScope(emitCleanup: !armTerminated)
+            if !armTerminated {
+                allArmsTerminated = false
+                terminate(.jump(mergeBlock))
+            }
+
+            nextTestBlock = failBlock
+        }
+
+        // Trap block if none matched
+        switchToBlock(nextTestBlock)
+        emitMatchTrap()
+
+        switchToBlock(mergeBlock)
+        if allArmsTerminated {
+            terminate(.unreachable)
+        }
+    }
+
+    private func lowerNestedFuncDecl(
+        annotations: LilaAnnotations,
+        isComptime: Bool,
+        name: String,
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LoweredStmt]
+    ) throws {
+        let myNestedIdx = nextNestedFuncIndex
+        nextNestedFuncIndex += 1
+        let capList = capturesByNestedFuncIndex[myNestedIdx] ?? []
+
+        let hoistedName = "\(lowerer.module.functions[funcID].name).__nested_\(name)_\(myNestedIdx)"
+        let hoistedID = lowerer.allocateFunctionStub(
+            name: hoistedName,
+            displayName: name,
+            params: lowerer.lowerParams(params),
+            returnType: returnType,
+            returnIRType: lowerer.module.lowerType(returnType),
+            effects: annotations.effectiveEffects(default: .none),
+            isPure: annotations.isPure,
+            annotations: annotations,
+            captureCount: capList.count,
+            isComptimeOnly: isComptime
+        )
+
+        // Resolve capture cell registers from current scope stack
+        var capCellRegs: [IRReg] = []
+        capCellRegs.reserveCapacity(capList.count)
+        for cap in capList {
+            if let v = lookupVar(cap.key.name), v.isCaptured {
+                capCellRegs.append(v.reg)
+            } else if let cReg = captureRegByKey[cap.key] {
+                capCellRegs.append(cReg)
+            } else {
+                throw LilaIRLowererError.unsupportedConstruct("missing capture cell for '\(cap.key.name)'")
+            }
+        }
+
+        let closureReg = allocReg(name: name, type: .function)
+        emit(.makeClosure(dst: closureReg, funcID: hoistedID, captures: capCellRegs))
+        let fnDepth = scopeStack.count
+        if capturedKeys.contains(CaptureKey(scopeDepth: fnDepth, name: name)) {
+            let cellReg = allocReg(name: "\(name)_cell", type: .captureCell(.function))
+            emit(.allocCell(dst: cellReg, initial: closureReg))
+            scopeStack[scopeStack.count - 1].vars.append(VarSlot(
+                name: name,
+                lilaType: .function(params: params.map(\.type), returnType: returnType),
+                irType: .function,
+                reg: cellReg,
+                moveFlagReg: nil,
+                isCaptured: true,
+                needsDrop: false
+            ))
+        } else {
+            scopeStack[scopeStack.count - 1].nestedFuncs[name] = NestedFuncBinding(reg: closureReg, funcID: hoistedID)
+        }
+
+        // Lower the hoisted nested function immediately
+        let nestedLowerer = FunctionLowerer(
+            lowerer: lowerer,
+            funcID: hoistedID,
+            params: params,
+            returnType: returnType,
+            selfContext: nil,
+            captures: capList,
+            comptimeInvParams: [:],
+            selfClosureName: name
+        )
+        try nestedLowerer.lowerFunctionBody(body)
+    }
+
     // MARK: - Pattern Matching Lowering
 
-    func enterMatchArmAndBind(
-        armIdx: Int,
+    private func enterMatchArmAndBind(
         labelPrefix: String,
-        bindings: [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)],
+        bindings: [PatternBinding],
         borrowedBindings: [String: LilaType],
         guardExpr: LoweredExpr?,
         failBlock: IRBlockID,
@@ -374,7 +402,6 @@ extension FunctionLowerer {
                 lilaType: slotLilaType,
                 irType: slotIRType,
                 valueReg: boundReg,
-                isMutable: false,
                 needsDrop: needsDrop,
                 reuseUnownedReg: true
             )
@@ -388,6 +415,8 @@ extension FunctionLowerer {
             terminate(.branch(cond: guardReg, thenBlock: armBodyBlock, elseBlock: guardFailBlock))
 
             switchToBlock(guardFailBlock)
+            // Emit cleanup for the top scope without popping `scopeStack`: the scope stays active
+            // for `armBodyBlock` and is popped once after lowering `arm.body`.
             emitScopeCleanup(scopeStack[scopeStack.count - 1], excludingReg: nil)
             terminate(.jump(failBlock))
 
@@ -405,7 +434,7 @@ extension FunctionLowerer {
         valueLilaType: LilaType,
         onMatch: IRBlockID,
         onFail: IRBlockID,
-        bindings: inout [(name: String, reg: IRReg, lilaType: LilaType, irType: IRType)]
+        bindings: inout [PatternBinding]
     ) throws {
         switch pattern {
         case .wildcard:
@@ -414,23 +443,11 @@ extension FunctionLowerer {
         case .binding(let name), .identifier(let name):
             let bReg = allocReg(name: name, type: valueIRType)
             emit(.copy(dst: bReg, src: valueReg))
-            bindings.append((name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
+            bindings.append(PatternBinding(name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
             terminate(.jump(onMatch))
 
         case .intLiteral(let v):
-            let irConst: IRConst
-            switch valueIRType {
-            case .int8: irConst = .int8(Int8(v))
-            case .int16: irConst = .int16(Int16(v))
-            case .int32: irConst = .int32(Int32(v))
-            case .int64: irConst = .int64(v)
-            case .uint8: irConst = .uint8(UInt8(v))
-            case .uint16: irConst = .uint16(UInt16(v))
-            case .uint32: irConst = .uint32(UInt32(v))
-            case .uint64: irConst = .uint64(UInt64(v))
-            default:
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(valueIRType)'")
-            }
+            let irConst = try Self.exactIntPatternConst(v, for: valueIRType)
             emitBranchEqualConst(valueReg: valueReg, const: irConst, type: valueIRType, onMatch: onMatch, onFail: onFail)
 
         case .boolLiteral(let b):
@@ -486,6 +503,50 @@ extension FunctionLowerer {
         }
     }
 
+    private static func exactIntPatternConst(_ v: Int64, for irType: IRType) throws -> IRConst {
+        switch irType {
+        case .int8:
+            guard let exact = Int8(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .int8(exact)
+        case .int16:
+            guard let exact = Int16(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .int16(exact)
+        case .int32:
+            guard let exact = Int32(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .int32(exact)
+        case .int64:
+            return .int64(v)
+        case .uint8:
+            guard let exact = UInt8(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .uint8(exact)
+        case .uint16:
+            guard let exact = UInt16(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .uint16(exact)
+        case .uint32:
+            guard let exact = UInt32(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .uint32(exact)
+        case .uint64:
+            guard let exact = UInt64(exactly: v) else {
+                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+            }
+            return .uint64(exact)
+        default:
+            throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(irType)'")
+        }
+    }
+
     // MARK: - Statement Lowering Helpers
 
     private func lowerLetValue(type: LilaType, valueExpr: LoweredExpr) throws -> (IRReg, IRType) {
@@ -497,8 +558,7 @@ extension FunctionLowerer {
             if !pointeeType.isPointer && isPointerTypedExpr(inner) {
                 let (rawReg, rawType) = try lowerExpr(inner)
                 let (baseReg, baseType) = emitUnwrapDoublePtr(rawReg, rawType, paramPointeeIsPointer: false)
-                let innerPointee: IRType = if case .pointer(_, let pt) = baseType { pt } else { baseType }
-                return emitConvertPointer(src: baseReg, pointeeIR: innerPointee, kind: kind)
+                return emitConvertPointer(src: baseReg, pointeeIR: Self.pointeeIRType(of: baseType), kind: kind)
             } else if Self.isAddressableExpr(inner) {
                 let (refReg, targetIR, _) = try resolveMutableRefTyped(inner, allowShallowPointerDeref: !pointeeType.isPointer)
                 return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
@@ -510,8 +570,7 @@ extension FunctionLowerer {
             if Self.isAddressableExpr(valueExpr) {
                 if case .pointer(_, let inner) = exprLilaType(valueExpr), inner.isPointer {
                     let (rawReg, rawType) = try lowerExpr(valueExpr)
-                    let innerIR: IRType = if case .pointer(_, let pt) = rawType { pt } else { rawType }
-                    return emitConvertPointer(src: rawReg, pointeeIR: innerIR, kind: kind)
+                    return emitConvertPointer(src: rawReg, pointeeIR: Self.pointeeIRType(of: rawType), kind: kind)
                 }
                 let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr, allowShallowPointerDeref: false)
                 return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
@@ -572,7 +631,6 @@ extension FunctionLowerer {
             lilaType: lowerer.exprTypes[startExpr.id] ?? inferLilaType(from: startIRType),
             irType: startIRType,
             valueReg: curReg,
-            isMutable: false,
             needsDrop: false
         )
         terminate(.jump(bodyBlock))
@@ -587,22 +645,23 @@ extension FunctionLowerer {
         }
 
         switchToBlock(stepBlock)
-        func emitStepIncrement() {
-            let oneReg = emitConst(typedOneConstant(for: startIRType), type: startIRType)
+        func emitStepIncrement() throws {
+            let oneReg = emitConst(try typedOneConstant(for: startIRType), type: startIRType)
             let nextVal = allocReg(type: startIRType)
             emit(.binary(dst: nextVal, op: .add, lhs: curReg, rhs: oneReg))
             emit(.copy(dst: curReg, src: nextVal))
         }
         if isInclusive {
+            // Check `cur == bound` before incrementing so inclusive loops up to `T.max` do not overflow.
             let eqReg = allocReg(type: .bool)
             emit(.binary(dst: eqReg, op: .equal, lhs: curReg, rhs: boundReg))
             let incBlock = newBlock(label: "for_inc")
             terminate(.branch(cond: eqReg, thenBlock: exitBlock, elseBlock: incBlock))
             switchToBlock(incBlock)
-            emitStepIncrement()
+            try emitStepIncrement()
             terminate(.jump(checkBlock))
         } else {
-            emitStepIncrement()
+            try emitStepIncrement()
             let condStepReg = allocReg(type: .bool)
             emit(.binary(dst: condStepReg, op: .lessThan, lhs: curReg, rhs: boundReg))
             terminate(.branch(cond: condStepReg, thenBlock: checkBlock, elseBlock: exitBlock))
@@ -611,7 +670,7 @@ extension FunctionLowerer {
         switchToBlock(exitBlock)
     }
 
-    func lowerMatchSubject(_ subjectExpr: LoweredExpr) throws -> (subjectReg: IRReg, subjectIRType: IRType, dropUnusedRvalueSubject: Bool) {
+    private func lowerMatchSubject(_ subjectExpr: LoweredExpr) throws -> (subjectReg: IRReg, subjectIRType: IRType, dropUnusedRvalueSubject: Bool) {
         pushTempFrame()
         let (rawSubjectReg, rawSubjectIRType) = try lowerExpr(subjectExpr)
         flushCurrentTempFrame(excludingReg: rawSubjectReg)
@@ -630,7 +689,7 @@ extension FunctionLowerer {
         return (subjectReg, subjectIRType, dropUnused)
     }
 
-    func emitMatchTrap() {
+    private func emitMatchTrap() {
         let msgReg = emitConst(.string("non-exhaustive match at runtime"), type: .string)
         let trapOut = allocReg(type: .void)
         emit(.intrinsic(dst: trapOut, op: .trap, args: [msgReg]))

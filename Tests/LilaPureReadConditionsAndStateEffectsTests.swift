@@ -1004,4 +1004,127 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(stressSource), "deep-ok\n")
     }
+
+    func testShortCircuitRHSDroppableTemporary() async throws {
+        let source = """
+        @sideEffects(IO.Console)
+        object DroppableProbe {
+            public let tag: String
+            public fn init(tag: String) { self.tag := tag }
+            public fn isOk() -> Bool {
+                println("ok:" ++ self.tag)
+                return true
+            }
+            @sideEffects(IO.Console)
+            deinit {
+                println("drop:" ++ self.tag)
+            }
+        }
+
+        @sideEffects(IO.Console)
+        fn makeDroppable(tag: String) -> DroppableProbe = DroppableProbe(tag: tag)
+
+        fn main() {
+            let a := false and makeDroppable("a").isOk()
+            let b := true and makeDroppable("b").isOk()
+            let c := true or makeDroppable("c").isOk()
+            let d := false or makeDroppable("d").isOk()
+            println(a)
+            println(b)
+            println(c)
+            println(d)
+        }
+        """
+        let expected = """
+        ok:b
+        drop:b
+        ok:d
+        drop:d
+        false
+        true
+        true
+        true
+
+        """
+        try await assertEqualAsync(try await run(source), expected)
+    }
+
+    func testExplicitElseIfBlockVsChainedElseIfDiagnostics() async throws {
+        let explicitElseBlock = """
+        struct Res { id: Int }
+        fn send(take r: single mut ptr Res) -> Bool = r.id > 0
+        fn main() {
+            var res: single mut ptr Res := Res(id: 1)
+            if false {} else {
+                if send(take res) {}
+            }
+        }
+        """
+        await assertCompileError(explicitElseBlock) { err in
+            guard case .pureReadConditionViolation(let msg) = err else {
+                XCTFail("expected pureReadConditionViolation, got \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("an 'if' condition"), "got: \(msg)")
+            XCTAssertFalse(msg.contains("an 'else if' condition"), "got: \(msg)")
+        }
+
+        let chainedElseIf = """
+        struct Res { id: Int }
+        fn send(take r: single mut ptr Res) -> Bool = r.id > 0
+        fn main() {
+            var res: single mut ptr Res := Res(id: 1)
+            if false {} else if send(take res) {}
+        }
+        """
+        await assertPureReadViolation(chainedElseIf, contains: ["'take'", "an 'else if' condition"])
+    }
+
+    func testStatefulSinglePtrClosureGlobalVsStateReadRejected() async throws {
+        let source = """
+        struct Counter { v: Int }
+        fn makeCounter() -> single const ptr @sideEffects(none) () -> Int {
+            let c: single mut ptr Counter := Counter(v: 0)
+            return @sideEffects(none) fn [take c] () -> Int {
+                c.v := c.v + 1
+                return c.v
+            }
+        }
+        var gCb: single const ptr @sideEffects(none) () -> Int := makeCounter()
+
+        @sideEffects(State.Read)
+        fn callAndRead(cb: view @sideEffects(none) () -> Int) -> Int {
+            let x := cb()
+            let _ := gCb()
+            return x
+        }
+
+        fn main() {
+            println(callAndRead(gCb))
+        }
+        """
+        await assertCompileError(source) { err in
+            guard case .pointerError(let msg) = err else {
+                XCTFail("expected pointerError, got \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("gCb"), "got: \(msg)")
+        }
+    }
+
+    func testMatchGuardAllowsNewtypeBool() async throws {
+        let source = """
+        newtype Flag = Bool
+        union Choice = | A(x: Int) | B
+
+        fn main() {
+            let c := Choice.A(x: 42)
+            match c {
+                A(n) if Flag(n > 10) => println(n)
+                _ => println(0)
+            }
+        }
+        """
+        try await assertEqualAsync(try await run(source), "42\n")
+    }
 }

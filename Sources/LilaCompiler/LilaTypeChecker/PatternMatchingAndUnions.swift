@@ -1,6 +1,6 @@
 // PatternMatchingAndUnions.swift
 //
-// Union variant construction, `match` statement/expression checking, and
+// Union variant construction, `match` statement checking, and
 // pattern exhaustiveness and usefulness analysis for LilaTypeChecker.
 
 import Foundation
@@ -376,7 +376,7 @@ extension LilaTypeChecker {
         hasGuard: Bool,
         armScopeIdx: Int,
         ctx: inout CheckContext
-    ) throws -> (borrowedBindings: [String: LilaType], isReadOnlyBorrow: Bool) {
+    ) throws -> [String: LilaType] {
         let isReadOnlyBorrow = isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(effectiveSubjectType, ctx: ctx)
         if !isReadOnlyBorrow, let origin = subjectIso, bindings.contains(where: { !isCopyableAndPointerFree($0.1, ctx: ctx) }) {
             throw LilaCompileError.isolationError(
@@ -434,7 +434,7 @@ extension LilaTypeChecker {
                 trackUnexaminedResult: true
             )
         }
-        return (borrowedMap, isReadOnlyBorrow)
+        return borrowedMap
     }
 
     static func checkMatchStatement(
@@ -461,7 +461,6 @@ extension LilaTypeChecker {
 
         for arm in arms {
             var seenBindings = Set<String>()
-            ctx.currentMatchVisibleModuleNames = arm.visibleModuleNames
             let (loweredPattern, bindings) = try checkPattern(
                 arm.pattern,
                 expectedType: effectiveSubjectType,
@@ -469,7 +468,6 @@ extension LilaTypeChecker {
                 seenBindings: &seenBindings,
                 ctx: &ctx
             )
-            ctx.currentMatchVisibleModuleNames = []
             if isResultMatch && ctx.callable.strictness == .laborious {
                 switch loweredPattern {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
@@ -489,12 +487,12 @@ extension LilaTypeChecker {
             ctx.flow.restore(baseline, program: ctx.program)
             var loweredGuard: LilaExpr? = nil
             var loweredBody: [LilaStmt] = []
-            var armPrep: (borrowedBindings: [String: LilaType], isReadOnlyBorrow: Bool) = ([:], false)
+            var borrowedBindings: [String: LilaType] = [:]
             do {
                 ctx.program.env.pushScope()
                 defer { ctx.popScope() }
                 let armScopeIdx = ctx.program.env.scopes.count - 1
-                armPrep = try prepareMatchArmBindings(
+                borrowedBindings = try prepareMatchArmBindings(
                     bindings: bindings,
                     subjectExpr: subjectExpr,
                     subjectIso: subjectIso,
@@ -517,9 +515,7 @@ extension LilaTypeChecker {
                         ctx.readOnlyConditionContext = savedCondCtx
                         throw error
                     }
-                    guard gType == .bool else {
-                        throw LilaCompileError.typeMismatch(expected: "Bool", actual: gType.descriptionName)
-                    }
+                    try checkTypeAssignableOrImplicitNewtype(actual: gType, expected: .bool, ctx: &ctx)
                     loweredGuard = checkedG
                 }
                 loweredBody = try checkStatementList(arm.body, ctx: &ctx)
@@ -531,7 +527,7 @@ extension LilaTypeChecker {
                 pattern: loweredPattern,
                 guardExpr: loweredGuard,
                 body: loweredBody,
-                borrowedBindings: armPrep.borrowedBindings
+                borrowedBindings: borrowedBindings
             ))
         }
         if seenCatchAllResultArm {

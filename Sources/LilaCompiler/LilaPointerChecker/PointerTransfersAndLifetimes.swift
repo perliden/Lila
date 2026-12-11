@@ -712,24 +712,21 @@ extension LilaTypeChecker {
     }
 
     static func checkMutableGlobalLocksForCall(calleeEffects: LilaEffectSet, ctx: CheckContext) throws {
-        let hasStateRead = calleeEffects.permitsStateRead
-        let hasStateWrite = calleeEffects.permitsStateWrite
-        guard hasStateRead || hasStateWrite else { return }
+        guard calleeEffects.hasAnyState else { return }
         for lock in ctx.flow.activeBorrowLocks {
             for root in lock.roots {
-                guard root.path.rootScopeDepth == 0 else { continue }
-                if let globalBinding = ctx.program.env.scopes.first?.variables[root.path.rootName],
-                   globalBinding.isMutable {
-                    if root.mode == .exclusive {
-                        throw LilaCompileError.pointerError(
-                            "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\(root.path.rootName)' is exclusively borrowed by '\(lock.ownerVarName)'"
-                        )
-                    } else if hasStateWrite {
-                        throw LilaCompileError.pointerError(
-                            "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\(root.path.rootName)' is borrowed by '\(lock.ownerVarName)'"
-                        )
-                    }
-                }
+                try BorrowLockValidator.checkMutableGlobalCallConflict(
+                    path: root.path,
+                    isExclusive: root.mode == .exclusive,
+                    calleeEffects: calleeEffects,
+                    exclusiveMessage: {
+                        "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\($0)' is exclusively borrowed by '\(lock.ownerVarName)'"
+                    },
+                    sharedMessage: {
+                        "cannot call '@sideEffects(\(calleeEffects.description))' function while mutable global '\($0)' is borrowed by '\(lock.ownerVarName)'"
+                    },
+                    ctx: ctx
+                )
             }
         }
     }
@@ -822,7 +819,7 @@ extension LilaTypeChecker {
             return true
         case .block(let body):
             return branchAlwaysExits(body)
-        case .ifElse(_, let thenB, let elseB):
+        case .ifElse(_, let thenB, let elseB, _):
             guard let elseB = elseB else { return false }
             return branchAlwaysExits(thenB) && branchAlwaysExits(elseB)
         case .matchStmt(_, let arms):

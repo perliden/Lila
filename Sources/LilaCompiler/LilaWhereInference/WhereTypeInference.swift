@@ -256,12 +256,9 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (loweredBody: [LilaStmt], finalInitState: InitDefiniteState?) {
         let savedCondCtx = ctx.readOnlyConditionContext
-        let savedElseIf = ctx.isCheckingElseIfBranch
         ctx.readOnlyConditionContext = nil
-        ctx.isCheckingElseIfBranch = false
         defer {
             ctx.readOnlyConditionContext = savedCondCtx
-            ctx.isCheckingElseIfBranch = savedElseIf
         }
         let loweredBody: [LilaStmt]
         let finalInitState: InitDefiniteState?
@@ -751,7 +748,7 @@ extension LilaTypeChecker {
                 }
                 _ = try inferWalkExpr(val, expected: elemExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-            case .ifElse(let cond, let thenB, let elseB):
+            case .ifElse(let cond, let thenB, let elseB, _):
                 _ = try inferWalkExpr(cond, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 var thenLocals = localVars
                 try inferWalkStatements(thenB, expectedReturn: expectedReturn, localVars: &thenLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)

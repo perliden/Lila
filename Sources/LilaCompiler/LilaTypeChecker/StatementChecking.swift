@@ -127,35 +127,6 @@ extension LilaTypeChecker.FlowState {
         LilaTypeChecker.restoreInvocationVarStates(snapshot.invocationVars, into: &program.env)
     }
 
-    mutating func joinIfElse(
-        baseline: BranchSnapshot,
-        thenState: BranchSnapshot,
-        thenExits: Bool,
-        elseState: BranchSnapshot,
-        elseExits: Bool,
-        program: LilaTypeChecker.ProgramCheckState
-    ) {
-        if thenExits && elseExits {
-            movedVariables = thenState.movedVariables.intersection(elseState.movedVariables)
-            program.strictness.unexaminedResults = thenState.unexaminedResults.union(elseState.unexaminedResults)
-            initState = baseline.initState
-            LilaTypeChecker.restoreInvocationVarStates(baseline.invocationVars, into: &program.env)
-        } else if thenExits {
-            restore(elseState, program: program)
-        } else if elseExits {
-            restore(thenState, program: program)
-        } else {
-            movedVariables = thenState.movedVariables.union(elseState.movedVariables)
-            program.strictness.unexaminedResults = thenState.unexaminedResults.union(elseState.unexaminedResults)
-            if var joined = baseline.initState, let thenInit = thenState.initState, let elseInit = elseState.initState {
-                joined.definitelyInitialized = thenInit.definitelyInitialized.intersection(elseInit.definitelyInitialized)
-                joined.maybeAssignedLetFields = thenInit.maybeAssignedLetFields.union(elseInit.maybeAssignedLetFields)
-                initState = joined
-            }
-            LilaTypeChecker.mergeInvocationVarStates([thenState.invocationVars, elseState.invocationVars], into: &program.env)
-        }
-    }
-
     mutating func joinArms(
         baseline: BranchSnapshot,
         arms: [(state: BranchSnapshot, exits: Bool)],
@@ -177,17 +148,31 @@ extension LilaTypeChecker.FlowState {
             nonExitingInv.append(state.invocationVars)
         }
 
-        program.strictness.unexaminedResults = joinedUnexamined ?? baseline.unexaminedResults.filter { $0.scopeDepth < program.env.scopes.count }
-        movedVariables = joinedMoved ?? baseline.movedVariables
-        if !nonExitingInv.isEmpty {
-            LilaTypeChecker.mergeInvocationVarStates(nonExitingInv, into: &program.env)
-        } else {
+        if nonExitingInv.isEmpty {
+            var allExitingMoved: Set<LilaTypeChecker.VarKey>? = nil
+            var allExitingUnexamined: Set<LilaTypeChecker.VarKey>? = nil
+            for (state, _) in arms {
+                allExitingMoved = allExitingMoved?.intersection(state.movedVariables) ?? state.movedVariables
+                allExitingUnexamined = allExitingUnexamined?.union(state.unexaminedResults) ?? state.unexaminedResults
+            }
+            let scopeCount = program.env.scopes.count
+            program.strictness.unexaminedResults = (allExitingUnexamined ?? baseline.unexaminedResults)
+                .filter { $0.scopeDepth < scopeCount }
+            movedVariables = allExitingMoved ?? baseline.movedVariables
             LilaTypeChecker.restoreInvocationVarStates(baseline.invocationVars, into: &program.env)
-        }
-        if var st = baseline.initState {
-            st.definitelyInitialized = joinedDefInit ?? st.definitelyInitialized
-            st.maybeAssignedLetFields = joinedMaybeLet
-            initState = st
+            if var st = baseline.initState {
+                st.maybeAssignedLetFields = joinedMaybeLet
+                initState = st
+            }
+        } else {
+            program.strictness.unexaminedResults = joinedUnexamined ?? baseline.unexaminedResults.filter { $0.scopeDepth < program.env.scopes.count }
+            movedVariables = joinedMoved ?? baseline.movedVariables
+            LilaTypeChecker.mergeInvocationVarStates(nonExitingInv, into: &program.env)
+            if var st = baseline.initState {
+                st.definitelyInitialized = joinedDefInit ?? st.definitelyInitialized
+                st.maybeAssignedLetFields = joinedMaybeLet
+                initState = st
+            }
         }
     }
 
@@ -659,9 +644,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
 
-        case .ifElse(let condExpr, let thenBranch, let elseBranch):
-            let isElseIf = ctx.isCheckingElseIfBranch
-            ctx.isCheckingElseIfBranch = false
+        case .ifElse(let condExpr, let thenBranch, let elseBranch, let isElseIf):
             let savedCondCtx = ctx.readOnlyConditionContext
             if savedCondCtx == nil {
                 ctx.readOnlyConditionContext = isElseIf ? .elseIfCondition : .ifCondition
@@ -690,19 +673,9 @@ extension LilaTypeChecker {
             if let elseBranch = elseBranch {
                 ctx.flow.restore(baseline, program: ctx.program)
                 ctx.program.env.pushScope()
-                let isChainedElseIf: Bool
-                if elseBranch.count == 1, case .ifElse = elseBranch[0] {
-                    isChainedElseIf = true
-                } else {
-                    isChainedElseIf = false
-                }
-                let savedElseIf = ctx.isCheckingElseIfBranch
-                ctx.isCheckingElseIfBranch = isChainedElseIf
                 do {
                     loweredElse = try checkStatementList(elseBranch, ctx: &ctx)
-                    ctx.isCheckingElseIfBranch = savedElseIf
                 } catch {
-                    ctx.isCheckingElseIfBranch = savedElseIf
                     ctx.popScope()
                     throw error
                 }
@@ -710,15 +683,12 @@ extension LilaTypeChecker {
                 elseState = ctx.flow.branch(program: ctx.program, filterBelowScopeCount: ctx.program.env.scopes.count)
                 elseExits = branchAlwaysExits(elseBranch)
             }
-            ctx.flow.joinIfElse(
+            ctx.flow.joinArms(
                 baseline: baseline,
-                thenState: thenState,
-                thenExits: thenExits,
-                elseState: elseState,
-                elseExits: elseExits,
+                arms: [(state: thenState, exits: thenExits), (state: elseState, exits: elseExits)],
                 program: ctx.program
             )
-            return .ifElse(cond: loweredCond, thenBranch: loweredThen, elseBranch: loweredElse)
+            return .ifElse(cond: loweredCond, thenBranch: loweredThen, elseBranch: loweredElse, isElseIf: isElseIf)
 
         case .whileLoop(let condExpr, let body):
             let (loweredCond, condType) = try checkExpr(condExpr, expectedType: .bool, ctx: &ctx)

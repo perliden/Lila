@@ -16,7 +16,7 @@ extension LilaTypeChecker {
             switch stmt {
             case .returnStmt:
                 return true
-            case .ifElse(_, let thenBranch, let elseBranch):
+            case .ifElse(_, let thenBranch, let elseBranch, _):
                 guard let elseBranch else { return false }
                 return definitelyReturns(thenBranch) && definitelyReturns(elseBranch)
             case .matchStmt(_, let arms):
@@ -52,7 +52,7 @@ extension LilaTypeChecker {
                 switch stmt {
                 case .breakStmt:
                     return true
-                case .ifElse(_, let thenB, let elseB):
+                case .ifElse(_, let thenB, let elseB, _):
                     if containsTopLevelLoopBreak(thenB) { return true }
                     if let elseB, containsTopLevelLoopBreak(elseB) { return true }
                 case .matchStmt(_, let arms):

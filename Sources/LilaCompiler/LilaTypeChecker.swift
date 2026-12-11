@@ -188,7 +188,6 @@ public enum LilaTypeChecker {
         var callable = CallableFrame()
         var flow = FlowState()
         var tryExpectedErrorType: LilaType? = nil
-        var currentMatchVisibleModuleNames: Set<String> = []
         var lastExprInvocationOrigin: InvocationOrigin? = nil
         var lastExprContainsLocalAccess: Bool = false
         var lastExprIsAbstractComptimeInvocation: Bool = false
@@ -205,7 +204,6 @@ public enum LilaTypeChecker {
         var lastExprProvenance: [ProvenanceRoot] = []
         var isCheckingMemberAccessBase: Bool = false
         var readOnlyConditionContext: ConditionRestrictionContext? = nil
-        var isCheckingElseIfBranch: Bool = false
 
         init(env: LilaTypeEnv) {
             self.program = ProgramCheckState(env: env)
@@ -256,7 +254,6 @@ public enum LilaTypeChecker {
                 ctx.callable.isInIsolatedMutableContext = false
                 ctx.callable.isCheckingConfinedGenericContainer = false
                 ctx.readOnlyConditionContext = nil
-                ctx.isCheckingElseIfBranch = false
                 return try body(&ctx)
             }
         }

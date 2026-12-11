@@ -343,7 +343,7 @@ public enum LoweredASTBuilder {
                     value: try convertExpr(value)
                 )
 
-            case .ifElse(let cond, let thenBranch, let elseBranch):
+            case .ifElse(let cond, let thenBranch, let elseBranch, _):
                 let loweredCond = try convertExpr(cond)
                 pushScope()
                 let loweredThen = try convertStmts(thenBranch)

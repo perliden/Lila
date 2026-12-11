@@ -52,6 +52,12 @@ struct VarDeclaration: Parser {
 
 /// `if expr block`, `if expr block else block`, and `if expr block else if ...`.
 struct IfStatementParser: Parser {
+    let isElseIf: Bool
+
+    init(isElseIf: Bool = false) {
+        self.isElseIf = isElseIf
+    }
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("if").parse(&input)
@@ -61,21 +67,21 @@ struct IfStatementParser: Parser {
         var lookahead = input
         try Spaces().parse(&lookahead)
         guard let (elseWord, restAfterElse) = LilaLexicon.peekWord(lookahead), elseWord == "else" else {
-            return .ifElse(cond: condition, thenBranch: thenBranch, elseBranch: nil)
+            return .ifElse(cond: condition, thenBranch: thenBranch, elseBranch: nil, isElseIf: isElseIf)
         }
 
         var afterElse = restAfterElse
         try Spaces().parse(&afterElse)
         if let (ifWord, _) = LilaLexicon.peekWord(afterElse), ifWord == "if" {
-            let elseIfStmt = try IfStatementParser().parse(&afterElse)
+            let elseIfStmt = try IfStatementParser(isElseIf: true).parse(&afterElse)
             input = afterElse
-            return .ifElse(cond: condition, thenBranch: thenBranch, elseBranch: [elseIfStmt])
+            return .ifElse(cond: condition, thenBranch: thenBranch, elseBranch: [elseIfStmt], isElseIf: isElseIf)
         }
 
         var elseCursor = restAfterElse
         let elseBranch = try BlockParser().parse(&elseCursor)
         input = elseCursor
-        return .ifElse(cond: condition, thenBranch: thenBranch, elseBranch: elseBranch)
+        return .ifElse(cond: condition, thenBranch: thenBranch, elseBranch: elseBranch, isElseIf: isElseIf)
     }
 }
 
@@ -1604,7 +1610,7 @@ struct PatternParser: Parser {
     }
 }
 
-func parseOptionalMatchGuard(_ input: inout Substring) throws -> LilaExpr? {
+private func parseOptionalMatchGuard(_ input: inout Substring) throws -> LilaExpr? {
     try Spaces().parse(&input)
     if let (word, afterIf) = LilaLexicon.peekWord(input), word == "if" {
         input = afterIf
@@ -1615,7 +1621,7 @@ func parseOptionalMatchGuard(_ input: inout Substring) throws -> LilaExpr? {
     return nil
 }
 
-func consumeMatchArmSeparator(_ input: inout Substring) throws -> Bool {
+private func consumeMatchArmSeparator(_ input: inout Substring) throws -> Bool {
     let separators = try StatementSeparators().parse(&input)
     var commaProbe = input
     try Spaces(includesLineBreaks: false).parse(&commaProbe)

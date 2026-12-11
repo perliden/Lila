@@ -121,7 +121,6 @@ final class LilaASTVisitorTests: XCTestCase {
                     LilaMatchArm(
                         pattern: .wildcard,
                         body: [.expr(.variable("m"))],
-                        visibleModuleNames: ["modA"],
                         borrowedBindings: ["k": .int64]
                     ),
                 ]
@@ -153,7 +152,6 @@ final class LilaASTVisitorTests: XCTestCase {
         }
         XCTAssertEqual(subject, .variable("renamed_s"))
         XCTAssertEqual(arms.first?.body, [.expr(.variable("renamed_m"))])
-        XCTAssertEqual(arms.first?.visibleModuleNames, ["modA"])
         XCTAssertEqual(arms.first?.borrowedBindings, ["k": .int64])
     }
 

@@ -549,7 +549,6 @@ extension LilaTypeChecker {
             bodyCtx.callable.lifetime = nil
             bodyCtx.isCheckingLocalClosureArg = false
             bodyCtx.readOnlyConditionContext = nil
-            bodyCtx.isCheckingElseIfBranch = false
             bodyCtx.closureCapturedVarNames = capturedVarNames
             bodyCtx.closureCapturedPaths = capturedPathMap
             bodyCtx.closureInferredImpure = false

@@ -23,7 +23,6 @@ final class FunctionLowerer {
     let funcID: IRFuncID
     let params: [LilaParam]
     let returnType: LilaType
-    let returnIRType: IRType
     let selfContext: SelfContext?
     let captures: [CaptureDescriptor]
     let comptimeInvParams: [String: InvocationDescriptor]
@@ -43,14 +42,18 @@ final class FunctionLowerer {
         let irType: IRType
         let reg: IRReg
         let moveFlagReg: IRReg?
-        let isMutable: Bool
         let isCaptured: Bool
         let needsDrop: Bool
     }
 
+    struct NestedFuncBinding {
+        let reg: IRReg
+        let funcID: IRFuncID
+    }
+
     struct ScopeFrame {
         var vars: [VarSlot] = []
-        var nestedFuncs: [String: (reg: IRReg, funcID: IRFuncID)] = [:]
+        var nestedFuncs: [String: NestedFuncBinding] = [:]
     }
 
     struct LoopContext {
@@ -94,6 +97,8 @@ final class FunctionLowerer {
         blocks[currentBlockID].terminator = term
     }
 
+    // Fresh `IRBasicBlock` instances initialize with `.unreachable`, which serves as
+    // the "not yet terminated" sentinel during lowering.
     var isCurrentBlockTerminated: Bool {
         if case .unreachable = blocks[currentBlockID].terminator {
             return false
@@ -106,7 +111,6 @@ final class FunctionLowerer {
         funcID: IRFuncID,
         params: [LilaParam],
         returnType: LilaType,
-        returnIRType: IRType,
         selfContext: SelfContext? = nil,
         captures: [CaptureDescriptor],
         comptimeInvParams: [String: InvocationDescriptor],
@@ -116,7 +120,6 @@ final class FunctionLowerer {
         self.funcID = funcID
         self.params = params
         self.returnType = returnType
-        self.returnIRType = returnIRType
         self.selfContext = selfContext
         self.captures = captures
         self.comptimeInvParams = comptimeInvParams
@@ -127,33 +130,31 @@ final class FunctionLowerer {
     // MARK: - Body Lowering Entry Points
 
     func lowerFunctionBody(_ body: [LoweredStmt]) throws {
-        setupPrologue(body: body)
+        try setupPrologue(body: body)
         try lowerStatements(body)
         if !isCurrentBlockTerminated {
             emitCleanupAllScopes(excludingReg: nil)
             if returnType == .void {
-                let v = allocReg(type: .void)
-                emit(.loadConst(dst: v, value: .void))
-                terminate(.returnValue(v))
+                emitVoidReturn()
             } else {
                 terminate(.returnValue(nil))
             }
         }
-        finish(terminator: nil)
+        finish()
     }
 
     func lowerExprReturnBody(_ expr: LoweredExpr) throws {
-        setupPrologue(body: [])
+        try setupPrologue(body: [])
         pushTempFrame()
         let (valReg, _) = try lowerExpr(expr)
         flushCurrentTempFrame(excludingReg: valReg)
         emitCleanupAllScopes(excludingReg: valReg)
         terminate(.returnValue(valReg))
-        finish(terminator: nil)
+        finish()
     }
 
-    func lowerInteractiveBody(_ stmts: [LoweredStmt], initGlobalIDs: [IRGlobalID] = []) throws -> IRReg? {
-        setupPrologue(body: stmts)
+    func lowerInteractiveBody(_ stmts: [LoweredStmt], initGlobalIDs: [IRGlobalID] = []) throws {
+        try setupPrologue(body: stmts)
         for gid in initGlobalIDs {
             if let initFn = lowerer.module.globals[gid].initFunc {
                 let valReg = allocReg(type: lowerer.module.globals[gid].irType)
@@ -179,55 +180,55 @@ final class FunctionLowerer {
             if let lastExprReg {
                 terminate(.returnValue(lastExprReg))
             } else {
-                let v = allocReg(type: .void)
-                emit(.loadConst(dst: v, value: .void))
-                terminate(.returnValue(v))
+                emitVoidReturn()
             }
         }
-        finish(terminator: nil)
-        return lastExprReg
+        finish()
     }
 
-    func finish(terminator: IRTerminator?) {
-        if let terminator, !isCurrentBlockTerminated {
-            terminate(terminator)
-        }
+    func finish() {
         lowerer.module.functions[funcID].paramRegs = (selfReg.map { [$0] } ?? []) + paramRegs
         lowerer.module.functions[funcID].locals = locals
         lowerer.module.functions[funcID].blocks = blocks
     }
 
-    func setupPrologue(body: [LoweredStmt]) {
-        // Analyze captures
-        let analysis = CaptureAnalyzer.analyze(params: params, body: body)
+    func setupPrologue(body: [LoweredStmt]) throws {
+        let analysis = try CaptureAnalyzer.analyze(params: params, body: body)
         self.capturedKeys = analysis.capturedKeys
         self.capturesByNestedFuncIndex = analysis.capturesByNestedFuncIndex
 
         var paramScope = ScopeFrame()
+        setupSelfRegister()
+        setupCapturePrologue(into: &paramScope)
+        setupParamPrologue(into: &paramScope)
+        setupComptimeInvParams(into: &paramScope)
+        scopeStack.append(paramScope)
+    }
 
-        // Reserve self param register if method/init/deinit
-        if let selfContext {
-            switch selfContext.target {
-            case .object(let selfObjID):
-                let objLayout = lowerer.module.objects[selfObjID]
-                let sType: IRType
-                if objLayout.isSynchronized {
-                    sType = .syncObjectType(selfObjID)
-                } else if selfContext.mode != .readOnly {
-                    sType = .ref(.objectType(selfObjID))
-                } else {
-                    sType = .objectType(selfObjID)
-                }
-                selfReg = allocReg(name: "self", type: sType)
-            case .struct(let selfStructID):
-                selfReg = allocReg(name: "self", type: .ref(.structType(selfStructID)))
-            case .union(let selfUnionID):
-                selfReg = allocReg(name: "self", type: .unionType(selfUnionID))
+    private func setupSelfRegister() {
+        guard let selfContext else { return }
+        switch selfContext.target {
+        case .object(let selfObjID):
+            let objLayout = lowerer.module.objects[selfObjID]
+            let sType: IRType
+            if objLayout.isSynchronized {
+                sType = .syncObjectType(selfObjID)
+            } else if selfContext.mode != .readOnly {
+                sType = .ref(.objectType(selfObjID))
+            } else {
+                sType = .objectType(selfObjID)
             }
+            selfReg = allocReg(name: "self", type: sType)
+        case .struct(let selfStructID):
+            selfReg = allocReg(name: "self", type: .ref(.structType(selfStructID)))
+        case .union(let selfUnionID):
+            selfReg = allocReg(name: "self", type: .unionType(selfUnionID))
         }
+    }
 
-        // Load capture cells into registers at function prologue
+    private func setupCapturePrologue(into paramScope: inout ScopeFrame) {
         var loadedCapRegs: [IRReg] = []
+        loadedCapRegs.reserveCapacity(captures.count)
         for (idx, cap) in captures.enumerated() {
             let cReg = allocReg(name: "cap_\(cap.key.name)", type: .captureCell(cap.irType))
             emit(.loadCapture(dst: cReg, index: idx))
@@ -239,7 +240,6 @@ final class FunctionLowerer {
                 irType: cap.irType,
                 reg: cReg,
                 moveFlagReg: nil,
-                isMutable: cap.isMutable,
                 isCaptured: true,
                 needsDrop: false
             ))
@@ -247,16 +247,17 @@ final class FunctionLowerer {
         if let selfClosureName {
             let selfFnReg = allocReg(name: selfClosureName, type: .function)
             emit(.makeClosure(dst: selfFnReg, funcID: funcID, captures: loadedCapRegs))
-            paramScope.nestedFuncs[selfClosureName] = (reg: selfFnReg, funcID: funcID)
+            paramScope.nestedFuncs[selfClosureName] = NestedFuncBinding(reg: selfFnReg, funcID: funcID)
         }
+    }
 
-        // Parameter registers
+    private func setupParamPrologue(into paramScope: inout ScopeFrame) {
         for p in params {
             let irT = lowerer.module.lowerType(p.type)
             let pReg = allocReg(name: p.name, type: irT)
             paramRegs.append(pReg)
 
-            // If this param is captured by a nested function, box it into a capture cell
+            // If this param is captured by a nested function, box it into a capture cell.
             let capKey = CaptureKey(scopeDepth: 1, name: p.name)
             let isCap = capturedKeys.contains(capKey)
             let storageReg: IRReg
@@ -284,35 +285,33 @@ final class FunctionLowerer {
                 irType: irT,
                 reg: storageReg,
                 moveFlagReg: flagReg,
-                isMutable: p.isMutable,
                 isCaptured: isCap,
                 needsDrop: needsDrop
             ))
         }
+    }
 
-        // Inject comptime invocation descriptors if any
+    private func setupComptimeInvParams(into paramScope: inout ScopeFrame) {
         for (pName, desc) in comptimeInvParams {
             let infoReg = allocReg(name: pName, type: .invocationInfo)
             emit(.loadConst(dst: infoReg, value: .invocationInfo(desc)))
-            let existingType = paramScope.vars.first(where: { $0.name == pName })?.lilaType ?? .void
+            let existingIdx = paramScope.vars.firstIndex(where: { $0.name == pName })
+            let existingType = existingIdx.map { paramScope.vars[$0].lilaType } ?? .void
             let slot = VarSlot(
                 name: pName,
                 lilaType: existingType,
                 irType: .invocationInfo,
                 reg: infoReg,
                 moveFlagReg: nil,
-                isMutable: false,
                 isCaptured: false,
                 needsDrop: false
             )
-            if let idx = paramScope.vars.firstIndex(where: { $0.name == pName }) {
+            if let idx = existingIdx {
                 paramScope.vars[idx] = slot
             } else {
                 paramScope.vars.append(slot)
             }
         }
-
-        scopeStack.append(paramScope)
     }
 
     // MARK: - Scope & Temp Helpers
@@ -376,6 +375,8 @@ final class FunctionLowerer {
         emit(.popDropGuard(count: count))
     }
 
+    /// Unwind sequence for `try` early-exit: pop runtime drop guards first so explicit drops
+    /// below don't double-drop, then drop partial temps -> stmt temps -> scopes -> unlock monitors.
     func emitUnwindCleanup(excludingReg: IRReg? = nil) {
         if !activePartialTemps.isEmpty {
             emit(.popDropGuard(count: activePartialTemps.count))
@@ -391,9 +392,17 @@ final class FunctionLowerer {
             }
         }
         emitCleanupAllScopes(excludingReg: excludingReg)
+        emitUnlockHeldMonitors()
+    }
+
+    func emitUnlockHeldMonitors() {
         for mon in heldMonitors.reversed() {
             emit(.unlockMonitor(syncObj: mon))
         }
+    }
+
+    func emitVoidReturn() {
+        terminate(.returnValue(emitConst(.void, type: .void)))
     }
 
     @discardableResult
@@ -417,12 +426,13 @@ final class FunctionLowerer {
         lilaType: LilaType,
         irType: IRType,
         valueReg: IRReg,
-        isMutable: Bool,
         needsDrop: Bool,
         reuseUnownedReg: Bool = false
     ) {
+        // 1-based depth matches `CaptureVisitor.scopes.count - 1`.
         let depth = scopeStack.count
         let isCap = capturedKeys.contains(CaptureKey(scopeDepth: depth, name: name))
+        // Captured locals transfer ownership to the heap capture cell, so they are not scope-dropped or move-flagged.
         let effectiveNeedsDrop = !isCap && needsDrop
         let storageReg: IRReg
         let flagReg: IRReg?
@@ -453,7 +463,6 @@ final class FunctionLowerer {
             irType: irType,
             reg: storageReg,
             moveFlagReg: flagReg,
-            isMutable: isMutable,
             isCaptured: isCap,
             needsDrop: effectiveNeedsDrop
         ))
@@ -468,7 +477,7 @@ final class FunctionLowerer {
         return nil
     }
 
-    func lookupNestedFunc(_ name: String) -> (reg: IRReg, funcID: IRFuncID)? {
+    func lookupNestedFunc(_ name: String) -> NestedFuncBinding? {
         for frame in scopeStack.reversed() {
             if let fn = frame.nestedFuncs[name] {
                 return fn

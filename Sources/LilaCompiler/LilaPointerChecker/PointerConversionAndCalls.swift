@@ -1274,19 +1274,27 @@ extension LilaTypeChecker {
                         "cannot mutate or transfer '\(argPath.rootName)' while it is being iterated in a 'for..in' loop"
                     )
                 }
-                if argPath.rootScopeDepth == 0,
-                   let globalBinding = ctx.program.env.scopes.first?.variables[argPath.rootName],
-                   globalBinding.isMutable {
-                    if access.capability.isSharedBorrow && !access.isTemp && calleeEffects.permitsStateWrite {
-                        throw LilaCompileError.pointerError(
-                            "cannot pass mutable global '\(argPath.rootName)' to a read-only borrowed parameter of a function with '@sideEffects(\(calleeEffects.description))'; copy it into a local variable first"
-                        )
-                    }
-                    if case .exclusiveBorrow = access.capability, !access.isTemp && calleeEffects.hasAnyState {
-                        throw LilaCompileError.pointerError(
-                            "cannot pass mutable global '\(argPath.rootName)' as a 'mut' argument to a function with '@sideEffects(\(calleeEffects.description))'"
-                        )
-                    }
+                if !access.isTemp && (access.isExclusive || access.capability.isSharedBorrow) {
+                    let isExclusiveArg: Bool = {
+                        if case .exclusiveBorrow = access.capability { return true }
+                        return false
+                    }()
+                    try BorrowLockValidator.checkMutableGlobalCallConflict(
+                        path: argPath,
+                        isExclusive: access.isExclusive,
+                        calleeEffects: calleeEffects,
+                        exclusiveMessage: { name in
+                            if isExclusiveArg {
+                                "cannot pass mutable global '\(name)' as a 'mut' argument to a function with '@sideEffects(\(calleeEffects.description))'"
+                            } else {
+                                "cannot pass mutable global '\(name)' as an exclusive borrow to a function with '@sideEffects(\(calleeEffects.description))'"
+                            }
+                        },
+                        sharedMessage: {
+                            "cannot pass mutable global '\($0)' to a read-only borrowed parameter of a function with '@sideEffects(\(calleeEffects.description))'; copy it into a local variable first"
+                        },
+                        ctx: ctx
+                    )
                 }
             }
             for root in access.provenance where root.path.rootScopeDepth != tempRootDepth {
@@ -1296,48 +1304,48 @@ extension LilaTypeChecker {
                         "cannot mutably borrow '\(root.path.rootName)' while it is being iterated in a 'for..in' loop"
                     )
                 }
-                if root.path.rootScopeDepth == 0,
-                   let globalBinding = ctx.program.env.scopes.first?.variables[root.path.rootName],
-                   globalBinding.isMutable {
-                    if (root.mode == .exclusive || access.isExclusive) && calleeEffects.hasAnyState {
-                        throw LilaCompileError.pointerError(
-                            "cannot pass mutable global '\(root.path.rootName)' as an exclusive borrow to a function with '@sideEffects(\(calleeEffects.description))'"
-                        )
-                    } else if calleeEffects.permitsStateWrite {
-                        throw LilaCompileError.pointerError(
-                            "cannot pass borrow of mutable global '\(root.path.rootName)' to a function with '@sideEffects(\(calleeEffects.description))'"
-                        )
-                    }
-                }
+                try BorrowLockValidator.checkMutableGlobalCallConflict(
+                    path: root.path,
+                    isExclusive: root.mode == .exclusive || access.isExclusive,
+                    calleeEffects: calleeEffects,
+                    exclusiveMessage: {
+                        "cannot pass mutable global '\($0)' as an exclusive borrow to a function with '@sideEffects(\(calleeEffects.description))'"
+                    },
+                    sharedMessage: {
+                        "cannot pass borrow of mutable global '\($0)' to a function with '@sideEffects(\(calleeEffects.description))'"
+                    },
+                    ctx: ctx
+                )
             }
         }
         if let recvPath = receiverPath,
-           recvPath.rootScopeDepth == 0,
-           let globalBinding = ctx.program.env.scopes.first?.variables[recvPath.rootName],
-           globalBinding.isMutable {
-            if receiverCapability.isExclusive && calleeEffects.hasAnyState {
-                throw LilaCompileError.pointerError(
-                    "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on mutable global '\(recvPath.rootName)'"
-                )
-            } else if receiverCapability.isSharedBorrow && calleeEffects.permitsStateWrite {
-                throw LilaCompileError.pointerError(
-                    "cannot call method with '@sideEffects(\(calleeEffects.description))' on mutable global '\(recvPath.rootName)'; copy it into a local variable first"
-                )
-            }
+           (receiverCapability.isExclusive || receiverCapability.isSharedBorrow) {
+            try BorrowLockValidator.checkMutableGlobalCallConflict(
+                path: recvPath,
+                isExclusive: receiverCapability.isExclusive,
+                calleeEffects: calleeEffects,
+                exclusiveMessage: {
+                    "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on mutable global '\($0)'"
+                },
+                sharedMessage: {
+                    "cannot call method with '@sideEffects(\(calleeEffects.description))' on mutable global '\($0)'; copy it into a local variable first"
+                },
+                ctx: ctx
+            )
         }
-        for root in receiverProvenance where root.path.rootScopeDepth == 0 {
-            if let globalBinding = ctx.program.env.scopes.first?.variables[root.path.rootName],
-               globalBinding.isMutable {
-                if (root.mode == .exclusive || receiverCapability.isExclusive) && calleeEffects.hasAnyState {
-                    throw LilaCompileError.pointerError(
-                        "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\(root.path.rootName)'"
-                    )
-                } else if calleeEffects.permitsStateWrite {
-                    throw LilaCompileError.pointerError(
-                        "cannot call method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\(root.path.rootName)'"
-                    )
-                }
-            }
+        for root in receiverProvenance where root.path.rootScopeDepth != tempRootDepth {
+            try BorrowLockValidator.checkMutableGlobalCallConflict(
+                path: root.path,
+                isExclusive: root.mode == .exclusive || receiverCapability.isExclusive,
+                calleeEffects: calleeEffects,
+                exclusiveMessage: {
+                    "cannot call mutating method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\($0)'"
+                },
+                sharedMessage: {
+                    "cannot call method with '@sideEffects(\(calleeEffects.description))' on borrow of mutable global '\($0)'"
+                },
+                ctx: ctx
+            )
         }
 
         func effectiveAccesses(_ access: CallAccessRecord) -> [(path: AccessPath, isExclusive: Bool)] {

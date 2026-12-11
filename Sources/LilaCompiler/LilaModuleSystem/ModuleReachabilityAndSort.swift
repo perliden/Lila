@@ -275,7 +275,7 @@ extension LilaModuleSystem {
             collectCanonicalRefs(in: t, into: &refs)
             collectCanonicalRefs(in: i, into: &refs)
             collectCanonicalRefs(in: v, into: &refs)
-        case .ifElse(let c, let t, let e):
+        case .ifElse(let c, let t, let e, _):
             collectCanonicalRefs(in: c, into: &refs)
             for s in t { collectCanonicalRefs(in: s, into: &refs) }
             if let e { for s in e { collectCanonicalRefs(in: s, into: &refs) } }
@@ -436,7 +436,7 @@ extension LilaModuleSystem {
                 collectExprReferences(t, into: &refs)
                 collectExprReferences(i, into: &refs)
                 collectExprReferences(v, into: &refs)
-            case .ifElse(let cond, let thenB, let elseB):
+            case .ifElse(let cond, let thenB, let elseB, _):
                 collectExprReferences(cond, into: &refs)
                 collectExprReferences(in: thenB, into: &refs)
                 if let elseB { collectExprReferences(in: elseB, into: &refs) }

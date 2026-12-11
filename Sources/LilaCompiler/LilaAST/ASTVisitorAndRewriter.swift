@@ -232,7 +232,7 @@ extension LilaStmt {
             try visitor.walk(index)
             try visitor.walk(value)
 
-        case .ifElse(let cond, let thenBranch, let elseBranch):
+        case .ifElse(let cond, let thenBranch, let elseBranch, _):
             try visitor.walk(cond)
             try visitor.walk(thenBranch)
             if let elseBranch {
@@ -378,11 +378,12 @@ extension LilaStmt {
                 value: try rewriter.rewriteExpr(value)
             )
 
-        case .ifElse(let cond, let thenBranch, let elseBranch):
+        case .ifElse(let cond, let thenBranch, let elseBranch, let isElseIf):
             return .ifElse(
                 cond: try rewriter.rewriteExpr(cond),
                 thenBranch: try rewriter.rewriteStmts(thenBranch),
-                elseBranch: try elseBranch.map { try rewriter.rewriteStmts($0) }
+                elseBranch: try elseBranch.map { try rewriter.rewriteStmts($0) },
+                isElseIf: isElseIf
             )
 
         case .whileLoop(let cond, let body):
@@ -476,7 +477,6 @@ extension LilaStmt {
                     pattern: try rewriter.rewritePattern(arm.pattern),
                     guardExpr: try arm.guardExpr.map { try rewriter.rewriteExpr($0) },
                     body: try rewriter.rewriteStmts(arm.body),
-                    visibleModuleNames: arm.visibleModuleNames,
                     borrowedBindings: arm.borrowedBindings
                 )
             }

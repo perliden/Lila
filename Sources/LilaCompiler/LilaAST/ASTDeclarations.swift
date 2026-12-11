@@ -87,20 +87,17 @@ public struct LilaMatchArm: Equatable, Sendable {
     public let pattern: LilaPattern
     public let guardExpr: LilaExpr?
     public let body: [LilaStmt]
-    public let visibleModuleNames: Set<String>
     public let borrowedBindings: [String: LilaType]
 
     public init(
         pattern: LilaPattern,
         guardExpr: LilaExpr? = nil,
         body: [LilaStmt],
-        visibleModuleNames: Set<String> = [],
         borrowedBindings: [String: LilaType] = [:]
     ) {
         self.pattern = pattern
         self.guardExpr = guardExpr
         self.body = body
-        self.visibleModuleNames = visibleModuleNames
         self.borrowedBindings = borrowedBindings
     }
 

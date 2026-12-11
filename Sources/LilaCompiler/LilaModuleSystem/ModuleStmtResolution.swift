@@ -127,13 +127,13 @@ extension ModuleResolutionContext {
                     value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                 ))
 
-            case .ifElse(let cond, let thenB, let elseB):
+            case .ifElse(let cond, let thenB, let elseB, let isElseIf):
                 let resCond = try resolveExpr(cond, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams)
                 let resThen = try resolveBlockStatements(thenB, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                 let resElse = try elseB.map {
                     try resolveBlockStatements($0, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: activeTypeParams, strictness: strictness)
                 }
-                out.append(.ifElse(cond: resCond, thenBranch: resThen, elseBranch: resElse))
+                out.append(.ifElse(cond: resCond, thenBranch: resThen, elseBranch: resElse, isElseIf: isElseIf))
 
             case .whileLoop(let cond, let body):
                 out.append(.whileLoop(
@@ -187,7 +187,7 @@ extension ModuleResolutionContext {
                         try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams)
                     }
                     let resBody = try resolveBlockStatements(arm.body, in: moduleID, openScopeID: openScopeID, localScopes: armScopes, activeTypeParams: activeTypeParams, strictness: strictness)
-                    return LilaMatchArm(pattern: resPat, guardExpr: resGuard, body: resBody, visibleModuleNames: [])
+                    return LilaMatchArm(pattern: resPat, guardExpr: resGuard, body: resBody)
                 }
                 out.append(.matchStmt(subject: resSub, arms: resArms))
 

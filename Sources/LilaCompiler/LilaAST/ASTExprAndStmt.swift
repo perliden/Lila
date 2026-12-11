@@ -114,7 +114,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
     case assignment(name: String, value: LilaExpr)
     case memberAssignment(target: LilaExpr, member: String, value: LilaExpr)
     case subscriptAssignment(target: LilaExpr, index: LilaExpr, value: LilaExpr)
-    case ifElse(cond: LilaExpr, thenBranch: [LilaStmt], elseBranch: [LilaStmt]?)
+    case ifElse(cond: LilaExpr, thenBranch: [LilaStmt], elseBranch: [LilaStmt]?, isElseIf: Bool = false)
     case whileLoop(cond: LilaExpr, body: [LilaStmt])
     case forLoop(varName: String, start: LilaExpr, end: LilaExpr, body: [LilaStmt])
     case forRangeLoop(varName: String, start: LilaExpr, end: LilaExpr, isInclusive: Bool, body: [LilaStmt])

@@ -121,22 +121,6 @@ extension LilaTypeChecker {
 
     // MARK: Definite-Return Analysis
 
-    static func definitelyReturns(_ stmts: [LilaStmt]) -> Bool {
-        DefiniteReturnAudit.definitelyReturns(stmts)
-    }
-
-    static func stmtDefinitelyReturns(_ stmt: LilaStmt) -> Bool {
-        DefiniteReturnAudit.stmtDefinitelyReturns(stmt)
-    }
-
-    static func exprDefinitelyDiverges(_ expr: LilaExpr) -> Bool {
-        DefiniteReturnAudit.exprDefinitelyDiverges(expr)
-    }
-
-    static func containsTopLevelLoopBreak(_ stmts: [LilaStmt]) -> Bool {
-        DefiniteReturnAudit.containsTopLevelLoopBreak(stmts)
-    }
-
     static func enforceDefiniteReturn(
         body: [LilaStmt],
         returnType: LilaType,

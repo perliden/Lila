@@ -653,6 +653,18 @@ final class LilaStrictnessTests: XCTestCase {
                 }
             }
         }
+        fn checkAllExitingMatchArms(flag: Bool) -> Int {
+            let r := produce(flag)
+            match produce(not flag) {
+                Ok(_) => { return unwrapOr(r, 0) }
+                Err(_) => {
+                    match r {
+                        Ok(v) => { return v }
+                        Err(_) => { return -2 }
+                    }
+                }
+            }
+        }
         @sideEffects(IO.Console)
         fn main() {
             match forward(true) {
@@ -660,10 +672,11 @@ final class LilaStrictnessTests: XCTestCase {
                 Err(_) => { println(0) }
             }
             println(checkBothPaths(false))
+            println(checkAllExitingMatchArms(false))
         }
         """
         let (out, warnings) = try await run(validLaboriousSrc)
-        XCTAssertEqual(out, "21\n-1\n")
+        XCTAssertEqual(out, "21\n-1\n0\n")
         XCTAssertTrue(warnings.isEmpty, "unexpected warnings: \(warnings)")
     }
 

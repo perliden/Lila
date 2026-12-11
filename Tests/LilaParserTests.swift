@@ -753,7 +753,25 @@ final class LilaParserTests: XCTestCase {
                         .ifElse(
                             cond: .variable("b"),
                             thenBranch: [],
-                            elseBranch: []
+                            elseBranch: [],
+                            isElseIf: true
+                        ),
+                    ]
+                ),
+            ]
+        )
+        XCTAssertEqual(
+            try parseLila(source: "if a {\n} else {\n if b {\n }\n}"),
+            [
+                .ifElse(
+                    cond: .variable("a"),
+                    thenBranch: [],
+                    elseBranch: [
+                        .ifElse(
+                            cond: .variable("b"),
+                            thenBranch: [],
+                            elseBranch: nil,
+                            isElseIf: false
                         ),
                     ]
                 ),

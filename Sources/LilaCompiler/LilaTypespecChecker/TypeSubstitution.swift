@@ -317,11 +317,12 @@ extension LilaTypeChecker {
                 value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
             )
 
-        case .ifElse(let cond, let thenBranch, let elseBranch):
+        case .ifElse(let cond, let thenBranch, let elseBranch, let isElseIf):
             return .ifElse(
                 cond: try substituteExpr(cond, map: map, selfType: selfType, ctx: ctx),
                 thenBranch: try thenBranch.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
-                elseBranch: try elseBranch.map { try $0.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) } }
+                elseBranch: try elseBranch.map { try $0.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) } },
+                isElseIf: isElseIf
             )
 
         case .whileLoop(let cond, let body):
@@ -388,7 +389,6 @@ extension LilaTypeChecker {
                     pattern: arm.pattern,
                     guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
                     body: try arm.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) },
-                    visibleModuleNames: arm.visibleModuleNames,
                     borrowedBindings: arm.borrowedBindings
                 )
             }
