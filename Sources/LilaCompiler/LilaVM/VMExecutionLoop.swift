@@ -8,6 +8,25 @@ import Foundation
 extension LilaVM {
     // MARK: - Core Synchronous Execution Loop
 
+    private func requireCaptureCell(_ val: VMValue, message: String) throws -> VMCaptureCell {
+        guard case .captureCell(let cell) = val else {
+            throw LilaRuntimeError.invalidControlFlow(message)
+        }
+        return cell
+    }
+
+    private func requireRef(_ val: VMValue) throws -> VMRef {
+        guard case .ref(let r) = val else {
+            throw LilaRuntimeError.invalidControlFlow("expected Ref")
+        }
+        return r
+    }
+
+    private func enqueueAndDrain(_ val: VMValue) throws {
+        dropStack.append(.dropValue(val))
+        try drainDrops()
+    }
+
     func runUntilSuspend() throws -> StepResult {
         while let frame = callStack.last {
             // Check limits & cancellation
@@ -102,28 +121,20 @@ extension LilaVM {
                 frame.registers[dst] = .captureCell(VMCaptureCell(frame.registers[initial]))
 
             case .loadCell(let dst, let cellReg):
-                guard case .captureCell(let cell) = frame.registers[cellReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected capture cell")
-                }
+                let cell = try requireCaptureCell(frame.registers[cellReg], message: "expected capture cell")
                 frame.registers[dst] = cell.value
 
             case .storeCell(let cellReg, let src, let dropOld):
-                guard case .captureCell(let cell) = frame.registers[cellReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected capture cell")
-                }
+                let cell = try requireCaptureCell(frame.registers[cellReg], message: "expected capture cell")
                 let oldVal = cell.value
                 cell.value = frame.registers[src]
                 if dropOld {
-                    dropStack.append(.dropValue(oldVal))
-                    try drainDrops()
+                    try enqueueAndDrain(oldVal)
                 }
 
             case .makeClosure(let dst, let funcID, let capRegs):
                 let cells: [VMCaptureCell] = try capRegs.map { r in
-                    guard case .captureCell(let c) = frame.registers[r] else {
-                        throw LilaRuntimeError.invalidControlFlow("expected capture cell for closure")
-                    }
-                    return c
+                    try requireCaptureCell(frame.registers[r], message: "expected capture cell for closure")
                 }
                 frame.registers[dst] = .closure(funcID: funcID, captures: cells)
 
@@ -205,9 +216,7 @@ extension LilaVM {
                 frame.registers[dst] = .ref(.global(storage: globals, id: gid))
 
             case .refCell(let dst, let cellReg):
-                guard case .captureCell(let cell) = frame.registers[cellReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected capture cell")
-                }
+                let cell = try requireCaptureCell(frame.registers[cellReg], message: "expected capture cell")
                 frame.registers[dst] = .ref(.captureCell(cell))
 
             case .refPointer(let dst, let ptrReg):
@@ -220,9 +229,7 @@ extension LilaVM {
                 frame.registers[dst] = .ref(target.asVMRef)
 
             case .refField(let dst, let baseRefReg, let fieldIndex, let autoDerefPointer):
-                guard case .ref(let baseRef) = frame.registers[baseRefReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
-                }
+                let baseRef = try requireRef(frame.registers[baseRefReg])
                 let parentVal = try Self.readRefStatic(baseRef)
                 let fieldRef: VMRef
                 if case .syncObject(_, let box) = parentVal {
@@ -243,27 +250,20 @@ extension LilaVM {
                 frame.registers[dst] = .ref(fieldRef)
 
             case .loadRef(let dst, let refReg):
-                guard case .ref(let r) = frame.registers[refReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
-                }
+                let r = try requireRef(frame.registers[refReg])
                 frame.registers[dst] = try Self.readRefStatic(r)
 
             case .storeRef(let refReg, let src, let dropOld):
-                guard case .ref(let r) = frame.registers[refReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
-                }
+                let r = try requireRef(frame.registers[refReg])
                 let newVal = frame.registers[src]
                 let oldVal = try Self.readRefStatic(r)
                 try Self.writeRefStatic(r, value: newVal)
                 if dropOld {
-                    dropStack.append(.dropValue(oldVal))
-                    try drainDrops()
+                    try enqueueAndDrain(oldVal)
                 }
 
             case .swapRef(let dst, let refReg, let src):
-                guard case .ref(let r) = frame.registers[refReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
-                }
+                let r = try requireRef(frame.registers[refReg])
                 let newVal = frame.registers[src]
                 let oldVal = try Self.readRefStatic(r)
                 try Self.writeRefStatic(r, value: newVal)
@@ -273,9 +273,7 @@ extension LilaVM {
                 if mode.isComptime {
                     throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
-                guard case .ref(let r) = frame.registers[refReg] else {
-                    throw LilaRuntimeError.invalidControlFlow("expected Ref")
-                }
+                let r = try requireRef(frame.registers[refReg])
                 frame.registers[dst] = .pointer(kind: kind, target: .ref(r))
 
             case .allocPointer(let dst, let kind, let src):
@@ -340,13 +338,11 @@ extension LilaVM {
                 }
 
             case .dropValue(let src):
-                dropStack.append(.dropValue(frame.registers[src]))
-                try drainDrops()
+                try enqueueAndDrain(frame.registers[src])
 
             case .dropIfLive(let src, let flagReg):
                 if case .bool(false) = frame.registers[flagReg] {
-                    dropStack.append(.dropValue(frame.registers[src]))
-                    try drainDrops()
+                    try enqueueAndDrain(frame.registers[src])
                 }
 
             case .pushDropGuard(let reg):
@@ -611,6 +607,26 @@ extension LilaVM {
         }
     }
 
+    private func enqueueDeinitFrame(
+        for val: VMValue,
+        isStruct: Bool,
+        typeID: Int,
+        deinitFunc: IRFuncID
+    ) throws {
+        let tmpBox = VMHeapBox(val)
+        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: isStruct, typeID: typeID))
+        try pushCallFrame(
+            funcID: deinitFunc,
+            captures: [],
+            args: [.ref(.heapBox(tmpBox))],
+            dstReg: nil,
+            isDropFrame: true
+        )
+        if !isStruct, case .isolatedObject(_, _, let region) = val {
+            regionStack.append((region: region, rootSource: .ref(.heapBox(tmpBox))))
+        }
+    }
+
     func drainDrops() throws {
         while let action = dropStack.popLast() {
             switch action {
@@ -640,9 +656,7 @@ extension LilaVM {
                 case .structVal(let tid, let fields):
                     let layout = module.structs[tid]
                     if let deinitFn = layout.deinitFunc {
-                        let tmpBox = VMHeapBox(val)
-                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: true, typeID: tid))
-                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        try enqueueDeinitFrame(for: val, isStruct: true, typeID: tid, deinitFunc: deinitFn)
                         return // Execute deinit frame first; handleReturn will resume drainDrops()!
                     }
                     enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
@@ -650,9 +664,7 @@ extension LilaVM {
                 case .objectVal(let tid, let fields):
                     let layout = module.objects[tid]
                     if let deinitFn = layout.deinitFunc {
-                        let tmpBox = VMHeapBox(val)
-                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: false, typeID: tid))
-                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
+                        try enqueueDeinitFrame(for: val, isStruct: false, typeID: tid, deinitFunc: deinitFn)
                         return
                     }
                     enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
@@ -661,10 +673,7 @@ extension LilaVM {
                     let layout = module.objects[tid]
                     dropStack.append(.disposeRegion(region))
                     if let deinitFn = layout.deinitFunc {
-                        let tmpBox = VMHeapBox(val)
-                        dropStack.append(.dropFieldsAfterDeinit(box: tmpBox, isStruct: false, typeID: tid))
-                        try pushCallFrame(funcID: deinitFn, captures: [], args: [.ref(.heapBox(tmpBox))], dstReg: nil, isDropFrame: true)
-                        regionStack.append((region: region, rootSource: .ref(.heapBox(tmpBox))))
+                        try enqueueDeinitFrame(for: val, isStruct: false, typeID: tid, deinitFunc: deinitFn)
                         return
                     }
                     enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
