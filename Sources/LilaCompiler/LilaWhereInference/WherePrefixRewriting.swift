@@ -58,8 +58,7 @@ extension LilaTypeChecker {
 
         mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
             switch stmt {
-            case .moduleHeader, .moduleDecl, .openDecl, .breakStmt, .continueStmt,
-                 .strictnessDirective, .documented:
+            case .moduleHeader, .openDecl, .breakStmt, .continueStmt, .strictnessDirective:
                 return stmt
             default:
                 break
@@ -130,85 +129,16 @@ extension LilaTypeChecker {
     ) -> [LilaStmt] {
         guard !stmts.isEmpty, oldPrefix != newPrefix else { return stmts }
         var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
+        // Invariant: `WherePrefixRewriter` conforms to `LilaASTRewriter` (whose methods throw)
+        // but never throws an error itself, so `try!` cannot fail.
         return try! rewriter.rewriteStmts(stmts)
     }
 
-    static func rewriteWherePrefix(
-        in initDecl: LilaObjectInit,
-        from oldPrefix: String,
-        to newPrefix: String
-    ) -> LilaObjectInit {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteObjectInit(initDecl)
-    }
-
-    static func rewriteWherePrefix(
-        in deinitDecl: LilaObjectDeinit,
-        from oldPrefix: String,
-        to newPrefix: String
-    ) -> LilaObjectDeinit {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteObjectDeinit(deinitDecl)
-    }
-
-    static func rewriteWherePrefix(
-        in method: LilaObjectMethod,
-        from oldPrefix: String,
-        to newPrefix: String
-    ) -> LilaObjectMethod {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteObjectMethod(method)
-    }
-
-    static func rewriteWherePrefix(
-        in opDecl: LilaOperatorDecl,
-        from oldPrefix: String,
-        to newPrefix: String
-    ) -> LilaOperatorDecl {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteOperatorDecl(opDecl)
-    }
-
-    static func rewriteWhereName(_ name: String, from oldPrefix: String, to newPrefix: String) -> String {
+    private static func rewriteWhereName(_ name: String, from oldPrefix: String, to newPrefix: String) -> String {
         let dotOld = oldPrefix + "."
         if name.hasPrefix(dotOld) {
             return newPrefix + "." + name.dropFirst(dotOld.count)
         }
         return name
-    }
-
-    static func rewriteWherePrefix(in param: LilaParam, from oldPrefix: String, to newPrefix: String) -> LilaParam {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteParam(param)
-    }
-
-    static func rewriteWherePrefix(in type: LilaType, from oldPrefix: String, to newPrefix: String) -> LilaType {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteType(type)
-    }
-
-    static func rewriteWherePrefix(in ref: LilaTypespecRef, from oldPrefix: String, to newPrefix: String) -> LilaTypespecRef {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteTypespecRef(ref)
-    }
-
-    static func rewriteWherePrefix(in expr: LilaTypespecExpr, from oldPrefix: String, to newPrefix: String) -> LilaTypespecExpr {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteTypespecExpr(expr)
-    }
-
-    static func rewriteWherePrefix(in pat: LilaPattern, from oldPrefix: String, to newPrefix: String) -> LilaPattern {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewritePattern(pat)
-    }
-
-    static func rewriteWherePrefix(in stmt: LilaStmt, from oldPrefix: String, to newPrefix: String) -> LilaStmt {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return (try! rewriter.rewriteStmt(stmt)) ?? stmt
-    }
-
-    static func rewriteWherePrefix(in expr: LilaExpr, from oldPrefix: String, to newPrefix: String) -> LilaExpr {
-        var rewriter = WherePrefixRewriter(oldPrefix: oldPrefix, newPrefix: newPrefix)
-        return try! rewriter.rewriteExpr(expr)
     }
 }
