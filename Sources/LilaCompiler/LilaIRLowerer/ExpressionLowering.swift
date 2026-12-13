@@ -103,7 +103,7 @@ extension FunctionLowerer {
             return try lowerConstructUnion(typeName: typeName, variantName: variantName, args: args, recordIfTemp: recordIfTemp)
 
         case .memberAccess(let targetExpr, let member):
-            return try lowerMemberAccess(targetExpr: targetExpr, member: member)
+            return try lowerMemberAccess(targetExpr: targetExpr, member: member, checkedType: lowerer.exprTypes[expr.id])
 
         case .call(let name, let args):
             return try lowerNamedCall(name: name, args: args, recordIfTemp: recordIfTemp)
@@ -420,7 +420,7 @@ extension FunctionLowerer {
         return (dst, uIRType)
     }
 
-    private func lowerMemberAccess(targetExpr: LoweredExpr, member: String) throws -> (reg: IRReg, irType: IRType) {
+    private func lowerMemberAccess(targetExpr: LoweredExpr, member: String, checkedType: LilaType? = nil) throws -> (reg: IRReg, irType: IRType) {
         let (rawTargetReg, rawTargetType) = try lowerExpr(targetExpr)
         recordTempIfRvalue(rawTargetReg, expr: targetExpr, irType: rawTargetType)
         let (targetReg, targetType) = emitAutoDerefAll(reg: rawTargetReg, irType: rawTargetType)
@@ -431,6 +431,10 @@ extension FunctionLowerer {
         )
         let dst = allocReg(type: fieldInfo.layout.irType)
         emit(.getField(dst: dst, target: targetReg, fieldIndex: fieldInfo.index))
+        if case .pointer(.local(isMutable: true), let ptIR) = fieldInfo.layout.irType,
+           case .pointer(.local(isMutable: false), _)? = checkedType {
+            return emitConvertPointer(src: dst, pointeeIR: ptIR, kind: .local(isMutable: false))
+        }
         return (dst, fieldInfo.layout.irType)
     }
 
@@ -539,9 +543,17 @@ extension FunctionLowerer {
                 emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [targetReg] + argRegs))
                 recordResultTempIfNeeded(dst, lilaType: methodEntry.returnType, recordIfTemp: recordIfTemp)
                 return (dst, retIR)
-            } else if (methodName == "isSome" || methodName == "isNone"),
-                      args.isEmpty,
-                      let variantIdx = uLayout.variantIndex(named: methodName == "isSome" ? "Some" : "None") {
+            } else if args.isEmpty,
+                      let targetVariant: String = {
+                          switch methodName {
+                          case "isSome": return "Some"
+                          case "isNone": return "None"
+                          case "isOk": return "Ok"
+                          case "isErr": return "Err"
+                          default: return nil
+                          }
+                      }(),
+                      let variantIdx = uLayout.variantIndex(named: targetVariant) {
                 recordTempIfRvalue(rawTargetReg, expr: targetExpr, irType: rawTargetType)
                 let tagReg = allocReg(type: .int64)
                 emit(.getUnionTag(dst: tagReg, target: targetReg))
@@ -939,7 +951,7 @@ extension FunctionLowerer {
             }
             resType = .unionType(rpaID)
         case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal",
-             "hasDeinit", "isFrozen", "isUnion", "isNewtype",
+             "hasDeinit", "isNoDeinit", "isFrozen", "isUnion", "isNewtype",
              "isFunction", "isPointer", "isArray", "isInvocation", "isThreadHandle",
              "isVoid", "isConcrete", "isPointerMutable", "isPure",
              "hasAnnotation", "hasSideEffect", "callerPermitsSideEffect":

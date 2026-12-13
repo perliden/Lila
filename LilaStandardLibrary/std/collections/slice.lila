@@ -62,7 +62,7 @@ public local object Slice<T> implements Contiguous<T> {
         return __bufGet(self.buf, self.offset + index)
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
     @pure
     public fn at(index: Int) -> view T {
         if index < 0 or index >= self.len {
@@ -71,7 +71,16 @@ public local object Slice<T> implements Contiguous<T> {
         return __bufAt(self.buf, self.offset + index)
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
+    @pure
+    public fn tryAt(index: Int) -> Optional<view T> {
+        if index < 0 or index >= self.len {
+            return None
+        }
+        return Some(__bufAt(self.buf, self.offset + index))
+    }
+
+    @lifetime(copy self)
     @pure
     public fn asSlice() -> local Slice<T> {
         return Slice<T>(self.buf, self.offset, self.len)
@@ -113,7 +122,7 @@ public local object Slice<T> implements Contiguous<T> {
         return self.sliceClosed(r.start, r.end)
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
     @pure
     public fn splitAt(mid: Int) -> local SlicePair<T> {
         if mid < 0 or mid > self.len {
@@ -176,7 +185,7 @@ public local object MutSlice<T> implements MutContiguous<T> {
         __bufSet(self.buf, self.offset + index, value)
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
     @pure
     public fn at(index: Int) -> view T {
         if index < 0 or index >= self.len {
@@ -185,13 +194,31 @@ public local object MutSlice<T> implements MutContiguous<T> {
         return __bufAt(self.buf, self.offset + index)
     }
 
-    @lifetime(mut self)
+    @lifetime(copy self)
+    @pure
+    public fn tryAt(index: Int) -> Optional<view T> {
+        if index < 0 or index >= self.len {
+            return None
+        }
+        return Some(__bufAt(self.buf, self.offset + index))
+    }
+
+    @lifetime(copy self)
     @sideEffects(none)
     public mutating fn atMut(index: Int) -> mut T {
         if index < 0 or index >= self.len {
             __trap("MutSlice index out of bounds")
         }
         return __bufAtMut(mut self.buf, self.offset + index)
+    }
+
+    @lifetime(copy self)
+    @sideEffects(none)
+    public mutating fn tryAtMut(index: Int) -> Optional<mut T> {
+        if index < 0 or index >= self.len {
+            return None
+        }
+        return Some(__bufAtMut(mut self.buf, self.offset + index))
     }
 
     @sideEffects(none)
@@ -202,13 +229,13 @@ public local object MutSlice<T> implements MutContiguous<T> {
         __bufSwap(mut self.buf, self.offset + i, self.offset + j)
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
     @pure
     public fn asSlice() -> local Slice<T> {
         return Slice<T>(self.buf, self.offset, self.len)
     }
 
-    @lifetime(mut self)
+    @lifetime(copy self)
     @sideEffects(none)
     public mutating fn asMutSlice() -> local MutSlice<T> {
         return MutSlice<T>(mut self.buf, self.offset, self.len)
@@ -259,7 +286,7 @@ public local object MutSlice<T> implements MutContiguous<T> {
         return MutSlice<T>(mut self.buf, self.offset + start, end - start)
     }
 
-    @lifetime(self)
+    @lifetime(copy self)
     @pure
     public fn splitAt(mid: Int) -> local SlicePair<T> {
         if mid < 0 or mid > self.len {
@@ -271,7 +298,7 @@ public local object MutSlice<T> implements MutContiguous<T> {
         )
     }
 
-    @lifetime(mut self)
+    @lifetime(copy self)
     @sideEffects(none)
     public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T> {
         if mid < 0 or mid > self.len {
@@ -300,4 +327,18 @@ public local object MutSlice<T> implements MutContiguous<T> {
 @pure
 public fn emptySlice<T>() -> local Slice<T> {
     return Slice<T>(__bufEmpty<T>(), 0, 0)
+}
+
+@sideEffects(none)
+@lifetime(c)
+public fn tryAt<T, C: Contiguous<T>>(c: view C, index: Int) -> Optional<view T> {
+    if index < 0 or index >= c.count() { return None }
+    return Some(c.at(index))
+}
+
+@lifetime(mut c)
+@sideEffects(none)
+public fn tryAtMut<T, C: MutContiguous<T>>(c: mut C, index: Int) -> Optional<mut T> {
+    if index < 0 or index >= c.count() { return None }
+    return Some(c.atMut(index))
 }

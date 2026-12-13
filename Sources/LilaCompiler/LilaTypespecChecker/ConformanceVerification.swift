@@ -322,7 +322,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: methodReq.isMutating,
                 returnType: methodReq.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             let implLifetime = effectiveLifetimeSources(
                 explicit: impl.annotations.lifetime,
@@ -330,7 +331,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: impl.isMutating,
                 returnType: impl.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             if let implSources = implLifetime {
                 guard let reqSources = reqLifetime else {
@@ -373,6 +375,14 @@ extension LilaTypeChecker {
                                 type: type.descriptionName,
                                 typespec: typespecDisplay,
                                 reason: "method '\(methodReq.name)' '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
+                            )
+                        }
+                        if !implSrc.isMutable && !implSrc.isCopy && reqSrc.isMutable
+                            && LilaTypeChecker.containsMutableLocal(impl.returnType, ctx: ctx) {
+                            throw LilaCompileError.conformanceViolation(
+                                type: type.descriptionName,
+                                typespec: typespecDisplay,
+                                reason: "method '\(methodReq.name)' returning mutable local view cannot downgrade '@lifetime(mut \(reqSrc.paramName))' to '@lifetime(\(implSrc.paramName))'"
                             )
                         }
                         if reqSrc.isCopy && !implSrc.isCopy {

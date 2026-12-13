@@ -87,7 +87,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: "struct or object", actual: selfType.descriptionName)
             }
         }
-        ctx.lastExprProvenance = []
+        ctx.lastExprProvenance = .empty
         let targetIsPathSegment: Bool = {
             switch targetExpr {
             case .variable, .memberAccess: return true
@@ -111,18 +111,34 @@ extension LilaTypeChecker {
             try checkBorrowLocks(accessing: accessPath, through: fullExpr, isWrite: false, ctx: ctx)
         }
         let targetType = unwrapPointerPointee(rawTargetType)
+        let readOnlyBase: Bool = {
+            if case .pointer(let pk, _) = rawTargetType {
+                if pk == .isolated {
+                    if !ctx.callable.isInIsolatedMutableContext { return true }
+                } else if !pk.isMutable {
+                    return true
+                }
+            }
+            return isPathThroughDeeplyImmutablePointer(targetExpr, ctx: ctx)
+        }()
+        func projectedFieldType(_ rawFieldType: LilaType) -> LilaType {
+            if readOnlyBase, case .pointer(.local(isMutable: true), let pointee) = rawFieldType {
+                return .pointer(.local(isMutable: false), pointee)
+            }
+            return rawFieldType
+        }
         func setMemberProvenance(for fieldType: LilaType) {
-            if containsLocalType(fieldType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if containsLocalType(fieldType, ctx: ctx) {
                 if !targetProvenance.isEmpty {
                     ctx.lastExprProvenance = targetProvenance
                 } else if let p = resolveAccessPath(for: targetExpr, ctx: ctx) {
-                    let mode: BorrowLockMode = containsLocalMutPtr(fieldType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) ? .exclusive : .read
-                    ctx.lastExprProvenance = [ProvenanceRoot(path: p, mode: mode)]
+                    let mode: BorrowLockMode = containsMutableLocal(fieldType, ctx: ctx) ? .exclusive : .read
+                    ctx.lastExprProvenance = TwoComponentProvenance(inherited: [ProvenanceRoot(path: p, mode: mode)])
                 } else {
-                    ctx.lastExprProvenance = []
+                    ctx.lastExprProvenance = .empty
                 }
             } else {
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
             }
         }
         if isAbstractType(targetType, ctx: ctx) {
@@ -130,21 +146,23 @@ extension LilaTypeChecker {
             guard let fieldCap = caps.fields[member] else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
             }
-            let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldCap.type, ctx: ctx)
+            let effectiveFieldType = projectedFieldType(fieldCap.type)
+            let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(effectiveFieldType, ctx: ctx)
                 ? nil
                 : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
-            setMemberProvenance(for: fieldCap.type)
-            return (.memberAccess(target: loweredTarget, member: member), fieldCap.type, fieldIso)
+            setMemberProvenance(for: effectiveFieldType)
+            return (.memberAccess(target: loweredTarget, member: member), effectiveFieldType, fieldIso)
         }
         if let structDef = try lookupCheckedStruct(for: targetType, ctx: &ctx) {
             guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
             }
-            let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldDef.type, ctx: ctx)
+            let effectiveFieldType = projectedFieldType(fieldDef.type)
+            let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(effectiveFieldType, ctx: ctx)
                 ? nil
                 : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
-            setMemberProvenance(for: fieldDef.type)
-            return (.memberAccess(target: loweredTarget, member: member), fieldDef.type, fieldIso)
+            setMemberProvenance(for: effectiveFieldType)
+            return (.memberAccess(target: loweredTarget, member: member), effectiveFieldType, fieldIso)
         } else if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx) {
             guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
@@ -154,11 +172,12 @@ extension LilaTypeChecker {
             } else if fieldDef.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: member)
             }
-            let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(fieldDef.type, ctx: ctx)
+            let effectiveFieldType = projectedFieldType(fieldDef.type)
+            let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(effectiveFieldType, ctx: ctx)
                 ? nil
                 : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
-            setMemberProvenance(for: fieldDef.type)
-            return (.memberAccess(target: loweredTarget, member: member), fieldDef.type, fieldIso)
+            setMemberProvenance(for: effectiveFieldType)
+            return (.memberAccess(target: loweredTarget, member: member), effectiveFieldType, fieldIso)
         } else {
             throw LilaCompileError.typeMismatch(expected: "struct or object", actual: targetType.descriptionName)
         }
@@ -170,9 +189,9 @@ extension LilaTypeChecker {
         args: [LilaCallArg],
         expectedType: LilaType?,
         tryErrHint: LilaType?,
-        preCheckedTarget: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?, provenance: [ProvenanceRoot])? = nil,
+        preCheckedTarget: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?, provenance: TwoComponentProvenance)? = nil,
         preCheckedArgs: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
-        preCheckedArgProvenances: [[ProvenanceRoot]]? = nil,
+        preCheckedArgProvenances: [TwoComponentProvenance]? = nil,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         if preCheckedTarget == nil,
@@ -209,13 +228,13 @@ extension LilaTypeChecker {
         }
         let loweredTarget: LilaExpr
         let rawTargetType: LilaType
-        let receiverProvenance: [ProvenanceRoot]
+        let receiverProvenance: TwoComponentProvenance
         if let preT = preCheckedTarget {
             loweredTarget = preT.expr
             rawTargetType = preT.type
             receiverProvenance = preT.provenance
         } else {
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (lt, rt) = try checkExpr(targetExpr, expectedType: nil, ctx: &ctx)
             loweredTarget = lt
             rawTargetType = rt
@@ -305,7 +324,7 @@ extension LilaTypeChecker {
                 ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
                     ownerScopeDepth: lockDepth,
                     ownerVarName: methodName,
-                    roots: [ProvenanceRoot(path: rPath, mode: isMut ? .exclusive : .read)]
+                    provenance: TwoComponentProvenance(inherited: [ProvenanceRoot(path: rPath, mode: isMut ? .exclusive : .read)])
                 ))
             }
             let prevLocalClos = ctx.isCheckingLocalClosureArg
@@ -329,7 +348,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("'\(methodName)' callback cannot return local view '\(bRet.descriptionName)'"
                 )
             }
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let sliceMethod = isMut ? "mutSlice" : "slice"
             let sliceExpr: LilaExpr = .methodCall(
                 target: loweredTarget,
@@ -385,7 +404,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: method.isMutating,
                 returnType: method.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -401,7 +421,7 @@ extension LilaTypeChecker {
                 receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
-                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+                returnIsMutable: containsMutableLocal(method.returnType, ctx: ctx),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 targetExpr: targetExpr,
@@ -417,7 +437,7 @@ extension LilaTypeChecker {
                [LilaStdlibNames.array, LilaStdlibNames.fixedArray, LilaStdlibNames.slice, LilaStdlibNames.mutSlice].contains(colBase),
                let elemType = colArgs.first {
                 let borrowMethodsForSync: Set<String> = [
-                    "at", "atMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
+                    "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
                     "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut"
                 ]
                 if borrowMethodsForSync.contains(methodName),
@@ -426,6 +446,12 @@ extension LilaTypeChecker {
                         type: targetType,
                         syncHit: syncHit,
                         context: "via '\(methodName)'"
+                    )
+                }
+                if ["at", "atMut", "tryAt", "tryAtMut"].contains(methodName),
+                   case .pointer(.isolated, _) = elemType {
+                    throw LilaCompileError.pointerError(
+                        "cannot borrow elements of '\(targetType.descriptionName)' via '\(methodName)' because pointer-to-pointer types over 'isolated ptr' are not permitted"
                     )
                 }
                 if ["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"].contains(methodName),
@@ -522,7 +548,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: method.isMutating,
                 returnType: method.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -538,7 +565,7 @@ extension LilaTypeChecker {
                 receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
-                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+                returnIsMutable: containsMutableLocal(method.returnType, ctx: ctx),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 targetExpr: targetExpr,
@@ -557,14 +584,28 @@ extension LilaTypeChecker {
             )
         }
 
-        // 2b2. `isSome()` / `isNone()` for non-copyable `Optional<T>`
+        // 2b2. Tag predicates (`isSome`/`isNone`/`isOk`/`isErr`) & gated combinator diagnostics on Optional/Result
         if let uInfo = try lookupCheckedUnionInfo(for: targetType, ctx: &ctx),
-           uInfo.baseName == "Optional" {
-            if (methodName == "isSome" || methodName == "isNone") && uInfo.def.methods[methodName] == nil {
+           (uInfo.baseName == "Optional" || uInfo.baseName == "Result") {
+            let tagPredicates: Set<String> = (uInfo.baseName == "Optional") ? ["isSome", "isNone"] : ["isOk", "isErr"]
+            if tagPredicates.contains(methodName) && uInfo.def.methods[methodName] == nil {
                 guard args.isEmpty else {
                     throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
                 }
+                if uInfo.baseName == "Result" {
+                    ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
+                }
                 return (.methodCall(target: loweredTarget, method: methodName, args: []), .bool, nil)
+            }
+            if uInfo.def.methods[methodName] == nil {
+                let gatedMethods: Set<String> = (uInfo.baseName == "Optional")
+                    ? ["unwrapOr", "unwrapOrElse", "expect", "orElse", "filter"]
+                    : ["unwrapOr", "unwrapOrElse", "expect", "ok", "err"]
+                if gatedMethods.contains(methodName) && containsLocalType(targetType, ctx: ctx) {
+                    throw LilaCompileError.pointerError(
+                        "cannot call '\(methodName)' on '\(targetType.descriptionName)' with local payload; use 'match' instead"
+                    )
+                }
             }
         }
 
@@ -619,7 +660,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: false,
                 returnType: method.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -635,7 +677,7 @@ extension LilaTypeChecker {
                 receiverType: targetType,
                 receiverPath: recvPath,
                 receiverProvenance: receiverProvenance,
-                returnIsMutable: containsLocalMutPtr(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+                returnIsMutable: containsMutableLocal(method.returnType, ctx: ctx),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 targetExpr: targetExpr,
@@ -996,7 +1038,7 @@ extension LilaTypeChecker {
         switch method {
         case "name", "kind", "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal", "isUnion", "isNewtype",
              "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
-             "isPointerMutable", "hasDeinit", "isFrozen", "elementType", "underlyingType", "isVoid",
+             "isPointerMutable", "hasDeinit", "isNoDeinit", "isFrozen", "elementType", "underlyingType", "isVoid",
              "isConcrete", "isInvocation", "isThreadHandle", "typeOf",
              "fields", "variants", "getObjSideEffects":
             let resolvedTargetType: LilaType?
@@ -1030,7 +1072,7 @@ extension LilaTypeChecker {
             case "pointerAccess": retType = .custom("ReflectPointerAccess")
             case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal", "isUnion", "isNewtype",
                  "isFunction", "isPointer", "isArray", "isPointerMutable",
-                 "hasDeinit", "isFrozen",
+                 "hasDeinit", "isNoDeinit", "isFrozen",
                  "isVoid", "isConcrete", "isInvocation", "isThreadHandle": retType = .bool
             case "pointee", "elementType", "underlyingType", "typeOf": retType = .reflectDescriptor(.typeInfo)
             case "fields": retType = try makeReflectArrayType(.reflectDescriptor(.fieldInfo))

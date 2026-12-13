@@ -171,7 +171,7 @@ final class LilaPointerModelV2Tests: XCTestCase {
             return take p
         }
 
-        comptime fn inspectAccess<T>() -> String {
+        comptime fn inspectAccess<local? T>() -> String {
             match reflect.pointerAccess(T) {
                 ReflectPointerAccess.Single => { return "Single" }
                 ReflectPointerAccess.Multiple => { return "Multiple" }

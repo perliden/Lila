@@ -137,6 +137,91 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func checkUnionVariantArg(
+        arg: LilaCallArg,
+        fieldType: LilaType,
+        preChecked: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?,
+        preCheckedProvenance: TwoComponentProvenance?,
+        unionName: String,
+        variantName: String,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, pathInfo: (path: AccessPath?, isExclusive: Bool), provenance: TwoComponentProvenance) {
+        if arg.marker == .mut {
+            throw DiagnosticBuilder.unexpectedMutInVariant(union: unionName, variant: variantName)
+        }
+        let rawExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
+        let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
+        let argProv: TwoComponentProvenance
+        if let cached = preChecked {
+            (checkedExpr, valType, valIso) = cached
+            argProv = preCheckedProvenance ?? .empty
+        } else {
+            ctx.lastExprProvenance = .empty
+            (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
+            argProv = ctx.lastExprProvenance
+        }
+        try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
+        if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+            throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
+        }
+        if let origin = valIso {
+            throw DiagnosticBuilder.isolatedEscape(
+                origin: origin,
+                action: "cannot be stored in union variant '\(unionName).\(variantName)'"
+            )
+        }
+        try checkNoLocalInvocationEscape(rawExpr, context: "union variant '\(unionName).\(variantName)'", ctx: ctx)
+
+        let fieldIsLocal = containsLocalType(fieldType, ctx: ctx)
+        let isAddressable = isAddressablePath(arg.expr, ctx: ctx)
+        let isBorrowOnlyReborrow = (arg.marker == .none) && isAddressable && isBorrowOnlyMutableLocal(valType, ctx: ctx)
+        let argPath = resolveAccessPath(for: arg.expr, ctx: ctx)
+
+        let finalExpr: LilaExpr
+        if isBorrowOnlyReborrow && fieldIsLocal {
+            if case .pointer(let dstKind, let dstPt) = fieldType {
+                guard case .pointer(let srcKind, let srcPt) = valType, dstKind.isLocal, srcKind.isLocal else {
+                    throw LilaCompileError.pointerError(
+                        "cannot convert '\(valType.descriptionName)' to '\(fieldType.descriptionName)' in union variant '\(unionName).\(variantName)'"
+                    )
+                }
+                guard isTypeAssignable(srcPt, to: dstPt) else {
+                    throw LilaCompileError.typeMismatch(expected: fieldType.descriptionName, actual: valType.descriptionName)
+                }
+                if dstKind.isMutable && !srcKind.isMutable {
+                    throw LilaCompileError.pointerError(
+                        "cannot obtain '\(fieldType.descriptionName)' from read-only '\(valType.descriptionName)'"
+                    )
+                }
+                finalExpr = (srcKind == dstKind) ? checkedExpr : .convertPointer(kind: dstKind, expr: checkedExpr)
+            } else {
+                guard isTypeAssignable(valType, to: fieldType) else {
+                    throw LilaCompileError.typeMismatch(expected: fieldType.descriptionName, actual: valType.descriptionName)
+                }
+                finalExpr = checkedExpr
+            }
+            if let argPath {
+                try checkBorrowLocks(accessing: argPath, through: arg.expr, isWrite: containsMutableLocal(fieldType, ctx: ctx), ctx: ctx)
+            }
+        } else {
+            (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawExpr,
+                loweredValue: checkedExpr,
+                inferredType: valType,
+                targetType: fieldType,
+                isMutableBinding: true,
+                contextDesc: "union variant '\(unionName).\(variantName)'",
+                allowLocalFieldStore: fieldIsLocal,
+                ctx: &ctx
+            )
+        }
+        if !fieldIsLocal {
+            recordVariableEscape(arg.expr, type: valType, context: "union variant '\(unionName).\(variantName)'", ctx: &ctx)
+        }
+        let isExclusive = (arg.marker == .take) || (isBorrowOnlyReborrow && containsMutableLocal(fieldType, ctx: ctx))
+        return (finalExpr, (argPath, isExclusive), argProv)
+    }
+
     static func checkUnionVariantConstruction(
         unionDef: CheckedUnionDef,
         variant: LilaUnionVariant,
@@ -232,35 +317,22 @@ extension LilaTypeChecker {
             }
             var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
             var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
+            var argProvenances: [TwoComponentProvenance] = []
+            var fieldParams: [LilaParam] = []
             for i in 0..<args.count {
-                if args[i].marker == .mut {
-                    throw DiagnosticBuilder.unexpectedMutInVariant(union: unionDef.name, variant: variant.name)
-                }
                 let fieldType = argFieldTypes[i]
-                let rawExpr: LilaExpr = (args[i].marker == .take) ? .take(args[i].expr) : args[i].expr
-                let (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
-                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
-                if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                }
-                if let origin = valIso {
-                    throw DiagnosticBuilder.isolatedEscape(
-                        origin: origin,
-                        action: "cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
-                    )
-                }
-                try checkNoLocalInvocationEscape(rawExpr, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
-                let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: rawExpr,
-                    loweredValue: checkedExpr,
-                    inferredType: valType,
-                    targetType: fieldType,
-                    isMutableBinding: true,
-                    contextDesc: "union variant '\(unionDef.name).\(variant.name)'",
+                let (finalExpr, pathInfo, argProv) = try checkUnionVariantArg(
+                    arg: args[i],
+                    fieldType: fieldType,
+                    preChecked: nil,
+                    preCheckedProvenance: nil,
+                    unionName: unionDef.name,
+                    variantName: variant.name,
                     ctx: &ctx
                 )
-                recordVariableEscape(args[i].expr, type: valType, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: &ctx)
-                argPaths.append((resolveAccessPath(for: args[i].expr, ctx: ctx), args[i].marker == .take))
+                argPaths.append(pathInfo)
+                argProvenances.append(argProv)
+                fieldParams.append(LilaParam(name: "v\(i)", type: fieldType))
                 orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: finalExpr)
             }
             for i in 0..<argPaths.count {
@@ -277,6 +349,12 @@ extension LilaTypeChecker {
                 }
             }
             try ensureIsolatedPtrAllowedInContext(.custom(unionDef.name), contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
+            ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
+                params: fieldParams,
+                argExprs: args.map(\.expr),
+                argProvenances: argProvenances,
+                ctx: ctx
+            )
             return (.constructUnion(typeName: unionDef.name, variant: variant.name, args: orderedArgs), .custom(unionDef.name))
         }
 
@@ -285,7 +363,7 @@ extension LilaTypeChecker {
         if unionDef.name == "Result", explicitTypeArgs == nil, effectiveExpected == nil, let hintE = tryErrorHint {
             initialBindings["E"] = hintE
         }
-        let (bindings, preChecked) = try inferTypeArguments(
+        let (bindings, preChecked, invMeta) = try inferTypeArgumentsWithMeta(
             targetName: unionDef.name,
             typeParams: unionDef.typeParams,
             explicitTypeArgs: explicitTypeArgs,
@@ -310,40 +388,22 @@ extension LilaTypeChecker {
 
         var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
         var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
+        var argProvenances: [TwoComponentProvenance] = []
+        var fieldParams: [LilaParam] = []
         for i in 0..<args.count {
-            if args[i].marker == .mut {
-                throw DiagnosticBuilder.unexpectedMutInVariant(union: unionDef.name, variant: variant.name)
-            }
             let subFieldType = try substituteType(argFieldTypes[i], map: bindings, selfType: instantiatedType, ctx: ctx)
-            let rawExpr: LilaExpr = (args[i].marker == .take) ? .take(args[i].expr) : args[i].expr
-            let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
-            if let cached = preChecked[i] {
-                (checkedExpr, valType, valIso) = cached
-            } else {
-                (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: subFieldType.pointeeType ?? subFieldType, ctx: &ctx)
-            }
-            try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
-            if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-            }
-            if let origin = valIso {
-                throw DiagnosticBuilder.isolatedEscape(
-                    origin: origin,
-                    action: "cannot be stored in union variant '\(unionDef.name).\(variant.name)'"
-                )
-            }
-            try checkNoLocalInvocationEscape(rawExpr, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
-            let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawExpr,
-                loweredValue: checkedExpr,
-                inferredType: valType,
-                targetType: subFieldType,
-                isMutableBinding: true,
-                contextDesc: "union variant '\(unionDef.name).\(variant.name)'",
+            let (finalExpr, pathInfo, argProv) = try checkUnionVariantArg(
+                arg: args[i],
+                fieldType: subFieldType,
+                preChecked: preChecked[i],
+                preCheckedProvenance: i < invMeta.count ? invMeta[i].provenance : nil,
+                unionName: unionDef.name,
+                variantName: variant.name,
                 ctx: &ctx
             )
-            recordVariableEscape(args[i].expr, type: valType, context: "union variant '\(unionDef.name).\(variant.name)'", ctx: &ctx)
-            argPaths.append((resolveAccessPath(for: args[i].expr, ctx: ctx), args[i].marker == .take))
+            argPaths.append(pathInfo)
+            argProvenances.append(argProv)
+            fieldParams.append(LilaParam(name: "v\(i)", type: subFieldType))
             orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: finalExpr)
         }
         for i in 0..<argPaths.count {
@@ -364,70 +424,200 @@ extension LilaTypeChecker {
             try ensureTypeReady(instantiatedType, ctx: &ctx)
         }
         try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
+        ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
+            params: fieldParams,
+            argExprs: args.map(\.expr),
+            argProvenances: argProvenances,
+            ctx: ctx
+        )
         let runtimeName = mangleType(instantiatedType)
         return (.constructUnion(typeName: runtimeName, variant: variant.name, args: orderedArgs), instantiatedType)
     }
 
+    private static func makeArmProvenance(
+        from subjectProvenance: TwoComponentProvenance,
+        subjectPath: AccessPath?,
+        lockMode: BorrowLockMode,
+        addSubjectAsCursorLock: Bool
+    ) -> TwoComponentProvenance {
+        var inherited = subjectProvenance.inherited.map {
+            ProvenanceRoot(
+                path: $0.path,
+                mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
+                originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+            )
+        }
+        var cursorLocks = subjectProvenance.cursorLocks.map {
+            ProvenanceRoot(
+                path: $0.path,
+                mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
+                originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+            )
+        }
+        if let p = subjectPath {
+            let root = ProvenanceRoot(path: p, mode: lockMode)
+            if addSubjectAsCursorLock && !subjectProvenance.inherited.isEmpty {
+                cursorLocks.append(root)
+            } else {
+                inherited.append(root)
+            }
+        }
+        return TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(inherited),
+            cursorLocks: mergeProvenanceRoots(cursorLocks)
+        )
+    }
+
     static func prepareMatchArmBindings(
-        bindings: [(String, LilaType)],
+        bindings: [(name: String, type: LilaType, isMutable: Bool)],
         subjectExpr: LilaExpr,
+        subjectType: LilaType,
         subjectIso: IsolationOrigin?,
+        subjectProvenance: TwoComponentProvenance,
         effectiveSubjectType: LilaType,
         hasGuard: Bool,
         armScopeIdx: Int,
         ctx: inout CheckContext
     ) throws -> [String: LilaType] {
-        let isReadOnlyBorrow = isAddressablePath(subjectExpr, ctx: ctx) && isNonCopyable(effectiveSubjectType, ctx: ctx)
-        if !isReadOnlyBorrow, let origin = subjectIso, bindings.contains(where: { !isCopyableAndPointerFree($0.1, ctx: ctx) }) {
+        let isTakeScrutinee: Bool = {
+            if case .optionalTake = subjectExpr { return true }
+            return false
+        }()
+        let isAddressable = !isTakeScrutinee && isAddressablePath(subjectExpr, ctx: ctx)
+        let isReadOnlyViewScrutinee: Bool = {
+            if case .pointer(let pk, _) = subjectType {
+                if pk == .isolated {
+                    if !ctx.callable.isInIsolatedMutableContext { return true }
+                } else if !pk.isMutable {
+                    return true
+                }
+            }
+            return isAddressable && isPathThroughDeeplyImmutablePointer(subjectExpr, ctx: ctx)
+        }()
+        let subjectIsMutablePlace: Bool = {
+            if !isAddressable || isTakeScrutinee { return true }
+            if isReadOnlyViewScrutinee { return false }
+            if case .pointer(let pk, _) = subjectType {
+                return pk.isMutable || (pk == .isolated && ctx.callable.isInIsolatedMutableContext)
+            }
+            return isAddressablePathMutable(subjectExpr, ctx: ctx) == .ordinaryVar
+        }()
+
+        let anyOwnershipOrDeinit = hasOwnershipOrDeinit(effectiveSubjectType, ctx: ctx)
+            || bindings.contains(where: { hasOwnershipOrDeinit($0.type, ctx: ctx) })
+        let anyBorrowOnlyMutable = !anyOwnershipOrDeinit
+            && bindings.contains(where: { isBorrowOnlyMutableLocal($0.type, ctx: ctx) })
+        let anyNonCopyableBinding = bindings.contains(where: { isNonCopyable($0.type, ctx: ctx) })
+        let anyLocalBinding = bindings.contains(where: { containsLocalType($0.type, ctx: ctx) })
+
+        let isPointerScrutinee = subjectType.isPointer
+        let isConsumingMatch = anyOwnershipOrDeinit && (!isAddressable || isTakeScrutinee) && !isPointerScrutinee
+        let isReadOnlyBorrowMatch: Bool = {
+            if anyOwnershipOrDeinit && (isAddressable || isPointerScrutinee) && !isTakeScrutinee { return true }
+            if isReadOnlyViewScrutinee && (anyBorrowOnlyMutable || anyNonCopyableBinding) { return true }
+            return false
+        }()
+        let isExclusiveReborrowMatch = !anyOwnershipOrDeinit && !isReadOnlyViewScrutinee && anyBorrowOnlyMutable
+
+        if isConsumingMatch, let origin = subjectIso,
+           bindings.contains(where: { !isCopyableAndPointerFree($0.type, ctx: ctx) }) {
             throw LilaCompileError.isolationError(
                 "cannot match by value on '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') because type '\(effectiveSubjectType.descriptionName)' is non-copyable"
             )
         }
-        if !isReadOnlyBorrow && hasGuard && bindings.contains(where: { isNonCopyable($0.1, ctx: ctx) }) {
+        if isConsumingMatch && hasGuard && anyNonCopyableBinding {
             throw LilaCompileError.pointerError(
                 "cannot use an 'if' guard on a consuming 'match' arm that binds non-copyable values"
             )
         }
-        var borrowedMap: [String: LilaType] = [:]
-        if isReadOnlyBorrow {
-            if let subjPath = resolveAccessPath(for: subjectExpr, ctx: ctx) {
-                try checkBorrowLocks(accessing: subjPath, through: subjectExpr, isWrite: false, ctx: ctx)
-                ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
-                    ownerScopeDepth: armScopeIdx,
-                    ownerVarName: "__match_arm",
-                    roots: [ProvenanceRoot(path: subjPath, mode: .read)]
-                ))
+
+        for (bName, bType, bIsMutable) in bindings where bIsMutable {
+            if isReadOnlyViewScrutinee {
+                throw LilaCompileError.pointerError(
+                    "cannot bind mutable 'var' pattern '\(bName)' when matching read-only '\(subjectType.descriptionName)'"
+                )
+            }
+            if anyOwnershipOrDeinit && !isConsumingMatch {
+                throw LilaCompileError.pointerError(
+                    "cannot use 'var' pattern '\(bName)' on addressable ownership/deinit union; match yields a read-only 'view' borrow"
+                )
+            }
+            if !isConsumingMatch && !subjectIsMutablePlace
+                && (isNonCopyable(bType, ctx: ctx) || containsLocalType(bType, ctx: ctx)) {
+                throw LilaCompileError.pointerError(
+                    "cannot use 'var' pattern '\(bName)' on immutable 'let' scrutinee '\(effectiveSubjectType.descriptionName)'"
+                )
             }
         }
-        for (bName, bType) in bindings {
+
+        let armLockMode: BorrowLockMode = {
+            if isReadOnlyBorrowMatch { return .read }
+            if isExclusiveReborrowMatch { return .exclusive }
+            if bindings.contains(where: { containsMutableLocal($0.type, ctx: ctx) }) { return .exclusive }
+            return .read
+        }()
+
+        let subjPath = isAddressable ? resolveAccessPath(for: subjectExpr, ctx: ctx) : nil
+        if let subjPath, !bindings.isEmpty, (isReadOnlyBorrowMatch || isExclusiveReborrowMatch || anyLocalBinding) {
+            try checkBorrowLocks(accessing: subjPath, through: subjectExpr, isWrite: armLockMode == .exclusive, ctx: ctx)
+        }
+
+        let armLockProv: TwoComponentProvenance = {
+            guard !bindings.isEmpty,
+                  (isReadOnlyBorrowMatch || isExclusiveReborrowMatch || anyLocalBinding || isConsumingMatch) else {
+                return .empty
+            }
+            return makeArmProvenance(
+                from: subjectProvenance,
+                subjectPath: subjPath,
+                lockMode: armLockMode,
+                addSubjectAsCursorLock: anyBorrowOnlyMutable || isExclusiveReborrowMatch || !subjectProvenance.inherited.isEmpty
+            )
+        }()
+
+        BorrowLockValidator.recordLock(
+            ownerScopeDepth: armScopeIdx,
+            ownerVarName: "__match_arm",
+            provenance: armLockProv,
+            ctx: &ctx
+        )
+
+        var borrowedMap: [String: LilaType] = [:]
+        for (bName, bType, bIsMutable) in bindings {
             let bindType: LilaType
             let bindIso: IsolationOrigin?
             let isBorrowed: Bool
-            if isReadOnlyBorrow && isNonCopyable(bType, ctx: ctx) {
+            if isReadOnlyBorrowMatch && (isNonCopyable(bType, ctx: ctx) || containsMutableLocal(bType, ctx: ctx)) {
                 if let syncHit = containsSyncPtr(bType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "cannot borrow '\(syncHit)' as 'view' in 'match'"
                     )
                 }
-                bindType = .pointer(.local(isMutable: false), bType)
+                if case .pointer(.local(isMutable: true), let pt) = bType {
+                    bindType = .pointer(.local(isMutable: false), pt)
+                } else {
+                    bindType = .pointer(.local(isMutable: false), bType)
+                }
                 bindIso = subjectIso
                 isBorrowed = true
                 borrowedMap[bName] = bindType
             } else {
                 bindType = bType
                 bindIso = nil
-                isBorrowed = false
+                isBorrowed = containsLocalType(bType, ctx: ctx)
             }
+            let bindProv = containsLocalType(bindType, ctx: ctx) ? armLockProv : .empty
             ctx.program.env.scopes[armScopeIdx].variables[bName] = CheckedVarBinding(
                 type: bindType,
-                isMutable: false,
+                isMutable: bIsMutable,
+                localProvenance: bindProv,
                 isolationOrigin: bindIso,
                 containsLocalAccess: isBorrowed
             )
             ctx.program.strictness.registerLocal(
                 scopeDepth: armScopeIdx,
                 name: bName,
-                isMutable: false,
+                isMutable: bIsMutable,
                 isEntryGlobal: false,
                 type: bindType,
                 level: ctx.callable.strictness,
@@ -442,8 +632,15 @@ extension LilaTypeChecker {
         arms: [LilaMatchArm],
         ctx: inout CheckContext
     ) throws -> LilaStmt {
+        ctx.lastExprProvenance = .empty
         let (loweredSubject, subjectType, subjectIso) = try checkExprFull(subjectExpr, expectedType: nil, ctx: &ctx)
-        let effectiveSubjectType = (subjectType.pointerKind == .isolated ? subjectType.pointeeType ?? subjectType : subjectType)
+        let subjectProvenance = ctx.lastExprProvenance
+        let effectiveSubjectType: LilaType = {
+            if case .pointer(let pk, let pt) = subjectType, !pk.isSync {
+                return pt
+            }
+            return subjectType
+        }()
         let isResultMatch = LilaStrictnessTracker.isResultType(effectiveSubjectType)
         if isResultMatch {
             ctx.program.strictness.consumeResultValueIfVariable(subjectExpr, env: ctx.program.env)
@@ -495,7 +692,9 @@ extension LilaTypeChecker {
                 borrowedBindings = try prepareMatchArmBindings(
                     bindings: bindings,
                     subjectExpr: subjectExpr,
+                    subjectType: subjectType,
                     subjectIso: subjectIso,
+                    subjectProvenance: subjectProvenance,
                     effectiveSubjectType: effectiveSubjectType,
                     hasGuard: arm.guardExpr != nil,
                     armScopeIdx: armScopeIdx,
@@ -578,7 +777,7 @@ extension LilaTypeChecker {
         isTopLevel: Bool,
         seenBindings: inout Set<String>,
         ctx: inout CheckContext
-    ) throws -> (LilaPattern, [(String, LilaType)]) {
+    ) throws -> (LilaPattern, [(name: String, type: LilaType, isMutable: Bool)]) {
         switch pattern {
         case .wildcard:
             return (.wildcard, [])
@@ -624,7 +823,17 @@ extension LilaTypeChecker {
                 throw LilaCompileError.duplicateVariable(name)
             }
             seenBindings.insert(name)
-            return (.binding(name), [(name, expectedType)])
+            return (.binding(name), [(name: name, type: expectedType, isMutable: false)])
+
+        case .mutableBinding(let name):
+            if isTopLevel {
+                throw LilaCompileError.pointerError("'var' pattern binding is only allowed inside a union variant subpattern")
+            }
+            if seenBindings.contains(name) {
+                throw LilaCompileError.duplicateVariable(name)
+            }
+            seenBindings.insert(name)
+            return (.mutableBinding(name), [(name: name, type: expectedType, isMutable: true)])
 
         case .identifier(let name):
             if isTopLevel {
@@ -658,7 +867,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.duplicateVariable(name)
                 }
                 seenBindings.insert(name)
-                return (.binding(name), [(name, expectedType)])
+                return (.binding(name), [(name: name, type: expectedType, isMutable: false)])
             }
 
         case .variant(let qualifier, let vName, let subpatterns):
@@ -683,7 +892,7 @@ extension LilaTypeChecker {
                 )
             }
             var loweredSubs: [LilaPattern] = []
-            var allBindings: [(String, LilaType)] = []
+            var allBindings: [(name: String, type: LilaType, isMutable: Bool)] = []
             for (subpat, field) in zip(subpatterns, variant.fields) {
                 let (loweredSub, subBindings) = try checkPattern(
                     subpat,
@@ -701,7 +910,7 @@ extension LilaTypeChecker {
 
     static func isIrrefutable(_ pattern: LilaPattern) -> Bool {
         switch pattern {
-        case .wildcard, .binding, .identifier:
+        case .wildcard, .binding, .mutableBinding, .identifier:
             return true
         case .variant, .intLiteral, .boolLiteral, .stringLiteral:
             return false
@@ -841,7 +1050,7 @@ extension LilaTypeChecker {
             switch mRow[0] {
             case .variant(_, let name, let subs):
                 return name == vName ? (subs + rest) : nil
-            case .wildcard, .binding, .identifier:
+            case .wildcard, .binding, .mutableBinding, .identifier:
                 return Array(repeating: LilaPattern.wildcard, count: arity) + rest
             case .intLiteral, .boolLiteral, .stringLiteral:
                 return nil
@@ -903,20 +1112,22 @@ extension LilaTypeChecker {
         switch type {
         case .function, .invocation, .threadHandle:
             return true
+        case .buffer(let elem), .localComposite(let elem):
+            return containsFunctionType(elem, env: env, visited: &visited)
+        case .pointer(_, let pointee):
+            return containsFunctionType(pointee, env: env, visited: &visited)
         case .custom, .generic:
             guard visited.insert(type).inserted else { return false }
             switch resolveNominalInfo(type, env: env) {
+            case .alias(let aliasT):
+                return containsFunctionType(aliasT, env: env, visited: &visited)
             case .newtype(_, let baseRuntimeType):
                 return containsFunctionType(baseRuntimeType, env: env, visited: &visited)
             case .nominal(_, let fieldTypes):
                 return fieldTypes.contains { containsFunctionType($0, env: env, visited: &visited) }
-            case .alias, .activeTypeParam, .none:
+            case .activeTypeParam, .none:
                 return false
             }
-        case .buffer(let elem):
-            return containsFunctionType(elem, env: env, visited: &visited)
-        case .pointer(_, let pointee):
-            return containsFunctionType(pointee, env: env, visited: &visited)
         default:
             return false
         }
@@ -941,6 +1152,8 @@ extension LilaTypeChecker {
             return "_"
         case .identifier(let n), .binding(let n):
             return n
+        case .mutableBinding(let n):
+            return "var \(n)"
         case .intLiteral(let v):
             return String(v)
         case .boolLiteral(let b):

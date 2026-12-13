@@ -142,19 +142,19 @@ extension LilaTypeChecker {
         }
 
         static func checkProvenancePaths(
-            _ roots: [ProvenanceRoot],
+            _ provenance: TwoComponentProvenance,
             through expr: LilaExpr? = nil,
             isWrite: Bool,
             ctx: CheckContext
         ) throws {
-            for root in roots where root.path.rootScopeDepth != tempRootDepth {
+            for root in provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
                 try checkAccess(to: root.path, through: expr, isWrite: isWrite, ctx: ctx)
             }
         }
 
         static func checkCallSiteExclusivity(
             receiverPath: AccessPath?,
-            receiverProvenance: [ProvenanceRoot] = [],
+            receiverProvenance: TwoComponentProvenance = .empty,
             receiverCapability: BorrowCapability,
             args: [CallAccessRecord],
             calleeEffects: LilaEffectSet,
@@ -168,6 +168,22 @@ extension LilaTypeChecker {
                 calleeEffects: calleeEffects,
                 ctx: ctx
             )
+        }
+
+        static func recordLock(
+            ownerScopeDepth: Int,
+            ownerVarName: String,
+            ownerPath: AccessPath? = nil,
+            provenance: TwoComponentProvenance,
+            ctx: inout CheckContext
+        ) {
+            guard !provenance.isEmpty else { return }
+            ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
+                ownerScopeDepth: ownerScopeDepth,
+                ownerVarName: ownerVarName,
+                ownerPath: ownerPath,
+                provenance: provenance
+            ))
         }
 
         static func recordLock(

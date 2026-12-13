@@ -107,7 +107,8 @@ extension LilaTypeChecker {
             let loweredDeinit: [LilaStmt]?
             do {
                 for f in monoFields {
-                    let pos: PointerTypePosition = stDef.isLocal
+                    let allowLocalHere = stDef.isLocal || stDef.typeParams.contains(where: \.allowsLocal)
+                    let pos: PointerTypePosition = allowLocalHere
                         ? .localField(owner: type.descriptionName, name: f.name)
                         : .field(owner: type.descriptionName, name: f.name)
                     try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
@@ -137,7 +138,7 @@ extension LilaTypeChecker {
                         ctx.callable.syncObjectName = nil
                         ctx.callable.isInsideSyncContext = false
                         ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
-                        ctx.callable.activeTypeParams = [:]
+                        ctx.bindTypeParams([], clearExisting: true)
                         ctx.callable.associatedTypes = [:]
                         ctx.callable.returnType = .void
                         ctx.callable.objectType = nil
@@ -188,6 +189,11 @@ extension LilaTypeChecker {
 
         if let uDef = ctx.program.env.lookupUnion(baseName), !uDef.typeParams.isEmpty {
             try verifyTypeArgsAgainstParams(name: baseName, typeParams: uDef.typeParams, args: args, selfType: type, ctx: ctx)
+            if isUnionRecursive(baseName, env: ctx.program.env) && containsLocalType(type, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "recursive union '\(type.descriptionName)' cannot be instantiated with a local type"
+                )
+            }
             let hasMembers = !uDef.rawMethods.isEmpty || !uDef.rawOperators.isEmpty
             if ctx.program.deferFunctionConstants && hasMembers {
                 ctx.program.didDeferInstantiation = true
@@ -222,15 +228,46 @@ extension LilaTypeChecker {
                 subAssoc[k] = try substituteType(v, map: map, selfType: type, ctx: ctx)
             }
 
-            let skipAllBuiltInMethods = uDef.isBuiltIn && args.contains(where: { isNonCopyable($0, ctx: ctx) || containsComptimeOnlyType($0) })
+            let skipAllBuiltInMethods = uDef.isBuiltIn && args.contains(where: { containsComptimeOnlyType($0) })
             let isResultVoidT = uDef.isBuiltIn && baseName == "Result" && args.count >= 1 && (args[0] == .void || ctx.program.env.eraseToRuntimeType(args[0]) == .void)
-            let allowedResultVoidMethods: Set<String> = ["isOk", "isErr", "err"]
+            func shouldSkipBuiltInMethod(_ methodName: String) -> Bool {
+                guard uDef.isBuiltIn else { return false }
+                let tArg = args.count >= 1 ? args[0] : .void
+                let eArg = args.count >= 2 ? args[1] : .void
+                let tRestricted = isNonCopyable(tArg, ctx: ctx) || containsLocalType(tArg, ctx: ctx)
+                let eRestricted = isNonCopyable(eArg, ctx: ctx) || containsLocalType(eArg, ctx: ctx)
+                if baseName == "Optional" {
+                    switch methodName {
+                    case "isSome", "isNone":
+                        return isNonCopyable(tArg, ctx: ctx)
+                    case "unwrapOr", "unwrapOrElse", "expect", "orElse", "filter":
+                        return tRestricted
+                    default:
+                        return tRestricted
+                    }
+                }
+                if baseName == "Result" {
+                    switch methodName {
+                    case "isOk", "isErr":
+                        return args.contains(where: { isNonCopyable($0, ctx: ctx) })
+                    case "unwrapOr", "expect", "ok":
+                        return isResultVoidT || tRestricted
+                    case "unwrapOrElse":
+                        return isResultVoidT || tRestricted || eRestricted
+                    case "err":
+                        return eRestricted
+                    default:
+                        return tRestricted || eRestricted
+                    }
+                }
+                return args.contains(where: { isNonCopyable($0, ctx: ctx) })
+            }
 
             var subMethodMap: [String: LilaObjectMethod] = [:]
             var subMethodList: [LilaObjectMethod] = []
             if !skipAllBuiltInMethods {
                 for m in uDef.rawMethods {
-                    if isResultVoidT && !allowedResultVoidMethods.contains(m.name) {
+                    if shouldSkipBuiltInMethod(m.name) {
                         continue
                     }
                     let oldPrefix = "\(uDef.name).\(m.name).where"
@@ -298,8 +335,13 @@ extension LilaTypeChecker {
             let loweredMethods: [LilaObjectMethod]
             let loweredOpMethods: [LilaObjectMethod]
             do {
+                let unionAllowsLocalField = uDef.typeParams.contains(where: \.allowsLocal)
                 for v in monoVariants {
                     for f in v.fields {
+                        let pos: PointerTypePosition = unionAllowsLocalField
+                            ? .localField(owner: "\(type.descriptionName).\(v.name)", name: f.name)
+                            : .field(owner: "\(type.descriptionName).\(v.name)", name: f.name)
+                        try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
                         if !uDef.isBuiltIn,
                            let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                             throw DiagnosticBuilder.cannotStoreSyncPtr(
@@ -330,7 +372,7 @@ extension LilaTypeChecker {
                     (loweredMethods, loweredOpMethods) = try ctx.withMonomorphizedBody {
                         ctx -> ([LilaObjectMethod], [LilaObjectMethod]) in
                         ctx.callable.isCheckingConfinedGenericContainer = hasConfinedArgs
-                        ctx.callable.activeTypeParams = [:]
+                        ctx.bindTypeParams([], clearExisting: true)
                         ctx.callable.associatedTypes = subAssoc
                         ctx.callable.isInComptimeContext = isComptimeOnlyMono
                         ctx.callable.enclosingLocalSelfContext = false
@@ -356,7 +398,7 @@ extension LilaTypeChecker {
                             ctx.callable.selfType = type
                             ctx.callable.selfMode = .readOnly
                             ctx.flow.resetForCallable()
-                            ctx.lastExprProvenance = []
+                            ctx.lastExprProvenance = .empty
                             ctx.callable.lifetime = effectiveLifetimeSources(
                                 explicit: m.annotations.lifetime,
                                 isMethod: true,
@@ -408,7 +450,7 @@ extension LilaTypeChecker {
                             ctx.callable.selfMode = nil
                             ctx.flow.resetForCallable()
                             ctx.callable.isInStructDeinit = false
-                            ctx.lastExprProvenance = []
+                            ctx.lastExprProvenance = .empty
                             ctx.callable.lifetime = nil
                             ctx.callable.isPure = opDecl.annotations.isPure || uIsPure
                             ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDecl.annotations.effectiveEffects(default: uDefault)
@@ -608,7 +650,7 @@ extension LilaTypeChecker {
             do {
                 (loweredFields, loweredInit, loweredDeinit, loweredMethods, loweredOpMethods) = try ctx.withMonomorphizedBody {
                     ctx -> ([LilaObjectField], LilaObjectInit?, LilaObjectDeinit?, [LilaObjectMethod], [LilaObjectMethod]) in
-                    ctx.callable.activeTypeParams = [:]
+                    ctx.bindTypeParams([], clearExisting: true)
                     ctx.callable.associatedTypes = subAssoc
                     ctx.callable.isCheckingConfinedGenericContainer = !objDef.isIsolated && args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
                     ctx.callable.isInComptimeContext = isComptimeOnlyMono
@@ -624,7 +666,8 @@ extension LilaTypeChecker {
 
                     var fieldsOut: [LilaObjectField] = []
                     for field in subFields {
-                        let pos: PointerTypePosition = objDef.isLocal
+                        let allowLocalHere = objDef.isLocal || objDef.typeParams.contains(where: \.allowsLocal)
+                        let pos: PointerTypePosition = allowLocalHere
                             ? .localField(owner: type.descriptionName, name: field.name)
                             : .field(owner: type.descriptionName, name: field.name)
                         try validatePointerType(field.type, position: pos, isTake: false, ctx: ctx)
@@ -733,7 +776,7 @@ extension LilaTypeChecker {
                         ctx.callable.selfMode = .initializing
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
-                        ctx.lastExprProvenance = []
+                        ctx.lastExprProvenance = .empty
                         ctx.callable.lifetime = nil
                         ctx.callable.isPure = initDef.annotations.isPure || objIsPure
                         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
@@ -791,7 +834,7 @@ extension LilaTypeChecker {
                         ctx.callable.selfMode = .deinitializing
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
-                        ctx.lastExprProvenance = []
+                        ctx.lastExprProvenance = .empty
                         ctx.callable.lifetime = nil
                         ctx.callable.isPure = deinitDef.annotations.isPure || objIsPure
                         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : deinitDef.annotations.effectiveEffects(default: objDefault)
@@ -820,9 +863,12 @@ extension LilaTypeChecker {
                         }
                         if containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
                             skipped.formUnion([
-                                "at", "atMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
+                                "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
                                 "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut"
                             ])
+                        }
+                        if case .pointer(.isolated, _) = elemType {
+                            skipped.formUnion(["at", "atMut", "tryAt", "tryAtMut"])
                         }
                         return skipped
                     }()
@@ -872,7 +918,7 @@ extension LilaTypeChecker {
                         ctx.callable.selfMode = m.isMutating ? .mutating : .readOnly
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
-                        ctx.lastExprProvenance = []
+                        ctx.lastExprProvenance = .empty
                         ctx.callable.lifetime = effectiveLifetimeSources(
                             explicit: m.annotations.lifetime,
                             isMethod: true,
@@ -933,7 +979,7 @@ extension LilaTypeChecker {
                         ctx.callable.selfMode = nil
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
-                        ctx.lastExprProvenance = []
+                        ctx.lastExprProvenance = .empty
                         ctx.callable.lifetime = nil
                         ctx.callable.isPure = opDecl.annotations.isPure || objIsPure
                         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDecl.annotations.effectiveEffects(default: objDefault)
@@ -1043,6 +1089,10 @@ extension LilaTypeChecker {
         return sig.params.allSatisfy { allowsVoidInParam($0.type) } && allowsVoidInReturnOrContainer(sig.returnType)
     }
 
+    private static func isNominalTypeDecl(_ name: String, env: LilaTypeEnv) -> Bool {
+        env.lookupStruct(name) != nil || env.lookupUnion(name) != nil || env.lookupObject(name) != nil
+    }
+
     static func verifyTypeArgsAgainstParams(
         name: String,
         typeParams: [LilaTypeParam],
@@ -1066,6 +1116,20 @@ extension LilaTypeChecker {
         }
         for (i, tp) in typeParams.enumerated() {
             try verifyGenericArg(tp, arg: args[i], map: map, ctx: ctx)
+            if tp.kind == .type {
+                if !tp.allowsLocal && containsLocalType(args[i], ctx: ctx) {
+                    throw LilaCompileError.pointerError(
+                        "local type '\(args[i].descriptionName)' cannot be passed to escapable-only type parameter '\(tp.name)' of '\(name)'"
+                    )
+                }
+                let builtInSyncContainers: Set<String> = ["Optional", "Result", LilaStdlibNames.array, LilaStdlibNames.fixedArray]
+                if tp.allowsLocal && !builtInSyncContainers.contains(name) && isNominalTypeDecl(name, env: ctx.program.env),
+                   let syncHit = containsSyncPtr(args[i], env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw LilaCompileError.pointerError(
+                        "user-defined generic '\(name)' cannot instantiate '<local? \(tp.name)>' with '\(syncHit)'"
+                    )
+                }
+            }
             if tp.kind == .type, let constraint = tp.constraint {
                 let subConstraint = substituteTypespecExprRaw(constraint, map: map, selfType: selfType)
                 if !typeSatisfies(args[i], subConstraint, ctx: ctx) {
@@ -1400,8 +1464,34 @@ extension LilaTypeChecker {
             for (k, v) in uDef.associatedTypes {
                 subAssoc[k] = try substituteType(v, map: map, selfType: type, ctx: ctx)
             }
+            let isResultVoidT = uDef.isBuiltIn && baseName == "Result" && args.count >= 1
+                && (args[0] == .void || ctx.program.env.eraseToRuntimeType(args[0]) == .void)
+            let tArgAbstract = args.count >= 1 ? args[0] : .void
+            let eArgAbstract = args.count >= 2 ? args[1] : .void
+            let tRestrictedAbs = isNonCopyable(tArgAbstract, ctx: ctx) || containsLocalType(tArgAbstract, ctx: ctx)
+            let eRestrictedAbs = isNonCopyable(eArgAbstract, ctx: ctx) || containsLocalType(eArgAbstract, ctx: ctx)
             var subMethodMap: [String: LilaObjectMethod] = [:]
             for (mName, m) in uDef.methods {
+                if uDef.isBuiltIn && baseName == "Optional" {
+                    if (mName == "isSome" || mName == "isNone") {
+                        if isNonCopyable(tArgAbstract, ctx: ctx) { continue }
+                    } else if tRestrictedAbs {
+                        continue
+                    }
+                } else if uDef.isBuiltIn && baseName == "Result" {
+                    switch mName {
+                    case "isOk", "isErr":
+                        if args.contains(where: { isNonCopyable($0, ctx: ctx) }) { continue }
+                    case "unwrapOr", "expect", "ok":
+                        if isResultVoidT || tRestrictedAbs { continue }
+                    case "unwrapOrElse":
+                        if isResultVoidT || tRestrictedAbs || eRestrictedAbs { continue }
+                    case "err":
+                        if eRestrictedAbs { continue }
+                    default:
+                        if tRestrictedAbs || eRestrictedAbs { continue }
+                    }
+                }
                 let p = try m.params.map {
                     LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTake: $0.isTake)
                 }
@@ -1456,7 +1546,7 @@ extension LilaTypeChecker {
         var origin: InvocationOrigin?
         var isAbstract: Bool
         var containsLocal: Bool
-        var provenance: [ProvenanceRoot] = []
+        var provenance: TwoComponentProvenance = .empty
     }
 
     static func unwrapTakesForDeferredEval(_ expr: LilaExpr) -> (expr: LilaExpr, movedVarName: String?) {
@@ -1543,6 +1633,7 @@ extension LilaTypeChecker {
         let loweredArgs: [LilaCallArg]
         var argIsLocalTainted = false
         var invProvenance: [ProvenanceRoot] = []
+        var invCursorLocks: [ProvenanceRoot] = []
 
         let expectedInvReturn: LilaType? = {
             if let exp = expectedType {
@@ -1567,7 +1658,8 @@ extension LilaTypeChecker {
             )
             for (i, meta) in invMeta.enumerated() {
                 if meta.containsLocal { argIsLocalTainted = true }
-                invProvenance.append(contentsOf: meta.provenance)
+                invProvenance.append(contentsOf: meta.provenance.inherited)
+                invCursorLocks.append(contentsOf: meta.provenance.cursorLocks)
                 if i < subParams.count && i < rawArgs.count,
                    let pk = subParams[i].type.pointerKind, pk.isLocal,
                    let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
@@ -1600,7 +1692,7 @@ extension LilaTypeChecker {
                 }
             }
             var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = []
-            var preCheckedProvenances: [[ProvenanceRoot]] = []
+            var preCheckedProvenances: [TwoComponentProvenance] = []
             preChecked.reserveCapacity(rawArgs.count)
             preCheckedProvenances.reserveCapacity(rawArgs.count)
             for (i, arg) in rawArgs.enumerated() {
@@ -1612,7 +1704,7 @@ extension LilaTypeChecker {
                     try PureReadConditionValidator.forbidMutArgument(paramName: p.name, ctx: ctx)
                 }
                 let expectedArgT = p.type.pointeeType ?? p.type
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 let (cExpr, cType, cIso): (LilaExpr, LilaType, IsolationOrigin?)
                 if arg.marker == .take && sig.params[i].isTake && isOptionalSinglePtr(sig.params[i].type) != nil {
                     let (optExpr, optType) = try checkOptionalTake(targetExpr: arg.expr, expectedType: sig.params[i].type, ctx: &ctx)
@@ -1653,11 +1745,12 @@ extension LilaTypeChecker {
             )
             loweredArgs = checkedArgs
             for (i, param) in sig.params.enumerated() {
-                invProvenance.append(contentsOf: argProvenances[i])
+                invProvenance.append(contentsOf: argProvenances[i].inherited)
+                invCursorLocks.append(contentsOf: argProvenances[i].cursorLocks)
                 if let pk = param.type.pointerKind, pk.isLocal,
                    let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
                     invProvenance.append(ProvenanceRoot(path: argPath, mode: pk.isMutable ? .exclusive : .read))
-                } else if param.isMutable && containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+                } else if param.isMutable && containsLocalType(param.type, ctx: ctx),
                           let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
                     invProvenance.append(ProvenanceRoot(path: argPath, mode: .exclusive))
                 }
@@ -1677,7 +1770,8 @@ extension LilaTypeChecker {
             )
             for (i, meta) in invMeta.enumerated() {
                 if meta.containsLocal { argIsLocalTainted = true }
-                invProvenance.append(contentsOf: meta.provenance)
+                invProvenance.append(contentsOf: meta.provenance.inherited)
+                invCursorLocks.append(contentsOf: meta.provenance.cursorLocks)
                 if i < subParams.count && i < rawArgs.count,
                    let pk = subParams[i].type.pointerKind, pk.isLocal,
                    let argPath = resolveAccessPath(for: rawArgs[i].expr, ctx: ctx) {
@@ -1748,7 +1842,10 @@ extension LilaTypeChecker {
         ctx.lastExprInvocationOrigin = .unique(desc)
         ctx.lastExprContainsLocalAccess = containsLocal
         ctx.lastExprIsAbstractComptimeInvocation = false
-        ctx.lastExprProvenance = mergeProvenanceRoots(invProvenance)
+        ctx.lastExprProvenance = TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(invProvenance),
+            cursorLocks: mergeProvenanceRoots(invCursorLocks)
+        )
 
         let resultType = LilaType.pointer(
             .single(isMutable: false),

@@ -179,7 +179,7 @@ extension ModuleResolutionContext {
                 let resC = try tp.constraint.map {
                     try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams)
                 }
-                return LilaTypeParam(name: tp.name, constraint: resC, kind: .type)
+                return LilaTypeParam(name: tp.name, constraint: resC, kind: .type, allowsLocal: tp.allowsLocal)
             case .comptimeValue(let declared):
                 let rt = try resolveType(declared, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: innerTypeParams, assocNames: [])
                 return LilaTypeParam(name: tp.name, kind: .comptimeValue(rt))

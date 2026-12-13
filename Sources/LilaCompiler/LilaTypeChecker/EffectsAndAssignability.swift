@@ -286,13 +286,13 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         guard let lifetime = annotations.lifetime else { return }
-        if !containsLocalType(returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+        if !containsLocalType(returnType, ctx: ctx),
            returnType != .localComposite(.selfType) {
             throw LilaCompileError.invalidAnnotation(
                 "'@lifetime(...)' on '\(callableName)' requires a 'local' return type, found '\(returnType.descriptionName)'"
             )
         }
-        let returnIsMutable = containsLocalMutPtr(returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        let returnIsMutable = containsMutableLocal(returnType, ctx: ctx)
         if lifetime.contains(where: { $0.isImmortal }) {
             guard lifetime.count == 1 else {
                 throw LilaCompileError.invalidAnnotation(
@@ -314,11 +314,12 @@ extension LilaTypeChecker {
                     )
                 }
                 if src.isCopy {
-                    guard selfIsLocal else {
+                    let selfIsPotentiallyLocal = selfIsLocal || (ctx.callable.selfType.map { containsLocalType($0, ctx: ctx) } ?? false)
+                    guard selfIsPotentiallyLocal else {
                         throw LilaCompileError.pointerError("'@lifetime(copy self)' on '\(callableName)' is only valid on a 'local' type"
                         )
                     }
-                    sourceIsMutable = isMutating
+                    sourceIsMutable = isMutating && (ctx.callable.selfType.map { containsMutableLocal($0, ctx: ctx) } ?? true)
                 } else if src.isMutable && !isMutating {
                     throw LilaCompileError.pointerError("'@lifetime(mut self)' on '\(callableName)' requires a 'mutating fn'"
                     )
@@ -336,15 +337,15 @@ extension LilaTypeChecker {
                 let paramIsMutable: Bool = {
                     if param.isMutable { return true }
                     if let pk = param.type.pointerKind, pk.isMutable { return true }
-                    return containsLocalMutPtr(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                    return containsMutableLocal(param.type, ctx: ctx)
                 }()
                 if src.isCopy {
-                    let isLocalParam = containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                    let isLocalParam = containsLocalType(param.type, ctx: ctx)
                     guard isLocalParam else {
                         throw LilaCompileError.pointerError("'@lifetime(copy \(src.paramName))' on '\(callableName)' requires '\(src.paramName)' to have a 'view' or 'mut' local borrow type"
                         )
                     }
-                    sourceIsMutable = paramIsMutable
+                    sourceIsMutable = containsMutableLocal(param.type, ctx: ctx)
                 } else if src.isMutable {
                     guard paramIsMutable else {
                         throw LilaCompileError.pointerError("'@lifetime(mut \(src.paramName))' on '\(callableName)' requires a mutable pointer or 'var' local view parameter"

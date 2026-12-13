@@ -545,7 +545,7 @@ extension LilaTypeChecker {
             bodyCtx.callable.selfMode = nil
             bodyCtx.callable.enclosingLocalSelfContext = hadLocalSelf
             bodyCtx.callable.isInStructDeinit = false
-            bodyCtx.lastExprProvenance = []
+            bodyCtx.lastExprProvenance = .empty
             bodyCtx.callable.lifetime = nil
             bodyCtx.isCheckingLocalClosureArg = false
             bodyCtx.readOnlyConditionContext = nil
@@ -592,6 +592,7 @@ extension LilaTypeChecker {
             let bodyScopeIdx = bodyCtx.program.env.scopes.count - 1
             bodyCtx.callable.scopeDepth = bodyScopeIdx
             bodyCtx.callable.paramNames = Set(resolvedParams.map(\.name))
+            bodyCtx.callable.params = resolvedParams
             bodyCtx.callable.paramScopeDepth = bodyScopeIdx
 
             // Bind captures first (params shadow or conflict already checked)

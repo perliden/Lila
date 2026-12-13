@@ -27,7 +27,7 @@ extension LilaTypeChecker {
                 ctx.callable.isInsideStdlib = true
             }
             if !def.typeParams.isEmpty {
-                for tp in def.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                ctx.bindTypeParams(def.typeParams)
             }
             let selfType: LilaType = def.typeParams.isEmpty
                 ? .custom(name)
@@ -52,14 +52,15 @@ extension LilaTypeChecker {
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = .readOnly
                 ctx.flow.resetForCallable()
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: methodDef.annotations.lifetime,
                     isMethod: true,
                     isMutatingMethod: false,
                     returnType: methodDef.returnType,
                     env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
                 )
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.isInComptimeBlockOrExpr = false
@@ -106,7 +107,7 @@ extension LilaTypeChecker {
                 ctx.callable.isolatedObjectName = nil
                 ctx.callable.isInIsolatedMutableContext = false
                 ctx.flow.resetForCallable()
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.isInComptimeBlockOrExpr = false
@@ -175,7 +176,7 @@ extension LilaTypeChecker {
                 ctx.callable.isInsideStdThreadsModule = true
             }
             if !def.typeParams.isEmpty {
-                for tp in def.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                ctx.bindTypeParams(def.typeParams)
             }
             let selfType: LilaType = def.typeParams.isEmpty
                 ? .custom(name)
@@ -199,7 +200,8 @@ extension LilaTypeChecker {
                     enclosingDisplayName: name
                 )
                 let savedTPs = ctx.callable.activeTypeParams
-                ctx.callable.activeTypeParams = [:]
+                let savedLocalTPs = ctx.callable.localTypeParams
+                ctx.bindTypeParams([], clearExisting: true)
                 let loweredWhere = try checkStatementListWithDeclarations(
                     def.whereDecls,
                     isTopLevelProgram: false,
@@ -207,6 +209,7 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
                 ctx.callable.activeTypeParams = savedTPs
+                ctx.callable.localTypeParams = savedLocalTPs
                 ctx.whereCheckContext = nil
                 ctx.whereCaptureGuard = nil
                 let whereInternalMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: objWhereScopeIdx) ?? []
@@ -298,7 +301,7 @@ extension LilaTypeChecker {
                 ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
                 ctx.callable.isInIsolatedMutableContext = def.isIsolated
                 ctx.flow.resetForCallable()
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.isInComptimeBlockOrExpr = false
@@ -352,7 +355,7 @@ extension LilaTypeChecker {
                 ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
                 ctx.callable.isInIsolatedMutableContext = def.isIsolated
                 ctx.flow.resetForCallable()
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.enclosingLocalSelfContext = false
@@ -392,14 +395,15 @@ extension LilaTypeChecker {
                 ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
                 ctx.callable.isInIsolatedMutableContext = def.isIsolated && methodDef.isMutating
                 ctx.flow.resetForCallable()
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: methodDef.annotations.lifetime,
                     isMethod: true,
                     isMutatingMethod: methodDef.isMutating,
                     returnType: methodDef.returnType,
                     env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
                 )
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.isInComptimeBlockOrExpr = false
@@ -463,7 +467,7 @@ extension LilaTypeChecker {
                 ctx.callable.isolatedObjectName = nil
                 ctx.callable.isInIsolatedMutableContext = false
                 ctx.flow.resetForCallable()
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
                 ctx.callable.isInStructDeinit = false
                 ctx.callable.isInComptimeBlockOrExpr = false

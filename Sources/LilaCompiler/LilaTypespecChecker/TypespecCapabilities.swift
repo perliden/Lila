@@ -215,15 +215,17 @@ extension LilaTypeChecker {
     static func satisfiesNoDeinit(
         _ type: LilaType,
         env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
     ) -> Bool {
-        satisfiesNoDeinit(type, source: .env(env), activeTypeParams: activeTypeParams)
+        satisfiesNoDeinit(type, source: .env(env), activeTypeParams: activeTypeParams, localTypeParams: localTypeParams)
     }
 
     static func satisfiesNoDeinit(
         _ type: LilaType,
         source: NominalLookupSource,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
     ) -> Bool {
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
@@ -233,7 +235,7 @@ extension LilaTypeChecker {
                  .float32, .float64, .string, .bool, .void,
                  .constant, .reflectDescriptor, .function:
                 return .skip
-            case .invocation, .threadHandle, .inferred, .associated, .selfType:
+            case .invocation, .threadHandle, .inferred, .associated, .selfType, .localComposite:
                 return .stop(false)
             case .pointer(let kind, let inner):
                 switch kind {
@@ -244,28 +246,32 @@ extension LilaTypeChecker {
                 case .multiple(isMutable: false):
                     if case .function = inner { return .stop(false) }
                     return .descend([inner])
-                case .local(isMutable: false):
-                    if case .function = inner { return .skip }
-                    return .stop(false)
-                case .multiple(isMutable: true), .local(isMutable: true), .isolated:
+                case .local, .multiple(isMutable: true), .isolated:
                     return .stop(false)
                 }
-            case .buffer(let elem), .localComposite(let elem):
+            case .buffer(let elem):
                 return .descend([elem])
             case .custom, .generic:
                 if case .custom(let name) = current, case .activeTypeParam = info {
+                    if localTypeParams.contains(name) {
+                        return .stop(false)
+                    }
                     guard let paramBound = activeTypeParams[name] ?? nil,
                           case .env(let env) = source else { return .stop(false) }
                     return constraintImplies(paramBound, .named(name: "NoDeinit", typeArgs: []), env: env) ? .skip : .stop(false)
                 }
-                if case .generic(let baseName, let args) = current,
+                let nonConstArgs: [LilaType] = {
+                    guard case .generic(_, let args) = current else { return [] }
+                    return args.filter { if case .constant = $0 { return false }; return true }
+                }()
+                if case .generic(let baseName, _) = current,
                    baseName == LilaStdlibNames.array
                     || baseName == LilaStdlibNames.fixedArray
                     || baseName == "Optional"
                     || baseName == "Result"
                     || baseName == LilaStdlibNames.range
                     || baseName == LilaStdlibNames.closedRange {
-                    return .descend(args.filter { if case .constant = $0 { return false }; return true })
+                    return .descend(nonConstArgs)
                 }
                 switch info {
                 case .activeTypeParam:
@@ -275,14 +281,12 @@ extension LilaTypeChecker {
                 case .newtype(let immediateUnderlying, _):
                     return .descend([immediateUnderlying])
                 case .nominal(let flags, let fieldTypes):
+                    if flags.isLocal { return .stop(false) }
                     if flags.kind == .object && flags.isSynchronized { return .skip }
                     if flags.hasDeinit { return .stop(false) }
-                    return .descend(fieldTypes)
+                    return .descend(fieldTypes + nonConstArgs)
                 case .none:
-                    if case .generic(_, let args) = current {
-                        return .descend(args.filter { if case .constant = $0 { return false }; return true })
-                    }
-                    return .skip
+                    return nonConstArgs.isEmpty ? .skip : .descend(nonConstArgs)
                 }
             }
         } ?? true
@@ -291,15 +295,17 @@ extension LilaTypeChecker {
     static func isFrozenType(
         _ type: LilaType,
         env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
     ) -> Bool {
-        isFrozenType(type, source: .env(env), activeTypeParams: activeTypeParams)
+        isFrozenType(type, source: .env(env), activeTypeParams: activeTypeParams, localTypeParams: localTypeParams)
     }
 
     static func isFrozenType(
         _ type: LilaType,
         source: NominalLookupSource,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
     ) -> Bool {
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
@@ -324,18 +330,25 @@ extension LilaTypeChecker {
                 return .descend([elem])
             case .custom, .generic:
                 if case .custom(let name) = current, case .activeTypeParam = info {
+                    if localTypeParams.contains(name) {
+                        return .stop(false)
+                    }
                     guard let paramBound = activeTypeParams[name] ?? nil,
                           case .env(let env) = source else { return .stop(false) }
                     return constraintImplies(paramBound, .named(name: "Frozen", typeArgs: []), env: env) ? .skip : .stop(false)
                 }
-                if case .generic(let baseName, let args) = current,
+                let nonConstArgs: [LilaType] = {
+                    guard case .generic(_, let args) = current else { return [] }
+                    return args.filter { if case .constant = $0 { return false }; return true }
+                }()
+                if case .generic(let baseName, _) = current,
                    baseName == LilaStdlibNames.array
                     || baseName == LilaStdlibNames.fixedArray
                     || baseName == "Optional"
                     || baseName == "Result"
                     || baseName == LilaStdlibNames.range
                     || baseName == LilaStdlibNames.closedRange {
-                    return .descend(args.filter { if case .constant = $0 { return false }; return true })
+                    return .descend(nonConstArgs)
                 }
                 switch info {
                 case .activeTypeParam:
@@ -348,7 +361,7 @@ extension LilaTypeChecker {
                     if flags.isLocal || flags.isSynchronized || flags.isIsolated || flags.hasDeinit {
                         return .stop(false)
                     }
-                    return .descend(fieldTypes)
+                    return .descend(fieldTypes + nonConstArgs)
                 case .none:
                     return .stop(false)
                 }

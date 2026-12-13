@@ -313,7 +313,7 @@ struct PostfixParser: Parser {
         "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
         "isPointerMutable", "elementType", "underlyingType", "isVoid", "isConcrete",
         "isInvocation", "isThreadHandle", "isSynchronized", "isIsolated", "isLocal",
-        "hasDeinit", "isFrozen", "typeOf",
+        "hasDeinit", "isNoDeinit", "isFrozen", "typeOf",
         "fields", "variants", "params", "args", "returnType",
         "annotations", "sideEffects", "hasAnnotation", "hasSideEffect", "isPure",
         "getFuncSideEffects", "getObjSideEffects",

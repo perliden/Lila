@@ -126,11 +126,11 @@ extension LilaTypeChecker {
         expectedType: LilaType?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
-        ctx.lastExprProvenance = []
+        ctx.lastExprProvenance = .empty
         let result = try checkExprFullInner(expr, expectedType: expectedType, ctx: &ctx)
-        if !containsLocalType(result.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+        if !containsLocalType(result.type, ctx: ctx)
             && !(ctx.lastExprContainsLocalAccess && isInvocationType(result.type)) {
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
         }
         return result
     }
@@ -315,14 +315,17 @@ extension LilaTypeChecker {
                 ctx.lastExprIsAbstractComptimeInvocation = isInvBinding && binding.isAbstractComptimeInvocation
                 if !binding.localProvenance.isEmpty {
                     ctx.lastExprProvenance = binding.localProvenance
-                } else if containsLocalType(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                } else if containsLocalType(binding.type, ctx: ctx),
+                          (depth == ctx.callable.paramScopeDepth || binding.localOrigin != nil) {
                     let mode: BorrowLockMode = (binding.isMutable && isLocalCompositeType(binding.type, env: ctx.program.env))
-                        || containsLocalMutPtr(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                        || containsMutableLocal(binding.type, ctx: ctx)
                         ? .exclusive
                         : .read
-                    ctx.lastExprProvenance = [ProvenanceRoot(path: AccessPath(rootScopeDepth: depth, rootName: name, fields: []), mode: mode)]
+                    ctx.lastExprProvenance = TwoComponentProvenance(
+                        inherited: [ProvenanceRoot(path: AccessPath(rootScopeDepth: depth, rootName: name, fields: []), mode: mode)]
+                    )
                 } else {
-                    ctx.lastExprProvenance = []
+                    ctx.lastExprProvenance = .empty
                 }
                 return (.variable(name), binding.type, origin)
             }
@@ -711,7 +714,7 @@ extension LilaTypeChecker {
             )
 
         case .subscriptAccess(let targetExpr, let indexExpr):
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
             let targetProv = ctx.lastExprProvenance
             var baseTarget = unwrapPointerPointee(rawTargetType)
@@ -726,7 +729,7 @@ extension LilaTypeChecker {
             let indexIsRangeSyntax: Bool
             if case .rangeExpr = indexExpr { indexIsRangeSyntax = true } else { indexIsRangeSyntax = false }
             if indexIsRangeSyntax || (!isUntypedNumericExpr(indexExpr) && (targetIsSliceable || targetIsStringOrSlice)) {
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 let (checkedIdx, idxType, idxIso) = try checkExprFull(indexExpr, expectedType: nil, ctx: &ctx)
                 let idxProv = ctx.lastExprProvenance
                 if case .generic(let idxBase, let idxArgs) = idxType,
@@ -1043,6 +1046,15 @@ extension LilaTypeChecker {
             }
             let actualT = innerArgs[0]
             let actualE = innerArgs[1]
+            let enclosingT = retArgs[0]
+            if containsLocalType(actualT, ctx: ctx)
+                || containsLocalType(actualE, ctx: ctx)
+                || containsLocalType(enclosingT, ctx: ctx)
+                || containsLocalType(enclosingE, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "cannot use 'try' on 'Result' with local type '\(innerType.descriptionName)'; use 'match' instead"
+                )
+            }
             guard actualE == enclosingE else {
                 throw LilaCompileError.tryErrorTypeMismatch(
                     expected: enclosingE.descriptionName,
@@ -1309,6 +1321,11 @@ extension LilaTypeChecker {
             if !isAllowedIsolatedEqualityType(lType), let hit = containsIsolatedPtr(lType, ctx: ctx) {
                 throw LilaCompileError.isolationError(
                     "built-in equality operator '\(op.symbol)' is not supported for isolation-confined type '\(lType.descriptionName)' (contains '\(hit)')"
+                )
+            }
+            if containsLocalType(lType, ctx: ctx) && isNonCopyable(lType, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "equality operator '\(op.symbol)' is not supported for non-copyable local type '\(lType.descriptionName)'"
                 )
             }
             guard lType == rType else {

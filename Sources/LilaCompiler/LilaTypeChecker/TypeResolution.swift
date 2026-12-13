@@ -756,7 +756,7 @@ extension LilaTypeChecker {
                 let resConstraint = try tp.constraint.map {
                     try resolveTypespecExpr($0, typeParamNames: allNames, allowBehavioral: false, ctx: ctx)
                 }
-                return LilaTypeParam(name: tp.name, constraint: resConstraint)
+                return LilaTypeParam(name: tp.name, constraint: resConstraint, allowsLocal: tp.allowsLocal)
             }
         }
 

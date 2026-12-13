@@ -100,7 +100,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
     /// Origin path for borrowed / local-access bindings (used by `local multiple ptr` today
     /// and positioned for future tied return borrows `-> borrow T` and local `borrow` aliases).
     public let localOrigin: LilaTypeChecker.AccessPath?
-    public let localProvenance: [LilaTypeChecker.ProvenanceRoot]
+    public let localProvenance: LilaTypeChecker.TwoComponentProvenance
     public let isolationOrigin: IsolationOrigin?
     public let invocationOrigin: InvocationOrigin?
     public let containsLocalAccess: Bool
@@ -111,7 +111,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         type: LilaType,
         isMutable: Bool,
         localOrigin: LilaTypeChecker.AccessPath? = nil,
-        localProvenance: [LilaTypeChecker.ProvenanceRoot] = [],
+        localProvenance: LilaTypeChecker.TwoComponentProvenance = .empty,
         isolationOrigin: IsolationOrigin? = nil,
         invocationOrigin: InvocationOrigin? = nil,
         containsLocalAccess: Bool = false,
@@ -796,8 +796,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
             annotations: pureAnn,
             name: "Result",
             typeParams: [
-                LilaTypeParam(name: "T"),
-                LilaTypeParam(name: "E"),
+                LilaTypeParam(name: "T", allowsLocal: true),
+                LilaTypeParam(name: "E", allowsLocal: true),
             ],
             conformances: [],
             variants: [
@@ -960,7 +960,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             annotations: pureAnn,
             name: "Optional",
             typeParams: [
-                LilaTypeParam(name: "T")
+                LilaTypeParam(name: "T", allowsLocal: true)
             ],
             conformances: [],
             variants: [

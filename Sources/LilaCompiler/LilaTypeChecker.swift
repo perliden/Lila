@@ -121,10 +121,12 @@ public enum LilaTypeChecker {
         var selfType: LilaType? = nil
         var selfMode: LilaSelfMode? = nil
         var activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        var localTypeParams: Set<String> = []
         var associatedTypes: [String: LilaType] = [:]
         var allowedEffects: LilaEffectSet = .all
         var isPure: Bool = false
         var paramNames: Set<String> = []
+        var params: [LilaParam] = []
         var paramScopeDepth: Int? = nil
         var scopeDepth: Int? = nil
         var key: String? = nil
@@ -180,6 +182,11 @@ public enum LilaTypeChecker {
             escapedVariables = escapedVariables.filter { $0.key.scopeDepth < count }
             bufTakeVariables = bufTakeVariables.filter { $0.scopeDepth < count }
             activeBorrowLocks.removeAll { $0.ownerScopeDepth >= count }
+            for i in activeBorrowLocks.indices {
+                activeBorrowLocks[i].provenance.cursorLocks.removeAll {
+                    $0.path.rootScopeDepth != LilaTypeChecker.tempRootDepth && $0.path.rootScopeDepth >= count
+                }
+            }
         }
     }
 
@@ -201,12 +208,27 @@ public enum LilaTypeChecker {
         var pendingStatementWhereDecls: [String: PendingStmtWhereDecl] = [:]
         var emittedStatementWhereStmts: [LilaStmt] = []
         var pendingWhereMovedVars: Set<String> = []
-        var lastExprProvenance: [ProvenanceRoot] = []
+        var lastExprProvenance: TwoComponentProvenance = .empty
         var isCheckingMemberAccessBase: Bool = false
         var readOnlyConditionContext: ConditionRestrictionContext? = nil
 
         init(env: LilaTypeEnv) {
             self.program = ProgramCheckState(env: env)
+        }
+
+        mutating func bindTypeParams(_ typeParams: [LilaTypeParam], clearExisting: Bool = false) {
+            if clearExisting {
+                callable.activeTypeParams = [:]
+                callable.localTypeParams = []
+            }
+            for tp in typeParams {
+                callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name)
+                if tp.allowsLocal {
+                    callable.localTypeParams.insert(tp.name)
+                } else {
+                    callable.localTypeParams.remove(tp.name)
+                }
+            }
         }
 
         mutating func popScope() {

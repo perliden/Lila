@@ -372,7 +372,7 @@ extension LilaTypeChecker {
                     let prevLocalClos = ctx.isCheckingLocalClosureArg
                     if isClos { ctx.isCheckingLocalClosureArg = true }
                     defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
-                    ctx.lastExprProvenance = []
+                    ctx.lastExprProvenance = .empty
                     let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
                     preChecked[i] = (checkedExpr, actualType, actualIso)
                     invMeta[i] = ArgInvocationMeta(
@@ -393,7 +393,7 @@ extension LilaTypeChecker {
             let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
             let isUnderlyingNumeric = ctx.program.env.immediateNewtypeUnderlying(subPat)?.isNumeric == true
             let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (subPat.isNumeric || isAbstractType(subPat, ctx: ctx) || isUnderlyingNumeric)) ? subPat : nil
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
             preChecked[i] = (checkedExpr, actualType, actualIso)
             invMeta[i] = ArgInvocationMeta(
@@ -423,7 +423,7 @@ extension LilaTypeChecker {
                     let prevLocalClos = ctx.isCheckingLocalClosureArg
                     if isClos { ctx.isCheckingLocalClosureArg = true }
                     defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
-                    ctx.lastExprProvenance = []
+                    ctx.lastExprProvenance = .empty
                     let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
                     preChecked[i] = (checkedExpr, actualType, actualIso)
                     invMeta[i] = ArgInvocationMeta(
@@ -755,13 +755,13 @@ extension LilaTypeChecker {
         structDef: CheckedStructDef,
         args: [LilaCallArg],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
-        preCheckedProvenances: [[ProvenanceRoot]]? = nil,
+        preCheckedProvenances: [TwoComponentProvenance]? = nil,
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = structDef.name
         let hasLabels = args.contains { $0.label != nil }
 
-        if structDef.isLocal {
+        if structDef.isLocal || structDef.fields.contains(where: { containsLocalType($0.type, ctx: ctx) }) {
             var matchedParams: [LilaParam] = []
             if hasLabels {
                 var seenFields = Set<String>()
@@ -910,7 +910,7 @@ extension LilaTypeChecker {
                 }
             }
         }
-        ctx.lastExprProvenance = []
+        ctx.lastExprProvenance = .empty
         return loweredArgs
     }
 
@@ -918,7 +918,7 @@ extension LilaTypeChecker {
         objDef: CheckedObjectDef,
         args: [LilaCallArg],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
-        preCheckedProvenances: [[ProvenanceRoot]]? = nil,
+        preCheckedProvenances: [TwoComponentProvenance]? = nil,
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = objDef.name
@@ -962,7 +962,10 @@ extension LilaTypeChecker {
                 calleeEffects: initEffects,
                 ctx: &ctx
             )
-            if objDef.isLocal {
+            let objHasLocalFields = objDef.isLocal
+                || objDef.fields.contains(where: { containsLocalType($0.type, ctx: ctx) })
+                || initDef.params.contains(where: { containsLocalType($0.type, ctx: ctx) })
+            if objHasLocalFields {
                 ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
                     params: initDef.params,
                     argExprs: args.map(\.expr),
@@ -970,7 +973,7 @@ extension LilaTypeChecker {
                     ctx: ctx
                 )
             } else {
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
             }
             return loweredArgs
         } else {
@@ -979,7 +982,7 @@ extension LilaTypeChecker {
                 initialized.insert(field.name)
             }
             let hasLabels = args.contains { $0.label != nil }
-            if objDef.isLocal {
+            if objDef.isLocal || objDef.fields.contains(where: { containsLocalType($0.type, ctx: ctx) }) {
                 var matchedParams: [LilaParam] = []
                 if hasLabels {
                     var seenLabels = Set<String>()
@@ -1135,7 +1138,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.missingObjectField(objectName: name, fieldName: fieldDef.name)
                 }
             }
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             return loweredArgs
         }
     }

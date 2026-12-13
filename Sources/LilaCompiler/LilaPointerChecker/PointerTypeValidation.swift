@@ -48,10 +48,87 @@ extension LilaTypeChecker {
     public struct ProvenanceRoot: Equatable, Hashable, Sendable {
         public let path: AccessPath
         public let mode: BorrowLockMode
+        public let originatesFromOwnedOrDirectSource: Bool
 
-        public init(path: AccessPath, mode: BorrowLockMode) {
+        public init(
+            path: AccessPath,
+            mode: BorrowLockMode,
+            originatesFromOwnedOrDirectSource: Bool = false
+        ) {
             self.path = path
             self.mode = mode
+            self.originatesFromOwnedOrDirectSource = originatesFromOwnedOrDirectSource
+        }
+    }
+
+    public struct TwoComponentProvenance: Equatable, Hashable, Sendable {
+        public var inherited: [ProvenanceRoot]
+        public var cursorLocks: [ProvenanceRoot]
+
+        public static let empty = TwoComponentProvenance(inherited: [], cursorLocks: [])
+
+        public init(inherited: [ProvenanceRoot] = [], cursorLocks: [ProvenanceRoot] = []) {
+            self.inherited = inherited
+            self.cursorLocks = cursorLocks
+        }
+
+        public var isEmpty: Bool {
+            inherited.isEmpty && cursorLocks.isEmpty
+        }
+
+        public var allRoots: [ProvenanceRoot] {
+            LilaTypeChecker.mergeProvenanceRoots(inherited + cursorLocks)
+        }
+
+        public func downgradedToRead() -> TwoComponentProvenance {
+            TwoComponentProvenance(
+                inherited: inherited.map {
+                    ProvenanceRoot(
+                        path: $0.path,
+                        mode: .read,
+                        originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                    )
+                },
+                cursorLocks: cursorLocks.map {
+                    ProvenanceRoot(
+                        path: $0.path,
+                        mode: .read,
+                        originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                    )
+                }
+            )
+        }
+
+        public func upgradedToExclusive() -> TwoComponentProvenance {
+            TwoComponentProvenance(
+                inherited: inherited.map {
+                    ProvenanceRoot(
+                        path: $0.path,
+                        mode: .exclusive,
+                        originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                    )
+                },
+                cursorLocks: cursorLocks.map {
+                    ProvenanceRoot(
+                        path: $0.path,
+                        mode: .exclusive,
+                        originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                    )
+                }
+            )
+        }
+
+        public static func union(_ list: [TwoComponentProvenance]) -> TwoComponentProvenance {
+            var allInherited: [ProvenanceRoot] = []
+            var allCursorLocks: [ProvenanceRoot] = []
+            for p in list {
+                allInherited.append(contentsOf: p.inherited)
+                allCursorLocks.append(contentsOf: p.cursorLocks)
+            }
+            return TwoComponentProvenance(
+                inherited: LilaTypeChecker.mergeProvenanceRoots(allInherited),
+                cursorLocks: LilaTypeChecker.mergeProvenanceRoots(allCursorLocks)
+            )
         }
     }
 
@@ -59,13 +136,31 @@ extension LilaTypeChecker {
         public let ownerScopeDepth: Int
         public let ownerVarName: String
         public let ownerPath: AccessPath?
-        public let roots: [ProvenanceRoot]
+        public var provenance: TwoComponentProvenance
 
-        public init(ownerScopeDepth: Int, ownerVarName: String, ownerPath: AccessPath? = nil, roots: [ProvenanceRoot]) {
+        public var roots: [ProvenanceRoot] {
+            provenance.allRoots
+        }
+
+        public init(
+            ownerScopeDepth: Int,
+            ownerVarName: String,
+            ownerPath: AccessPath? = nil,
+            provenance: TwoComponentProvenance
+        ) {
             self.ownerScopeDepth = ownerScopeDepth
             self.ownerVarName = ownerVarName
             self.ownerPath = ownerPath
-            self.roots = roots
+            self.provenance = provenance
+        }
+
+        public init(ownerScopeDepth: Int, ownerVarName: String, ownerPath: AccessPath? = nil, roots: [ProvenanceRoot]) {
+            self.init(
+                ownerScopeDepth: ownerScopeDepth,
+                ownerVarName: ownerVarName,
+                ownerPath: ownerPath,
+                provenance: TwoComponentProvenance(inherited: roots, cursorLocks: [])
+            )
         }
     }
 
@@ -75,6 +170,7 @@ extension LilaTypeChecker {
         case variable(name: String)
         case field(owner: String, name: String)
         case localField(owner: String, name: String)
+        case localGenericArg(container: String, param: String)
         case param(callable: String, name: String)
         case returnType(callable: String)
         case returnTypeWithLifetime(callable: String)
@@ -161,7 +257,7 @@ extension LilaTypeChecker {
         let capability: BorrowCapability
         let path: AccessPath?
         let rootKey: VarKey?
-        let provenance: [ProvenanceRoot]
+        let provenance: TwoComponentProvenance
         let isExclusive: Bool
         let isTemp: Bool
         let takeVar: VarKey?
@@ -170,7 +266,7 @@ extension LilaTypeChecker {
             capability: BorrowCapability,
             path: AccessPath?,
             rootKey: VarKey? = nil,
-            provenance: [ProvenanceRoot],
+            provenance: TwoComponentProvenance,
             isExclusive: Bool,
             isTemp: Bool,
             takeVar: VarKey?
@@ -501,16 +597,38 @@ extension LilaTypeChecker {
 
     static func containsLocalType(
         _ type: LilaType,
+        ctx: CheckContext
+    ) -> Bool {
+        containsLocalType(
+            type,
+            source: .env(ctx.program.env),
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
+    }
+
+    static func containsUnconditionalLocalType(
+        _ type: LilaType,
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        containsLocalType(type, source: .env(env), activeTypeParams: activeTypeParams)
+        containsLocalType(type, source: .env(env), activeTypeParams: activeTypeParams, localTypeParams: [])
+    }
+
+    static func containsLocalType(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
+    ) -> Bool {
+        containsLocalType(type, source: .env(env), activeTypeParams: activeTypeParams, localTypeParams: localTypeParams)
     }
 
     static func containsLocalType(
         _ type: LilaType,
         source: NominalLookupSource,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
     ) -> Bool {
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
@@ -522,6 +640,13 @@ extension LilaTypeChecker {
             case .buffer(let elem):
                 return .descend([elem])
             case .custom, .generic:
+                if case .custom(let name) = current, localTypeParams.contains(name) {
+                    return .stop(true)
+                }
+                let nonConstArgs: [LilaType] = {
+                    guard case .generic(_, let args) = current else { return [] }
+                    return args.filter { if case .constant = $0 { return false }; return true }
+                }()
                 switch info {
                 case .activeTypeParam:
                     return .skip
@@ -530,12 +655,56 @@ extension LilaTypeChecker {
                 case .newtype(_, let baseRuntimeType):
                     return .descend([baseRuntimeType])
                 case .nominal(let flags, let fieldTypes):
-                    return flags.isLocal ? .stop(true) : .descend(fieldTypes)
+                    return flags.isLocal ? .stop(true) : .descend(fieldTypes + nonConstArgs)
                 case .none:
-                    if case .generic(_, let args) = current {
-                        return .descend(args)
-                    }
+                    return nonConstArgs.isEmpty ? .skip : .descend(nonConstArgs)
+                }
+            default:
+                return .skip
+            }
+        } ?? false
+    }
+
+    static func containsMutableLocal(
+        _ type: LilaType,
+        ctx: CheckContext
+    ) -> Bool {
+        containsMutableLocal(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+    }
+
+    static func containsMutableLocal(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, _):
+                if kind.isLocal {
+                    return kind.isMutable ? .stop(true) : .skip
+                }
+                return .skip
+            case .localComposite(let inner):
+                return .descend([inner])
+            case .buffer(let elem):
+                return .descend([elem])
+            case .custom, .generic:
+                let nonConstArgs: [LilaType] = {
+                    guard case .generic(_, let args) = current else { return [] }
+                    return args.filter { if case .constant = $0 { return false }; return true }
+                }()
+                switch info {
+                case .activeTypeParam:
                     return .skip
+                case .alias(let aliasT):
+                    return .descend([aliasT])
+                case .newtype(_, let baseRuntimeType):
+                    return .descend([baseRuntimeType])
+                case .nominal(_, let fieldTypes):
+                    return .descend(fieldTypes + nonConstArgs)
+                case .none:
+                    return nonConstArgs.isEmpty ? .skip : .descend(nonConstArgs)
                 }
             default:
                 return .skip
@@ -548,11 +717,25 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
-        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        containsMutableLocal(type, env: env, activeTypeParams: activeTypeParams)
+    }
+
+    /// Returns `true` iff `type` transitively owns a resource (`deinit`, `single (const | mut) ptr`,
+    /// `Invocation`, `LiThreadHandle`, or `isolated object`), distinguishing ownership/deinit-bearing
+    /// non-copyable types from borrow-only mutable local types.
+    static func hasOwnershipOrDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
+        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
+            case .invocation, .threadHandle:
+                return .stop(true)
             case .pointer(let kind, _):
-                return (kind.isLocal && kind.isMutable) ? .stop(true) : .skip
+                switch kind {
+                case .single:
+                    return .stop(true)
+                case .local, .multiple, .sync, .isolated:
+                    return .skip
+                }
             case .localComposite(let inner):
                 return .descend([inner])
             case .buffer(let elem):
@@ -566,12 +749,79 @@ extension LilaTypeChecker {
                 case .newtype(_, let baseRuntimeType):
                     return .descend([baseRuntimeType])
                 case .nominal(let flags, let fieldTypes):
-                    return flags.kind == .union ? .skip : .descend(fieldTypes)
+                    if flags.isSynchronized { return .skip }
+                    if flags.isIsolated || flags.hasDeinit { return .stop(true) }
+                    return .descend(fieldTypes)
                 }
             default:
                 return .skip
             }
         } ?? false
+    }
+
+    static func isBorrowOnlyMutableLocal(_ type: LilaType, ctx: CheckContext) -> Bool {
+        containsMutableLocal(type, ctx: ctx) && !hasOwnershipOrDeinit(type, ctx: ctx)
+    }
+
+    static func validateLocalTypeParamConstraints(_ typeParams: [LilaTypeParam], env: LilaTypeEnv) throws {
+        for tp in typeParams where tp.allowsLocal {
+            guard let constraint = tp.constraint else { continue }
+            let forbiddenNames = ["NoDeinit", "Frozen", "Number"]
+            for name in forbiddenNames {
+                if constraintImplies(constraint, .named(name: name, typeArgs: []), env: env) {
+                    throw LilaCompileError.pointerError(
+                        "'<local? \(tp.name): \(constraint.descriptionName)>' cannot require '\(name)' because local instantiations do not satisfy '\(name)'; use '<\(tp.name): \(constraint.descriptionName)>' instead"
+                    )
+                }
+            }
+        }
+    }
+
+    static func isUnionRecursive(_ unionName: String, env: LilaTypeEnv) -> Bool {
+        guard let rootUnion = env.lookupUnion(unionName) else { return false }
+        var visitedNominals = Set<String>()
+        var worklist: [LilaType] = rootUnion.variants.flatMap { $0.fields.map(\.type) }
+        while let current = worklist.popLast() {
+            switch current {
+            case .buffer(let elem), .localComposite(let elem):
+                worklist.append(elem)
+            case .custom(let name):
+                if name == unionName { return true }
+                if let aliasT = env.lookupTypeAlias(name) {
+                    worklist.append(aliasT)
+                    continue
+                }
+                if let nt = env.lookupNewtype(name) {
+                    worklist.append(nt.immediateUnderlying)
+                    continue
+                }
+                guard visitedNominals.insert(name).inserted else { continue }
+                if let st = env.lookupStruct(name) {
+                    worklist.append(contentsOf: st.fields.map(\.type))
+                } else if let obj = env.lookupObject(name), !obj.isSynchronized {
+                    worklist.append(contentsOf: obj.fields.map(\.type))
+                } else if let u = env.lookupUnion(name) {
+                    worklist.append(contentsOf: u.variants.flatMap { $0.fields.map(\.type) })
+                }
+            case .generic(let baseName, let args):
+                for arg in args {
+                    if case .constant = arg { continue }
+                    worklist.append(arg)
+                }
+                if baseName == unionName { return true }
+                guard visitedNominals.insert(baseName).inserted else { continue }
+                if let st = env.lookupStruct(baseName) {
+                    worklist.append(contentsOf: st.fields.map(\.type))
+                } else if let obj = env.lookupObject(baseName), !obj.isSynchronized {
+                    worklist.append(contentsOf: obj.fields.map(\.type))
+                } else if let u = env.lookupUnion(baseName) {
+                    worklist.append(contentsOf: u.variants.flatMap { $0.fields.map(\.type) })
+                }
+            default:
+                break
+            }
+        }
+        return false
     }
 
     static func isIsolatedObjectType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
@@ -956,13 +1206,18 @@ extension LilaTypeChecker {
                 )
             }
             if kind.isLocal {
+                if case .custom(let tpName) = pointee, ctx.callable.localTypeParams.contains(tpName) {
+                    throw LilaCompileError.pointerError(
+                        "cannot apply '\(kind.modifierDescription)' directly to '<local? \(tpName)>' type parameter '\(tpName)'"
+                    )
+                }
                 if let offending = containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "cannot form '\(kind.modifierDescription)' borrow targeting synchronized type '\(offending)'"
                     )
                 }
                 switch position {
-                case .param, .localField, .returnTypeWithLifetime, .variable:
+                case .param, .localField, .localGenericArg, .returnTypeWithLifetime, .variable:
                     break
                 case .field, .returnType, .localPointerPointee, .syncPointee, .other:
                     throw LilaCompileError.pointerError(
@@ -990,7 +1245,7 @@ extension LilaTypeChecker {
                 : .other(context: "pointee of '\(type.descriptionName)'")
             try validatePointerType(pointee, position: pointeePos, isTake: false, ctx: ctx)
 
-        case .generic(_, let args):
+        case .generic(let baseName, let args):
             if isSynchronizedObjectType(type, env: ctx.program.env) {
                 if case .syncPointee = position {
                     // Valid as direct pointee of `sync mut ptr`
@@ -1000,14 +1255,16 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if containsLocalType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if containsLocalType(type, ctx: ctx) {
                 switch position {
-                case .param, .localField, .variable, .returnTypeWithLifetime, .localPointerPointee:
+                case .param, .localField, .localGenericArg, .variable, .returnTypeWithLifetime, .localPointerPointee:
                     break
                 case .field(let owner, let fieldName):
-                    throw LilaCompileError.pointerError(
-                        "non-local field '\(owner).\(fieldName)' cannot contain local type '\(type.descriptionName)'"
-                    )
+                    if containsUnconditionalLocalType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                        throw LilaCompileError.pointerError(
+                            "non-local field '\(owner).\(fieldName)' cannot contain local type '\(type.descriptionName)'"
+                        )
+                    }
                 case .returnType(let callable):
                     throw LilaCompileError.pointerError(
                         "function '\(callable)' returning local type '\(type.descriptionName)' must declare '@lifetime(...)'"
@@ -1022,8 +1279,19 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            for arg in args {
-                try validatePointerType(arg, position: .other(context: "generic argument"), isTake: false, ctx: ctx)
+            let declTypeParams: [LilaTypeParam]? =
+                ctx.program.env.lookupStruct(baseName)?.typeParams
+                ?? ctx.program.env.lookupUnion(baseName)?.typeParams
+                ?? ctx.program.env.lookupObject(baseName)?.typeParams
+                ?? ctx.program.env.lookupGenericAlias(baseName)?.typeParams
+            for (idx, arg) in args.enumerated() {
+                let argAllowsLocal = (declTypeParams != nil && idx < declTypeParams!.count)
+                    ? declTypeParams![idx].allowsLocal
+                    : false
+                let argPos: PointerTypePosition = argAllowsLocal
+                    ? .localGenericArg(container: baseName, param: declTypeParams![idx].name)
+                    : .other(context: "generic argument")
+                try validatePointerType(arg, position: argPos, isTake: false, ctx: ctx)
             }
 
         case .custom, .localComposite:
@@ -1036,14 +1304,16 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if containsLocalType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if containsLocalType(type, ctx: ctx) {
                 switch position {
-                case .param, .localField, .variable, .returnTypeWithLifetime, .localPointerPointee:
+                case .param, .localField, .localGenericArg, .variable, .returnTypeWithLifetime, .localPointerPointee:
                     break
                 case .field(let owner, let fieldName):
-                    throw LilaCompileError.pointerError(
-                        "non-local field '\(owner).\(fieldName)' cannot contain local type '\(type.descriptionName)'"
-                    )
+                    if containsUnconditionalLocalType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                        throw LilaCompileError.pointerError(
+                            "non-local field '\(owner).\(fieldName)' cannot contain local type '\(type.descriptionName)'"
+                        )
+                    }
                 case .returnType(let callable):
                     throw LilaCompileError.pointerError(
                         "function '\(callable)' returning local type '\(type.descriptionName)' must declare '@lifetime(...)'"

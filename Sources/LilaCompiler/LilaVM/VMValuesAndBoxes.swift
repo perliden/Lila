@@ -526,7 +526,12 @@ public enum VMValue: @unchecked Sendable, Equatable {
         }
     }
 
-    public static func equals(_ lhs: VMValue, _ rhs: VMValue, module: BytecodeModule) -> Bool {
+    public static func equals(
+        _ lhs: VMValue,
+        _ rhs: VMValue,
+        module: BytecodeModule,
+        readRef: ((VMRef) -> VMValue)? = nil
+    ) -> Bool {
         switch (lhs, rhs) {
         case (.objectVal(let t1, let f1), .objectVal(let t2, let f2)):
             guard t1 == t2 else { return false }
@@ -545,20 +550,71 @@ public enum VMValue: @unchecked Sendable, Equatable {
                     switch (e1[i], e2[i]) {
                     case (.none, .none): continue
                     case (.some(let a), .some(let b)):
-                        if !equals(a, b, module: module) { return false }
+                        if !equals(a, b, module: module, readRef: readRef) { return false }
                     default:
                         return false
                     }
                 }
                 return true
             }
-            return f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module) }
+            if name.hasPrefix("\(LilaStdlibNames.slice)__mono<"),
+               let bufIdx = module.objects[t1].fieldIndex(named: "buf"),
+               let offIdx = module.objects[t1].fieldIndex(named: "offset"),
+               let lenIdx = module.objects[t1].fieldIndex(named: "len"),
+               case .int64(let off1) = f1[offIdx],
+               case .int64(let off2) = f2[offIdx],
+               case .int64(let len1) = f1[lenIdx],
+               case .int64(let len2) = f2[lenIdx],
+               case .pointer(_, let ptr1) = f1[bufIdx],
+               case .pointer(_, let ptr2) = f2[bufIdx] {
+                func extractBuf(_ target: VMPointerTarget) -> [VMValue?]? {
+                    let val: VMValue?
+                    switch target {
+                    case .heapBox(let box): val = box.value
+                    case .ref(let r): val = readRef?(r)
+                    case .regionSlot(let slot): val = slot.value
+                    }
+                    if case .buffer(let elems, _) = val { return elems }
+                    return nil
+                }
+                if let b1 = extractBuf(ptr1), let b2 = extractBuf(ptr2) {
+                    guard len1 == len2, len1 >= 0, off1 >= 0, off2 >= 0 else { return false }
+                    let count = Int(len1)
+                    let start1 = Int(off1)
+                    let start2 = Int(off2)
+                    guard start1 + count <= b1.count && start2 + count <= b2.count else { return false }
+                    for i in 0..<count {
+                        switch (b1[start1 + i], b2[start2 + i]) {
+                        case (.none, .none): continue
+                        case (.some(let a), .some(let b)):
+                            if !equals(a, b, module: module, readRef: readRef) { return false }
+                        default:
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+            return f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
 
         case (.structVal(let t1, let f1), .structVal(let t2, let f2)):
-            return t1 == t2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module) }
+            return t1 == t2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
 
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)):
-            return t1 == t2 && v1 == v2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module) }
+            return t1 == t2 && v1 == v2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
+
+        case (.pointer(let k1, let target1), .pointer(let k2, let target2)) where k1.isLocal && k2.isLocal:
+            func derefLocal(_ target: VMPointerTarget) -> VMValue? {
+                switch target {
+                case .heapBox(let box): return box.value
+                case .ref(let r): return readRef?(r)
+                case .regionSlot(let slot): return slot.value
+                }
+            }
+            if let v1 = derefLocal(target1), let v2 = derefLocal(target2) {
+                return equals(v1, v2, module: module, readRef: readRef)
+            }
+            return target1 == target2
 
         case (.reflectType(let a), .reflectType(let b)):
             return a == b || LilaTypeChecker.mangleType(a) == LilaTypeChecker.mangleType(b)

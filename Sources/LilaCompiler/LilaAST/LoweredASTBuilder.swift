@@ -280,7 +280,7 @@ public enum LoweredASTBuilder {
             switch pattern {
             case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
                 break
-            case .identifier(let n), .binding(let n):
+            case .identifier(let n), .binding(let n), .mutableBinding(let n):
                 bindVar(n, type: borrowed[n] ?? subjectType)
             case .variant(let typeName, let variantName, let subs):
                 let uName: String? = {
@@ -940,7 +940,7 @@ public enum LoweredASTBuilder {
             case "pointerAccess":
                 return .custom("ReflectPointerAccess")
             case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal",
-                 "hasDeinit", "isFrozen", "isUnion", "isNewtype",
+                 "hasDeinit", "isNoDeinit", "isFrozen", "isUnion", "isNewtype",
                  "isFunction", "isPointer", "isArray", "isInvocation", "isThreadHandle",
                  "isVoid", "isConcrete", "isPointerMutable", "isPure",
                  "hasAnnotation", "hasSideEffect", "callerPermitsSideEffect":

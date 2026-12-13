@@ -719,9 +719,13 @@ extension LilaVM {
             }
             return .string(l + r)
         case .equal:
-            return .bool(VMValue.equals(lhs, rhs, module: module))
+            return .bool(VMValue.equals(lhs, rhs, module: module) { ref in
+                (try? Self.readRefStatic(ref)) ?? .void
+            })
         case .notEqual:
-            return .bool(!VMValue.equals(lhs, rhs, module: module))
+            return .bool(!VMValue.equals(lhs, rhs, module: module) { ref in
+                (try? Self.readRefStatic(ref)) ?? .void
+            })
         case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
             switch (lhs, rhs) {
             case (.int8(let l), .int8(let r)): return .bool(compareValues(op, l, r))

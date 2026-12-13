@@ -1529,6 +1529,7 @@ struct UnionDeclarationParser: Parser {
 /// Parses a match arm pattern: `_`, `true`, `false`, int/string literals, `Name`, `Variant(p1, p2)`, or `[Mod.]Union.Variant(p1, p2)`.
 struct PatternParser: Parser {
     var multiline = false
+    var allowVarBinding = false
 
     func parse(_ input: inout Substring) throws -> LilaPattern {
         try Spaces(includesLineBreaks: multiline).parse(&input)
@@ -1554,6 +1555,24 @@ struct PatternParser: Parser {
         }
         var wordProbe = input
         let rawWord = try Word().parse(&wordProbe)
+        if rawWord == "var" {
+            guard allowVarBinding else {
+                throw LilaSyntaxError("'var' pattern binding is only allowed inside a union variant subpattern", at: input)
+            }
+            input = wordProbe
+            try Spaces(includesLineBreaks: multiline).parse(&input)
+            let namePos = input
+            if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "_" {
+                throw LilaSyntaxError("'var' pattern prefix requires a binding identifier, not '_'", at: namePos)
+            }
+            let boundName = try Name(role: "mutable pattern binding").parse(&input)
+            var afterProbe = input
+            try Spaces(includesLineBreaks: false).parse(&afterProbe)
+            if afterProbe.first == "(" || (afterProbe.first == "." && !afterProbe.hasPrefix("..")) {
+                throw LilaSyntaxError("'var' pattern prefix can only be applied to a binding identifier, not a nested variant", at: namePos)
+            }
+            return .mutableBinding(boundName)
+        }
         if rawWord == "_" {
             input = wordProbe
             return .wildcard
@@ -1606,7 +1625,7 @@ struct PatternParser: Parser {
             allowEmpty: true,
             allowTrailingComma: true,
             missingSeparatorError: "expected ',' or ')' in pattern"
-        ) { try PatternParser(multiline: true).parse(&$0) }
+        ) { try PatternParser(multiline: true, allowVarBinding: true).parse(&$0) }
     }
 }
 

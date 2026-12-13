@@ -45,7 +45,7 @@ extension LilaTypeChecker {
 
         mutating func rewritePattern(_ pattern: LilaPattern) throws -> LilaPattern {
             switch pattern {
-            case .wildcard, .identifier, .binding, .intLiteral, .boolLiteral, .stringLiteral:
+            case .wildcard, .identifier, .binding, .mutableBinding, .intLiteral, .boolLiteral, .stringLiteral:
                 return pattern
             case .variant(let tn, let name, let subs):
                 return .variant(

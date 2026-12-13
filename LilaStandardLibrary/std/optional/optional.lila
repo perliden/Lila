@@ -1,7 +1,7 @@
 module std.optional
 
 @pure
-public fn isSome<T>(opt: Optional<T>) -> Bool {
+public fn isSome<local? T>(opt: view Optional<T>) -> Bool {
     match opt {
         Some(_) => { return true }
         None => { return false }
@@ -9,7 +9,7 @@ public fn isSome<T>(opt: Optional<T>) -> Bool {
 }
 
 @pure
-public fn isNone<T>(opt: Optional<T>) -> Bool {
+public fn isNone<local? T>(opt: view Optional<T>) -> Bool {
     return not isSome<T>(opt)
 }
 

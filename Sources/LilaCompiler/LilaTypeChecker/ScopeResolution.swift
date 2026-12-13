@@ -409,7 +409,7 @@ extension LilaTypeChecker {
                 if ctx.program.env.stdlibCanonicalNames.contains(structName) {
                     ctx.callable.isInsideStdlib = true
                 }
-                for tp in resolvedTypeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                ctx.bindTypeParams(resolvedTypeParams)
                 let selfType: LilaType = resolvedTypeParams.isEmpty
                     ? .custom(structName)
                     : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
@@ -453,7 +453,7 @@ extension LilaTypeChecker {
                 if ctx.program.env.stdlibCanonicalNames.contains(unionName) {
                     ctx.callable.isInsideStdlib = true
                 }
-                for tp in resolvedTypeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                ctx.bindTypeParams(resolvedTypeParams)
                 let selfType: LilaType = resolvedTypeParams.isEmpty
                     ? .custom(unionName)
                     : .generic(name: unionName, args: resolvedTypeParams.map { .custom($0.name) })
@@ -699,7 +699,7 @@ extension LilaTypeChecker {
                         minAllowedScopeDepth: objWhereScopeIdx,
                         enclosingDisplayName: objectName
                     )
-                    ctx.callable.activeTypeParams = [:]
+                    ctx.bindTypeParams([], clearExisting: true)
                     _ = try checkStatementListWithDeclarations(
                         rawObj.whereDecls,
                         isTopLevelProgram: false,
@@ -717,7 +717,7 @@ extension LilaTypeChecker {
                         ctx.popScope()
                     }
                 }
-                for tp in resolvedTypeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                ctx.bindTypeParams(resolvedTypeParams)
                 let selfType: LilaType = resolvedTypeParams.isEmpty
                     ? .custom(objectName)
                     : .generic(name: objectName, args: resolvedTypeParams.map { .custom($0.name) })
@@ -1077,6 +1077,27 @@ extension LilaTypeChecker {
             }
         }
 
+        // Pass 3.2c: Reject recursive unions that declare `<local? T>` or carry local payloads.
+        for unionName in raw.unionOrder {
+            if let u = ctx.program.env.scopes[scopeIdx].unions[unionName],
+               isUnionRecursive(unionName, env: ctx.program.env) {
+                if let localTP = u.typeParams.first(where: \.allowsLocal) {
+                    throw LilaCompileError.pointerError(
+                        "recursive union '\(unionName)' cannot declare '<local? \(localTP.name)>' type parameter; recursive unions require heap indirection"
+                    )
+                }
+                for v in u.variants {
+                    for f in v.fields {
+                        if containsLocalType(f.type, env: ctx.program.env) {
+                            throw LilaCompileError.pointerError(
+                                "recursive union '\(unionName)' cannot contain local type '\(f.type.descriptionName)' in variant '\(v.name).\(f.name)'"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Pass 3.3: Resolve newtype conformances.
         for ntName in raw.newtypeOrder {
             guard let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] else { continue }
@@ -1095,6 +1116,7 @@ extension LilaTypeChecker {
         // Pass 3.5: Validate generic type applications across typespecs/aliases/newtypes/structs/objects,
         // and verify ALL typespec conformances.
         for (_, tsDef) in rawLookup.resolvedTypespecs {
+            try validateLocalTypeParamConstraints(tsDef.typeParams, env: ctx.program.env)
             let paramMap = Dictionary(uniqueKeysWithValues: tsDef.typeParams.map { ($0.name, $0.activeEntry) })
             for tp in tsDef.typeParams {
                 if let c = tp.constraint {
@@ -1111,7 +1133,9 @@ extension LilaTypeChecker {
         for gaName in raw.genericAliasOrder {
             if let ga = ctx.program.env.scopes[scopeIdx].genericAliases[gaName] {
                 try ctx.withSavedState { ctx in
-                    for tp in ga.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                    ctx.bindTypeParams(ga.typeParams)
+                    try validateLocalTypeParamConstraints(ga.typeParams, env: ctx.program.env)
+                    try validatePointerType(ga.target, position: .localGenericArg(container: gaName, param: gaName), isTake: false, ctx: ctx)
                     try ensureTypeReady(ga.target, ctx: &ctx)
                 }
             }
@@ -1130,7 +1154,8 @@ extension LilaTypeChecker {
         for structName in raw.structOrder {
             if let st = ctx.program.env.scopes[scopeIdx].structs[structName] {
                 try ctx.withSavedState { ctx in
-                    for tp in st.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                    ctx.bindTypeParams(st.typeParams)
+                    try validateLocalTypeParamConstraints(st.typeParams, env: ctx.program.env)
                     for f in st.fields {
                         let pos: PointerTypePosition = st.isLocal
                             ? .localField(owner: structName, name: f.name)
@@ -1156,7 +1181,11 @@ extension LilaTypeChecker {
         for unionName in raw.unionOrder {
             if let u = ctx.program.env.scopes[scopeIdx].unions[unionName] {
                 try ctx.withSavedState { ctx in
-                    for tp in u.typeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                    ctx.bindTypeParams(u.typeParams)
+                    ctx.callable.selfType = u.typeParams.isEmpty
+                        ? .custom(unionName)
+                        : .generic(name: unionName, args: u.typeParams.map { .custom($0.name) })
+                    try validateLocalTypeParamConstraints(u.typeParams, env: ctx.program.env)
                     for (_, assocT) in u.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for v in u.variants {
                         for f in v.fields {
@@ -1194,7 +1223,8 @@ extension LilaTypeChecker {
                             isMutatingMethod: m.isMutating,
                             returnType: m.returnType,
                             env: ctx.program.env,
-                            activeTypeParams: ctx.callable.activeTypeParams
+                            activeTypeParams: ctx.callable.activeTypeParams,
+                            localTypeParams: ctx.callable.localTypeParams
                         ) != nil
                         try validatePointerType(
                             m.returnType,
@@ -1266,7 +1296,11 @@ extension LilaTypeChecker {
                             ctx.popScope()
                         }
                     }
-                    for tp in obj.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                    ctx.bindTypeParams(obj.typeParams)
+                    ctx.callable.selfType = obj.typeParams.isEmpty
+                        ? .custom(objectName)
+                        : .generic(name: objectName, args: obj.typeParams.map { .custom($0.name) })
+                    try validateLocalTypeParamConstraints(obj.typeParams, env: ctx.program.env)
                     for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for f in obj.fields {
                         let pos: PointerTypePosition = obj.isLocal
@@ -1325,7 +1359,8 @@ extension LilaTypeChecker {
                             isMutatingMethod: m.isMutating,
                             returnType: m.returnType,
                             env: ctx.program.env,
-                            activeTypeParams: ctx.callable.activeTypeParams
+                            activeTypeParams: ctx.callable.activeTypeParams,
+                            localTypeParams: ctx.callable.localTypeParams
                         ) != nil
                         try validatePointerType(
                             m.returnType,
@@ -1390,13 +1425,14 @@ extension LilaTypeChecker {
                 }
             }
             let resolvedTypeParams = try rawLookup.resolveTypeParams(rawFn.typeParams, ctx: ctx)
+            try validateLocalTypeParamConstraints(resolvedTypeParams, env: ctx.program.env)
             let allowInferredHere = (ctx.whereCheckContext != nil && resolvedTypeParams.isEmpty)
             let allowWhereSelf = (ctx.whereCheckContext != nil && ctx.callable.selfType != nil)
             let (resolvedParams, resolvedRet) = try ctx.withSavedState { ctx -> ([LilaParam], LilaType) in
                 if ctx.program.env.stdlibCanonicalNames.contains(funcName) {
                     ctx.callable.isInsideStdlib = true
                 }
-                for tp in resolvedTypeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                ctx.bindTypeParams(resolvedTypeParams)
 
                 var seenParams = Set(resolvedTypeParams.filter(\.isComptime).map(\.name))
                 let params = try rawFn.params.map { param in
@@ -1446,7 +1482,8 @@ extension LilaTypeChecker {
                         isMutatingMethod: false,
                         returnType: resolvedR,
                         env: ctx.program.env,
-                        activeTypeParams: ctx.callable.activeTypeParams
+                        activeTypeParams: ctx.callable.activeTypeParams,
+                        localTypeParams: ctx.callable.localTypeParams
                     ) != nil
                     try validatePointerType(
                         resolvedR,

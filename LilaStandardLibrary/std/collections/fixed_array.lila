@@ -75,6 +75,15 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection, MutCo
         return __bufAt<T>(self.storage, index)
     }
 
+    @lifetime(self)
+    @pure
+    public fn tryAt(index: Int) -> Optional<view T> {
+        if index < 0 or index >= N {
+            return None
+        }
+        return Some(__bufAt<T>(self.storage, index))
+    }
+
     @lifetime(mut self)
     @sideEffects(none)
     public mutating fn atMut(index: Int) -> mut T {
@@ -82,6 +91,15 @@ public object FixedArray<T, comptime N: Int> implements IndexedCollection, MutCo
             __trap("FixedArray index out of bounds")
         }
         return __bufAtMut<T>(mut self.storage, index)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn tryAtMut(index: Int) -> Optional<mut T> {
+        if index < 0 or index >= N {
+            return None
+        }
+        return Some(__bufAtMut<T>(mut self.storage, index))
     }
 
     @sideEffects(none)

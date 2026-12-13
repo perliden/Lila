@@ -337,7 +337,7 @@ extension LilaTypeChecker {
             }
             try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: ctx)
             let expectedExprType = binding.type.pointeeType ?? binding.type
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
             let valProvenance = ctx.lastExprProvenance
             let valContainsLocal = ctx.lastExprContainsLocalAccess && isInvocationType(valType)
@@ -345,7 +345,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("invocation containing local access cannot be stored in global variable '\(name)'"
                 )
             }
-            if depth == 0 && (containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) || !valProvenance.isEmpty) {
+            if depth == 0 && (containsLocalType(valType, ctx: ctx) || !valProvenance.isEmpty) {
                 throw LilaCompileError.pointerError("local view '\(valType.descriptionName)' cannot be stored in global variable '\(name)'"
                 )
             }
@@ -416,14 +416,36 @@ extension LilaTypeChecker {
                     invocationOrigin: .unknown(reason: "variable '\(name)' was reassigned"),
                     containsLocalAccess: binding.containsLocalAccess || valContainsLocal
                 )
-            } else if containsLocalType(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) || !valProvenance.isEmpty {
-                for root in valProvenance {
+            } else if containsLocalType(binding.type, ctx: ctx) || !valProvenance.isEmpty {
+                try checkUniversalEscapeGuard(
+                    dstRoot: AccessPath(rootScopeDepth: depth, rootName: name, fields: []),
+                    dstProvenance: binding.localProvenance,
+                    rhsProvenance: valProvenance,
+                    ctx: ctx
+                )
+                for root in valProvenance.inherited where !isImmortalAccessPath(root.path, ctx: ctx) {
                     if root.path.rootScopeDepth == tempRootDepth || root.path.rootScopeDepth > depth {
                         throw LilaCompileError.pointerError("cannot assign local view depending on '\(root.path.rootName)' to outer-scope variable '\(name)'"
                         )
                     }
                 }
-                let filteredProv = valProvenance.filter { !($0.path.rootScopeDepth == depth && $0.path.rootName == name && $0.path.fields.isEmpty) }
+                if let loopDepth = ctx.flow.currentLoopBodyScopeDepth, depth < loopDepth {
+                    for root in valProvenance.allRoots where root.mode == .exclusive {
+                        if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(root.path) })
+                            || root.path.rootScopeDepth > depth {
+                            throw LilaCompileError.pointerError(
+                                "cannot assign exclusive local borrow depending on '\(root.path.rootName)' to outer-scope variable '\(name)' inside 'for mut'"
+                            )
+                        }
+                    }
+                }
+                let isSelfRoot: (ProvenanceRoot) -> Bool = {
+                    $0.path.rootScopeDepth == depth && $0.path.rootName == name && $0.path.fields.isEmpty
+                }
+                let filteredProv = TwoComponentProvenance(
+                    inherited: valProvenance.inherited.filter { !isSelfRoot($0) },
+                    cursorLocks: valProvenance.cursorLocks.filter { !isSelfRoot($0) }
+                )
                 ctx.program.env.scopes[depth].variables[name] = CheckedVarBinding(
                     type: binding.type,
                     isMutable: binding.isMutable,
@@ -435,9 +457,13 @@ extension LilaTypeChecker {
                     isAbstractComptimeInvocation: binding.isAbstractComptimeInvocation
                 )
                 ctx.flow.activeBorrowLocks.removeAll { $0.ownerScopeDepth == depth && $0.ownerVarName == name && $0.ownerPath == nil }
-                if !filteredProv.isEmpty {
-                    ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(ownerScopeDepth: depth, ownerVarName: name, ownerPath: nil, roots: filteredProv))
-                }
+                BorrowLockValidator.recordLock(
+                    ownerScopeDepth: depth,
+                    ownerVarName: name,
+                    ownerPath: nil,
+                    provenance: filteredProv,
+                    ctx: &ctx
+                )
             }
             if depth == 0 {
                 recordVariableEscape(valueExpr, type: valType, context: "global variable '\(name)'", ctx: &ctx)
@@ -512,27 +538,44 @@ extension LilaTypeChecker {
                 guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
                     throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
                 }
+                let fieldAllowsLocal = structDef.isLocal || containsLocalType(fieldDef.type, ctx: ctx)
                 let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
                 let valProvenance = ctx.lastExprProvenance
                 if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                     throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
-                if !structDef.isLocal, let origin = valIsolation {
+                if !fieldAllowsLocal, let origin = valIsolation {
                     throw DiagnosticBuilder.isolatedEscape(
                         origin: origin,
                         action: "cannot be stored in field '\(structDef.name).\(member)'"
                     )
                 }
-                if !structDef.isLocal && containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if !fieldAllowsLocal && containsLocalType(valType, ctx: ctx) {
                     throw DiagnosticBuilder.localTypeCannotBeStored(
                         type: valType,
                         container: "non-local struct field '\(structDef.name).\(member)'"
                     )
                 }
-                if structDef.isLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
-                    for root in valProvenance {
+                if let targetPath = resolveAccessPath(for: target, ctx: ctx) {
+                    let targetBindingProv: TwoComponentProvenance = {
+                        if targetPath.rootScopeDepth >= 0,
+                           targetPath.rootScopeDepth < ctx.program.env.scopes.count,
+                           let b = ctx.program.env.scopes[targetPath.rootScopeDepth].variables[targetPath.rootName] {
+                            return b.localProvenance
+                        }
+                        return .empty
+                    }()
+                    try checkUniversalEscapeGuard(
+                        dstRoot: targetPath,
+                        dstProvenance: targetBindingProv,
+                        rhsProvenance: valProvenance,
+                        ctx: ctx
+                    )
+                }
+                if fieldAllowsLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
+                    for root in valProvenance.inherited where !isImmortalAccessPath(root.path, ctx: ctx) {
                         if root.path.rootScopeDepth == tempRootDepth || root.path.rootScopeDepth > dstPath.rootScopeDepth {
                             throw LilaCompileError.pointerError("cannot store local view depending on '\(root.path.rootName)' into field '\(dstPath.rootName).\(member)' with shorter lifetime"
                             )
@@ -547,22 +590,24 @@ extension LilaTypeChecker {
                     targetType: fieldDef.type,
                     isMutableBinding: true,
                     contextDesc: "field assignment '\(structDef.name).\(member)'",
-                    allowLocalFieldStore: structDef.isLocal,
+                    allowLocalFieldStore: fieldAllowsLocal,
                     ctx: &ctx
                 )
-                if structDef.isLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
-                    let filteredProv = valProvenance.filter { $0.path != dstPath }
+                if fieldAllowsLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member) {
+                    let filteredProv = TwoComponentProvenance(
+                        inherited: valProvenance.inherited.filter { $0.path != dstPath },
+                        cursorLocks: valProvenance.cursorLocks.filter { $0.path != dstPath }
+                    )
                     ctx.flow.activeBorrowLocks.removeAll { $0.ownerPath == dstPath }
-                    if !filteredProv.isEmpty {
-                        ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
-                            ownerScopeDepth: dstPath.rootScopeDepth,
-                            ownerVarName: "\(dstPath.rootName).\(member)",
-                            ownerPath: dstPath,
-                            roots: filteredProv
-                        ))
-                    }
+                    BorrowLockValidator.recordLock(
+                        ownerScopeDepth: dstPath.rootScopeDepth,
+                        ownerVarName: "\(dstPath.rootName).\(member)",
+                        ownerPath: dstPath,
+                        provenance: filteredProv,
+                        ctx: &ctx
+                    )
                 }
-                if !structDef.isLocal {
+                if !fieldAllowsLocal {
                     recordVariableEscape(valueExpr, type: valType, context: "field '\(structDef.name).\(member)'", ctx: &ctx)
                 }
                 let (loweredTarget, _) = try checkExpr(target, expectedType: nil, ctx: &ctx)
@@ -588,22 +633,57 @@ extension LilaTypeChecker {
                         throw LilaCompileError.cannotAssignToImmutableField(type: targetType.descriptionName, field: member)
                     }
                 }
+                let fieldAllowsLocal = objDef.isLocal || containsLocalType(fieldDef.type, ctx: ctx)
                 let expectedFieldExprType = fieldDef.type.pointeeType ?? fieldDef.type
+                ctx.lastExprProvenance = .empty
                 let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedFieldExprType, ctx: &ctx)
+                let valProvenance = ctx.lastExprProvenance
                 if case .selfRef = valueExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                     throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
                 }
-                if !objDef.isLocal, let origin = valIsolation {
+                if !fieldAllowsLocal, let origin = valIsolation {
                     throw DiagnosticBuilder.isolatedEscape(
                         origin: origin,
                         action: "cannot be stored in field '\(objDef.name).\(member)'"
                     )
                 }
-                if !objDef.isLocal && containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if !fieldAllowsLocal && containsLocalType(valType, ctx: ctx) {
                     throw DiagnosticBuilder.localTypeCannotBeStored(
                         type: valType,
                         container: "non-local object field '\(objDef.name).\(member)'"
                     )
+                }
+                if let targetPath = resolveAccessPath(for: target, ctx: ctx) {
+                    let targetBindingProv: TwoComponentProvenance = {
+                        if targetPath.rootScopeDepth >= 0,
+                           targetPath.rootScopeDepth < ctx.program.env.scopes.count,
+                           let b = ctx.program.env.scopes[targetPath.rootScopeDepth].variables[targetPath.rootName] {
+                            return b.localProvenance
+                        }
+                        return .empty
+                    }()
+                    try checkUniversalEscapeGuard(
+                        dstRoot: targetPath,
+                        dstProvenance: targetBindingProv,
+                        rhsProvenance: valProvenance,
+                        ctx: ctx
+                    )
+                } else if isLiteralSelf {
+                    try checkUniversalEscapeGuard(
+                        dstRoot: AccessPath(rootScopeDepth: -1, rootName: "self", fields: []),
+                        dstProvenance: .empty,
+                        rhsProvenance: valProvenance,
+                        ctx: ctx
+                    )
+                }
+                if fieldAllowsLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member), dstPath.rootScopeDepth >= 0 {
+                    for root in valProvenance.inherited where !isImmortalAccessPath(root.path, ctx: ctx) {
+                        if root.path.rootScopeDepth == tempRootDepth || root.path.rootScopeDepth > dstPath.rootScopeDepth {
+                            throw LilaCompileError.pointerError(
+                                "cannot store local view depending on '\(root.path.rootName)' into field '\(dstPath.rootName).\(member)' with shorter lifetime"
+                            )
+                        }
+                    }
                 }
                 try checkNoLocalInvocationEscape(valueExpr, context: "field '\(objDef.name).\(member)'", ctx: ctx)
                 let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
@@ -613,10 +693,24 @@ extension LilaTypeChecker {
                     targetType: fieldDef.type,
                     isMutableBinding: true,
                     contextDesc: "field assignment '\(objDef.name).\(member)'",
-                    allowLocalFieldStore: objDef.isLocal,
+                    allowLocalFieldStore: fieldAllowsLocal,
                     ctx: &ctx
                 )
-                if !objDef.isLocal {
+                if fieldAllowsLocal, let dstPath = resolveAccessPath(for: target, ctx: ctx)?.appending(member), dstPath.rootScopeDepth >= 0 {
+                    let filteredProv = TwoComponentProvenance(
+                        inherited: valProvenance.inherited.filter { $0.path != dstPath },
+                        cursorLocks: valProvenance.cursorLocks.filter { $0.path != dstPath }
+                    )
+                    ctx.flow.activeBorrowLocks.removeAll { $0.ownerPath == dstPath }
+                    BorrowLockValidator.recordLock(
+                        ownerScopeDepth: dstPath.rootScopeDepth,
+                        ownerVarName: "\(dstPath.rootName).\(member)",
+                        ownerPath: dstPath,
+                        provenance: filteredProv,
+                        ctx: &ctx
+                    )
+                }
+                if !fieldAllowsLocal {
                     recordVariableEscape(valueExpr, type: valType, context: "field '\(objDef.name).\(member)'", ctx: &ctx)
                 }
                 let loweredTarget: LilaExpr
@@ -789,7 +883,7 @@ extension LilaTypeChecker {
             if let expr = expr {
                 let isInferringRet = (expectedRet == .inferred)
                 let expectedExprType: LilaType? = isInferringRet ? nil : (expectedRet.pointeeType ?? expectedRet)
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 let (checkedExpr, exprType, exprIsolation) = try checkExprFull(expr, expectedType: expectedExprType, ctx: &ctx)
                 let retProvenance = ctx.lastExprProvenance
                 if case .selfRef = expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
@@ -799,8 +893,8 @@ extension LilaTypeChecker {
                 if let origin = exprIsolation {
                     let allowLocalLifetimeReturn = !isInferringRet
                         && ctx.callable.lifetime != nil
-                        && (containsLocalType(exprType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-                            || containsLocalType(expectedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams))
+                        && (containsLocalType(exprType, ctx: ctx)
+                            || containsLocalType(expectedRet, ctx: ctx))
                         && exprType.pointerKind != .isolated
                     if !allowLocalLifetimeReturn {
                         throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be returned")
@@ -811,7 +905,7 @@ extension LilaTypeChecker {
                     )
                 }
                 if isInferringRet {
-                    if exprType.pointerKind?.isLocal == true || containsLocalType(exprType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    if exprType.pointerKind?.isLocal == true || containsLocalType(exprType, ctx: ctx) {
                         throw LilaCompileError.pointerError("local access '\(exprType.descriptionName)' cannot escape closure via 'return'"
                         )
                     }
@@ -845,18 +939,21 @@ extension LilaTypeChecker {
                     allowLocalReturn: hasLifetime,
                     ctx: &ctx
                 )
-                if containsLocalType(expectedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-                    || containsLocalType(exprType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if containsLocalType(expectedRet, ctx: ctx) || containsLocalType(exprType, ctx: ctx) {
                     var effectiveRetProv = retProvenance
                     if let expectedPK = expectedRet.pointerKind, expectedPK.isLocal,
                        !(exprType.pointerKind?.isLocal == true) {
                         let mode: BorrowLockMode = expectedPK.isMutable ? .exclusive : .read
                         if let p = resolveAccessPath(for: expr, ctx: ctx) {
-                            effectiveRetProv = mergeProvenanceRoots(effectiveRetProv + [ProvenanceRoot(path: p, mode: mode)])
+                            effectiveRetProv.inherited = mergeProvenanceRoots(
+                                effectiveRetProv.inherited + [ProvenanceRoot(path: p, mode: mode)]
+                            )
                         } else if !isImmortalExpr(expr, ctx: ctx) {
-                            effectiveRetProv = mergeProvenanceRoots(effectiveRetProv + [
-                                ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: mode)
-                            ])
+                            effectiveRetProv.inherited = mergeProvenanceRoots(
+                                effectiveRetProv.inherited + [
+                                    ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: mode)
+                                ]
+                            )
                         }
                     }
                     try verifyReturnLifetime(
@@ -864,10 +961,11 @@ extension LilaTypeChecker {
                         callableName: ctx.callable.key ?? "<function>",
                         allowedSources: ctx.callable.lifetime,
                         paramScopeDepth: ctx.callable.paramScopeDepth ?? (ctx.callable.scopeDepth ?? 1),
+                        params: ctx.callable.params,
                         ctx: ctx
                     )
                 }
-                if !hasLifetime || !containsLocalType(exprType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                if !hasLifetime || !containsLocalType(exprType, ctx: ctx) {
                     recordVariableEscape(expr, type: exprType, context: "return statement", ctx: &ctx)
                 }
                 ctx.program.strictness.checkEarlyExitUnexaminedResults(
@@ -919,7 +1017,7 @@ extension LilaTypeChecker {
                 loweredDeinit = try ctx.withSavedState { ctx in
                     ctx.resetStatementWhereState()
                     ctx.flow.resetForCallable()
-                    ctx.lastExprProvenance = []
+                    ctx.lastExprProvenance = .empty
                     ctx.callable.lifetime = nil
                     ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.callable.strictness
                     if ctx.program.env.stdlibCanonicalNames.contains(name) {
@@ -1093,7 +1191,7 @@ extension LilaTypeChecker {
             ctx.callable.enclosingLocalSelfContext = hadLocalSelf
             ctx.flow.resetForCallable()
             ctx.callable.isInStructDeinit = false
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             ctx.callable.isInComptimeContext = isComptime
             ctx.callable.isInComptimeBlockOrExpr = false
             ctx.callable.allowedEffects = isComptime ? .none : sig.annotations.effectiveEffects(default: defaultEffects)
@@ -1106,14 +1204,15 @@ extension LilaTypeChecker {
             }
 
             if !sig.typeParams.isEmpty || sig.params.contains(where: \.isComptime) {
-                for tp in sig.typeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                ctx.bindTypeParams(sig.typeParams)
                 ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: sig.annotations.lifetime,
                     isMethod: false,
                     isMutatingMethod: false,
                     returnType: sig.returnType,
                     env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
                 )
                 ctx.callable.isCheckingAbstractComptimeFunction = sig.params.contains(where: \.isComptime)
                 _ = try checkCallableBody(
@@ -1136,7 +1235,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: false,
                 returnType: sig.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             let (loweredBody, _) = try checkCallableBody(
                 body: body,
@@ -1205,12 +1305,50 @@ extension LilaTypeChecker {
         }
     }
 
+    /// Rejects storing an external local borrow into `self` (outside `fn init`) or into a
+    /// parameter/`mut` destination whose provenance does not already include the RHS roots.
+    private static func checkUniversalEscapeGuard(
+        dstRoot: AccessPath,
+        dstProvenance: TwoComponentProvenance,
+        rhsProvenance: TwoComponentProvenance,
+        ctx: CheckContext
+    ) throws {
+        guard !rhsProvenance.isEmpty else { return }
+        let isSelfDest = (dstRoot.rootName == "self" && dstRoot.rootScopeDepth < 0)
+        if isSelfDest {
+            if ctx.callable.selfMode == .initializing { return }
+            for root in rhsProvenance.allRoots where !isImmortalAccessPath(root.path, ctx: ctx) {
+                if !(root.path.rootName == "self" && root.path.rootScopeDepth < 0) {
+                    throw LilaCompileError.pointerError(
+                        "cannot store external local borrow depending on '\(root.path.rootName)' into field of 'self'"
+                    )
+                }
+            }
+            return
+        }
+        guard let paramDepth = ctx.callable.paramScopeDepth,
+              dstRoot.rootScopeDepth == paramDepth,
+              ctx.callable.paramNames.contains(dstRoot.rootName) else {
+            return
+        }
+        let dstAllRoots = dstProvenance.allRoots
+        for root in rhsProvenance.allRoots where !isImmortalAccessPath(root.path, ctx: ctx) {
+            let matchesDstSelf = (root.path.rootScopeDepth == dstRoot.rootScopeDepth && root.path.rootName == dstRoot.rootName)
+            let matchesDstProv = dstAllRoots.contains { $0.path.rootScopeDepth == root.path.rootScopeDepth && $0.path.rootName == root.path.rootName }
+            if !matchesDstSelf && !matchesDstProv {
+                throw LilaCompileError.pointerError(
+                    "cannot store local borrow depending on '\(root.path.rootName)' into '\(dstRoot.rootName)'"
+                )
+            }
+        }
+    }
+
     static func checkMutBorrowAlias(
         inner: LilaExpr,
         targetType: LilaType,
         varName: String,
         ctx: inout CheckContext
-    ) throws -> (loweredVal: LilaExpr, targetType: LilaType, provenance: [ProvenanceRoot], isolation: IsolationOrigin?) {
+    ) throws -> (loweredVal: LilaExpr, targetType: LilaType, provenance: TwoComponentProvenance, isolation: IsolationOrigin?) {
         guard case .pointer(.local(isMutable: true), let targetPointee) = targetType else {
             throw LilaCompileError.pointerError(
                 "'mut' borrow initializer for '\(varName)' requires explicit 'let \(varName): mut T' annotation"
@@ -1235,7 +1373,7 @@ extension LilaTypeChecker {
                 )
             }
         }
-        ctx.lastExprProvenance = []
+        ctx.lastExprProvenance = .empty
         let (checkedInner, innerType, innerIso) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
         var prov = ctx.lastExprProvenance
         if let syncHit = containsSyncPtr(innerType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
@@ -1257,9 +1395,12 @@ extension LilaTypeChecker {
             throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be bound to 'mut' alias '\(varName)'")
         }
         if let p = resolveAccessPath(for: inner, ctx: ctx) {
-            prov.append(ProvenanceRoot(path: p, mode: .exclusive))
+            if prov.inherited.isEmpty {
+                prov.inherited = mergeProvenanceRoots(prov.inherited + [ProvenanceRoot(path: p, mode: .exclusive)])
+            } else {
+                prov.cursorLocks = mergeProvenanceRoots(prov.cursorLocks + [ProvenanceRoot(path: p, mode: .exclusive)])
+            }
         }
-        prov = mergeProvenanceRoots(prov)
         return (.mutBorrow(checkedInner), targetType, prov, nil)
     }
 
@@ -1286,7 +1427,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.pureViolation(reason: "pure function cannot extract via destructive 'take'")
         }
 
-        ctx.lastExprProvenance = []
+        ctx.lastExprProvenance = .empty
         let (checkedTarget, targetType, _) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
         if case .pointer(let pk, let inner) = targetType, pk.isLocal && pk.isMutable,
            case .pointer(.single, _) = inner {
@@ -1337,7 +1478,7 @@ extension LilaTypeChecker {
             }
         }
         try ensureIsolatedPtrAllowedInContext(optType, contextDesc: "'take'", ctx: ctx)
-        ctx.lastExprProvenance = []
+        ctx.lastExprProvenance = .empty
         return (.optionalTake(target: checkedTarget, unionType: optType), optType)
     }
 
@@ -1381,7 +1522,7 @@ extension LilaTypeChecker {
         let loweredVal: LilaExpr
         let finalType: LilaType
         let localOrigin: AccessPath?
-        var valProvenance: [ProvenanceRoot]
+        var valProvenance: TwoComponentProvenance
         let valIsolation: IsolationOrigin?
         let valInvOrigin: InvocationOrigin?
         let valContainsLocal: Bool
@@ -1418,7 +1559,7 @@ extension LilaTypeChecker {
                 }
                 return ann.pointeeType ?? ann
             }()
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (checkedVal, inferredType, checkedIso) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
             valProvenance = ctx.lastExprProvenance
             valIsolation = checkedIso
@@ -1436,7 +1577,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("invocation containing local access cannot be stored in global variable '\(name)'"
                 )
             }
-            if scopeIdx == 0 && containsLocalType(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if scopeIdx == 0 && containsLocalType(inferredType, ctx: ctx) {
                 throw LilaCompileError.pointerError("local view '\(inferredType.descriptionName)' cannot be stored in global variable '\(name)'"
                 )
             }
@@ -1460,9 +1601,16 @@ extension LilaTypeChecker {
             localOrigin = transferredOrigin
             if let pk = finalType.pointerKind, pk.isLocal {
                 if let originPath = localOrigin ?? resolveAccessPath(for: valueExpr, ctx: ctx) {
-                    valProvenance.append(ProvenanceRoot(path: originPath, mode: pk.isMutable ? .exclusive : .read))
+                    if valProvenance.inherited.isEmpty {
+                        valProvenance.inherited = mergeProvenanceRoots(
+                            valProvenance.inherited + [ProvenanceRoot(path: originPath, mode: pk.isMutable ? .exclusive : .read)]
+                        )
+                    } else if pk.isMutable {
+                        valProvenance.cursorLocks = mergeProvenanceRoots(
+                            valProvenance.cursorLocks + [ProvenanceRoot(path: originPath, mode: .exclusive)]
+                        )
+                    }
                 }
-                valProvenance = mergeProvenanceRoots(valProvenance)
             }
             if let origin = valIsolation {
                 let isAllowedLocalViewAlias = finalType.pointerKind == .local(isMutable: false)
@@ -1509,9 +1657,12 @@ extension LilaTypeChecker {
                 containsLocalAccess: valContainsLocal,
                 isAbstractComptimeInvocation: valIsAbstractComptime
             )
-            if !valProvenance.isEmpty {
-                ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(ownerScopeDepth: scopeIdx, ownerVarName: name, roots: valProvenance))
-            }
+            BorrowLockValidator.recordLock(
+                ownerScopeDepth: scopeIdx,
+                ownerVarName: name,
+                provenance: valProvenance,
+                ctx: &ctx
+            )
             if case .intrinsicCall(let intrName, _, _) = loweredVal, intrName == "__bufTake" {
                 ctx.flow.bufTakeVariables.insert(VarKey(scopeDepth: scopeIdx, name: name))
             }

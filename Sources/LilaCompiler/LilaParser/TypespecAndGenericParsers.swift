@@ -82,8 +82,18 @@ struct GenericParamListParser: Parser {
             missingSeparatorError: "expected ',' or '>' in generic parameter list",
             skipLeadingHorizontalSpaces: true
         ) { cursor in
+            var allowsLocal = false
+            if let (word, rest) = LilaLexicon.peekWord(cursor), word == "local", rest.first == "?" {
+                allowsLocal = true
+                cursor = rest.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+            }
+
             var isComptime = false
             if let (word, rest) = LilaLexicon.peekWord(cursor), word == "comptime" {
+                if allowsLocal {
+                    throw LilaSyntaxError("'local?' cannot be applied to a 'comptime' parameter", at: cursor)
+                }
                 guard allowComptime else {
                     throw LilaSyntaxError("compile-time parameters are not allowed in this declaration", at: cursor)
                 }
@@ -91,6 +101,9 @@ struct GenericParamListParser: Parser {
                 cursor = rest
                 try Spaces(includesLineBreaks: true).parse(&cursor)
                 sawComptime = true
+                if let (nextW, nextRest) = LilaLexicon.peekWord(cursor), nextW == "local", nextRest.first == "?" {
+                    throw LilaSyntaxError("'local?' cannot be applied to a 'comptime' parameter", at: cursor)
+                }
             } else if sawComptime {
                 throw LilaSyntaxError("type parameters must come before compile-time parameters", at: cursor)
             }
@@ -127,7 +140,7 @@ struct GenericParamListParser: Parser {
                     try Spaces(includesLineBreaks: true).parse(&cursor)
                     constraint = try TypespecExprParser(multiline: true).parse(&cursor)
                 }
-                return LilaTypeParam(name: name, constraint: constraint)
+                return LilaTypeParam(name: name, constraint: constraint, allowsLocal: allowsLocal)
             }
         }
     }

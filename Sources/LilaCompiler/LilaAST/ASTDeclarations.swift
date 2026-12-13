@@ -77,6 +77,7 @@ public indirect enum LilaPattern: Equatable, Sendable {
     case wildcard
     case identifier(String)
     case binding(String)
+    case mutableBinding(String)
     case intLiteral(Int64)
     case boolLiteral(Bool)
     case stringLiteral(String)
@@ -297,11 +298,18 @@ public struct LilaTypeParam: Equatable, Hashable, Sendable {
     public let name: String
     public let constraint: LilaTypespecExpr?
     public let kind: LilaGenericParamKind
+    public let allowsLocal: Bool
 
-    public init(name: String, constraint: LilaTypespecExpr? = nil, kind: LilaGenericParamKind = .type) {
+    public init(
+        name: String,
+        constraint: LilaTypespecExpr? = nil,
+        kind: LilaGenericParamKind = .type,
+        allowsLocal: Bool = false
+    ) {
         self.name = name
         self.constraint = constraint
         self.kind = kind
+        self.allowsLocal = allowsLocal
     }
 
     /// Creates a compile-time parameter, classifying it as a function or value parameter by its type.

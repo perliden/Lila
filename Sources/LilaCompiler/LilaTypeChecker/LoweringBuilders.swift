@@ -267,7 +267,7 @@ extension LilaTypeChecker {
             tryErrHint: LilaType?,
             ctx: inout CheckContext
         ) throws -> (LilaExpr, LilaType, IsolationOrigin?) {
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
             let targetProv = ctx.lastExprProvenance
             var baseTarget = unwrapPointerPointee(rawTargetType)
@@ -321,7 +321,7 @@ extension LilaTypeChecker {
             body: [LilaStmt],
             ctx: inout CheckContext
         ) throws -> LilaStmt {
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (checkedColl, collType, collIsolation) = try checkExprFull(collectionExpr, expectedType: nil, ctx: &ctx)
             let collProvenance = ctx.lastExprProvenance
 
@@ -536,23 +536,40 @@ extension LilaTypeChecker {
             }
 
             let lockMode: BorrowLockMode = (mode == .localMutBorrow) ? .exclusive : .read
-            var rawLockRoots: [ProvenanceRoot] = collProvenance.map {
-                ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read)
+            var rawInherited: [ProvenanceRoot] = collProvenance.inherited.map {
+                ProvenanceRoot(
+                    path: $0.path,
+                    mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
+                    originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                )
+            }
+            var rawCursorLocks: [ProvenanceRoot] = collProvenance.cursorLocks.map {
+                ProvenanceRoot(
+                    path: $0.path,
+                    mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
+                    originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                )
             }
             if let iterPath {
-                rawLockRoots.append(ProvenanceRoot(path: iterPath, mode: lockMode))
+                if collProvenance.isEmpty {
+                    rawInherited.append(ProvenanceRoot(path: iterPath, mode: lockMode))
+                } else {
+                    rawCursorLocks.append(ProvenanceRoot(path: iterPath, mode: lockMode))
+                }
             }
-            let loopLockRoots = mergeProvenanceRoots(rawLockRoots)
-            let elemProvenance: [ProvenanceRoot] = {
-                if mode == .value { return [] }
-                if borrowInPlace { return loopLockRoots }
-                if !collProvenance.isEmpty { return loopLockRoots }
-                return [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)]
+            let loopLockProv = TwoComponentProvenance(
+                inherited: mergeProvenanceRoots(rawInherited),
+                cursorLocks: mergeProvenanceRoots(rawCursorLocks)
+            )
+            let elemProvenance: TwoComponentProvenance = {
+                if mode == .value { return .empty }
+                if borrowInPlace || !collProvenance.isEmpty { return loopLockProv }
+                return TwoComponentProvenance(inherited: [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)])
             }()
             let elemIsolation: IsolationOrigin? = (mode != .value && collIsolation != nil && !isCopyableAndPointerFree(elemType, ctx: ctx))
                 ? collIsolation
                 : nil
-            let addedLoopLock = !loopLockRoots.isEmpty
+            let addedLoopLock = !loopLockProv.isEmpty
 
             let loweredBody: [LilaStmt]
             do {
@@ -582,7 +599,7 @@ extension LilaTypeChecker {
                             BorrowLockValidator.recordLock(
                                 ownerScopeDepth: bodyScopeIdx,
                                 ownerVarName: varName,
-                                roots: loopLockRoots,
+                                provenance: loopLockProv,
                                 ctx: &ctx
                             )
                         }

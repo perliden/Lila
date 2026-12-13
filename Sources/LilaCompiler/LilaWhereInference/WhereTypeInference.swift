@@ -59,6 +59,7 @@ extension LilaTypeChecker {
         let allowedEffects: LilaEffectSet
         let isPure: Bool
         let paramNames: Set<String>
+        let params: [LilaParam]
         let paramScopeDepth: Int?
         let scopeDepth: Int?
         let whereCaptureGuard: WhereCaptureGuard?
@@ -72,6 +73,7 @@ extension LilaTypeChecker {
             self.allowedEffects = ctx.callable.allowedEffects
             self.isPure = ctx.callable.isPure
             self.paramNames = ctx.callable.paramNames
+            self.params = ctx.callable.params
             self.paramScopeDepth = ctx.callable.paramScopeDepth
             self.scopeDepth = ctx.callable.scopeDepth
             self.whereCaptureGuard = ctx.whereCaptureGuard
@@ -94,6 +96,7 @@ extension LilaTypeChecker {
             ctx.callable.allowedEffects = allowedEffects
             ctx.callable.isPure = isPure
             ctx.callable.paramNames = paramNames
+            ctx.callable.params = params
             ctx.callable.paramScopeDepth = paramScopeDepth
             ctx.callable.scopeDepth = scopeDepth
         }
@@ -229,6 +232,7 @@ extension LilaTypeChecker {
     ) throws {
         ctx.callable.scopeDepth = bodyScopeIdx
         ctx.callable.paramNames = Set(params.map(\.name))
+        ctx.callable.params = params
         ctx.callable.paramScopeDepth = bodyScopeIdx
         if !bindComptimeTypeParams.isEmpty {
             bindComptimeParams(bindComptimeTypeParams, scopeIdx: bodyScopeIdx, ctx: &ctx)
@@ -1086,7 +1090,7 @@ extension LilaTypeChecker {
         for (idx, sub) in subs.enumerated() where idx < variant.fields.count {
             let fType = variant.fields[idx].type
             switch sub {
-            case .identifier(let n), .binding(let n):
+            case .identifier(let n), .binding(let n), .mutableBinding(let n):
                 locals[n] = .concrete(fType)
             case .variant:
                 bindInferencePattern(sub, expectedUnion: fType, into: &locals, ctx: &ctx)

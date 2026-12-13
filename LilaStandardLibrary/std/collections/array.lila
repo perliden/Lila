@@ -146,6 +146,15 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return __bufAt<T>(self.storage, index)
     }
 
+    @lifetime(self)
+    @pure
+    public fn tryAt(index: Int) -> Optional<view T> {
+        if index < 0 or index >= self.len {
+            return None
+        }
+        return Some(__bufAt<T>(self.storage, index))
+    }
+
     @lifetime(mut self)
     @sideEffects(none)
     public mutating fn atMut(index: Int) -> mut T {
@@ -153,6 +162,15 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
             __trap("Array index out of bounds")
         }
         return __bufAtMut<T>(mut self.storage, index)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn tryAtMut(index: Int) -> Optional<mut T> {
+        if index < 0 or index >= self.len {
+            return None
+        }
+        return Some(__bufAtMut<T>(mut self.storage, index))
     }
 
     public mutating fn reverse() {

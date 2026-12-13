@@ -355,6 +355,9 @@ extension LilaTypeChecker {
     static func isPathThroughDeeplyImmutablePointer(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
         var cur = expr
         while true {
+            if case .selfRef = cur, ctx.callable.selfMode == .readOnly {
+                return true
+            }
             if let t = inferredPathType(cur, ctx: ctx),
                case .pointer(let pk, _) = t,
                pk == .single(isMutable: false) || pk == .multiple(isMutable: false) || pk == .local(isMutable: false) {
@@ -445,9 +448,9 @@ extension LilaTypeChecker {
         _ args: [LilaCallArg],
         params: [LilaParam],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
-        preCheckedProvenances: [[ProvenanceRoot]]? = nil,
+        preCheckedProvenances: [TwoComponentProvenance]? = nil,
         receiverPath: AccessPath? = nil,
-        receiverProvenance: [ProvenanceRoot] = [],
+        receiverProvenance: TwoComponentProvenance = .empty,
         receiverIsExclusive: Bool = false,
         calleeEffects: LilaEffectSet = .none,
         ctx: inout CheckContext,
@@ -471,21 +474,21 @@ extension LilaTypeChecker {
         _ args: [LilaCallArg],
         params: [LilaParam],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
-        preCheckedProvenances: [[ProvenanceRoot]]? = nil,
+        preCheckedProvenances: [TwoComponentProvenance]? = nil,
         receiverPath: AccessPath? = nil,
-        receiverProvenance: [ProvenanceRoot] = [],
+        receiverProvenance: TwoComponentProvenance = .empty,
         receiverIsExclusive: Bool = false,
         calleeEffects: LilaEffectSet = .none,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
-    ) throws -> (args: [LilaCallArg], provenances: [[ProvenanceRoot]]) {
+    ) throws -> (args: [LilaCallArg], provenances: [TwoComponentProvenance]) {
         guard args.count == params.count else {
             throw LilaCompileError.argumentCountMismatch(expected: params.count, actual: args.count)
         }
 
         var loweredArgs: [LilaCallArg] = []
         var argAccesses: [CallAccessRecord] = []
-        var argProvenances: [[ProvenanceRoot]] = []
+        var argProvenances: [TwoComponentProvenance] = []
 
         for (i, param) in params.enumerated() {
             let arg = args[i]
@@ -514,15 +517,15 @@ extension LilaTypeChecker {
                 if case .variable(let vn) = arg.expr, ctx.pendingStatementWhereDecls[vn] != nil { return true }
                 return false
             }()
-            var capturedArgProvenance: [ProvenanceRoot] = []
+            var capturedArgProvenance: TwoComponentProvenance = .empty
             func evaluateArg() throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
                 if let pre = preChecked?[i] {
                     capturedArgProvenance = (preCheckedProvenances != nil && i < preCheckedProvenances!.count)
                         ? preCheckedProvenances![i]
-                        : []
+                        : .empty
                     return pre
                 }
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 let res: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)
                 if isClosureArg {
                     let prev = ctx.isCheckingLocalClosureArg
@@ -589,6 +592,7 @@ extension LilaTypeChecker {
             var takeVarKey: VarKey? = nil
             var outExpr: LilaExpr
             let valType: LilaType
+            var isBorrowOnlyReborrow = false
 
             switch targetMode {
             case .takeSingleConstPtr, .takeSingleMutPtr:
@@ -793,7 +797,7 @@ extension LilaTypeChecker {
                             "cannot pass a temporary expression as 'mut' parameter '\(param.name)'"
                         )
                     }
-                    if arg.marker != .mut {
+                    if arg.marker != .mut && !isBorrowOnlyMutableLocal(valType, ctx: ctx) {
                         throw LilaCompileError.pointerError(
                             "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
                         )
@@ -801,13 +805,17 @@ extension LilaTypeChecker {
                     try verifyBaseType(valType)
                     outExpr = checkedExpr
                 } else {
-                    if arg.marker != .mut {
-                        throw LilaCompileError.pointerError(
-                            "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
-                        )
-                    }
                     let (checkedExpr, evaluatedType, _) = try evaluateArg()
                     valType = evaluatedType
+                    if arg.marker != .mut {
+                        guard case .pointer(let pk, _) = valType,
+                              pk == .local(isMutable: true),
+                              isBorrowOnlyMutableLocal(valType, ctx: ctx) else {
+                            throw LilaCompileError.pointerError(
+                                "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
+                            )
+                        }
+                    }
                     try verifyBaseType(valType)
                     let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
                         ? ctx.program.env.eraseToRuntimeType(valType)
@@ -1082,7 +1090,7 @@ extension LilaTypeChecker {
 
             case .view, .borrowed, .byValue:
                 let isNonPointerMode = (targetMode == .byValue || targetMode == .borrowed)
-                let isLocalViewParam = containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                let isLocalViewParam = containsLocalType(param.type, ctx: ctx)
                 if arg.marker != .none {
                     let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
                     throw LilaCompileError.pointerError(
@@ -1154,13 +1162,17 @@ extension LilaTypeChecker {
                         : valType
                     let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
                     let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
+                    let canReborrowBorrowOnly = isNonPointerMode && nonCopyable && isBorrowOnlyMutableLocal(effectiveValType, ctx: ctx)
+                    if canReborrowBorrowOnly {
+                        isBorrowOnlyReborrow = true
+                    }
                     if let msg = checkPointerConversion(
                         paramName: param.name,
                         source: srcKind,
                         sourceType: valType,
                         target: targetMode,
                         targetType: param.type,
-                        isNonCopyableValue: nonCopyable
+                        isNonCopyableValue: canReborrowBorrowOnly ? false : nonCopyable
                     ) {
                         if isNonPointerMode, case .pointer(let lk, .function) = valType, lk.isLocal {
                             throw LilaCompileError.pointerError(
@@ -1175,7 +1187,7 @@ extension LilaTypeChecker {
 
             try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
 
-            if !targetMode.isLocal && !containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if !targetMode.isLocal && !containsLocalType(param.type, ctx: ctx) {
                 recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
             }
 
@@ -1204,7 +1216,7 @@ extension LilaTypeChecker {
                 }
                 return true
             }()
-            let argIsExclusive = cap.isExclusive || isStatefulSingleClosureBorrow
+            let argIsExclusive = cap.isExclusive || isStatefulSingleClosureBorrow || isBorrowOnlyReborrow
             if cap.isExclusive, case .variable(let vn) = arg.expr {
                 try noteCapturedPointerMutation(name: vn, ctx: &ctx)
             }
@@ -1252,7 +1264,7 @@ extension LilaTypeChecker {
     ///   4. Receiver-vs-argument overlapping path exclusivity (including view provenance)
     static func checkCallSiteBorrowExclusivity(
         receiverPath: AccessPath?,
-        receiverProvenance: [ProvenanceRoot] = [],
+        receiverProvenance: TwoComponentProvenance = .empty,
         receiverCapability: BorrowCapability,
         args: [CallAccessRecord],
         calleeEffects: LilaEffectSet,
@@ -1297,7 +1309,7 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            for root in access.provenance where root.path.rootScopeDepth != tempRootDepth {
+            for root in access.provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
                 if (root.mode == .exclusive || access.isExclusive),
                    ctx.flow.iteratedPaths.contains(where: { $0.overlaps(root.path) }) {
                     throw LilaCompileError.pointerError(
@@ -1333,7 +1345,7 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
         }
-        for root in receiverProvenance where root.path.rootScopeDepth != tempRootDepth {
+        for root in receiverProvenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
             try BorrowLockValidator.checkMutableGlobalCallConflict(
                 path: root.path,
                 isExclusive: root.mode == .exclusive || receiverCapability.isExclusive,
@@ -1353,7 +1365,7 @@ extension LilaTypeChecker {
             if let p = access.path {
                 list.append((p, access.isExclusive))
             }
-            for root in access.provenance where root.path.rootScopeDepth != tempRootDepth {
+            for root in access.provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
                 list.append((root.path, (root.mode == .exclusive) || access.isExclusive))
             }
             return list
@@ -1401,7 +1413,7 @@ extension LilaTypeChecker {
         if let recvPath = receiverPath {
             receiverEntries.append((recvPath, receiverCapability.isExclusive))
         }
-        for root in receiverProvenance where root.path.rootScopeDepth != tempRootDepth {
+        for root in receiverProvenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
             receiverEntries.append((root.path, (root.mode == .exclusive) || receiverCapability.isExclusive))
         }
         if !receiverEntries.isEmpty {

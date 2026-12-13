@@ -214,6 +214,8 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return .bool(reflectMetadata.containsLocalType(try resolveReflectTypeValue()))
         case "hasDeinit":
             return .bool(!reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
+        case "isNoDeinit":
+            return .bool(reflectMetadata.satisfiesNoDeinit(try resolveReflectTypeValue()))
         case "isFrozen":
             return .bool(reflectMetadata.isFrozenType(try resolveReflectTypeValue()))
         case "isUnion":

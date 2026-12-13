@@ -64,7 +64,7 @@ enum CaptureAnalyzer {
 
         private func collectPatternNames(_ pat: LilaPattern, depth: Int, into scope: inout [String: VarEntry]) {
             switch pat {
-            case .binding(let n), .identifier(let n):
+            case .binding(let n), .mutableBinding(let n), .identifier(let n):
                 scope[n] = VarEntry(depth: depth, type: .void, irType: .any)
             case .variant(_, _, let subs):
                 for sub in subs { collectPatternNames(sub, depth: depth, into: &scope) }

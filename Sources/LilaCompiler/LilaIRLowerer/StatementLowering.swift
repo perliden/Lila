@@ -388,7 +388,11 @@ extension FunctionLowerer {
             let needsDrop: Bool
             if let borrowedType {
                 let borrowKind = borrowedType.pointerKind ?? .local(isMutable: false)
-                (boundReg, slotIRType) = emitMakeLocalPtrFromValue(reg: b.reg, irType: b.irType, kind: borrowKind)
+                if case .pointer(.local(isMutable: true), let ptIR) = b.irType, borrowKind == .local(isMutable: false) {
+                    (boundReg, slotIRType) = emitConvertPointer(src: b.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
+                } else {
+                    (boundReg, slotIRType) = emitMakeLocalPtrFromValue(reg: b.reg, irType: b.irType, kind: borrowKind)
+                }
                 slotLilaType = borrowedType
                 needsDrop = false
             } else {
@@ -440,7 +444,7 @@ extension FunctionLowerer {
         case .wildcard:
             terminate(.jump(onMatch))
 
-        case .binding(let name), .identifier(let name):
+        case .binding(let name), .mutableBinding(let name), .identifier(let name):
             let bReg = allocReg(name: name, type: valueIRType)
             emit(.copy(dst: bReg, src: valueReg))
             bindings.append(PatternBinding(name: name, reg: bReg, lilaType: valueLilaType, irType: valueIRType))
@@ -685,7 +689,8 @@ extension FunctionLowerer {
             subjectReg = rawSubjectReg
             subjectIRType = rawSubjectIRType
         }
-        let dropUnused = !Self.isAddressableExpr(subjectExpr) && needsDropForIRType(subjectIRType)
+        let wasPointer: Bool = { if case .pointer = rawSubjectIRType { return true }; return false }()
+        let dropUnused = !wasPointer && !Self.isAddressableExpr(subjectExpr) && needsDropForIRType(subjectIRType)
         return (subjectReg, subjectIRType, dropUnused)
     }
 

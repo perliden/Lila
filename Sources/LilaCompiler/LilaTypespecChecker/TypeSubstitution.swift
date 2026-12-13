@@ -217,7 +217,7 @@ extension LilaTypeChecker {
                 let subConstraint = tp.constraint.map {
                     substituteTypespecExprRaw($0, map: innerMap, selfType: selfType)
                 }
-                return LilaTypeParam(name: tp.name, constraint: subConstraint, kind: .type)
+                return LilaTypeParam(name: tp.name, constraint: subConstraint, kind: .type, allowsLocal: tp.allowsLocal)
             case .comptimeValue(let t):
                 return LilaTypeParam(
                     name: tp.name,

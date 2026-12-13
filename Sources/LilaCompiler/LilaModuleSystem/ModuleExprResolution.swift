@@ -375,6 +375,9 @@ extension ModuleResolutionContext {
         case .binding(let name):
             boundNames.insert(name)
             return .binding(name)
+        case .mutableBinding(let name):
+            boundNames.insert(name)
+            return .mutableBinding(name)
         case .variant(let rawTypeName, let variantName, let subs):
             let resTypeName: String?
             if let tn = rawTypeName {

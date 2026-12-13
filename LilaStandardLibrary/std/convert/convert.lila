@@ -8,7 +8,7 @@ public union ParseError =
     | Overflow(input: String)
 
 @pure
-public fn toString<T>(value: T) -> String {
+public fn toString<local? T>(value: T) -> String {
     return __formatValue<T>(value)
 }
 

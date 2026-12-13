@@ -139,7 +139,7 @@ extension LilaASTRewriter {
         case .comptimeFunction(let t):
             kind = .comptimeFunction(try rewriteType(t))
         }
-        return LilaTypeParam(name: param.name, constraint: constraint, kind: kind)
+        return LilaTypeParam(name: param.name, constraint: constraint, kind: kind, allowsLocal: param.allowsLocal)
     }
 
     public mutating func rewriteCallArg(_ arg: LilaCallArg) throws -> LilaCallArg {

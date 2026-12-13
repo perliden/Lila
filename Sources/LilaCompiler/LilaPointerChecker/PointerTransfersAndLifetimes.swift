@@ -396,9 +396,10 @@ extension LilaTypeChecker {
         isMutatingMethod: Bool,
         returnType: LilaType,
         env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        localTypeParams: Set<String> = []
     ) -> [LilaLifetimeSource]? {
-        guard containsLocalType(returnType, env: env, activeTypeParams: activeTypeParams) else {
+        guard containsLocalType(returnType, env: env, activeTypeParams: activeTypeParams, localTypeParams: localTypeParams) else {
             return nil
         }
         if let explicit = explicit, !explicit.isEmpty {
@@ -501,21 +502,66 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func lookupMemberFieldTypeReadOnly(
+        on type: LilaType,
+        fieldName: String,
+        ctx: CheckContext
+    ) -> LilaType? {
+        let base = unwrapPointerPointee(type)
+        if let st = try? lookupCheckedStructReadOnly(for: base, ctx: ctx) {
+            return st.fields.first(where: { $0.name == fieldName })?.type
+        }
+        if let obj = try? lookupCheckedObjectReadOnly(for: base, ctx: ctx) {
+            return obj.fields.first(where: { $0.name == fieldName })?.type
+        }
+        return nil
+    }
+
+    private static func verifyCopySourceFieldNotOwned(
+        root: ProvenanceRoot,
+        src: LilaLifetimeSource,
+        sourceType: LilaType?,
+        callableName: String,
+        ctx: CheckContext
+    ) throws {
+        guard src.isCopy else { return }
+        if let firstField = root.path.fields.first, let st = sourceType,
+           let fieldType = lookupMemberFieldTypeReadOnly(on: st, fieldName: firstField, ctx: ctx) {
+            if !containsLocalType(fieldType, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "'@lifetime(copy \(src.paramName))' in '\(callableName)' cannot return a borrow of owned field '\(src.paramName).\(firstField)'"
+                )
+            }
+        } else if root.path.fields.isEmpty && root.originatesFromOwnedOrDirectSource {
+            throw LilaCompileError.pointerError(
+                "'@lifetime(copy \(src.paramName))' in '\(callableName)' cannot return a borrow of owned/non-local source '\(src.paramName)'"
+            )
+        }
+    }
+
     static func verifyReturnLifetime(
-        provenance: [ProvenanceRoot],
+        provenance: TwoComponentProvenance,
         callableName: String,
         allowedSources: [LilaLifetimeSource]?,
         paramScopeDepth: Int,
+        params: [LilaParam] = [],
         ctx: CheckContext
     ) throws {
-        guard !provenance.isEmpty else { return }
+        // Function-local sources destroyed on return drop cleanly from `cursorLocks`,
+        // while `inherited` and surviving parameter/`self` locks remain checked.
+        let survivingCursorLocks = provenance.cursorLocks.filter { root in
+            if root.path.rootName == "self" && root.path.rootScopeDepth < 0 { return true }
+            return root.path.rootScopeDepth != tempRootDepth && root.path.rootScopeDepth <= paramScopeDepth
+        }
+        let rootsToCheck = mergeProvenanceRoots(provenance.inherited + survivingCursorLocks)
+        guard !rootsToCheck.isEmpty else { return }
         guard let allowed = allowedSources, !allowed.isEmpty else {
             throw LilaCompileError.pointerError(
                 "function '\(callableName)' returning a 'view'/'mut' borrow must declare '@lifetime(...)'"
             )
         }
         if allowed.contains(where: { $0.isImmortal }) {
-            for root in provenance {
+            for root in rootsToCheck {
                 guard root.path.rootScopeDepth != tempRootDepth else {
                     throw LilaCompileError.pointerError(
                         "returned borrow from '\(callableName)' with '@lifetime(immortal)' cannot depend on a temporary value"
@@ -530,7 +576,7 @@ extension LilaTypeChecker {
             }
             return
         }
-        for root in provenance {
+        for root in rootsToCheck {
             if isImmortalAccessPath(root.path, ctx: ctx) {
                 continue
             }
@@ -545,6 +591,13 @@ extension LilaTypeChecker {
                         "'@lifetime(self)' in '\(callableName)' must be '@lifetime(mut self)' to return an exclusive mutable borrow"
                     )
                 }
+                try verifyCopySourceFieldNotOwned(
+                    root: root,
+                    src: src,
+                    sourceType: ctx.callable.selfType,
+                    callableName: callableName,
+                    ctx: ctx
+                )
             } else {
                 guard root.path.rootScopeDepth != tempRootDepth else {
                     throw LilaCompileError.pointerError(
@@ -562,6 +615,14 @@ extension LilaTypeChecker {
                         "'@lifetime(\(src.paramName))' in '\(callableName)' must be '@lifetime(mut \(src.paramName))' to return an exclusive mutable borrow"
                     )
                 }
+                let srcParamType = params.first(where: { $0.name == src.paramName })?.type
+                try verifyCopySourceFieldNotOwned(
+                    root: root,
+                    src: src,
+                    sourceType: srcParamType,
+                    callableName: callableName,
+                    ctx: ctx
+                )
             }
         }
     }
@@ -573,7 +634,12 @@ extension LilaTypeChecker {
                 let mergedMode: BorrowLockMode = (result[idx].mode == .exclusive || root.mode == .exclusive)
                     ? .exclusive
                     : .read
-                result[idx] = ProvenanceRoot(path: root.path, mode: mergedMode)
+                let mergedOwned = result[idx].originatesFromOwnedOrDirectSource || root.originatesFromOwnedOrDirectSource
+                result[idx] = ProvenanceRoot(
+                    path: root.path,
+                    mode: mergedMode,
+                    originatesFromOwnedOrDirectSource: mergedOwned
+                )
             } else {
                 result.append(root)
             }
@@ -586,61 +652,96 @@ extension LilaTypeChecker {
         params: [LilaParam],
         receiverType: LilaType? = nil,
         receiverPath: AccessPath?,
-        receiverProvenance: [ProvenanceRoot],
+        receiverProvenance: TwoComponentProvenance,
         returnIsMutable: Bool = false,
         argPaths: [AccessPath?],
-        argProvenances: [[ProvenanceRoot]],
+        argProvenances: [TwoComponentProvenance],
         targetExpr: LilaExpr? = nil,
         argExprs: [LilaExpr] = [],
         ctx: CheckContext? = nil
-    ) -> [ProvenanceRoot] {
-        guard let sources = lifetimeSources, !sources.isEmpty else { return [] }
-        var collected: [ProvenanceRoot] = []
+    ) -> TwoComponentProvenance {
+        guard let sources = lifetimeSources, !sources.isEmpty else { return .empty }
+        var inheritedOut: [ProvenanceRoot] = []
+        var cursorLocksOut: [ProvenanceRoot] = []
 
         func addFromTarget(
             expr: LilaExpr?,
             targetType: LilaType?,
             path: AccessPath?,
-            provenance: [ProvenanceRoot],
+            provenance: TwoComponentProvenance,
             isMutable: Bool,
             isCopy: Bool
         ) {
             if isCopy {
                 let targetIsMutLocal: Bool = {
                     guard let ctx, let targetType else { return isMutable }
-                    return containsLocalMutPtr(targetType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                    return containsMutableLocal(targetType, ctx: ctx)
                 }()
-                for r in provenance {
+                let resultMode: BorrowLockMode = returnIsMutable ? .exclusive : .read
+                for r in provenance.inherited {
                     if let ctx, isImmortalAccessPath(r.path, ctx: ctx) { continue }
-                    let mode: BorrowLockMode = (r.mode == .exclusive || (targetIsMutLocal && returnIsMutable)) ? .exclusive : .read
-                    collected.append(ProvenanceRoot(path: r.path, mode: mode))
+                    inheritedOut.append(ProvenanceRoot(
+                        path: r.path,
+                        mode: resultMode,
+                        originatesFromOwnedOrDirectSource: r.originatesFromOwnedOrDirectSource
+                    ))
                 }
-                if targetIsMutLocal, let p = path {
-                    if let ctx, isImmortalAccessPath(p, ctx: ctx) { return }
-                    let lockMode: BorrowLockMode = returnIsMutable ? .exclusive : .read
-                    collected.append(ProvenanceRoot(path: p, mode: lockMode))
+                for r in provenance.cursorLocks {
+                    if let ctx, isImmortalAccessPath(r.path, ctx: ctx) { continue }
+                    cursorLocksOut.append(ProvenanceRoot(
+                        path: r.path,
+                        mode: resultMode,
+                        originatesFromOwnedOrDirectSource: r.originatesFromOwnedOrDirectSource
+                    ))
+                }
+                if let p = path, !(ctx.map { isImmortalAccessPath(p, ctx: $0) } ?? false) {
+                    let isSelfOrParam: Bool = {
+                        if p.rootName == "self" && p.rootScopeDepth < 0 { return true }
+                        if let paramDepth = ctx?.callable.paramScopeDepth, p.rootScopeDepth == paramDepth { return true }
+                        return false
+                    }()
+                    if provenance.inherited.isEmpty && isSelfOrParam {
+                        inheritedOut.append(ProvenanceRoot(path: p, mode: resultMode))
+                    }
+                    if targetIsMutLocal {
+                        cursorLocksOut.append(ProvenanceRoot(path: p, mode: resultMode))
+                    }
                 }
                 return
             }
 
             let srcMode: BorrowLockMode = isMutable ? .exclusive : .read
-            if !provenance.isEmpty {
-                for r in provenance {
-                    if let ctx, isImmortalAccessPath(r.path, ctx: ctx) { continue }
-                    let mode: BorrowLockMode = (r.mode == .exclusive || isMutable) ? .exclusive : .read
-                    collected.append(ProvenanceRoot(path: r.path, mode: mode))
-                }
-                if let p = path {
-                    if let ctx, isImmortalAccessPath(p, ctx: ctx) { return }
-                    collected.append(ProvenanceRoot(path: p, mode: srcMode))
-                }
-            } else if let p = path {
+            let isCompositeTarget = targetType.map { !$0.isPointer } ?? false
+            for r in provenance.inherited {
+                if let ctx, isImmortalAccessPath(r.path, ctx: ctx) { continue }
+                let mode: BorrowLockMode = (r.mode == .exclusive || isMutable) ? .exclusive : .read
+                inheritedOut.append(ProvenanceRoot(
+                    path: r.path,
+                    mode: mode,
+                    originatesFromOwnedOrDirectSource: r.originatesFromOwnedOrDirectSource
+                ))
+            }
+            for r in provenance.cursorLocks {
+                if let ctx, isImmortalAccessPath(r.path, ctx: ctx) { continue }
+                let mode: BorrowLockMode = (r.mode == .exclusive || isMutable) ? .exclusive : .read
+                cursorLocksOut.append(ProvenanceRoot(
+                    path: r.path,
+                    mode: mode,
+                    originatesFromOwnedOrDirectSource: r.originatesFromOwnedOrDirectSource
+                ))
+            }
+            if let p = path {
                 if let ctx, isImmortalAccessPath(p, ctx: ctx) { return }
-                collected.append(ProvenanceRoot(path: p, mode: srcMode))
-            } else if let ctx, let expr, isImmortalExpr(expr, ctx: ctx) {
-                return
-            } else {
-                collected.append(ProvenanceRoot(
+                inheritedOut.append(ProvenanceRoot(
+                    path: p,
+                    mode: srcMode,
+                    originatesFromOwnedOrDirectSource: isCompositeTarget
+                ))
+            } else if provenance.isEmpty {
+                if let ctx, let expr, isImmortalExpr(expr, ctx: ctx) {
+                    return
+                }
+                inheritedOut.append(ProvenanceRoot(
                     path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []),
                     mode: srcMode
                 ))
@@ -661,7 +762,7 @@ extension LilaTypeChecker {
             } else if let idx = params.firstIndex(where: { $0.name == src.paramName }) {
                 let expr = idx < argExprs.count ? argExprs[idx] : nil
                 let path = idx < argPaths.count ? argPaths[idx] : nil
-                let prov = idx < argProvenances.count ? argProvenances[idx] : []
+                let prov = idx < argProvenances.count ? argProvenances[idx] : .empty
                 addFromTarget(
                     expr: expr,
                     targetType: params[idx].type,
@@ -672,16 +773,20 @@ extension LilaTypeChecker {
                 )
             }
         }
-        return mergeProvenanceRoots(collected)
+        return TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(inheritedOut),
+            cursorLocks: mergeProvenanceRoots(cursorLocksOut)
+        )
     }
 
     static func provenanceForLocalCompositeConstruction(
         params: [LilaParam],
         argExprs: [LilaExpr],
-        argProvenances: [[ProvenanceRoot]],
+        argProvenances: [TwoComponentProvenance],
         ctx: CheckContext
-    ) -> [ProvenanceRoot] {
-        var collected: [ProvenanceRoot] = []
+    ) -> TwoComponentProvenance {
+        var inheritedOut: [ProvenanceRoot] = []
+        var cursorLocksOut: [ProvenanceRoot] = []
         for (i, param) in params.enumerated() where i < argExprs.count {
             let isLocalPtrParam: Bool
             let isMutParam: Bool
@@ -690,25 +795,47 @@ extension LilaTypeChecker {
                 isLocalPtrParam = true
                 isMutParam = kind.isMutable
             default:
-                isLocalPtrParam = containsLocalType(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-                isMutParam = param.isMutable || containsLocalMutPtr(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+                isLocalPtrParam = containsLocalType(param.type, ctx: ctx)
+                isMutParam = param.isMutable || containsMutableLocal(param.type, ctx: ctx)
             }
             guard isLocalPtrParam else { continue }
-            let prov = i < argProvenances.count ? argProvenances[i] : []
+            let prov = i < argProvenances.count ? argProvenances[i] : .empty
             let argPath = resolveAccessPath(for: argExprs[i], ctx: ctx)
-            if !prov.isEmpty {
-                for r in prov {
-                    let mode: BorrowLockMode = (r.mode == .exclusive || isMutParam) ? .exclusive : .read
-                    collected.append(ProvenanceRoot(path: r.path, mode: mode))
+            let isBorrowOnlyMut = isBorrowOnlyMutableLocal(param.type, ctx: ctx)
+
+            for r in prov.inherited {
+                let mode: BorrowLockMode = (r.mode == .exclusive || isMutParam) ? .exclusive : .read
+                inheritedOut.append(ProvenanceRoot(
+                    path: r.path,
+                    mode: mode,
+                    originatesFromOwnedOrDirectSource: r.originatesFromOwnedOrDirectSource
+                ))
+            }
+            for r in prov.cursorLocks {
+                let mode: BorrowLockMode = (r.mode == .exclusive || isMutParam) ? .exclusive : .read
+                cursorLocksOut.append(ProvenanceRoot(
+                    path: r.path,
+                    mode: mode,
+                    originatesFromOwnedOrDirectSource: r.originatesFromOwnedOrDirectSource
+                ))
+            }
+            if let p = argPath, !isImmortalAccessPath(p, ctx: ctx) {
+                if isBorrowOnlyMut {
+                    cursorLocksOut.append(ProvenanceRoot(path: p, mode: .exclusive))
+                    let isSelfOrParam = (p.rootName == "self" && p.rootScopeDepth < 0)
+                        || (ctx.callable.paramScopeDepth.map { p.rootScopeDepth == $0 } ?? false)
+                    if prov.inherited.isEmpty && isSelfOrParam {
+                        inheritedOut.append(ProvenanceRoot(path: p, mode: .exclusive))
+                    }
+                } else if prov.isEmpty {
+                    inheritedOut.append(ProvenanceRoot(path: p, mode: isMutParam ? .exclusive : .read))
                 }
-                if let p = argPath {
-                    collected.append(ProvenanceRoot(path: p, mode: isMutParam ? .exclusive : .read))
-                }
-            } else if let p = argPath {
-                collected.append(ProvenanceRoot(path: p, mode: isMutParam ? .exclusive : .read))
             }
         }
-        return mergeProvenanceRoots(collected)
+        return TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(inheritedOut),
+            cursorLocks: mergeProvenanceRoots(cursorLocksOut)
+        )
     }
 
     static func checkMutableGlobalLocksForCall(calleeEffects: LilaEffectSet, ctx: CheckContext) throws {

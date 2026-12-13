@@ -134,6 +134,17 @@ extension LilaTypeChecker {
             allowVoidForParams: allowVoidParams,
             ctx: ctx
         )
+        if sig.canonicalName == "std.collections.tryAt" || sig.canonicalName == "std.collections.tryAtMut" {
+            for tArg in typeArgs {
+                if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
+                        type: tArg,
+                        syncHit: syncHit,
+                        context: "via '\(sig.canonicalName)'"
+                    )
+                }
+            }
+        }
         let bindings = Dictionary(uniqueKeysWithValues: zip(sig.typeParams.map(\.name), typeArgs))
         let subParams = try sig.params.map {
             LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime)
@@ -492,27 +503,52 @@ extension LilaTypeChecker {
             throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
         }
         let erasedArg = ctx.program.env.eraseToRuntimeType(argType)
-        let baseArg = erasedArg.pointeeType ?? erasedArg
-        if case .function = baseArg {
-            throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
-        }
-        if case .invocation = baseArg {
-            throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
-        }
-        if case .threadHandle = baseArg {
-            throw LilaCompileError.typeMismatch(expected: "printable value", actual: argType.descriptionName)
-        }
-        if isSynchronizedObjectType(baseArg, env: ctx.program.env) {
-            throw LilaCompileError.synchronizedObjectError(
-                "synchronized object '\(argType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
-            )
-        }
-        if containsIsolatedObject(erasedArg, env: ctx.program.env) {
-            throw LilaCompileError.isolationError(
-                "isolated object '\(argType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
-            )
-        }
+        var visited = Set<LilaType>()
+        try validatePrintableTypeInner(erasedArg, rootType: argType, operation: operation, visited: &visited, ctx: ctx)
         try forbidIsolatedPtrEverywhere(erasedArg, contextDesc: "'\(operation)'", ctx: ctx)
+    }
+
+    private static func validatePrintableTypeInner(
+        _ type: LilaType,
+        rootType: LilaType,
+        operation: String,
+        visited: inout Set<LilaType>,
+        ctx: CheckContext
+    ) throws {
+        switch type {
+        case .function, .invocation, .threadHandle:
+            throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
+        case .pointer(_, let pointee):
+            try validatePrintableTypeInner(pointee, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+        case .localComposite(let inner), .buffer(let inner):
+            try validatePrintableTypeInner(inner, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+        case .custom, .generic:
+            guard visited.insert(type).inserted else { return }
+            if isSynchronizedObjectType(type, env: ctx.program.env) {
+                throw LilaCompileError.synchronizedObjectError(
+                    "synchronized object '\(rootType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
+                )
+            }
+            if isIsolatedObjectType(type, env: ctx.program.env) {
+                throw LilaCompileError.isolationError(
+                    "isolated object '\(rootType.descriptionName)' cannot be passed directly to '\(operation)'; call a read method instead"
+                )
+            }
+            switch resolveNominalInfo(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            case .alias(let aliasT):
+                try validatePrintableTypeInner(aliasT, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+            case .newtype(_, let baseRuntimeType):
+                try validatePrintableTypeInner(baseRuntimeType, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+            case .nominal(_, let fieldTypes):
+                for ft in fieldTypes {
+                    try validatePrintableTypeInner(ft, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
+                }
+            case .activeTypeParam, .none:
+                break
+            }
+        default:
+            break
+        }
     }
 
     struct StdlibIntrinsicSig: Sendable {
@@ -883,7 +919,7 @@ extension LilaTypeChecker {
             }
             let isMutBorrow = (name == "__bufAtMut")
             let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (bufExpr, bufType, _) = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
             let bufProv = ctx.lastExprProvenance
             let elemType: LilaType
@@ -907,14 +943,20 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
             }
             let outPtrKind: LilaPointerKind = .local(isMutable: isMutBorrow)
-            var outProv: [ProvenanceRoot] = []
-            for r in bufProv {
-                outProv.append(ProvenanceRoot(path: r.path, mode: (r.mode == .exclusive || isMutBorrow) ? .exclusive : .read))
+            let resultMode: BorrowLockMode = isMutBorrow ? .exclusive : .read
+            var outInherited: [ProvenanceRoot] = bufProv.inherited.map {
+                ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || isMutBorrow) ? .exclusive : .read, originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource)
+            }
+            let outCursorLocks: [ProvenanceRoot] = bufProv.cursorLocks.map {
+                ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || isMutBorrow) ? .exclusive : .read, originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource)
             }
             if let bPath = resolveAccessPath(for: args[0].expr, ctx: ctx) {
-                outProv.append(ProvenanceRoot(path: bPath, mode: isMutBorrow ? .exclusive : .read))
+                outInherited.append(ProvenanceRoot(path: bPath, mode: resultMode))
             }
-            ctx.lastExprProvenance = mergeProvenanceRoots(outProv)
+            ctx.lastExprProvenance = TwoComponentProvenance(
+                inherited: mergeProvenanceRoots(outInherited),
+                cursorLocks: mergeProvenanceRoots(outCursorLocks)
+            )
             return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), .pointer(outPtrKind, elemType))
 
         case "__bufSwap":
@@ -1034,7 +1076,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
             let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (bufExpr, bufType, _) = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
             let el: LilaType
             switch bufType {
@@ -1048,7 +1090,7 @@ extension LilaTypeChecker {
             if let ta = explicitTypeArgs, el != ta[0] {
                 throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
             }
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             return (.intrinsicCall(name: name, typeArgs: [el], args: [bufExpr]), .pointer(.local(isMutable: true), .buffer(el)))
 
         case "__bufEmpty":
@@ -1058,7 +1100,7 @@ extension LilaTypeChecker {
             guard args.isEmpty else {
                 throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
             }
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             return (.intrinsicCall(name: name, typeArgs: [ta[0]], args: []), .pointer(.local(isMutable: false), .buffer(ta[0])))
 
         default:
@@ -1108,7 +1150,8 @@ extension LilaTypeChecker {
                 isMutatingMethod: false,
                 returnType: sig.returnType,
                 env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
             )
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -1121,8 +1164,8 @@ extension LilaTypeChecker {
                 lifetimeSources: lifetimeSources,
                 params: sig.params,
                 receiverPath: nil,
-                receiverProvenance: [],
-                returnIsMutable: containsLocalMutPtr(sig.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+                receiverProvenance: .empty,
+                returnIsMutable: containsMutableLocal(sig.returnType, ctx: ctx),
                 argPaths: argPaths,
                 argProvenances: argProvenances,
                 argExprs: args.map(\.expr),
@@ -1134,11 +1177,11 @@ extension LilaTypeChecker {
             throw LilaCompileError.argumentCountMismatch(expected: sig.params.count, actual: args.count)
         }
         var preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?] = []
-        var preCheckedProvenances: [[ProvenanceRoot]] = []
+        var preCheckedProvenances: [TwoComponentProvenance] = []
         var invMeta: [ArgInvocationMeta] = []
         for (i, arg) in args.enumerated() {
             let expectedExprType = sig.params[i].type.pointeeType ?? sig.params[i].type
-            ctx.lastExprProvenance = []
+            ctx.lastExprProvenance = .empty
             let (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
             preChecked.append((cExpr, cType, cIso))
             let argProv = ctx.lastExprProvenance
@@ -1175,14 +1218,15 @@ extension LilaTypeChecker {
             isMutatingMethod: false,
             returnType: specializedRet,
             env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
         )
         ctx.lastExprProvenance = computeCallProvenance(
             lifetimeSources: lifetimeSources,
             params: sig.params,
             receiverPath: nil,
-            receiverProvenance: [],
-            returnIsMutable: containsLocalMutPtr(specializedRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+            receiverProvenance: .empty,
+            returnIsMutable: containsMutableLocal(specializedRet, ctx: ctx),
             argPaths: argPaths,
             argProvenances: argProvenances,
             argExprs: args.map(\.expr),
@@ -1412,6 +1456,17 @@ extension LilaTypeChecker {
             allowVoidForParams: allowVoidParams,
             ctx: ctx
         )
+        if sig.canonicalName == "std.collections.tryAt" || sig.canonicalName == "std.collections.tryAtMut" {
+            for tArg in typeArgs {
+                if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
+                        type: tArg,
+                        syncHit: syncHit,
+                        context: "via '\(sig.canonicalName)'"
+                    )
+                }
+            }
+        }
 
         let subParams = try sig.params.map {
             LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
@@ -1444,7 +1499,8 @@ extension LilaTypeChecker {
             isMutatingMethod: false,
             returnType: finalRet,
             env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
         )
         try checkLifetimeArgsNotMultipleMut(
             lifetimeSources: lifetimeSources,
@@ -1457,8 +1513,8 @@ extension LilaTypeChecker {
             lifetimeSources: lifetimeSources,
             params: subParams,
             receiverPath: nil,
-            receiverProvenance: [],
-            returnIsMutable: containsLocalMutPtr(finalRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
+            receiverProvenance: .empty,
+            returnIsMutable: containsMutableLocal(finalRet, ctx: ctx),
             argPaths: argPaths,
             argProvenances: argProvenances,
             argExprs: args.map(\.expr),
@@ -1600,12 +1656,12 @@ extension LilaTypeChecker {
                 ctx.callable.key = monoKey
                 ctx.callable.syncObjectName = nil
                 ctx.callable.isInsideSyncContext = false
-                ctx.callable.activeTypeParams = [:]
+                ctx.bindTypeParams([], clearExisting: true)
                 ctx.callable.returnType = subRet
                 ctx.callable.objectType = nil
                 ctx.callable.selfType = nil
                 ctx.callable.selfMode = nil
-                ctx.lastExprProvenance = []
+                ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = effectiveLifetimeSources(
                     explicit: sig.annotations.lifetime,
                     isMethod: false,

@@ -1,7 +1,7 @@
 module std.result
 
 @pure
-public fn isOk<T, E>(res: Result<T, E>) -> Bool {
+public fn isOk<local? T, local? E>(res: view Result<T, E>) -> Bool {
     match res {
         Ok(_) => { return true }
         Err(_) => { return false }
@@ -9,7 +9,7 @@ public fn isOk<T, E>(res: Result<T, E>) -> Bool {
 }
 
 @pure
-public fn isErr<T, E>(res: Result<T, E>) -> Bool {
+public fn isErr<local? T, local? E>(res: view Result<T, E>) -> Bool {
     return not isOk<T, E>(res)
 }
 
