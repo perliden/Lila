@@ -134,7 +134,11 @@ extension LilaTypeChecker {
             allowVoidForParams: allowVoidParams,
             ctx: ctx
         )
-        if sig.canonicalName == "std.collections.tryAt" || sig.canonicalName == "std.collections.tryAtMut" {
+        let syncBorrowHelpers: Set<String> = [
+            "std.collections.tryAt", "std.collections.tryAtMut",
+            LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
+        ]
+        if syncBorrowHelpers.contains(sig.canonicalName) {
             for tArg in typeArgs {
                 if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
@@ -1456,7 +1460,11 @@ extension LilaTypeChecker {
             allowVoidForParams: allowVoidParams,
             ctx: ctx
         )
-        if sig.canonicalName == "std.collections.tryAt" || sig.canonicalName == "std.collections.tryAtMut" {
+        let syncBorrowHelpers: Set<String> = [
+            "std.collections.tryAt", "std.collections.tryAtMut",
+            LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
+        ]
+        if syncBorrowHelpers.contains(sig.canonicalName) {
             for tArg in typeArgs {
                 if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(

@@ -864,11 +864,11 @@ extension LilaTypeChecker {
                         if containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
                             skipped.formUnion([
                                 "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
-                                "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut"
+                                "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
                             ])
                         }
                         if case .pointer(.isolated, _) = elemType {
-                            skipped.formUnion(["at", "atMut", "tryAt", "tryAtMut"])
+                            skipped.formUnion(["at", "atMut", "tryAt", "tryAtMut", "iter", "iterMut"])
                         }
                         return skipped
                     }()

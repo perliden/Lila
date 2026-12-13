@@ -630,6 +630,8 @@ extension LilaTypeChecker {
     static func checkMatchStatement(
         subjectExpr: LilaExpr,
         arms: [LilaMatchArm],
+        extraFirstArmSetup: ((inout CheckContext, Int) -> Void)? = nil,
+        extraFirstArmCleanup: ((inout CheckContext, Int) -> Void)? = nil,
         ctx: inout CheckContext
     ) throws -> LilaStmt {
         ctx.lastExprProvenance = .empty
@@ -656,7 +658,7 @@ extension LilaTypeChecker {
         var armResults: [(state: FlowState.BranchSnapshot, exits: Bool)] = []
         var seenCatchAllResultArm = false
 
-        for arm in arms {
+        for (armIdx, arm) in arms.enumerated() {
             var seenBindings = Set<String>()
             let (loweredPattern, bindings) = try checkPattern(
                 arm.pattern,
@@ -687,8 +689,13 @@ extension LilaTypeChecker {
             var borrowedBindings: [String: LilaType] = [:]
             do {
                 ctx.program.env.pushScope()
-                defer { ctx.popScope() }
                 let armScopeIdx = ctx.program.env.scopes.count - 1
+                defer {
+                    if armIdx == 0 {
+                        extraFirstArmCleanup?(&ctx, armScopeIdx)
+                    }
+                    ctx.popScope()
+                }
                 borrowedBindings = try prepareMatchArmBindings(
                     bindings: bindings,
                     subjectExpr: subjectExpr,
@@ -700,6 +707,9 @@ extension LilaTypeChecker {
                     armScopeIdx: armScopeIdx,
                     ctx: &ctx
                 )
+                if armIdx == 0 {
+                    extraFirstArmSetup?(&ctx, armScopeIdx)
+                }
                 if let gExpr = arm.guardExpr {
                     let savedCondCtx = ctx.readOnlyConditionContext
                     if savedCondCtx == nil {

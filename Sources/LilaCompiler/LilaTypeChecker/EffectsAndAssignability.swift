@@ -15,9 +15,17 @@ extension LilaTypeChecker {
     ) throws {
         let topScope = env.scopes[0]
 
-        func checkType(_ type: LilaType, inDecl declName: String, required: EffectiveVisibility) throws {
+        func checkType(
+            _ type: LilaType,
+            inDecl declName: String,
+            required: EffectiveVisibility,
+            ignoredTypeParams: Set<String> = []
+        ) throws {
             switch type {
             case .custom(let typeName):
+                if ignoredTypeParams.contains(typeName) {
+                    return
+                }
                 if let info = env.symbolIndex?.visibility(forCanonical: typeName) ?? tree.declVisibilityMap[typeName] {
                     let typeEff = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
                     if !tree.isEffectiveVisibility(typeEff, atLeastAsWideAs: required) {
@@ -25,55 +33,87 @@ extension LilaTypeChecker {
                     }
                 }
             case .generic(let baseName, _):
-                try checkType(.custom(baseName), inDecl: declName, required: required)
-                try type.forEachChild { try checkType($0, inDecl: declName, required: required) }
+                try checkType(.custom(baseName), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
             default:
-                try type.forEachChild { try checkType($0, inDecl: declName, required: required) }
+                try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
             }
         }
 
-        func checkTypespecRef(_ ref: LilaTypespecRef, inDecl declName: String, required: EffectiveVisibility) throws {
-            try checkType(.custom(ref.name), inDecl: declName, required: required)
+        func checkTypespecRef(
+            _ ref: LilaTypespecRef,
+            inDecl declName: String,
+            required: EffectiveVisibility,
+            ignoredTypeParams: Set<String> = []
+        ) throws {
+            try checkType(.custom(ref.name), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
             for a in ref.typeArgs {
-                try checkType(a, inDecl: declName, required: required)
+                try checkType(a, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
             }
         }
 
-        func checkTypespecExpr(_ expr: LilaTypespecExpr, inDecl declName: String, required: EffectiveVisibility) throws {
+        func associatedTypeNames(in expr: LilaTypespecExpr) -> Set<String> {
+            switch expr {
+            case .named:
+                return []
+            case .behavioral(let members):
+                var names = Set<String>()
+                for m in members {
+                    if case .associatedType(let name, _) = m {
+                        names.insert(name)
+                    }
+                }
+                return names
+            case .intersection(let l, let r), .union(let l, let r):
+                return associatedTypeNames(in: l).union(associatedTypeNames(in: r))
+            }
+        }
+
+        func checkTypespecExpr(
+            _ expr: LilaTypespecExpr,
+            inDecl declName: String,
+            required: EffectiveVisibility,
+            ignoredTypeParams: Set<String> = []
+        ) throws {
             switch expr {
             case .named(let name, let args):
-                try checkType(.custom(name), inDecl: declName, required: required)
+                try checkType(.custom(name), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 for a in args {
-                    try checkType(a, inDecl: declName, required: required)
+                    try checkType(a, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 }
             case .behavioral(let members):
                 for m in members {
                     switch m {
                     case .associatedType(_, let c):
-                        if let c { try checkTypespecExpr(c, inDecl: declName, required: required) }
+                        if let c { try checkTypespecExpr(c, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
                     case .field(_, _, let t):
-                        try checkType(t, inDecl: declName, required: required)
+                        try checkType(t, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                     case .method(_, _, _, let params, let ret):
-                        for p in params { try checkType(p.type, inDecl: declName, required: required) }
-                        try checkType(ret, inDecl: declName, required: required)
+                        for p in params { try checkType(p.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
+                        try checkType(ret, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                     case .operatorReq(_, _, let params, let ret):
-                        for p in params { try checkType(p.type, inDecl: declName, required: required) }
-                        try checkType(ret, inDecl: declName, required: required)
+                        for p in params { try checkType(p.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
+                        try checkType(ret, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                     }
                 }
             case .intersection(let l, let r), .union(let l, let r):
-                try checkTypespecExpr(l, inDecl: declName, required: required)
-                try checkTypespecExpr(r, inDecl: declName, required: required)
+                try checkTypespecExpr(l, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                try checkTypespecExpr(r, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
             }
         }
 
-        func checkTypeParams(_ params: [LilaTypeParam], inDecl declName: String, required: EffectiveVisibility) throws {
+        func checkTypeParams(
+            _ params: [LilaTypeParam],
+            inDecl declName: String,
+            required: EffectiveVisibility,
+            ignoredTypeParams: Set<String>
+        ) throws {
             for tp in params {
                 if let c = tp.constraint {
-                    try checkTypespecExpr(c, inDecl: declName, required: required)
+                    try checkTypespecExpr(c, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 }
                 if let ct = tp.comptimeType {
-                    try checkType(ct, inDecl: declName, required: required)
+                    try checkType(ct, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
                 }
             }
         }
@@ -84,80 +124,90 @@ extension LilaTypeChecker {
             let req = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
 
             if let fn = topScope.functions[canon] {
-                try checkTypeParams(fn.typeParams, inDecl: canon, required: req)
-                for p in fn.params { try checkType(p.type, inDecl: canon, required: req) }
-                try checkType(fn.returnType, inDecl: canon, required: req)
+                let ignored = Set(fn.typeParams.map(\.name))
+                try checkTypeParams(fn.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
+                for p in fn.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
+                try checkType(fn.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
             } else if let binding = topScope.variables[canon] {
                 try checkType(binding.type, inDecl: canon, required: req)
             } else if let st = topScope.structs[canon] {
-                try checkTypeParams(st.typeParams, inDecl: canon, required: req)
-                for c in st.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
-                for f in st.fields { try checkType(f.type, inDecl: canon, required: req) }
+                let ignored = Set(st.typeParams.map(\.name))
+                try checkTypeParams(st.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
+                for c in st.conformances { try checkTypespecRef(c, inDecl: canon, required: req, ignoredTypeParams: ignored) }
+                for f in st.fields { try checkType(f.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
             } else if let u = topScope.unions[canon] {
-                try checkTypeParams(u.typeParams, inDecl: canon, required: req)
-                for c in u.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
+                let ignored = Set(u.typeParams.map(\.name)).union(u.associatedTypes.keys)
+                try checkTypeParams(u.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
+                for c in u.conformances { try checkTypespecRef(c, inDecl: canon, required: req, ignoredTypeParams: ignored) }
                 for (_, assocT) in u.associatedTypes {
-                    try checkType(assocT, inDecl: canon, required: req)
+                    try checkType(assocT, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
                 for v in u.variants {
-                    for f in v.fields { try checkType(f.type, inDecl: canon, required: req) }
+                    for f in v.fields { try checkType(f.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
                 }
                 for m in u.rawMethods where m.visibility == .public {
-                    for p in m.params { try checkType(p.type, inDecl: canon, required: req) }
-                    try checkType(m.returnType, inDecl: canon, required: req)
+                    for p in m.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
+                    try checkType(m.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
                 for op in u.rawOperators where op.visibility == .public {
-                    for p in op.params { try checkType(p.type, inDecl: canon, required: req) }
-                    try checkType(op.returnType, inDecl: canon, required: req)
+                    for p in op.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
+                    try checkType(op.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
             } else if let obj = topScope.objects[canon] {
-                try checkTypeParams(obj.typeParams, inDecl: canon, required: req)
-                for c in obj.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
+                let ignored = Set(obj.typeParams.map(\.name)).union(obj.associatedTypes.keys)
+                try checkTypeParams(obj.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
+                for c in obj.conformances { try checkTypespecRef(c, inDecl: canon, required: req, ignoredTypeParams: ignored) }
                 for (_, assocT) in obj.associatedTypes {
-                    try checkType(assocT, inDecl: canon, required: req)
+                    try checkType(assocT, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
                 for f in obj.fields where f.visibility == .public {
-                    try checkType(f.type, inDecl: canon, required: req)
+                    try checkType(f.type, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
                 if let initDef = obj.initializer, initDef.visibility == .public {
-                    for p in initDef.params { try checkType(p.type, inDecl: canon, required: req) }
+                    for p in initDef.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
                 }
                 for m in obj.rawMethods where m.visibility == .public {
-                    for p in m.params { try checkType(p.type, inDecl: canon, required: req) }
-                    try checkType(m.returnType, inDecl: canon, required: req)
+                    for p in m.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
+                    try checkType(m.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
                 for op in obj.rawOperators where op.visibility == .public {
-                    for p in op.params { try checkType(p.type, inDecl: canon, required: req) }
-                    try checkType(op.returnType, inDecl: canon, required: req)
+                    for p in op.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
+                    try checkType(op.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
             } else if let nt = topScope.newtypes[canon] {
                 try checkType(nt.immediateUnderlying, inDecl: canon, required: req)
                 for c in nt.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
             } else if let ts = topScope.typespecs[canon] {
-                try checkTypeParams(ts.typeParams, inDecl: canon, required: req)
+                var ignored = Set(ts.typeParams.map(\.name))
+                if let body = ts.body {
+                    ignored.formUnion(associatedTypeNames(in: body))
+                }
+                try checkTypeParams(ts.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 if let permitted = ts.permittedTypes {
-                    for pName in permitted { try checkType(.custom(pName), inDecl: canon, required: req) }
+                    for pName in permitted { try checkType(.custom(pName), inDecl: canon, required: req, ignoredTypeParams: ignored) }
                 }
                 if let body = ts.body {
-                    try checkTypespecExpr(body, inDecl: canon, required: req)
+                    try checkTypespecExpr(body, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 }
             } else if let aliasType = topScope.typeAliases[canon] {
                 try checkType(aliasType, inDecl: canon, required: req)
             } else if let ga = topScope.genericAliases[canon] {
-                try checkTypeParams(ga.typeParams, inDecl: canon, required: req)
-                try checkType(ga.target, inDecl: canon, required: req)
+                let ignored = Set(ga.typeParams.map(\.name))
+                try checkTypeParams(ga.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
+                try checkType(ga.target, inDecl: canon, required: req, ignoredTypeParams: ignored)
             } else if let tsTarget = topScope.typespecAliases[canon] {
                 try checkType(.custom(tsTarget), inDecl: canon, required: req)
             } else if topScope.functionAliases[canon] != nil, let targetCanon = canonicalAliasTargets[canon] {
                 try checkType(.custom(targetCanon), inDecl: canon, required: req)
             } else if let gfa = topScope.genericFunctionAliases[canon] {
-                try checkType(.custom(gfa.targetFunction.canonicalName), inDecl: canon, required: req)
-                try checkTypeParams(gfa.aliasTypeParams, inDecl: canon, required: req)
+                let ignored = Set(gfa.aliasTypeParams.map(\.name))
+                try checkType(.custom(gfa.targetFunction.canonicalName), inDecl: canon, required: req, ignoredTypeParams: ignored)
+                try checkTypeParams(gfa.aliasTypeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
                 for ta in gfa.targetTypeArgs {
                     if case .constant(.function(let fnCanon)) = ta {
-                        try checkType(.custom(fnCanon), inDecl: canon, required: req)
+                        try checkType(.custom(fnCanon), inDecl: canon, required: req, ignoredTypeParams: ignored)
                     } else {
-                        try checkType(ta, inDecl: canon, required: req)
+                        try checkType(ta, inDecl: canon, required: req, ignoredTypeParams: ignored)
                     }
                 }
             }

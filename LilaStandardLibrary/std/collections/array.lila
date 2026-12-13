@@ -225,6 +225,12 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return Slice<T>(self.storage, 0, self.len)
     }
 
+    @lifetime(self)
+    @pure
+    public fn iter() -> local SliceIter<T> {
+        return SliceIter<T>(Slice<T>(self.storage, 0, self.len))
+    }
+
     @lifetime(mut self)
     @sideEffects(none)
     public mutating fn mutSlice(start: Int, end: Int) -> local MutSlice<T> {
@@ -238,6 +244,12 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     @sideEffects(none)
     public mutating fn asMutSlice() -> local MutSlice<T> {
         return MutSlice<T>(mut self.storage, 0, self.len)
+    }
+
+    @lifetime(mut self)
+    @sideEffects(none)
+    public mutating fn iterMut() -> local MutSliceIter<T> {
+        return MutSliceIter<T>(MutSlice<T>(mut self.storage, 0, self.len))
     }
 
     @lifetime(self)

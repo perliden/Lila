@@ -1,0 +1,57 @@
+module std.collections
+
+public typespec Iterator<local? Item> = object {
+    @lifetime(mut self)
+    mutating fn next() -> Optional<Item>
+}
+
+public local object SliceIter<T> implements Iterator<view T> {
+    private let slice: local Slice<T>
+    private var index: Int := 0
+
+    @pure
+    public fn init(slice: local Slice<T>) {
+        self.slice := slice
+    }
+
+    @lifetime(copy self)
+    @sideEffects(none)
+    public mutating fn next() -> Optional<view T> {
+        if self.index >= self.slice.count() { return None }
+        let idx := self.index
+        self.index := self.index + 1
+        return Some(self.slice.at(idx))
+    }
+}
+
+public local object MutSliceIter<T> implements Iterator<mut T> {
+    private var slice: local MutSlice<T>
+    private var index: Int := 0
+
+    @pure
+    public fn init(slice: local MutSlice<T>) {
+        self.slice := slice
+    }
+
+    @lifetime(copy self)
+    @sideEffects(none)
+    public mutating fn next() -> Optional<mut T> {
+        if self.index >= self.slice.count() { return None }
+        let idx := self.index
+        self.index := self.index + 1
+        return Some(self.slice.atMut(idx))
+    }
+}
+
+@sideEffects(none)
+@lifetime(c)
+public fn iter<T, C: Contiguous<T>>(c: view C) -> local SliceIter<T> {
+    return c.asSlice().iter()
+}
+
+@sideEffects(none)
+@lifetime(mut c)
+public fn iterMut<T, C: MutContiguous<T>>(c: mut C) -> local MutSliceIter<T> {
+    var ms := c.asMutSlice()
+    return ms.iterMut()
+}

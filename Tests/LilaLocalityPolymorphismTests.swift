@@ -388,7 +388,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             }
         }
         fn main() {}
-        """, matching: { if case .pointerError = $0 { return true }; return false })
+        """, matching: { if case .mutatingInNonMutatingMethod(let m) = $0 { return m == "x" }; return false })
 
         // Nested match opt on Optional<mut Point>
         await assertCompileError("""

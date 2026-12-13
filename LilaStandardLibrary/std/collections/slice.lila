@@ -88,6 +88,12 @@ public local object Slice<T> implements Contiguous<T> {
 
     @lifetime(copy self)
     @pure
+    public fn iter() -> local SliceIter<T> {
+        return SliceIter<T>(Slice<T>(self.buf, self.offset, self.len))
+    }
+
+    @lifetime(copy self)
+    @pure
     public fn slice(start: Int, end: Int) -> local Slice<T> {
         if start < 0 or end < start or end > self.len {
             __trap("Slice slice range out of bounds")
@@ -236,9 +242,21 @@ public local object MutSlice<T> implements MutContiguous<T> {
     }
 
     @lifetime(copy self)
+    @pure
+    public fn iter() -> local SliceIter<T> {
+        return SliceIter<T>(Slice<T>(self.buf, self.offset, self.len))
+    }
+
+    @lifetime(copy self)
     @sideEffects(none)
     public mutating fn asMutSlice() -> local MutSlice<T> {
         return MutSlice<T>(mut self.buf, self.offset, self.len)
+    }
+
+    @lifetime(copy self)
+    @sideEffects(none)
+    public mutating fn iterMut() -> local MutSliceIter<T> {
+        return MutSliceIter<T>(MutSlice<T>(mut self.buf, self.offset, self.len))
     }
 
     @lifetime(copy self)

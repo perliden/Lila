@@ -317,10 +317,11 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
             }
             if isAddressablePath(rawValueExpr, ctx: ctx) && isNonCopyable(inferredType, ctx: ctx) {
-                let isPermittedReturnOrBuf = (contextDesc == "__bufSet")
+                let isPermittedMove = (contextDesc == "__bufSet")
+                    || (allowLocalFieldStore && ctx.callable.selfMode == .initializing && isBorrowOnlyMutableLocal(inferredType, ctx: ctx))
                     || (allowLocalReturn && contextDesc == "return statement"
                         && (ctx.callable.isInsideStdlib || containsLocalType(target, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)))
-                if isPermittedReturnOrBuf,
+                if isPermittedMove,
                    case .variable(let vName) = rawValueExpr,
                    let (_, depth) = ctx.program.env.lookupVariableWithDepth(vName),
                    depth >= (ctx.callable.scopeDepth ?? 1) {
@@ -549,9 +550,13 @@ extension LilaTypeChecker {
     ) throws {
         // Function-local sources destroyed on return drop cleanly from `cursorLocks`,
         // while `inherited` and surviving parameter/`self` locks remain checked.
+        // Note: Top-level local variables inside a function body share `paramScopeDepth`,
+        // so only actual parameters (`ctx.callable.paramNames`) survive at `paramScopeDepth`.
         let survivingCursorLocks = provenance.cursorLocks.filter { root in
             if root.path.rootName == "self" && root.path.rootScopeDepth < 0 { return true }
-            return root.path.rootScopeDepth != tempRootDepth && root.path.rootScopeDepth <= paramScopeDepth
+            if root.path.rootScopeDepth == tempRootDepth { return false }
+            if root.path.rootScopeDepth < paramScopeDepth { return true }
+            return root.path.rootScopeDepth == paramScopeDepth && ctx.callable.paramNames.contains(root.path.rootName)
         }
         let rootsToCheck = mergeProvenanceRoots(provenance.inherited + survivingCursorLocks)
         guard !rootsToCheck.isEmpty else { return }
@@ -697,7 +702,11 @@ extension LilaTypeChecker {
                 if let p = path, !(ctx.map { isImmortalAccessPath(p, ctx: $0) } ?? false) {
                     let isSelfOrParam: Bool = {
                         if p.rootName == "self" && p.rootScopeDepth < 0 { return true }
-                        if let paramDepth = ctx?.callable.paramScopeDepth, p.rootScopeDepth == paramDepth { return true }
+                        if let paramDepth = ctx?.callable.paramScopeDepth,
+                           p.rootScopeDepth == paramDepth,
+                           (ctx?.callable.paramNames.contains(p.rootName) ?? false) {
+                            return true
+                        }
                         return false
                     }()
                     if provenance.inherited.isEmpty && isSelfOrParam {
@@ -823,7 +832,7 @@ extension LilaTypeChecker {
                 if isBorrowOnlyMut {
                     cursorLocksOut.append(ProvenanceRoot(path: p, mode: .exclusive))
                     let isSelfOrParam = (p.rootName == "self" && p.rootScopeDepth < 0)
-                        || (ctx.callable.paramScopeDepth.map { p.rootScopeDepth == $0 } ?? false)
+                        || (ctx.callable.paramScopeDepth.map { p.rootScopeDepth == $0 && ctx.callable.paramNames.contains(p.rootName) } ?? false)
                     if prov.inherited.isEmpty && isSelfOrParam {
                         inheritedOut.append(ProvenanceRoot(path: p, mode: .exclusive))
                     }

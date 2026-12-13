@@ -1005,15 +1005,27 @@ extension LilaTypeChecker {
     ) throws {
         let cSlot = try inferWalkExpr(coll, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         var bodyLocals = localVars
-        if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = cSlot, let el = args.first {
-            let elemSlotType: LilaType = {
-                switch mode {
-                case .value: return el
-                case .localBorrow: return .pointer(.local(isMutable: false), el)
-                case .localMutBorrow: return .pointer(.local(isMutable: true), el)
+        if case .concrete(let collType) = cSlot {
+            switch mode {
+            case .mutableValue:
+                if let itemType = LilaTypeChecker.iteratorItemType(for: collType, ctx: ctx) {
+                    bodyLocals[varName] = .concrete(itemType)
                 }
-            }()
-            bodyLocals[varName] = .concrete(elemSlotType)
+            case .value, .localBorrow, .localMutBorrow:
+                if case .generic(name: LilaStdlibNames.array, args: let args) = collType, let el = args.first {
+                    let elemSlotType: LilaType = {
+                        switch mode {
+                        case .value: return el
+                        case .mutableValue: return el
+                        case .localBorrow: return .pointer(.local(isMutable: false), el)
+                        case .localMutBorrow: return .pointer(.local(isMutable: true), el)
+                        }
+                    }()
+                    bodyLocals[varName] = .concrete(elemSlotType)
+                } else if mode == .value, let itemType = LilaTypeChecker.iteratorItemType(for: collType, ctx: ctx) {
+                    bodyLocals[varName] = .concrete(itemType)
+                }
+            }
         }
         try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
     }

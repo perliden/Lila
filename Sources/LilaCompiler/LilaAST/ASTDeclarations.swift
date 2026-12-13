@@ -456,6 +456,7 @@ public enum LilaOpenKind: Equatable, Sendable {
 
 public enum LilaForEachMode: Equatable, Hashable, Sendable {
     case value
+    case mutableValue
     case localBorrow
     case localMutBorrow
 }

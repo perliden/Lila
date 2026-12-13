@@ -96,8 +96,17 @@ struct WhileStatementParser: Parser {
     }
 }
 
-/// `for [view | mut] varName in start..end` or `for [view | mut] varName in collection block`
+/// `for [view | mut | var] varName in start..end` or `for [view | mut | var] varName in collection block`
 struct ForStatementParser: Parser {
+    private static func modeLabel(_ mode: LilaForEachMode) -> String {
+        switch mode {
+        case .value: return "for"
+        case .mutableValue: return "for var"
+        case .localBorrow: return "for view"
+        case .localMutBorrow: return "for mut"
+        }
+    }
+
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("for").parse(&input)
@@ -113,14 +122,31 @@ struct ForStatementParser: Parser {
                         at: input
                     )
                 }
+            } else if w == "var" {
+                var peekProbe = input
+                if LilaLexicon.matchContextualKeyword("var", in: &peekProbe, includesLineBreaks: true),
+                   LilaLexicon.peekWord(peekProbe)?.word != "in" {
+                    if let (nextW, _) = LilaLexicon.peekWord(peekProbe),
+                       nextW == "view" || nextW == "mut" {
+                        throw LilaSyntaxError("cannot combine 'for var' with 'view' or 'mut'", at: peekProbe)
+                    }
+                    mode = .mutableValue
+                    input = peekProbe
+                }
             } else if w == "view" {
                 var peekProbe = input
                 if LilaLexicon.matchContextualKeyword("view", in: &peekProbe, includesLineBreaks: true),
                    LilaLexicon.peekWord(peekProbe)?.word != "in" {
+                    if LilaLexicon.peekWord(peekProbe)?.word == "var" {
+                        throw LilaSyntaxError("cannot combine 'for var' with 'view' or 'mut'", at: peekProbe)
+                    }
                     mode = .localBorrow
                     input = peekProbe
                 }
             } else if w == "mut", LilaLexicon.matchContextualKeyword("mut", in: &input, includesLineBreaks: true) {
+                if LilaLexicon.peekWord(input)?.word == "var" {
+                    throw LilaSyntaxError("cannot combine 'for var' with 'view' or 'mut'", at: input)
+                }
                 mode = .localMutBorrow
             }
         }
@@ -130,19 +156,19 @@ struct ForStatementParser: Parser {
         let firstExpr = try ExpressionParser().parse(&input)
         if case .rangeExpr(let start, let end, true) = firstExpr {
             if mode != .value {
-                throw LilaSyntaxError("cannot use '\(mode == .localMutBorrow ? "for mut" : "for view")' over a scalar range", at: input)
+                throw LilaSyntaxError("cannot use '\(Self.modeLabel(mode))' over a scalar range", at: input)
             }
             let body = try BlockParser().parse(&input)
             return .forLoop(varName: varName, start: start, end: end, body: body)
         }
         if case .rangeExpr = firstExpr, mode != .value {
-            throw LilaSyntaxError("cannot use '\(mode == .localMutBorrow ? "for mut" : "for view")' over a scalar range", at: input)
+            throw LilaSyntaxError("cannot use '\(Self.modeLabel(mode))' over a scalar range", at: input)
         }
         var probe = input
         try Spaces().parse(&probe)
         if probe.hasPrefix("..") {
             if mode != .value {
-                throw LilaSyntaxError("cannot use '\(mode == .localMutBorrow ? "for mut" : "for view")' over a scalar range", at: probe)
+                throw LilaSyntaxError("cannot use '\(Self.modeLabel(mode))' over a scalar range", at: probe)
             }
             input = probe.dropFirst(2)
             let end = try ExpressionParser().parse(&input)

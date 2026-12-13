@@ -241,7 +241,8 @@ extension LilaTypeChecker {
         body: [LilaStmt],
         ctx: inout CheckContext,
         setupScope: (inout CheckContext, Int) throws -> Void = { _, _ in },
-        cleanupScope: ((inout CheckContext, Int) -> Void)? = nil
+        cleanupScope: ((inout CheckContext, Int) -> Void)? = nil,
+        bodyChecker: ((inout CheckContext) throws -> [LilaStmt])? = nil
     ) throws -> [LilaStmt] {
         ctx.program.env.pushScope()
         let bodyScopeDepth = ctx.program.env.scopes.count - 1
@@ -249,7 +250,11 @@ extension LilaTypeChecker {
         let loweredBody: [LilaStmt]
         do {
             try setupScope(&ctx, bodyScopeDepth)
-            loweredBody = try checkStatementList(body, ctx: &ctx)
+            if let bodyChecker {
+                loweredBody = try bodyChecker(&ctx)
+            } else {
+                loweredBody = try checkStatementList(body, ctx: &ctx)
+            }
         } catch {
             cleanupScope?(&ctx, bodyScopeDepth)
             ctx.flow.restoreLoopNesting(savedLoop)

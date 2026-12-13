@@ -557,6 +557,10 @@ extension LilaTypeChecker {
         if containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
             return false
         }
+        return conformsToContiguousIgnoringSync(type, mutable: mutable, ctx: ctx)
+    }
+
+    static func conformsToContiguousIgnoringSync(_ type: LilaType, mutable: Bool, ctx: CheckContext) -> Bool {
         var base = unwrapPointerPointee(type)
         while case .localComposite(let inner) = base { base = inner }
         let targetSpec = mutable ? LilaStdlibNames.mutContiguous : LilaStdlibNames.contiguous
@@ -578,6 +582,86 @@ extension LilaTypeChecker {
             return exprImplies(bound)
         }
         return !findConformanceTypeArgs(of: base, to: targetSpec, ctx: ctx).isEmpty
+    }
+
+    static func iteratorItemType(for type: LilaType, ctx: CheckContext) -> LilaType? {
+        var base = unwrapPointerPointee(type)
+        while case .localComposite(let inner) = base { base = inner }
+        while case .custom(let aliasName) = base, let resolved = ctx.program.env.lookupTypeAlias(aliasName) {
+            base = unwrapPointerPointee(resolved)
+            while case .localComposite(let inner) = base { base = inner }
+        }
+        if case .custom(let name) = base, let boundOpt = ctx.callable.activeTypeParams[name], let bound = boundOpt {
+            func extractItem(from expr: LilaTypespecExpr, visited: Set<String>) -> LilaType? {
+                switch expr {
+                case .named(let sName, let sArgs):
+                    if sName == LilaStdlibNames.iterator {
+                        return sArgs.first
+                    }
+                    let visitKey = "\(sName)<\(sArgs.map(mangleType).joined(separator: ","))>"
+                    guard !visited.contains(visitKey),
+                          let def = ctx.program.env.lookupTypespec(sName),
+                          let body = def.body else {
+                        return nil
+                    }
+                    var nextVisited = visited
+                    nextVisited.insert(visitKey)
+                    let subMap = typeParamSubstitutionMap(def.typeParams, args: sArgs)
+                    let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: nil)
+                    return extractItem(from: subBody, visited: nextVisited)
+                case .intersection(let l, let r):
+                    return extractItem(from: l, visited: visited) ?? extractItem(from: r, visited: visited)
+                default:
+                    return nil
+                }
+            }
+            return extractItem(from: bound, visited: [])
+        }
+        return findConformanceTypeArgs(of: base, to: LilaStdlibNames.iterator, ctx: ctx).first?.first
+    }
+
+    static func hasStructuralCountAndGet(_ type: LilaType, ctx: inout CheckContext) -> Bool {
+        var base = unwrapPointerPointee(type)
+        while case .localComposite(let inner) = base { base = inner }
+        while case .custom(let aliasName) = base, let resolved = ctx.program.env.lookupTypeAlias(aliasName) {
+            base = unwrapPointerPointee(resolved)
+            while case .localComposite(let inner) = base { base = inner }
+        }
+        func matchesCountSig(params: [LilaParam], returnType: LilaType) -> Bool {
+            params.isEmpty && returnType == .int64
+        }
+        func matchesGetSig(params: [LilaParam], returnType: LilaType) -> Bool {
+            params.count == 1 && params[0].type == .int64 && returnType != .void
+        }
+        if isAbstractType(base, ctx: ctx) {
+            let caps = capabilities(for: base, ctx: ctx)
+            let hasCount = caps.methods["count"]?.contains(where: { matchesCountSig(params: $0.params, returnType: $0.returnType) }) ?? false
+            let hasGet = caps.methods["get"]?.contains(where: { matchesGetSig(params: $0.params, returnType: $0.returnType) }) ?? false
+            return hasCount && hasGet
+        }
+        if let objDef = try? lookupCheckedObject(for: base, ctx: &ctx) {
+            let countAccessible = objDef.methods["count"].map {
+                ($0.visibility != .private || ctx.callable.objectType == objDef.name)
+                    && matchesCountSig(params: $0.params, returnType: $0.returnType)
+            } ?? false
+            let getAccessible = objDef.methods["get"].map {
+                ($0.visibility != .private || ctx.callable.objectType == objDef.name)
+                    && matchesGetSig(params: $0.params, returnType: $0.returnType)
+            } ?? false
+            return countAccessible && getAccessible
+        }
+        if let uInfo = try? lookupCheckedUnionInfo(for: base, ctx: &ctx) {
+            let countAccessible = uInfo.def.methods["count"].map {
+                ($0.visibility != .private || ctx.callable.objectType == uInfo.def.name)
+                    && matchesCountSig(params: $0.params, returnType: $0.returnType)
+            } ?? false
+            let getAccessible = uInfo.def.methods["get"].map {
+                ($0.visibility != .private || ctx.callable.objectType == uInfo.def.name)
+                    && matchesGetSig(params: $0.params, returnType: $0.returnType)
+            } ?? false
+            return countAccessible && getAccessible
+        }
+        return false
     }
 
 }

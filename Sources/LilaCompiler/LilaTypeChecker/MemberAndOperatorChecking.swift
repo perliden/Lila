@@ -438,7 +438,7 @@ extension LilaTypeChecker {
                let elemType = colArgs.first {
                 let borrowMethodsForSync: Set<String> = [
                     "at", "atMut", "tryAt", "tryAtMut", "slice", "sliceClosed", "sliceFrom", "sliceRange", "sliceClosedRange",
-                    "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut"
+                    "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
                 ]
                 if borrowMethodsForSync.contains(methodName),
                    let syncHit = containsSyncPtr(elemType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
@@ -448,7 +448,7 @@ extension LilaTypeChecker {
                         context: "via '\(methodName)'"
                     )
                 }
-                if ["at", "atMut", "tryAt", "tryAtMut"].contains(methodName),
+                if ["at", "atMut", "tryAt", "tryAtMut", "iter", "iterMut"].contains(methodName),
                    case .pointer(.isolated, _) = elemType {
                     throw LilaCompileError.pointerError(
                         "cannot borrow elements of '\(targetType.descriptionName)' via '\(methodName)' because pointer-to-pointer types over 'isolated ptr' are not permitted"
