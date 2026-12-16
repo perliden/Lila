@@ -129,11 +129,9 @@ extension LilaTypeChecker {
                     ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
                     defer { ctx.program.env.scopes.append(contentsOf: savedScopes) }
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
-                    let hasConfinedArgs = args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
                     loweredDeinit = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
                         ctx.flow.resetForCallable()
                         let deinitKey = "deinit:\(mangled)"
-                        ctx.callable.isCheckingConfinedGenericContainer = hasConfinedArgs
                         ctx.callable.key = deinitKey
                         ctx.callable.syncObjectName = nil
                         ctx.callable.isInsideSyncContext = false
@@ -367,11 +365,9 @@ extension LilaTypeChecker {
                     let uDefault = uDef.annotations.effectiveEffects(default: .none)
                     let uIsPure = uDef.annotations.isPure
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
-                    let hasConfinedArgs = args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
 
                     (loweredMethods, loweredOpMethods) = try ctx.withMonomorphizedBody {
                         ctx -> ([LilaObjectMethod], [LilaObjectMethod]) in
-                        ctx.callable.isCheckingConfinedGenericContainer = hasConfinedArgs
                         ctx.bindTypeParams([], clearExisting: true)
                         ctx.callable.associatedTypes = subAssoc
                         ctx.callable.isInComptimeContext = isComptimeOnlyMono
@@ -652,7 +648,6 @@ extension LilaTypeChecker {
                     ctx -> ([LilaObjectField], LilaObjectInit?, LilaObjectDeinit?, [LilaObjectMethod], [LilaObjectMethod]) in
                     ctx.bindTypeParams([], clearExisting: true)
                     ctx.callable.associatedTypes = subAssoc
-                    ctx.callable.isCheckingConfinedGenericContainer = !objDef.isIsolated && args.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
                     ctx.callable.isInComptimeContext = isComptimeOnlyMono
                     ctx.callable.enclosingLocalSelfContext = false
                     ctx.callable.structDeinitFields = []
@@ -671,18 +666,7 @@ extension LilaTypeChecker {
                             ? .localField(owner: type.descriptionName, name: field.name)
                             : .field(owner: type.descriptionName, name: field.name)
                         try validatePointerType(field.type, position: pos, isTake: false, ctx: ctx)
-                        if objDef.isIsolated {
-                            if field.visibility != .isolated {
-                                throw LilaCompileError.isolationError(
-                                    "isolated object '\(type.descriptionName)' cannot declare '\(field.visibility == .public ? "public" : "private")' field '\(field.name)'; all fields of an 'isolated object' are isolated to the object"
-                                )
-                            }
-                            ctx.callable.isolatedObjectName = mangled
-                            ctx.callable.isInIsolatedMutableContext = true
-                        } else if !ctx.callable.isCheckingConfinedGenericContainer {
-                            try forbidIsolatedPtrEverywhere(field.type, contextDesc: "field '\(type.descriptionName).\(field.name)'", ctx: ctx)
-                        }
-                        if field.visibility == .isolated && !objDef.isIsolated {
+                        if field.visibility == .isolated {
                             try validateIsolatedFieldType(field.type, objectName: type.descriptionName, fieldName: field.name, ctx: ctx)
                         }
                         if ![LilaStdlibNames.array, LilaStdlibNames.fixedArray].contains(baseName),
@@ -734,8 +718,6 @@ extension LilaTypeChecker {
                             )
                             loweredDefault = finalDefault
                         }
-                        ctx.callable.isolatedObjectName = nil
-                        ctx.callable.isInIsolatedMutableContext = false
                         fieldsOut.append(LilaObjectField(
                             visibility: field.visibility,
                             isMutable: field.isMutable,
@@ -746,6 +728,14 @@ extension LilaTypeChecker {
                     }
                     if objDef.isSynchronized {
                         try validateSynchronizedObjectFields(objectName: type.descriptionName, fields: subFields, ctx: ctx)
+                    } else if objDef.isIsolated {
+                        try validateRestrictedObjectPublicLetFields(
+                            objectName: type.descriptionName,
+                            isIsolated: true,
+                            isSynchronized: false,
+                            fields: subFields,
+                            ctx: ctx
+                        )
                     }
 
                     var initOut: LilaObjectInit? = nil
@@ -754,21 +744,10 @@ extension LilaTypeChecker {
                         ctx.callable.key = initKey
                         ctx.callable.isInsideSyncContext = objDef.isSynchronized
                         ctx.callable.syncObjectName = objDef.isSynchronized ? mangled : nil
-                        ctx.callable.isolatedObjectName = objDef.isIsolated ? mangled : nil
-                        ctx.callable.isInIsolatedMutableContext = objDef.isIsolated
-                        defer {
-                            ctx.callable.isolatedObjectName = nil
-                            ctx.callable.isInIsolatedMutableContext = false
-                        }
                         if objDef.isSynchronized {
                             ctx.program.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(type.descriptionName).init")
                         } else {
                             ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).init", for: initKey)
-                        }
-                        if objDef.isIsolated {
-                            for p in initDef.params {
-                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "initializer parameter '\(type.descriptionName).init(\(p.name))'", ctx: ctx)
-                            }
                         }
                         ctx.callable.returnType = .void
                         ctx.callable.objectType = mangled
@@ -821,12 +800,6 @@ extension LilaTypeChecker {
                         ctx.callable.key = deinitKey
                         ctx.callable.isInsideSyncContext = false
                         ctx.callable.syncObjectName = nil
-                        ctx.callable.isolatedObjectName = objDef.isIsolated ? mangled : nil
-                        ctx.callable.isInIsolatedMutableContext = objDef.isIsolated
-                        defer {
-                            ctx.callable.isolatedObjectName = nil
-                            ctx.callable.isInIsolatedMutableContext = false
-                        }
                         ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
                         ctx.callable.returnType = .void
                         ctx.callable.objectType = mangled
@@ -867,9 +840,6 @@ extension LilaTypeChecker {
                                 "mutSlice", "asSlice", "asMutSlice", "splitAt", "splitAtMut", "iter", "iterMut"
                             ])
                         }
-                        if case .pointer(.isolated, _) = elemType {
-                            skipped.formUnion(["at", "atMut", "tryAt", "tryAtMut", "iter", "iterMut"])
-                        }
                         return skipped
                     }()
                     var methodsOut: [LilaObjectMethod] = []
@@ -893,21 +863,8 @@ extension LilaTypeChecker {
                         ctx.callable.key = methodKey
                         ctx.callable.isInsideSyncContext = objDef.isSynchronized
                         ctx.callable.syncObjectName = objDef.isSynchronized ? mangled : nil
-                        ctx.callable.isolatedObjectName = objDef.isIsolated ? mangled : nil
-                        ctx.callable.isInIsolatedMutableContext = objDef.isIsolated && m.isMutating
-                        defer {
-                            ctx.callable.isolatedObjectName = nil
-                            ctx.callable.isInIsolatedMutableContext = false
-                        }
-                        if objDef.isIsolated && m.visibility == .public {
-                            for p in m.params {
-                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "public method parameter '\(type.descriptionName).\(m.name)(\(p.name))'", ctx: ctx)
-                            }
-                            if m.returnType != .void {
-                                try forbidIsolatedPtrEverywhere(m.returnType, contextDesc: "public method return type of '\(type.descriptionName).\(m.name)'", ctx: ctx)
-                            }
-                        }
                         if objDef.isSynchronized {
+                            try validateSynchronizedMethodNoBorrows(objectName: type.descriptionName, method: m, ctx: ctx)
                             ctx.program.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(type.descriptionName).\(m.name)")
                         } else {
                             ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(m.name)", for: methodKey)
@@ -962,16 +919,6 @@ extension LilaTypeChecker {
                         ctx.callable.key = opKey
                         ctx.callable.isInsideSyncContext = false
                         ctx.callable.syncObjectName = nil
-                        ctx.callable.isolatedObjectName = nil
-                        ctx.callable.isInIsolatedMutableContext = false
-                        if objDef.isIsolated {
-                            for p in opDecl.params {
-                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "operator '\(type.descriptionName).\(opDecl.op.rawValue)' parameter '\(p.name)'", ctx: ctx)
-                            }
-                            if opDecl.returnType != .void {
-                                try forbidIsolatedPtrEverywhere(opDecl.returnType, contextDesc: "operator '\(type.descriptionName).\(opDecl.op.rawValue)' return type", ctx: ctx)
-                            }
-                        }
                         ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).operator \(opDecl.op.rawValue)", for: opKey)
                         ctx.callable.returnType = opDecl.returnType
                         ctx.callable.objectType = mangled
@@ -1568,7 +1515,6 @@ extension LilaTypeChecker {
         case .multiple: return "multiple"
         case .sync: return "sync"
         case .local: return "local"
-        case .isolated: return "isolated"
         }
     }
 
@@ -1713,18 +1659,12 @@ extension LilaTypeChecker {
                     (cExpr, cType, cIso) = try checkExprFull(arg.expr, expectedType: expectedArgT, ctx: &ctx)
                 }
                 let cProv = ctx.lastExprProvenance
-                if containsIsolatedObject(cType, env: ctx.program.env) {
-                    throw LilaCompileError.isolationError(
-                        "isolated object '\(cType.descriptionName)' cannot be captured in an invocation"
-                    )
-                }
                 let paramAcceptsLocal = sig.params[i].type.pointerKind?.isLocal == true
                     || containsLocalType(sig.params[i].type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
                 if !paramAcceptsLocal && containsLocalType(cType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError("local type '\(cType.descriptionName)' cannot be captured in an invocation"
                     )
                 }
-                try forbidIsolatedPtrEverywhere(cType, contextDesc: "invocation argument", ctx: ctx)
                 if let origin = cIso {
                     throw LilaCompileError.isolationError(
                         "isolated data '\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to an invocation"
@@ -1793,7 +1733,15 @@ extension LilaTypeChecker {
             resolvedRet = retType
         }
 
-        if containsIsolatedObject(resolvedRet, env: ctx.program.env) {
+        for param in resolvedParams {
+            if param.type.pointerKind?.isLocal != true
+                && containsUnwrappedIsolatedObject(param.type, env: ctx.program.env) {
+                throw LilaCompileError.isolationError(
+                    "isolated object '\(param.type.descriptionName)' cannot be captured in an invocation"
+                )
+            }
+        }
+        if containsUnwrappedIsolatedObject(resolvedRet, env: ctx.program.env) {
             throw LilaCompileError.isolationError(
                 "isolated object '\(resolvedRet.descriptionName)' cannot be returned from an invocation"
             )
@@ -1802,7 +1750,6 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("local type '\(resolvedRet.descriptionName)' cannot be returned from an invocation"
             )
         }
-        try forbidIsolatedPtrEverywhere(resolvedRet, contextDesc: "invocation return type", ctx: ctx)
 
         let containsLocal = argIsLocalTainted || resolvedParams.contains {
             $0.type.pointerKind?.isLocal == true || containsLocalType($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)

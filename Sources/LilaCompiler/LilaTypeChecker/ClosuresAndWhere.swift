@@ -138,7 +138,6 @@ extension LilaTypeChecker {
                 "closures in v1 cannot capture 'isolated object' value '\(pathDesc)'"
             )
         }
-        try forbidIsolatedPtrEverywhere(capType, contextDesc: "closure capture '\(pathDesc)'", ctx: ctx)
         if !satisfiesNoDeinit(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) && typeHasDeinit(capType, ctx: ctx) {
             throw LilaCompileError.closureError(
                 "closures in v1 cannot capture value '\(pathDesc)' of a type with 'deinit'"
@@ -275,7 +274,6 @@ extension LilaTypeChecker {
             }
             try forbidComptimeOnlyTypeAtRuntime(pType, contextDesc: "closure parameter '\(param.name)'", allowComptimeOnly: ctx.callable.isInComptimeContext)
             try validatePointerType(pType, position: .param(callable: nameHint ?? "closure", name: param.name), isTake: param.isTake, isMutable: param.isMutable, ctx: ctx)
-            try forbidIsolatedPtrEverywhere(pType, contextDesc: "closure parameter '\(param.name)'", ctx: ctx)
             try ensureTypeReady(pType, ctx: &ctx)
             resolvedParams.append(LilaParam(name: param.name, type: pType, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable))
         }
@@ -290,7 +288,6 @@ extension LilaTypeChecker {
             try forbidComptimeOnlyTypeAtRuntime(subRet, contextDesc: "closure return type", allowComptimeOnly: ctx.callable.isInComptimeContext)
             if subRet != .void {
                 try validatePointerType(subRet, position: .returnType(callable: nameHint ?? "closure"), isTake: false, ctx: ctx)
-                try forbidIsolatedPtrEverywhere(subRet, contextDesc: "closure return type", ctx: ctx)
                 try ensureTypeReady(subRet, ctx: &ctx)
             }
             resolvedExplicitReturnType = subRet
@@ -372,7 +369,6 @@ extension LilaTypeChecker {
                         "closures in v1 cannot capture 'isolated object' value '\(varName)'"
                     )
                 }
-                try forbidIsolatedPtrEverywhere(binding.type, contextDesc: "closure capture '\(varName)'", ctx: ctx)
                 if let syncHit = containsSyncPtr(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.closureError(
                         "closures in v1 cannot capture '\(syncHit)' ('\(varName)')"
@@ -655,7 +651,6 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("closure cannot return local view '\(finalReturnType.descriptionName)'"
                     )
                 }
-                try forbidIsolatedPtrEverywhere(finalReturnType, contextDesc: "closure return type", ctx: bodyCtx)
             }
             try enforceDefiniteReturn(body: checkedBody, returnType: finalReturnType, callableName: nameHint ?? "<closure>")
 

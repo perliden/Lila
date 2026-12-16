@@ -6,18 +6,21 @@ final class LilaIsolatedObjectsTests: XCTestCase {
         try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
-    private func assertThrowsCompileError(
+    private func assertIsolationError(
         _ source: String,
         containing substring: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            let msg = "\(error)"
+            guard case LilaCompileError.isolationError(let msg) = error else {
+                XCTFail("Expected isolationError, got: \(error)", file: file, line: line)
+                return
+            }
             if let sub = substring {
                 XCTAssertTrue(
                     msg.contains(sub),
-                    "Expected error containing '\(sub)', got: \(msg)",
+                    "Expected isolationError containing '\(sub)', got: \(msg)",
                     file: file,
                     line: line
                 )
@@ -27,1068 +30,700 @@ final class LilaIsolatedObjectsTests: XCTestCase {
 
     private func assertPointerError(
         _ source: String,
+        containing substring: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.pointerError = error else {
+            guard case LilaCompileError.pointerError(let msg) = error else {
                 XCTFail("Expected pointerError, got: \(error)", file: file, line: line)
+                return
+            }
+            if let sub = substring {
+                XCTAssertTrue(
+                    msg.contains(sub),
+                    "Expected pointerError containing '\(sub)', got: \(msg)",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+    }
+
+    // MARK: - 1. Whole-Object `isolated object` Semantics & Visibility
+
+    func testIsolatedObjectDefaultsPublicLetFrozenAndNonCopyability() async throws {
+        let source = """
+        open std.collections
+
+        struct Config {
+            limit: Int
+            label: String
+        }
+
+        isolated object Vault<T: Frozen> {
+            public let tag: T
+            public let sharedCfg: multiple const ptr Config
+            var items: Array<Int> := []
+            var cfgCopy: multiple const ptr Config
+
+            public fn init(tag: T, cfg: multiple const ptr Config) {
+                self.tag := tag
+                self.sharedCfg := cfg
+                self.cfgCopy := cfg
+                self.items.add(cfg.limit)
+            }
+
+            // Omitted visibility defaults to `isolated`
+            mutating fn appendScaled(n: Int) {
+                self.items.add(n * self.cfgCopy.limit)
+            }
+
+            fn internalSum() -> Int {
+                var total := 0
+                for x in self.items {
+                    total := total + x
+                }
+                return total
+            }
+
+            public mutating fn record(n: Int) {
+                self.appendScaled(n)
+            }
+
+            public fn total() -> Int = self.internalSum()
+
+            public fn matchesTag(other: view Vault<T>) -> Bool {
+                // public let fields are deeply immutable and readable on `other`
+                return self.tag == other.tag and self.sharedCfg.limit == other.sharedCfg.limit
+            }
+        }
+
+        fn inspectReadOnly(take v: single const ptr Vault<String>) -> Int {
+            return v.total() + v.sharedCfg.limit
+        }
+
+        fn main() {
+            let cfg: multiple const ptr Config := Config(limit: 10, label: "prod")
+            var v1 := Vault<String>("alpha", cfg)
+            let v2 := Vault<String>("alpha", cfg)
+            v1.record(3)
+            println(v1.tag)
+            println(v1.total())
+            println(v1.matchesTag(v2))
+
+            var heapVault: single mut ptr Vault<String> := Vault<String>("beta", cfg)
+            heapVault.record(4)
+            let roVault: single const ptr Vault<String> := take heapVault
+            println(roVault.tag)
+            println(inspectReadOnly(take roVault))
+        }
+        """
+        let output = try await run(source)
+        XCTAssertEqual(output, "alpha\n40\ntrue\nbeta\n60\n")
+    }
+
+    func testIsolatedObjectVisibilityAndLegacyPtrRejections() async {
+        // private field rejected
+        await assertIsolationError("""
+        isolated object Bad { private var x: Int := 0 }
+        fn main() {}
+        """, containing: "private")
+
+        // private let rejected
+        await assertIsolationError("""
+        isolated object Bad { private let x: Int := 0 }
+        fn main() {}
+        """, containing: "private")
+
+        // public var rejected
+        await assertIsolationError("""
+        isolated object Bad { public var x: Int := 0 }
+        fn main() {}
+        """, containing: "public")
+
+        // public let with non-Frozen type rejected (concrete and unconstrained generic)
+        await assertIsolationError("""
+        isolated object Bad {
+            public let p: single mut ptr Int := 1
+        }
+        fn main() {}
+        """, containing: "Frozen")
+
+        await assertIsolationError("""
+        isolated object Bad<T> {
+            public let item: T
+            public fn init(item: T) { self.item := item }
+        }
+        fn main() {}
+        """, containing: "Frozen")
+
+        // private method rejected
+        await assertIsolationError("""
+        isolated object Bad {
+            var x: Int := 0
+            private fn helper() -> Int = self.x
+        }
+        fn main() {}
+        """, containing: "private")
+
+        // private fn init rejected
+        await assertIsolationError("""
+        isolated object Bad {
+            var x: Int := 0
+            private fn init() { self.x := 1 }
+        }
+        fn main() {}
+        """, containing: "private")
+
+        // omitted-visibility and private operators rejected on isolated object
+        await assertIsolationError("""
+        isolated object Bad {
+            public let x: Int
+            operator ==(a: Self, b: Self) -> Bool = a.x == b.x
+        }
+        fn main() {}
+        """, containing: "operator")
+
+        await assertIsolationError("""
+        isolated object Bad {
+            public let x: Int
+            private operator ==(a: Self, b: Self) -> Bool = a.x == b.x
+        }
+        fn main() {}
+        """, containing: "operator")
+
+        // Non-copyability by default: copying a local isolated object variable is rejected
+        await assertPointerError("""
+        isolated object Pin {
+            var x: Int := 1
+        }
+        fn main() {
+            let a := Pin(x: 1)
+            let b := a
+        }
+        """, containing: "non-copyable")
+
+        // single const ptr to isolated object rejects mutating methods
+        await assertPointerError("""
+        isolated object Counter {
+            var x: Int := 0
+            public mutating fn bump() { self.x := self.x + 1 }
+        }
+        fn main() {
+            let c: single const ptr Counter := Counter(x: 0)
+            c.bump()
+        }
+        """, containing: "read-only")
+
+        // Legacy `isolated ptr T` syntax is removed and rejected at parse time
+        await assertThrowsAsync(try await run("""
+        struct Node { v: Int }
+        isolated object Bad { var p: isolated ptr Node := Node(v: 1) }
+        fn main() {}
+        """)) { err in
+            guard let parseErr = err as? LilaParseError else {
+                XCTFail("Expected LilaParseError, got: \(err)")
+                return
+            }
+            XCTAssertTrue("\(parseErr)".contains("isolated ptr"), "Unexpected parse error: \(parseErr)")
+        }
+
+        // isolated object does not satisfy Frozen (cannot be placed behind multiple const ptr)
+        await assertPointerError("""
+        isolated object Iso { var x: Int := 1 }
+        fn main() {
+            let _: multiple const ptr Iso := Iso(x: 1)
+        }
+        """, containing: "multiple const ptr")
+    }
+
+    // MARK: - 2. `isolated` Methods Across Object Kinds
+
+    func testIsolatedMethodsAcrossObjectKindsAndSelfOnlyRules() async throws {
+        let validSource = """
+        open std.collections
+
+        object Plain {
+            var count: Int := 0
+            public fn init(seed: Int) {
+                self.count := seed
+                self.addDelta(2)
+            }
+            isolated mutating fn addDelta(d: Int) {
+                self.count := self.count + d
+            }
+            isolated fn read() -> Int = self.count
+            public fn value() -> Int = self.read()
+        }
+
+        local object LocalHolder {
+            var buf: view Array<Int>
+            public fn init(xs: view Array<Int>) {
+                self.buf := xs
+            }
+            @lifetime(self)
+            isolated fn peekFirst() -> view Int = self.buf.at(0)
+            @lifetime(self)
+            public fn first() -> view Int = self.peekFirst()
+        }
+
+        fn main() {
+            let p := Plain(10)
+            println(p.value())
+
+            let xs := [77, 88]
+            let lh := LocalHolder(xs)
+            println(lh.first())
+        }
+        """
+        try await assertEqualAsync(try await run(validSource), "12\n77\n")
+
+        // Reject calling isolated method on another instance (`other.helper()`)
+        await assertIsolationError("""
+        object Box {
+            var x: Int := 1
+            isolated fn helper() -> Int = self.x
+            public fn steal(other: Box) -> Int = other.helper()
+        }
+        fn main() {}
+        """, containing: "self")
+
+        // Reject calling isolated method via chained path (`self.child.helper()`)
+        await assertIsolationError("""
+        object Node {
+            var x: Int := 1
+            var child: Optional<single mut ptr Node> := None
+            isolated fn helper() -> Int = self.x
+            public fn bad() -> Int {
+                match self.child {
+                    Some(c) => { return c.helper() }
+                    None => { return 0 }
+                }
+            }
+        }
+        fn main() {}
+        """, containing: "self")
+
+        // Reject calling isolated method from outside the object
+        await assertIsolationError("""
+        object Box {
+            var x: Int := 1
+            isolated fn helper() -> Int = self.x
+        }
+        fn main() {
+            let b := Box(x: 1)
+            println(b.helper())
+        }
+        """, containing: "self")
+
+        // Reject calling isolated method from operator body on parameter
+        await assertIsolationError("""
+        object Box {
+            public let x: Int
+            isolated fn helper() -> Int = self.x
+            public operator +(a: Self, b: Self) -> Int = a.helper() + b.x
+        }
+        fn main() {}
+        """, containing: "self")
+
+        // Reject calling self.isolatedHelper() in fn init before all fields are definitely initialized
+        await assertThrowsAsync(try await run("""
+        object Box {
+            var a: Int
+            var b: Int
+            public fn init() {
+                self.a := 1
+                let _ := self.helper()
+                self.b := 2
+            }
+            isolated fn helper() -> Int = self.a
+        }
+        fn main() {}
+        """)) { err in
+            guard case LilaCompileError.selfUsedBeforeInit = err else {
+                XCTFail("Expected selfUsedBeforeInit, got: \(err)")
+                return
+            }
+        }
+
+        // Reject isolated method satisfying a typespec requirement
+        await assertThrowsAsync(try await run("""
+        typespec Readable = object {
+            fn read() -> Int
+        }
+        object Impl implements Readable {
+            var x: Int := 5
+            isolated fn read() -> Int = self.x
+        }
+        fn main() {}
+        """)) { err in
+            guard case LilaCompileError.conformanceViolation = err else {
+                XCTFail("Expected conformanceViolation, got: \(err)")
                 return
             }
         }
     }
 
-    // MARK: - 1. Doubly Linked List
+    // MARK: - 3. `multiple const ptr T` in `isolated` Fields (Part 2A Relaxation)
 
-    func testDoublyLinkedListPushPopAndCyclicTraversal() async throws {
+    func testMultipleConstPtrAllowedInIsolatedFieldsAcrossAllObjectKinds() async throws {
         let source = """
-        struct DLLNode {
-            value: Int
-            prev: Optional<isolated ptr DLLNode>
-            next: Optional<isolated ptr DLLNode>
+        struct SharedCfg { scale: Int }
+        struct Box { val: Int }
+
+        object PlainObj {
+            var cfg: multiple const ptr SharedCfg
+            public fn getScale() -> Int = self.cfg.scale
         }
 
-        isolated object DoublyLinkedList {
-            var head: Optional<isolated ptr DLLNode> := None
-            var tail: Optional<isolated ptr DLLNode> := None
+        local object LocalObj {
+            var cfg: multiple const ptr SharedCfg
+            var anchor: view Box
+            public fn read() -> Int = self.cfg.scale + self.anchor.val
+        }
+
+        isolated object IsoObj {
+            var cfg: multiple const ptr SharedCfg
+            public fn readCfg() -> multiple const ptr SharedCfg = self.cfg
+        }
+
+        @sideEffects(none)
+        synchronized object SyncObj {
+            var cfg: multiple const ptr SharedCfg
+            public fn readScale() -> Int = self.cfg.scale
+        }
+
+        fn main() {
+            let cfg: multiple const ptr SharedCfg := SharedCfg(scale: 9)
+            let p := PlainObj(cfg: cfg)
+            let x := Box(val: 1)
+            let l := LocalObj(cfg: cfg, anchor: x)
+            let iso := IsoObj(cfg: cfg)
+            let s := SyncObj(cfg: cfg)
+            println(p.getScale())
+            println(l.read())
+            println(iso.readCfg().scale)
+            println(s.readScale())
+        }
+        """
+        try await assertEqualAsync(try await run(source), "9\n10\n9\n9\n")
+    }
+
+    // MARK: - 4. `@lifetime(...)` View Returns on `isolated object` & Object-Level `where`
+
+    func testIsolatedObjectLifetimesAndObjectLevelWhere() async throws {
+        let source = """
+        open std.collections
+
+        struct Payload {
+            score: Int
+        }
+
+        isolated object IsoBuffer {
+            var payload: Payload
+            var items: Array<Payload>
+            var internal: SecretState
+
+            public fn init(score: Int, first: Int) {
+                self.payload := Payload(score: score)
+                self.items := [Payload(score: first), Payload(score: first + 10)]
+                self.internal := SecretState(tag: score * 2)
+            }
+
+            @lifetime(self)
+            public fn peekPayload() -> view Payload {
+                return self.payload
+            }
+
+            @lifetime(mut self)
+            public mutating fn peekPayloadMut() -> mut Payload {
+                let m: mut Payload := mut self.payload
+                return m
+            }
+
+            @lifetime(self)
+            public fn asSlice() -> local Slice<Payload> {
+                return self.items.asSlice()
+            }
+
+            @lifetime(self)
+            isolated fn borrowSecret() -> view SecretState {
+                return self.internal
+            }
+
+            @lifetime(mut self)
+            isolated mutating fn borrowSecretMut() -> mut SecretState {
+                let m: mut SecretState := mut self.internal
+                return m
+            }
+
+            public mutating fn bumpSecret(delta: Int) {
+                let m := self.borrowSecretMut()
+                m.tag := m.tag + delta
+            }
+
+            public fn readSecret() -> Int {
+                let v := self.borrowSecret()
+                return v.tag
+            }
+
+            @lifetime(copy target)
+            public fn forwardView(target: view Payload) -> view Payload {
+                return target
+            }
+
+            @lifetime(immortal)
+            public fn immortalLabel() -> local StringSlice = std.string.asSlice("iso-buffer")
+
+            public fn sumItems() -> Int {
+                var total := 0
+                for view x in self.asSlice() {
+                    total := total + x.score
+                }
+                return total
+            }
+        } where {
+            struct SecretState {
+                tag: Int
+            }
+        }
+
+        fn main() {
+            var buf := IsoBuffer(5, 100)
+            println(buf.immortalLabel().toString())
+            println(buf.forwardView(buf.peekPayload()).score)
+            if true {
+                let p := buf.peekPayload()
+                println(p.score)
+            }
+            if true {
+                let pm := buf.peekPayloadMut()
+                pm.score := 25
+            }
+            println(buf.peekPayload().score)
+            println(buf.sumItems())
+            buf.bumpSecret(7)
+            println(buf.readSecret())
+
+            let heapRo: single const ptr IsoBuffer := IsoBuffer(3, 50)
+            println(heapRo.peekPayload().score)
+        }
+        """
+        try await assertEqualAsync(try await run(source), "iso-buffer\n5\n5\n25\n210\n17\n3\n")
+
+        // Borrow lock conflict: cannot mutate isolated object while peekPayload() view is in scope
+        await assertPointerError("""
+        struct Payload { score: Int }
+        isolated object IsoBuffer {
+            var payload: Payload
+            public fn init(s: Int) { self.payload := Payload(score: s) }
+            @lifetime(self)
+            public fn peek() -> view Payload = self.payload
+            public mutating fn setScore(s: Int) { self.payload := Payload(score: s) }
+        }
+        fn main() {
+            var b := IsoBuffer(1)
+            let p := b.peek()
+            b.setScore(2)
+            println(p.score)
+        }
+        """, containing: "borrow")
+
+        // Object-level where field & explicit-init rejections across all object kinds
+        let whereFieldAndInitErrors: [(String, String)] = [
+            // public field exposes where type
+            ("""
+            isolated object Bad {
+                public let h: Helper
+                public fn init() { self.h := Helper(v: 1) }
+            } where struct Helper { v: Int }
+            fn main() {}
+            """, "field h"),
+            // where-typed field without explicit fn init (even with default value)
+            ("""
+            isolated object Bad {
+                var h: Helper := Helper(v: 1)
+            } where struct Helper { v: Int }
+            fn main() {}
+            """, "explicit 'fn init'"),
+            // where alias field without explicit fn init
+            ("""
+            object Bad {
+                var n: LocalAlias := 1
+            } where alias LocalAlias = Int
+            fn main() {}
+            """, "explicit 'fn init'"),
+        ]
+        for (bad, needle) in whereFieldAndInitErrors {
+            await assertPointerError(bad, containing: needle)
+        }
+
+        // Non-isolated signatures exclude object-level where types from scope
+        let whereSignatureErrors: [String] = [
+            // where type in public method returning view
+            """
+            isolated object Bad {
+                var h: Helper
+                public fn init() { self.h := Helper(v: 1) }
+                @lifetime(self)
+                public fn peek() -> view Helper = self.h
+            } where struct Helper { v: Int }
+            fn main() {}
+            """,
+            // where type in private fn init
+            """
+            object Bad {
+                var h: Helper
+                private fn init(h: Helper) { self.h := h }
+            } where struct Helper { v: Int }
+            fn main() {}
+            """,
+            // where type in operator signature
+            """
+            object Bad {
+                public let x: Int
+                public fn init(x: Int) { self.x := x }
+                public operator +(a: Self, b: Helper) -> Int = a.x + b.v
+            } where struct Helper { v: Int }
+            fn main() {}
+            """,
+            // where type in associated type binding
+            """
+            typespec HasItem = object {
+                type Item
+            }
+            object Bad implements HasItem {
+                type Item = Helper
+                var x: Int := 0
+            } where struct Helper { v: Int }
+            fn main() {}
+            """,
+        ]
+        for bad in whereSignatureErrors {
+            await assertThrowsAsync(try await run(bad)) { err in
+                guard case LilaCompileError.undefinedType(let name) = err else {
+                    XCTFail("Expected undefinedType, got: \(err)")
+                    return
+                }
+                XCTAssertEqual(name, "Helper")
+            }
+        }
+    }
+
+    // MARK: - 5. `NoDeinit`, `Frozen`, Reflection & `std.threads`
+
+    func testNoDeinitFrozenReflectionAndThreadsTransferability() async throws {
+        let source = """
+        isolated object NoDeinitIso {
+            public let id: Int
             var count: Int := 0
 
-            public fn init() {
-                self.head := None
-                self.tail := None
-                self.count := 0
+            public fn init(id: Int, start: Int) {
+                self.id := id
+                self.count := start
             }
 
-            public mutating fn pushBack(val: Int) {
-                let node: isolated ptr DLLNode := DLLNode(value: val, prev: self.tail, next: None)
-                match self.tail {
-                    Some(t) => {
-                        t.next := Some(node)
-                        self.tail := Some(node)
-                    }
-                    None => {
-                        self.head := Some(node)
-                        self.tail := Some(node)
-                    }
-                }
-                self.count := self.count + 1
+            public mutating fn add(n: Int) {
+                self.count := self.count + n
             }
 
-            public mutating fn pushFront(val: Int) {
-                let node: isolated ptr DLLNode := DLLNode(value: val, prev: None, next: self.head)
-                match self.head {
-                    Some(h) => {
-                        h.prev := Some(node)
-                        self.head := Some(node)
-                    }
-                    None => {
-                        self.head := Some(node)
-                        self.tail := Some(node)
-                    }
-                }
-                self.count := self.count + 1
-            }
-
-            public mutating fn popFront() -> Optional<Int> {
-                match self.head {
-                    None => { return None }
-                    Some(h) => {
-                        let v := h.value
-                        self.head := h.next
-                        match h.next {
-                            Some(nxt) => { nxt.prev := None }
-                            None => { self.tail := None }
-                        }
-                        self.count := self.count - 1
-                        return Some(v)
-                    }
-                }
-            }
-
-            public fn sumForward() -> Int {
-                var total := 0
-                var cur := self.head
-                while true {
-                    match cur {
-                        None => { return total }
-                        Some(n) => {
-                            total := total + n.value
-                            cur := n.next
-                        }
-                    }
-                }
-                return total
-            }
-
-            public fn sumBackward() -> Int {
-                var total := 0
-                var cur := self.tail
-                while true {
-                    match cur {
-                        None => { return total }
-                        Some(n) => {
-                            total := total + n.value
-                            cur := n.prev
-                        }
-                    }
-                }
-                return total
-            }
-
-            public fn len() -> Int {
-                return self.count
-            }
+            public fn read() -> Int = self.count
         }
 
-        @sideEffects(IO)
-        fn main() -> Int {
-            var list := DoublyLinkedList()
-            list.pushBack(10)
-            list.pushBack(20)
-            list.pushFront(5)
-            list.pushBack(30)
-            println(list.len())
-            println(list.sumForward())
-            println(list.sumBackward())
-            match list.popFront() {
-                Some(v) => println(v)
-                None => println(-1)
-            }
-            println(list.len())
-            println(list.sumForward())
-            println(list.sumBackward())
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "4\n65\n65\n5\n3\n60\n60\n")
-    }
-
-    // MARK: - 2. TreeNode Union & Parent Pointers + Match Auto-Deref
-
-    func testTreeUnionMatchAutoDerefAndStructParentPointers() async throws {
-        let source = """
-        union TreeNode =
-            | Empty
-            | Node(
-                value: Int,
-                left: isolated ptr TreeNode,
-                right: isolated ptr TreeNode
-            )
-
-        struct TreeCell {
-            value: Int
-            left: Optional<isolated ptr TreeCell>
-            right: Optional<isolated ptr TreeCell>
-            parent: Optional<isolated ptr TreeCell>
+        isolated object WithDeinitIso {
+            var v: Int := 0
+            deinit {}
         }
 
-        isolated object Tree {
-            var unionRoot: isolated ptr TreeNode
-            var cellRoot: Optional<isolated ptr TreeCell> := None
-
-            public fn init() {
-                self.unionRoot := Empty
-                self.cellRoot := None
-            }
-
-            public mutating fn buildUnionSample() {
-                let empty: isolated ptr TreeNode := Empty
-                let l: isolated ptr TreeNode := Node(value: 10, left: empty, right: empty)
-                let r: isolated ptr TreeNode := Node(value: 20, left: empty, right: empty)
-                self.unionRoot := Node(value: 5, left: l, right: r)
-            }
-
-            public mutating fn buildParentLinkedTree() {
-                let l: isolated ptr TreeCell := TreeCell(value: 10, left: None, right: None, parent: None)
-                let r: isolated ptr TreeCell := TreeCell(value: 20, left: None, right: None, parent: None)
-                let root: isolated ptr TreeCell := TreeCell(value: 5, left: Some(l), right: Some(r), parent: None)
-                l.parent := Some(root)
-                r.parent := Some(root)
-                self.cellRoot := Some(root)
-            }
-
-            public fn sumUnion() -> Int {
-                return sumSubtree(self.unionRoot)
-            } where {
-                fn sumSubtree(n: isolated ptr TreeNode) -> Int {
-                    match n {
-                        Empty => { return 0 }
-                        Node(v, left, right) => {
-                            return v + sumSubtree(left) + sumSubtree(right)
-                        }
-                    }
-                }
-            }
-
-            public fn sumAndVerifyParents() -> Int {
-                return verifyCell(self.cellRoot, expectedParent: None)
-            } where {
-                fn verifyCell(opt: Optional<isolated ptr TreeCell>, expectedParent: Optional<isolated ptr TreeCell>) -> Int {
-                    match opt {
-                        None => { return 0 }
-                        Some(cell) => {
-                            var ok := false
-                            match expectedParent {
-                                None => ok := cell.parent.isNone()
-                                Some(_) => ok := cell.parent == expectedParent
-                            }
-                            if not ok { return -9999 }
-                            return cell.value + verifyCell(cell.left, expectedParent: Some(cell)) + verifyCell(cell.right, expectedParent: Some(cell))
-                        }
-                    }
-                }
-            }
+        object PlainObj {
+            var v: Int := 0
         }
 
-        @sideEffects(IO)
-        fn main() -> Int {
-            var t := Tree()
-            t.buildUnionSample()
-            t.buildParentLinkedTree()
-            println(t.sumUnion())
-            println(t.sumAndVerifyParents())
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "35\n35\n")
-    }
+        fn requireNoDeinit<T: NoDeinit>(x: view T) -> Bool = true
 
-    // MARK: - 3. Generic Cyclic Graph<T> & In-Place Subscript/Local Mutation
-
-    func testGenericCyclicGraphAndInPlaceMutation() async throws {
-        let source = """
-        struct GNode<T> {
-            value: T
-            edges: Array<isolated ptr GNode<T>>
-        }
-
-        isolated object Graph<T> {
-            var nodes: Array<isolated ptr GNode<T>> := []
-
-            public fn init() {
-                self.nodes := []
-            }
-
-            public mutating fn addNode(val: T) -> Int {
-                let idx := self.nodes.count()
-                let n: isolated ptr GNode<T> := GNode<T>(value: val, edges: [])
-                self.nodes.add(n)
-                return idx
-            }
-
-            public mutating fn addEdge(from: Int, to: Int) {
-                let target := self.nodes[to]
-                self.nodes[from].edges.add(target)
-            }
-
-            public mutating fn setNodeVal(idx: Int, newVal: T) {
-                let n := self.nodes[idx]
-                n.value := newVal
-            }
-
-            public mutating fn setNodeValViaIndex(idx: Int, newVal: T) {
-                self.nodes[idx].value := newVal
-            }
-
-            public fn sumCycle(startIdx: Int, steps: Int) -> Int {
-                var cur := self.nodes[startIdx]
-                var acc := 0
-                var i := 0
-                while i < steps {
-                    acc := acc + 1
-                    cur := cur.edges[0]
-                    i := i + 1
-                }
-                return acc
-            }
-
-            public fn nodeVal(idx: Int) -> T {
-                return self.nodes[idx].value
-            }
-        }
-
-        @sideEffects(IO)
-        fn main() -> Int {
-            var g := Graph<Int>()
-            let a := g.addNode(10)
-            let b := g.addNode(20)
-            g.addEdge(a, b)
-            g.addEdge(b, a)
-            g.setNodeVal(a, 15)
-            g.setNodeValViaIndex(b, 27)
-            println(g.nodeVal(a))
-            println(g.nodeVal(b))
-            println(g.sumCycle(a, 6))
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "15\n27\n6\n")
-    }
-
-    // MARK: - 4. Explicit Pointer & Scoping Rules
-
-    func testBareMutPtrInsideIsolatedObjectIsError() async {
-        let source = """
-        struct Item { x: Int }
-        isolated object Box {
-            var p: mut ptr Item
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertThrowsCompileError(source, containing: "mut ptr")
-    }
-
-    func testSinglePtrInPublicMethodCannotLeakIsolatedPtr() async {
-        let source = """
-        struct Item { x: Int }
-        isolated object Holder {
-            var internalPtr: isolated ptr Item
-
-            public fn init() {
-                self.internalPtr := Item(x: 1)
-            }
-
-            public fn leak() -> single const ptr Item {
-                return self.internalPtr
-            }
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertPointerError(source)
-    }
-
-    func testIsolatedMutPtrOutsideIsolatedObjectIsSyntaxError() async {
-        let source = """
-        struct Bad { p: isolated mut ptr Int }
-        fn main() -> Int { return 0 }
-        """
-        await assertThrowsCompileError(source)
-    }
-
-    func testReflectSingleConstPtrAccess() async throws {
-        let sourceReflect = """
-        struct Node { x: Int }
-        struct ExternalHelper { p: single const ptr Node }
-        @sideEffects(IO)
-        fn main() -> Int {
-            let access := comptime reflect.pointerAccess(reflect.fields(ExternalHelper)[0].type())
-            if access == ReflectPointerAccess.Single {
-                println("single")
-            }
-            return 0
-        }
-        """
-        let out = try await run(sourceReflect)
-        XCTAssertEqual(out, "single\n")
-    }
-
-    func testWhereHelperInheritsIsolatedContextAndMutableCtx() async throws {
-        let source = """
-        struct Node { value: Int }
-
-        isolated object Store {
-            var head: isolated ptr Node
-
-            public fn init() {
-                self.head := Node(value: 10)
-            }
-
-            public mutating fn updateViaWhere(v: Int) {
-                setVal(self.head, v)
-            } where {
-                fn setVal(n: isolated ptr Node, newVal: Int) {
-                    n.value := newVal
-                }
-            }
-
-            public fn read() -> Int {
-                return readVal(self.head)
-            } where {
-                fn readVal(n: isolated ptr Node) -> Int {
-                    return n.value
-                }
-            }
-        }
-
-        @sideEffects(IO)
-        fn main() -> Int {
-            var s := Store()
-            s.updateViaWhere(42)
-            println(s.read())
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "42\n")
-    }
-
-    // MARK: - 5. Language-Wide `take` on Optional<single ptr>, isSome/isNone & Wildcard Match
-
-    func testOptionalTakeEverywhereWithExactDeinitCounts() async throws {
-        let source = """
-        var droppedCount: Int := 0
-
-        struct Resource {
-            id: Int
-            deinit {
-                droppedCount := droppedCount + 1
-            }
-        }
-
-        struct Wrapper {
-            opt: Optional<single mut ptr Resource>
-        }
-
-        object NormalHolder {
-            public var opt: Optional<single mut ptr Resource>
-        }
-
-        fn takeFromMutBorrow(p: mut Optional<single mut ptr Resource>) -> Optional<single mut ptr Resource> {
+        fn worker(take p: single mut ptr NoDeinitIso, delta: Int) -> single const ptr NoDeinitIso {
+            p.add(delta)
             return take p
         }
 
-        @sideEffects(IO, State)
-        fn main() -> Int {
-            // 1. Local Optional<single mut ptr Resource>
-            var localOpt: Optional<single mut ptr Resource> := Some(Resource(id: 1))
-            if localOpt.isSome() { println(101) }
-            match localOpt {
-                Some(_) => println(102)
-                None => println(-1)
-            }
-            match take localOpt {
-                Some(r) => {
-                    println(r.id)
-                }
-                None => println(-1)
-            }
-            if localOpt.isNone() { println(103) }
-            println(droppedCount)
-
-            // 2. Struct field Optional<single mut ptr Resource>
-            var w := Wrapper(opt: Some(Resource(id: 2)))
-            match take w.opt {
-                Some(r2) => println(r2.id)
-                None => println(-1)
-            }
-            if w.opt.isNone() { println(201) }
-            println(droppedCount)
-
-            // 3. Normal object field + mut borrow (wildcard match on rvalue take drops immediately)
-            var h := NormalHolder(opt: Some(Resource(id: 3)))
-            match takeFromMutBorrow(mut h.opt) {
-                Some(_) => println(302) // wildcard drops rvalue Resource without leak or double-drop
-                None => println(-1)
-            }
-            if h.opt.isNone() { println(301) }
-            println(droppedCount)
-
-            // 4. Take from empty None does not drop anything
-            let emptyAgain := take h.opt
-            if emptyAgain.isNone() { println(401) }
-            println(droppedCount)
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "101\n102\n1\n103\n1\n2\n201\n2\n302\n301\n3\n401\n3\n")
-    }
-
-    func testWildcardAndBorrowMatchOnNonCopyableOptionalAndEscapeRejection() async throws {
-        // Escaping borrowed payload binding from addressable Optional rejected
-        let badSource = """
-        struct Res {
-            id: Int
-            deinit {}
-        }
-        fn leak() -> Optional<single mut ptr Res> {
-            var opt: Optional<single mut ptr Res> := Some(Res(id: 1))
-            match opt {
-                Some(r) => { return Some(take r) }
-                None => { return None }
-            }
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertPointerError(badSource)
-
-        // Read-only borrow payload binding and wildcard tag check allowed without moving or double-dropping
-        let okSource = """
-        @sideEffects(IO)
-        fn main() -> Int {
-            let opt: Optional<single mut ptr Int> := Some(42)
-            match opt {
-                Some(_) => println(1)
-                None => println(0)
-            }
-            return 0
-        }
-        """
-        let okOut = try await run(okSource)
-        XCTAssertEqual(okOut, "1\n")
-    }
-
-    // MARK: - 6. Buffer Example with Single Ptr Release & Re-Insert
-
-    func testIsolatedBufferReleaseAndReinsertSinglePtr() async throws {
-        let source = """
-        struct Sample {
-            val: Float
+        fn readWorker(take p: single const ptr NoDeinitIso) -> Int {
+            return p.id + p.read()
         }
 
-        isolated object Buffer {
-            var data: Optional<single mut ptr Sample>
-            var cursor: Int := 0
-
-            public fn init(take p: single mut ptr Sample) {
-                self.data := Some(take p)
-                self.cursor := 0
-            }
-
-            public mutating fn writeSample(v: Float) {
-                match take self.data {
-                    Some(p) => {
-                        p.val := v
-                        self.data := Some(take p)
-                        self.cursor := self.cursor + 1
-                    }
-                    None => {}
-                }
-            }
-
-            public mutating fn release() -> single mut ptr Sample {
-                match take self.data {
-                    Some(p) => { return take p }
-                    None => {
-                        var fallback: single mut ptr Sample := Sample(val: -1.0)
-                        return take fallback
-                    }
-                }
-            }
-
-            public mutating fn putBack(take p: single mut ptr Sample) {
-                self.data := Some(take p)
-            }
-
-            public fn getCursor() -> Int {
-                return self.cursor
-            }
-        }
-
-        @sideEffects(IO)
-        fn main() -> Int {
-            var raw: single mut ptr Sample := Sample(val: 1.5)
-            var buf := Buffer(take raw)
-            buf.writeSample(42.5)
-            let released: single mut ptr Sample := buf.release()
-            println(released.val)
-            released.val := 99.0
-            buf.putBack(take released)
-            let finalPtr: single mut ptr Sample := buf.release()
-            println(finalPtr.val)
-            println(buf.getCursor())
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "42.5\n99.0\n1\n")
-    }
-
-    // MARK: - 7. One-Way Absorption & Rejection Rules
-
-    func testOneWayAbsorptionSuccess() async throws {
-        let source = """
-        struct Item {
-            value: Int
-        }
-
-        struct ChainNode {
-            item: isolated ptr Item
-            next: Optional<isolated ptr ChainNode>
-        }
-
-        isolated object Chain {
-            var head: Optional<isolated ptr ChainNode> := None
-
-            public mutating fn absorbHead(take p: single mut ptr Item) {
-                let iso: isolated ptr Item := take p
-                let wrapper: isolated ptr ChainNode := ChainNode(item: iso, next: self.head)
-                self.head := Some(wrapper)
-            }
-
-            public fn sumAll() -> Int {
-                var sum := 0
-                var cur := self.head
-                while true {
-                    match cur {
-                        None => { return sum }
-                        Some(n) => {
-                            sum := sum + n.item.value
-                            cur := n.next
-                        }
-                    }
-                }
-                return sum
-            }
-        }
-
-        @sideEffects(IO)
-        fn main() -> Int {
-            var a: single mut ptr Item := Item(value: 70)
-            var b: single mut ptr Item := Item(value: 7)
-            var c := Chain()
-            c.absorbHead(take a)
-            c.absorbHead(take b)
-            println(c.sumAll())
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "77\n")
-    }
-
-    func testAbsorptionRequiresMutableSinglePtr() async {
-        let source = """
-        struct Node { value: Int }
-        isolated object Chain {
-            var head: Optional<isolated ptr Node> := None
-            public mutating fn absorb(take p: single const ptr Node) {
-                let iso: isolated ptr Node := take p
-                self.head := Some(iso)
-            }
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertPointerError(source)
-    }
-
-    func testIsolatedPtrCannotConvertBackToSingleOrMultiplePtr() async {
-        let src1 = """
-        struct Node { value: Int }
-        isolated object Holder {
-            var n: isolated ptr Node
-            public fn init() { self.n := Node(value: 1) }
-            public fn tryOut() -> single const ptr Node {
-                let cur := self.n
-                let p: single const ptr Node := cur
-                return p
-            }
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertPointerError(src1)
-
-        let srcTakes = """
-        struct Node { value: Int }
-        isolated object Holder {
-            var n: isolated ptr Node
-            public fn init() { self.n := Node(value: 1) }
-            public fn tryOut() -> single const ptr Node {
-                let p: single const ptr Node := take self.n
-                return p
-            }
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertPointerError(srcTakes)
-
-        let src2 = """
-        struct Node { value: Int }
-        isolated object Holder {
-            var n: isolated ptr Node
-            public fn init() { self.n := Node(value: 1) }
-            public fn tryMultiple() {
-                let m: multiple const ptr Node := self.n as multiple const ptr Node
-            }
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertThrowsCompileError(src2)
-    }
-
-    func testIsolatedPtrPointeeCannotContainDeinitOrSinglePtr() async {
-        let srcDeinit = """
-        struct Bad {
-            x: Int
-            deinit {}
-        }
-        struct Node {
-            b: Bad
-            next: Optional<isolated ptr Node>
-        }
-        isolated object Holder {
-            var n: Optional<isolated ptr Node> := None
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertThrowsCompileError(srcDeinit, containing: "deinit")
-
-        let srcSingle = """
-        struct Bad { p: single const ptr Int }
-        isolated object Holder {
-            var b: Optional<isolated ptr Bad> := None
-        }
-        fn main() -> Int { return 0 }
-        """
-        await assertThrowsCompileError(srcSingle, containing: "isolated ptr")
-    }
-
-    // MARK: - 8. Confinement & Isolation Errors
-
-    func testConfinementRejections() async {
-        // Public/private fields forbidden in isolated object
-        await assertThrowsCompileError("""
-        isolated object Bad { public var x: Int := 0 }
-        fn main() -> Int { return 0 }
-        """, containing: "field")
-
-        await assertThrowsCompileError("""
-        isolated object Bad { private var x: Int := 0 }
-        fn main() -> Int { return 0 }
-        """, containing: "field")
-
-        // Isolated ptr in public method signature rejected
-        await assertThrowsCompileError("""
-        struct Node {
-            v: Int
-            next: Optional<isolated ptr Node>
-        }
-        isolated object G {
-            public fn bad(n: isolated ptr Node) -> Int { return 0 }
-        }
-        fn main() -> Int { return 0 }
-        """, containing: "isolated ptr")
-
-        // Confined struct returned from public method rejected
-        await assertThrowsCompileError("""
-        struct Node {
-            v: Int
-            next: Optional<isolated ptr Node>
-        }
-        isolated object G {
-            var n: isolated ptr Node := Node(v: 1, next: None)
-            public fn leak() -> Node { return Node(v: 0, next: None) }
-        }
-        fn main() -> Int { return 0 }
-        """, containing: "isolated ptr")
-
-        // Isolated ptr outside isolated object (global, normal object, free fn) rejected
-        await assertThrowsCompileError("""
-        struct Node { v: Int }
-        var g: Optional<isolated ptr Node> := None
-        fn main() -> Int { return 0 }
-        """, containing: "isolated ptr")
-
-        await assertThrowsCompileError("""
-        struct Node { v: Int }
-        object Normal { var n: Optional<isolated ptr Node> := None }
-        fn main() -> Int { return 0 }
-        """, containing: "isolated ptr")
-
-        await assertThrowsCompileError("""
-        struct Node { v: Int }
-        fn bad(x: isolated ptr Node) -> Int { return 0 }
-        fn main() -> Int { return 0 }
-        """, containing: "isolated ptr")
-
-        // Mutating through isolated ptr in non-mutating fn rejected
-        await assertThrowsCompileError("""
-        struct Node { v: Int }
-        isolated object G {
-            var n: isolated ptr Node := Node(v: 1)
-            public fn mutateIllegal() {
-                self.n.v := 2
-            }
-        }
-        fn main() -> Int { return 0 }
-        """, containing: "mutating")
-
-        // Cross-instance private method call with confined parameter rejected
-        await assertThrowsCompileError("""
-        struct Node { v: Int }
-        isolated object G {
-            var n: isolated ptr Node := Node(v: 1)
-            private mutating fn link(otherNode: isolated ptr Node) {
-                self.n := otherNode
-            }
-            public mutating fn wire(other: mut G) {
-                other.link(self.n)
-            }
-        }
-        fn main() -> Int { return 0 }
-        """, containing: "self")
-
-        // Isolated object inside multiple const ptr & copying isolated object
-        await assertPointerError("""
-        isolated object G { var x: Int := 1 }
-        fn main() -> Int {
-            let p: multiple const ptr G := G()
-            return 0
-        }
-        """)
-
-        await assertPointerError("""
-        isolated object G { var x: Int := 1 }
-        fn main() -> Int {
-            let a := G()
-            let b := a
-            return 0
-        }
-        """)
-
-        // Built-in == on isolated object rejected
-        await assertThrowsCompileError("""
-        isolated object G { var x: Int := 1 }
-        fn main() -> Int {
-            let a := G()
-            let b := G()
-            if a == b { return 1 }
-            return 0
-        }
-        """)
-
-        // Direct print on isolated object rejected
-        await assertThrowsCompileError("""
-        isolated object G { var x: Int := 1 }
-        @sideEffects(IO)
-        fn main() -> Int {
-            let a := G()
-            println(a)
-            return 0
-        }
-        """)
-
-        // Synchronized object containing isolated object rejected
-        await assertThrowsCompileError("""
-        isolated object Inner { var x: Int := 1 }
-        @sideEffects(none)
-        synchronized object Outer { var i: Inner := Inner() }
-        fn main() -> Int { return 0 }
-        """, containing: "isolated object")
-
-        // Comptime construction of isolated object rejected
-        await assertThrowsCompileError("""
-        isolated object G { var x: Int := 1 }
-        fn main() -> Int {
+        fn main() {
             comptime {
-                let g := G()
+                assert(reflect.isIsolated(NoDeinitIso) == true, "NoDeinitIso isIsolated")
+                assert(reflect.isIsolated(WithDeinitIso) == true, "WithDeinitIso isIsolated")
+                assert(reflect.isObject(NoDeinitIso) == true, "NoDeinitIso isObject")
+                assert(reflect.kind(NoDeinitIso) == "object", "NoDeinitIso kind")
+                assert(reflect.isIsolated(PlainObj) == false, "PlainObj is not isolated")
+                assert(reflect.isIsolated(Int) == false, "Int is not isolated")
+
+                assert(reflect.isNoDeinit(NoDeinitIso) == true, "NoDeinitIso isNoDeinit")
+                assert(reflect.hasDeinit(NoDeinitIso) == false, "NoDeinitIso hasDeinit")
+                assert(reflect.isNoDeinit(WithDeinitIso) == false, "WithDeinitIso isNoDeinit")
+                assert(reflect.hasDeinit(WithDeinitIso) == true, "WithDeinitIso hasDeinit")
+                assert(reflect.isFrozen(NoDeinitIso) == false, "NoDeinitIso not Frozen")
+
+                let fields := reflect.fields(NoDeinitIso)
+                assert(fields[0].isIsolated() == false, "public let field isIsolated() == false")
+                assert(fields[1].isIsolated() == true, "isolated var field isIsolated() == true")
             }
-            return 0
-        }
-        """)
 
-        // LiThreads cannot launch with isolated object
-        await assertThrowsCompileError("""
-        isolated object G { var x: Int := 1 }
-        fn worker(take g: single const ptr G) -> Int { return 1 }
-        @sideEffects(IO)
-        fn main() -> Int {
-            let g: single const ptr G := G()
-            let h := std.threads.launch(invocation worker(take g))
-            return std.threads.join(take h)
-        }
-        """, containing: "isolated object")
-    }
+            let localIso := NoDeinitIso(1, 5)
+            println(requireNoDeinit(localIso))
 
-    // MARK: - 9. Reflection (reflect.isIsolated & reflect.pointerAccess)
-
-    func testReflectionOnIsolatedObjectAndPointer() async throws {
-        let source = """
-        struct Node { v: Int }
-        isolated object Graph {
-            var root: isolated ptr Node
-            public fn init() { self.root := Node(v: 1) }
-        }
-        object Normal { var x: Int := 1 }
-
-        @sideEffects(IO)
-        fn main() -> Int {
-            let isoG := comptime reflect.isIsolated(Graph)
-            let isoN := comptime reflect.isIsolated(Normal)
-            let ptrAcc := comptime reflect.pointerAccess(reflect.fields(Graph)[0].type())
-            println(isoG)
-            println(isoN)
-            if ptrAcc == ReflectPointerAccess.Isolated {
-                println("isolated")
+            var ptrIso: single mut ptr NoDeinitIso := NoDeinitIso(7, 10)
+            comptime {
+                let rt := reflect.typeOf(single mut ptr NoDeinitIso)
+                assert(reflect.isIsolated(reflect.pointee(rt)) == true, "pointee ReflectType handle isIsolated")
             }
-            return 0
+
+            let h := std.threads.launch(invocation worker(take ptrIso, 32))
+            let finished := std.threads.join(take h)
+            println(finished.id)
+            println(finished.read())
+
+            let roH := std.threads.launch(invocation readWorker(take finished))
+            println(std.threads.join(take roH))
         }
         """
-        let output = try await run(source)
-        XCTAssertEqual(output, "true\nfalse\nisolated\n")
-    }
+        try await assertEqualAsync(try await run(source), "true\n7\n42\n49\n")
 
-    // MARK: - 10. Nested Isolated Objects, deinit, Operators, & Per-Region GC
-
-    func testNestedIsolatedObjectsAndDeinit() async throws {
-        let source = """
-        var logSum: Int := 0
-
-        struct InnerNode {
-            v: Int
-            next: Optional<isolated ptr InnerNode>
+        // Bare isolated object cannot cross invocations or std.threads.launch
+        await assertThrowsAsync(try await run("""
+        isolated object Iso { var v: Int := 0 }
+        fn makeIso() -> Iso = Iso(v: 1)
+        fn main() {
+            let _ := std.threads.launch(invocation makeIso())
+        }
+        """)) { err in
+            guard case LilaCompileError.isolationError(let msg) = err else {
+                XCTFail("Expected isolationError, got: \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("cannot be returned from an invocation"))
         }
 
-        @sideEffects(State)
-        isolated object Inner {
-            var head: Optional<isolated ptr InnerNode> := None
-            var tag: Int
-
-            public fn init(tag: Int) {
-                self.head := None
-                self.tag := tag
-            }
-
-            public mutating fn setVal(v: Int) {
-                let n: isolated ptr InnerNode := InnerNode(v: v, next: None)
-                n.next := Some(n) // self-cycle!
-                self.head := Some(n)
-            }
-
-            public fn getVal() -> Int {
-                match self.head {
-                    Some(n) => { return n.v }
-                    None => { return 0 }
-                }
-            }
-
-            @sideEffects(State)
-            deinit {
-                match self.head {
-                    Some(n) => { logSum := logSum + self.tag + n.v }
-                    None => { logSum := logSum + self.tag }
-                }
+        // single mut ptr to isolated object containing non-transferable LiThreadHandle is rejected
+        await assertThrowsAsync(try await run("""
+        isolated object BadIso {
+            var h: single const ptr LiThreadHandle<Int>
+            public fn init(take h: single const ptr LiThreadHandle<Int>) { self.h := take h }
+        }
+        @pure fn unit() -> Int = 1
+        fn takeBad(take b: single mut ptr BadIso) -> Int = 0
+        fn main() {
+            let h := std.threads.launch(invocation unit())
+            var b: single mut ptr BadIso := BadIso(take h)
+            let _ := std.threads.launch(invocation takeBad(take b))
+        }
+        """)) { err in
+            guard case LilaCompileError.comptimeError = err else {
+                XCTFail("Expected comptimeError, got: \(err)")
+                return
             }
         }
-
-        @sideEffects(State)
-        isolated object Outer {
-            var inner: Inner
-            var weight: Int
-
-            public fn init(w: Int) {
-                self.inner := Inner(10)
-                self.weight := w
-            }
-
-            public mutating fn updateInner(v: Int) {
-                self.inner.setVal(v)
-            }
-
-            public fn total() -> Int {
-                return self.inner.getVal() + self.weight
-            }
-
-            @sideEffects(State)
-            deinit {
-                logSum := logSum + self.weight
-            }
-        }
-
-        @sideEffects(IO, State)
-        fn main() -> Int {
-            var o := Outer(5)
-            o.updateInner(30)
-            println(o.total() + 7)
-            return 0
-        }
-        """
-        // Wait: deinit runs at end of main; let's verify via an inner block or wrapper function!
-        let wrapped = """
-        \(source.replacingOccurrences(of: """
-        @sideEffects(IO, State)
-        fn main() -> Int {
-            var o := Outer(5)
-            o.updateInner(30)
-            println(o.total() + 7)
-            return 0
-        }
-        """, with: """
-        @sideEffects(IO, State)
-        fn useOuter() {
-            var o := Outer(5)
-            o.updateInner(30)
-            println(o.total() + 7)
-        }
-
-        @sideEffects(IO, State)
-        fn main() -> Int {
-            useOuter()
-            println(logSum)
-            return 0
-        }
-        """))
-        """
-        let output = try await run(wrapped)
-        XCTAssertEqual(output, "42\n45\n")
-    }
-
-    func testPerRegionGarbageCollectionCollectsUnreachableCycles() async throws {
-        let source = """
-        struct CycleNode {
-            id: Int
-            partner: Optional<isolated ptr CycleNode>
-        }
-
-        isolated object Churner {
-            var current: Optional<isolated ptr CycleNode> := None
-
-            public fn init() {
-                self.current := None
-            }
-
-            public mutating fn churnCycles(iterations: Int) -> Int {
-                var i := 0
-                while i < iterations {
-                    let a: isolated ptr CycleNode := CycleNode(id: i, partner: None)
-                    let b: isolated ptr CycleNode := CycleNode(id: i + 1, partner: Some(a))
-                    a.partner := Some(b)
-                    self.current := Some(a)
-                    i := i + 1
-                }
-                match self.current {
-                    Some(n) => { return n.id }
-                    None => { return -1 }
-                }
-            }
-        }
-
-        @sideEffects(IO)
-        fn main() -> Int {
-            var c := Churner()
-            println(c.churnCycles(1000))
-            return 0
-        }
-        """
-        let output = try await run(source)
-        XCTAssertEqual(output, "999\n")
-
-        // Verify VMRegionHeap GC actually sweeps unreachable cyclic slots
-        let heap = VMRegionHeap()
-        var lastSlot: VMRegionSlotRef? = nil
-        for i in 0..<600 {
-            let a = heap.alloc(.int64(Int64(i)))
-            let b = heap.alloc(.pointer(kind: .isolated, target: .regionSlot(a)))
-            a.value = .pointer(kind: .isolated, target: .regionSlot(b))
-            lastSlot = a
-        }
-        XCTAssertEqual(heap.liveSlotCount, 1200)
-        // Sweep keeping only the latest 2-node cycle (lastSlot + its partner)
-        var visited = Set<ObjectIdentifier>()
-        if let root = lastSlot {
-            visited.insert(ObjectIdentifier(root))
-            if case .pointer(_, .regionSlot(let partner)) = root.value {
-                visited.insert(ObjectIdentifier(partner))
-            }
-        }
-        heap.sweep(keeping: visited)
-        XCTAssertEqual(heap.liveSlotCount, 2)
-        heap.dispose()
-        XCTAssertTrue(heap.isDisposed)
-        XCTAssertEqual(heap.liveSlotCount, 0)
-        XCTAssertFalse(lastSlot?.isAlive ?? true)
     }
 }

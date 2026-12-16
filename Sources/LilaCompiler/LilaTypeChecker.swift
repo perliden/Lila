@@ -140,9 +140,6 @@ public enum LilaTypeChecker {
         var enclosingLocalSelfContext: Bool = false
         var syncObjectName: String? = nil
         var isInsideSyncContext: Bool = false
-        var isolatedObjectName: String? = nil
-        var isInIsolatedMutableContext: Bool = false
-        var isCheckingConfinedGenericContainer: Bool = false
         var isInsideStdlib: Bool = false
         var isInsideStdThreadsModule: Bool = false
         var strictness: LilaStrictnessLevel = .easy
@@ -272,9 +269,6 @@ public enum LilaTypeChecker {
                 ctx.closureCapturedVarNames = []
                 ctx.closureCapturedPaths = [:]
                 ctx.isCheckingLocalClosureArg = false
-                ctx.callable.isolatedObjectName = nil
-                ctx.callable.isInIsolatedMutableContext = false
-                ctx.callable.isCheckingConfinedGenericContainer = false
                 ctx.readOnlyConditionContext = nil
                 return try body(&ctx)
             }

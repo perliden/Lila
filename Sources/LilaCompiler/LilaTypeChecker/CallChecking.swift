@@ -509,7 +509,6 @@ extension LilaTypeChecker {
         let erasedArg = ctx.program.env.eraseToRuntimeType(argType)
         var visited = Set<LilaType>()
         try validatePrintableTypeInner(erasedArg, rootType: argType, operation: operation, visited: &visited, ctx: ctx)
-        try forbidIsolatedPtrEverywhere(erasedArg, contextDesc: "'\(operation)'", ctx: ctx)
     }
 
     private static func validatePrintableTypeInner(
@@ -1624,13 +1623,10 @@ extension LilaTypeChecker {
             defer { ctx.program.activeMonoKeys.removeLast() }
 
             for ta in typeArgs {
-                try ensureIsolatedPtrAllowedInContext(ta, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
                 try ensureTypeReady(ta, ctx: &ctx)
             }
-            try ensureIsolatedPtrAllowedInContext(subRet, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
             try ensureTypeReady(subRet, ctx: &ctx)
             for p in subParams {
-                try ensureIsolatedPtrAllowedInContext(p.type, contextDesc: "generic function call '\(sig.canonicalName)'", ctx: ctx)
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
 
@@ -1654,13 +1650,8 @@ extension LilaTypeChecker {
             ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
             defer { ctx.program.env.scopes.append(contentsOf: savedScopes) }
 
-            let hasConfinedArgs = typeArgs.contains { containsIsolatedPtr($0, ctx: ctx) != nil }
-                || subParams.contains { containsIsolatedPtr($0.type, ctx: ctx) != nil }
-                || containsIsolatedPtr(subRet, ctx: ctx) != nil
-
             let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
                 ctx.flow.resetForCallable()
-                ctx.callable.isCheckingConfinedGenericContainer = hasConfinedArgs
                 ctx.callable.key = monoKey
                 ctx.callable.syncObjectName = nil
                 ctx.callable.isInsideSyncContext = false

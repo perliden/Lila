@@ -85,7 +85,6 @@ extension LilaTypeChecker {
             case .sync: return .syncMutPtr
             case .single(false): return .takeSingleConstPtr
             case .single(true): return .takeSingleMutPtr
-            case .isolated: return .isolatedPtr
             }
         }
         return isBorrowedValueType(param.type, ctx: ctx) ? .borrowed : .byValue
@@ -105,7 +104,7 @@ extension LilaTypeChecker {
         case (.ordinaryVar, .view), (.ordinaryVar, .mut): return nil
         case (.ordinaryVar, .multipleConstPtr), (.ordinaryVar, .syncMutPtr),
              (.ordinaryVar, .takeSingleConstPtr), (.ordinaryVar, .takeSingleMutPtr),
-             (.ordinaryVar, .takeOptionalSinglePtr), (.ordinaryVar, .isolatedPtr):
+             (.ordinaryVar, .takeOptionalSinglePtr):
             return "cannot implicitly create persistent pointer '\(targetType.descriptionName)' from existing ordinary value '\(sourceType.descriptionName)'"
         case (.ordinaryVar, .borrowed), (.ordinaryVar, .byValue):
             return isNonCopyableValue ? "cannot copy non-copyable value of type '\(sourceType.descriptionName)' for parameter '\(paramName)'" : nil
@@ -116,7 +115,7 @@ extension LilaTypeChecker {
             return "cannot obtain mutable borrow '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
         case (.ordinaryLet, .multipleConstPtr), (.ordinaryLet, .syncMutPtr),
              (.ordinaryLet, .takeSingleConstPtr), (.ordinaryLet, .takeSingleMutPtr),
-             (.ordinaryLet, .takeOptionalSinglePtr), (.ordinaryLet, .isolatedPtr):
+             (.ordinaryLet, .takeOptionalSinglePtr):
             return "cannot implicitly create persistent pointer '\(targetType.descriptionName)' from existing ordinary value '\(sourceType.descriptionName)'"
         case (.ordinaryLet, .borrowed), (.ordinaryLet, .byValue):
             return isNonCopyableValue ? "cannot copy non-copyable value of type '\(sourceType.descriptionName)' for parameter '\(paramName)'" : nil
@@ -125,7 +124,7 @@ extension LilaTypeChecker {
         case (.temporary, .view),
              (.temporary, .multipleConstPtr), (.temporary, .syncMutPtr),
              (.temporary, .takeSingleConstPtr), (.temporary, .takeSingleMutPtr),
-             (.temporary, .takeOptionalSinglePtr), (.temporary, .isolatedPtr),
+             (.temporary, .takeOptionalSinglePtr),
              (.temporary, .borrowed), (.temporary, .byValue):
             return nil
         case (.temporary, .mut):
@@ -136,7 +135,7 @@ extension LilaTypeChecker {
              (.singleConstPtr, .multipleConstPtr),
              (.singleConstPtr, .takeSingleConstPtr):
             return nil
-        case (.singleConstPtr, .mut), (.singleConstPtr, .takeSingleMutPtr), (.singleConstPtr, .isolatedPtr):
+        case (.singleConstPtr, .mut), (.singleConstPtr, .takeSingleMutPtr):
             return "cannot obtain mutable access '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
         case (.singleConstPtr, .syncMutPtr), (.singleConstPtr, .takeOptionalSinglePtr),
              (.singleConstPtr, .borrowed), (.singleConstPtr, .byValue):
@@ -145,8 +144,7 @@ extension LilaTypeChecker {
         // Row: single mut ptr
         case (.singleMutPtr, .view), (.singleMutPtr, .mut),
              (.singleMutPtr, .multipleConstPtr),
-             (.singleMutPtr, .takeSingleConstPtr), (.singleMutPtr, .takeSingleMutPtr),
-             (.singleMutPtr, .isolatedPtr):
+             (.singleMutPtr, .takeSingleConstPtr), (.singleMutPtr, .takeSingleMutPtr):
             return nil
         case (.singleMutPtr, .syncMutPtr), (.singleMutPtr, .takeOptionalSinglePtr),
              (.singleMutPtr, .borrowed), (.singleMutPtr, .byValue):
@@ -160,7 +158,7 @@ extension LilaTypeChecker {
         case (.multipleConstPtr, .takeSingleConstPtr), (.multipleConstPtr, .takeSingleMutPtr),
              (.multipleConstPtr, .takeOptionalSinglePtr):
             return "'take' on parameter '\(paramName)' requires 'single const ptr', 'single mut ptr', or 'Optional<single ptr>', found '\(sourceType.descriptionName)'"
-        case (.multipleConstPtr, .syncMutPtr), (.multipleConstPtr, .isolatedPtr),
+        case (.multipleConstPtr, .syncMutPtr),
              (.multipleConstPtr, .borrowed), (.multipleConstPtr, .byValue):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
@@ -177,7 +175,7 @@ extension LilaTypeChecker {
             return "cannot obtain mutable borrow '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
         case (.view, .multipleConstPtr), (.view, .syncMutPtr),
              (.view, .takeSingleConstPtr), (.view, .takeSingleMutPtr),
-             (.view, .takeOptionalSinglePtr), (.view, .isolatedPtr):
+             (.view, .takeOptionalSinglePtr):
             return "borrow '\(sourceType.descriptionName)' cannot escape to parameter '\(paramName)' ('\(targetType.descriptionName)')"
         case (.view, .borrowed), (.view, .byValue):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
@@ -187,23 +185,9 @@ extension LilaTypeChecker {
             return nil
         case (.mut, .multipleConstPtr), (.mut, .syncMutPtr),
              (.mut, .takeSingleConstPtr), (.mut, .takeSingleMutPtr),
-             (.mut, .takeOptionalSinglePtr), (.mut, .isolatedPtr):
+             (.mut, .takeOptionalSinglePtr):
             return "borrow '\(sourceType.descriptionName)' cannot escape to parameter '\(paramName)' ('\(targetType.descriptionName)')"
         case (.mut, .borrowed), (.mut, .byValue):
-            return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
-
-        // Row: isolated ptr (inside non-mutating fn)
-        case (.isolatedPtr, .view), (.isolatedPtr, .isolatedPtr):
-            return nil
-        case (.isolatedPtr, .mut):
-            return "cannot obtain mutable borrow '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
-        case (.isolatedPtr, _):
-            return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
-
-        // Row: isolated ptr (inside mutating fn / init / deinit)
-        case (.isolatedMutPtr, .view), (.isolatedMutPtr, .mut), (.isolatedMutPtr, .isolatedPtr):
-            return nil
-        case (.isolatedMutPtr, _):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
         case (_, .localMutableView):
@@ -295,7 +279,6 @@ extension LilaTypeChecker {
             case .sync: return .syncMutPtr
             case .local(false): return .view
             case .local(true): return .mut
-            case .isolated: return ctx.callable.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
             }
         }
         return isAddressablePathMutable(expr, ctx: ctx)
@@ -306,9 +289,6 @@ extension LilaTypeChecker {
         case .variable(let name):
             guard let binding = ctx.program.env.lookupVariable(name) else { return .temporary }
             if case .pointer(let pk, _) = binding.type {
-                if pk == .isolated {
-                    return ctx.callable.isInIsolatedMutableContext ? .ordinaryVar : .ordinaryLet
-                }
                 return pk.isMutable ? .ordinaryVar : .ordinaryLet
             }
             return binding.isMutable ? .ordinaryVar : .ordinaryLet
@@ -320,7 +300,7 @@ extension LilaTypeChecker {
             // Look up if inner is a pointer or ordinary struct/object
             guard let innerType = inferredPathType(inner, ctx: ctx) else { return innerKind }
             if innerKind == .ordinaryLet {
-                if case .pointer(let pk, _) = innerType, !pk.isMutable && pk != .isolated {
+                if case .pointer(let pk, _) = innerType, !pk.isMutable {
                     return .ordinaryLet
                 }
                 if isPathThroughDeeplyImmutablePointer(inner, ctx: ctx) {
@@ -328,9 +308,7 @@ extension LilaTypeChecker {
                 }
             }
             if case .pointer(let ptrKind, let pointee) = innerType {
-                if ptrKind == .isolated {
-                    if !ctx.callable.isInIsolatedMutableContext { return .ordinaryLet }
-                } else if !ptrKind.isMutable {
+                if !ptrKind.isMutable {
                     return .ordinaryLet
                 }
                 if let objDef = try? lookupCheckedObjectReadOnly(for: pointee, ctx: ctx),
@@ -545,7 +523,7 @@ extension LilaTypeChecker {
                 if param.type.isPointer {
                     // 1-level `view U` or `mut U` receiving a 2-level `view|mut (innerPtr U)`
                     if case .pointer(let outerK, .pointer(let innerK, let innerPt)) = valType,
-                       outerK.isLocal, !innerK.isLocal, innerK != .isolated,
+                       outerK.isLocal, !innerK.isLocal,
                        case .pointer(let paramK, _) = param.type, paramK.isLocal,
                        !expectedBaseType.isPointer,
                        isTypeAssignable(innerPt, to: expectedBaseType) {
@@ -634,11 +612,6 @@ extension LilaTypeChecker {
                         if case .sync = k {
                             throw LilaCompileError.pointerError(
                                 "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                            )
-                        }
-                        if case .isolated = k {
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'; absorption into 'isolated ptr' is one-way"
                             )
                         }
                         if case .single(let srcMut) = k {
@@ -847,103 +820,6 @@ extension LilaTypeChecker {
                     outExpr = checkedExpr
                 }
 
-            case .isolatedPtr:
-                guard ctx.callable.isolatedObjectName != nil || ctx.callable.isCheckingConfinedGenericContainer || !ctx.callable.activeTypeParams.isEmpty else {
-                    throw LilaCompileError.isolationError(
-                        "'isolated ptr' parameter '\(param.name)' cannot be used outside an 'isolated object'"
-                    )
-                }
-                if arg.marker == .mut {
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected no marker or 'take', found 'mut'"
-                    )
-                }
-                if arg.marker == .take {
-                    if isLocalSelfRef {
-                        throw LilaCompileError.pointerError(
-                            "'self' has local access only and cannot be passed to 'take'"
-                        )
-                    }
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    let resolvedNameAndDepth: (String, Int)? = {
-                        if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
-                            return (mangledName, mDepth)
-                        }
-                        if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
-                            return (vName, vDepth)
-                        }
-                        return nil
-                    }()
-                    guard let (varName, depth) = resolvedNameAndDepth else {
-                        throw LilaCompileError.pointerError(
-                            "'take' can only be applied to a whole variable of 'single' pointer type"
-                        )
-                    }
-                    if ctx.closureCapturedVarNames.contains(varName) {
-                        throw LilaCompileError.closureError(
-                            "'\(varName)' is captured by the closure and cannot be moved inside it"
-                        )
-                    }
-                    try verifyBaseType(valType)
-                    guard case .pointer(.single(let srcMut), let pointee) = valType else {
-                        throw LilaCompileError.pointerError(
-                            "'take' requires a 'single mut ptr' variable for absorption into '\(param.type.descriptionName)', found '\(valType.descriptionName)'"
-                        )
-                    }
-                    guard srcMut else {
-                        throw LilaCompileError.pointerError(
-                            "cannot absorb read-only 'single const ptr' into '\(param.type.descriptionName)'; absorption requires 'single mut ptr'"
-                        )
-                    }
-                    try validateIsolatedPtrPointee(pointee, ctx: ctx)
-                    takeVarKey = VarKey(scopeDepth: depth, name: varName)
-                    outExpr = .convertPointer(kind: .isolated, expr: .take(checkedExpr))
-                } else {
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    try verifyBaseType(valType)
-                    if case .pointer(let k, let srcPointee) = valType {
-                        switch k {
-                        case .isolated:
-                            outExpr = checkedExpr
-                        case .single(let srcMut):
-                            guard isTemp else {
-                                throw LilaCompileError.pointerError(
-                                    "cannot absorb 'single' pointer without 'take'"
-                                )
-                            }
-                            guard srcMut else {
-                                throw LilaCompileError.pointerError(
-                                    "cannot absorb read-only 'single const ptr' into '\(param.type.descriptionName)'; absorption requires 'single mut ptr'"
-                                )
-                            }
-                            try validateIsolatedPtrPointee(srcPointee, ctx: ctx)
-                            outExpr = .convertPointer(kind: .isolated, expr: checkedExpr)
-                        case .multiple, .sync:
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                            )
-                        case .local:
-                            throw LilaCompileError.pointerError(
-                                "borrow '\(valType.descriptionName)' cannot escape into '\(param.type.descriptionName)'"
-                            )
-                        }
-                    } else {
-                        guard isTemp else {
-                            throw LilaCompileError.pointerError(
-                                "cannot implicitly create persistent pointer '\(param.type.descriptionName)' from existing ordinary value"
-                            )
-                        }
-                        if let pointee = param.type.pointeeType {
-                            try validateIsolatedPtrPointee(pointee, ctx: ctx)
-                        }
-                        outExpr = .allocPointer(kind: .isolated, value: checkedExpr)
-                    }
-                }
-
             case .multipleConstPtr:
                 if arg.marker == .mut {
                     throw LilaCompileError.pointerError(
@@ -1013,7 +889,7 @@ extension LilaTypeChecker {
                                 try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: param.type, ctx: ctx)
                             }
                             outExpr = .convertPointer(kind: .multiple(isMutable: false), expr: checkedExpr)
-                        case .multiple(true), .sync, .isolated:
+                        case .multiple(true), .sync:
                             throw LilaCompileError.pointerError(
                                 "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
                             )
@@ -1138,7 +1014,6 @@ extension LilaTypeChecker {
                     case .sync: srcKind = .syncMutPtr
                     case .local(false): srcKind = .view
                     case .local(true): srcKind = .mut
-                    case .isolated: srcKind = ctx.callable.isInIsolatedMutableContext ? .isolatedMutPtr : .isolatedPtr
                     }
                     let nonCopyable = isNonCopyable(valType, ctx: ctx)
                     if let msg = checkPointerConversion(

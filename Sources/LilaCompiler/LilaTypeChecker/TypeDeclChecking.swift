@@ -104,8 +104,6 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = nil
-                ctx.callable.isolatedObjectName = nil
-                ctx.callable.isInIsolatedMutableContext = false
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -248,8 +246,6 @@ extension LilaTypeChecker {
                     ctx.callable.objectType = nil
                     ctx.callable.selfType = nil
                     ctx.callable.selfMode = nil
-                    ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
-                    ctx.callable.isInIsolatedMutableContext = def.isIsolated
                     ctx.flow.initState = nil
                     ctx.flow.activeLoopInitCheck = nil
                     ctx.callable.isInStructDeinit = false
@@ -298,8 +294,6 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = .initializing
-                ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
-                ctx.callable.isInIsolatedMutableContext = def.isIsolated
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -352,8 +346,6 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = .deinitializing
-                ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
-                ctx.callable.isInIsolatedMutableContext = def.isIsolated
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -392,8 +384,6 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = methodDef.isMutating ? .mutating : .readOnly
-                ctx.callable.isolatedObjectName = def.isIsolated ? name : nil
-                ctx.callable.isInIsolatedMutableContext = def.isIsolated && methodDef.isMutating
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = effectiveLifetimeSources(
@@ -464,8 +454,6 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = nil
-                ctx.callable.isolatedObjectName = nil
-                ctx.callable.isInIsolatedMutableContext = false
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil

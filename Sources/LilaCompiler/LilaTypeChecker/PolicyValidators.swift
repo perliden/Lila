@@ -231,62 +231,64 @@ extension LilaTypeChecker {
             }
         }
 
-        static func checkNoIsolatedPtrInContext(
-            _ type: LilaType,
-            contextDesc: String,
-            ctx: CheckContext
-        ) throws {
-            guard ctx.callable.isolatedObjectName == nil && !ctx.callable.isCheckingConfinedGenericContainer && ctx.callable.activeTypeParams.isEmpty else {
-                return
-            }
-            if let hit = containsIsolatedPtr(type, ctx: ctx) {
-                throw DiagnosticBuilder.isolatedConfinedToObject(
-                    type: type,
-                    hit: hit,
-                    verb: "be used in",
-                    context: contextDesc
-                )
-            }
-        }
-
-        static func forbidIsolatedPtrEverywhere(
-            _ type: LilaType,
-            contextDesc: String,
-            ctx: CheckContext
-        ) throws {
-            if let hit = containsIsolatedPtr(type, ctx: ctx) {
-                throw DiagnosticBuilder.isolatedConfinedToObject(
-                    type: type,
-                    hit: hit,
-                    verb: "cross",
-                    context: contextDesc
-                )
-            }
-        }
-
         static func isolatedFieldAccessError(
             target: LilaExpr,
             objName: String,
             fieldName: String,
             ctx: CheckContext
         ) -> LilaCompileError {
+            let objDef = ctx.program.env.instantiatedObjects[objName] ?? ctx.program.env.lookupObject(objName)
+            let isRestricted = (objDef?.isIsolated == true) || (objDef?.isSynchronized == true)
+            let hint = isRestricted
+                ? "Access it through a method or declare '\(fieldName)' as 'public let'."
+                : "Access it through a method or declare '\(fieldName)' as 'private'."
             if ctx.callable.objectType == objName {
                 if ctx.callable.selfMode == nil {
                     if case .variable(let paramName) = target {
                         return .isolationError(
-                            "'isolated' field '\(fieldName)' can only be accessed on 'self', not on parameter '\(paramName)'. Access it through a method or declare '\(fieldName)' as 'private'."
+                            "'isolated' field '\(fieldName)' can only be accessed on 'self', not on parameter '\(paramName)'. \(hint)"
                         )
                     }
                     return .isolationError(
-                        "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self'. Access it through a method or declare '\(fieldName)' as 'private'."
+                        "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self'. \(hint)"
                     )
                 }
                 return .isolationError(
-                    "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self', not on another instance. Access it through a method or declare '\(fieldName)' as 'private'."
+                    "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self', not on another instance. \(hint)"
                 )
             }
             return .isolationError(
                 "field '\(fieldName)' of object '\(objName)' is 'isolated' and can only be accessed on 'self' inside '\(objName)'"
+            )
+        }
+
+        static func isolatedMethodAccessError(
+            target: LilaExpr,
+            objName: String,
+            methodName: String,
+            isRestrictedObject: Bool,
+            ctx: CheckContext
+        ) -> LilaCompileError {
+            let hint = isRestrictedObject
+                ? "Declare '\(methodName)' as 'public' if external or cross-instance calls are intended."
+                : "Declare '\(methodName)' as 'private' or 'public' if cross-instance calls are intended."
+            if ctx.callable.objectType == objName {
+                if ctx.callable.selfMode == nil {
+                    if case .variable(let paramName) = target {
+                        return .isolationError(
+                            "'isolated' method '\(methodName)' can only be called on 'self', not on parameter '\(paramName)'. \(hint)"
+                        )
+                    }
+                    return .isolationError(
+                        "'isolated' method '\(methodName)' of '\(objName)' can only be called on 'self'. \(hint)"
+                    )
+                }
+                return .isolationError(
+                    "'isolated' method '\(methodName)' of '\(objName)' can only be called on 'self', not on another instance. \(hint)"
+                )
+            }
+            return .isolationError(
+                "method '\(methodName)' of object '\(objName)' is 'isolated' and can only be called on 'self' inside '\(objName)'"
             )
         }
     }

@@ -24,57 +24,61 @@ fileprivate comptime fn cloneAndAppend(items: Array<String>, extra: String) -> A
     return next
 }
 
-fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<String>) -> Void {
+fileprivate comptime fn checkTypeTransferable(t: ReflectType, behindSinglePtr: Bool, visited: Array<String>) -> Void {
     let tName := t.name()
     if arrayContainsString(visited, tName) {
         return
     }
     if reflect.isPointer(t) {
         let acc := reflect.pointerAccess(t)
+        var nextBehindSingle := behindSinglePtr
         match acc {
             ReflectPointerAccess.Local => {
                 compileError("type '" ++ tName ++ "' cannot cross threads: local borrow cannot cross threads")
-            }
-            ReflectPointerAccess.Isolated => {
-                compileError("type '" ++ tName ++ "' cannot cross threads: isolated ptr cannot cross threads")
             }
             ReflectPointerAccess.Multiple => {
                 if reflect.isPointerMutable(t) {
                     compileError("type '" ++ tName ++ "' cannot cross threads: mutable multiple ptr cannot cross threads")
                 }
+                nextBehindSingle := false
             }
             ReflectPointerAccess.Sync => {
                 return
             }
-            ReflectPointerAccess.Single => {}
+            ReflectPointerAccess.Single => {
+                nextBehindSingle := true
+            }
             ReflectPointerAccess.NotAPointer => {}
         }
         let nextVisited := cloneAndAppend(visited, tName)
-        checkTypeTransferable(reflect.pointee(t), nextVisited)
+        checkTypeTransferable(reflect.pointee(t), nextBehindSingle, nextVisited)
         return
     }
     if reflect.isLocal(t) {
         compileError("type '" ++ tName ++ "' cannot cross threads: local view cannot cross threads")
     }
+    if reflect.isInvocation(t) or reflect.isThreadHandle(t) {
+        compileError("type '" ++ tName ++ "' cannot cross threads: invocation/thread handle cannot cross threads")
+    }
     if reflect.isArray(t) {
         let nextVisited := cloneAndAppend(visited, tName)
-        checkTypeTransferable(reflect.elementType(t), nextVisited)
+        checkTypeTransferable(reflect.elementType(t), behindSinglePtr, nextVisited)
         return
     }
     if reflect.isNewtype(t) {
         let nextVisited := cloneAndAppend(visited, tName)
-        checkTypeTransferable(reflect.underlyingType(t), nextVisited)
+        checkTypeTransferable(reflect.underlyingType(t), behindSinglePtr, nextVisited)
         return
     }
     if reflect.isStruct(t) or reflect.isObject(t) {
-        if reflect.isIsolated(t) {
-            compileError("type '" ++ tName ++ "' cannot cross threads: isolated object cannot cross threads")
+        if reflect.isIsolated(t) and not behindSinglePtr {
+            compileError("type '" ++ tName ++ "' cannot cross threads: isolated object must be transferred via 'single (const | mut) ptr'")
         }
         let nextVisited := cloneAndAppend(visited, tName)
         let fields := reflect.fields(t)
         var i := 0
         while i < fields.count() {
-            checkTypeTransferable(fields[i].type(), nextVisited)
+            checkTypeTransferable(fields[i].type(), behindSinglePtr, nextVisited)
             i := i + 1
         }
         return
@@ -87,7 +91,7 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, visited: Array<Str
             let v := variants[i]
             var j := 0
             while j < v.fieldCount() {
-                checkTypeTransferable(v.fieldTypeHandle(j), nextVisited)
+                checkTypeTransferable(v.fieldTypeHandle(j), behindSinglePtr, nextVisited)
                 j := j + 1
             }
             i := i + 1
@@ -112,10 +116,10 @@ public fn launch<R>(
         let params := reflect.params(function)
         var j := 0
         while j < params.count() {
-            checkTypeTransferable(params[j].type(), Array<String>())
+            checkTypeTransferable(params[j].type(), false, Array<String>())
             j := j + 1
         }
-        checkTypeTransferable(reflect.returnType(function), Array<String>())
+        checkTypeTransferable(reflect.returnType(function), false, Array<String>())
     }
     return __spawnUnchecked(take function)
 }

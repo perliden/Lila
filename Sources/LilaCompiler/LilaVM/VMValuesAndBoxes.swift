@@ -70,65 +70,6 @@ public final class VMHeapBox: @unchecked Sendable {
     }
 }
 
-public final class VMRegionSlotRef: @unchecked Sendable {
-    public weak var region: VMRegionHeap?
-    public let slotID: Int
-    public var value: VMValue
-    public var isAlive: Bool = true
-
-    public init(region: VMRegionHeap, slotID: Int, value: VMValue) {
-        self.region = region
-        self.slotID = slotID
-        self.value = value
-    }
-}
-
-public final class VMRegionHeap: @unchecked Sendable {
-    private var slots: [VMRegionSlotRef] = []
-    private var nextSlotID: Int = 0
-    public var allocsSinceGC: Int = 0
-    public var isDisposed: Bool = false
-    public static let gcThreshold: Int = 256
-
-    public init() {}
-
-    public var liveSlotCount: Int { slots.count }
-
-    public func alloc(_ value: VMValue) -> VMRegionSlotRef {
-        let slot = VMRegionSlotRef(region: self, slotID: nextSlotID, value: value)
-        nextSlotID += 1
-        slots.append(slot)
-        allocsSinceGC += 1
-        return slot
-    }
-
-    public func dispose() {
-        guard !isDisposed else { return }
-        isDisposed = true
-        for slot in slots {
-            slot.isAlive = false
-            slot.value = .void
-        }
-        slots.removeAll()
-    }
-
-    public func sweep(keeping visited: Set<ObjectIdentifier>) {
-        guard !isDisposed else { return }
-        var surviving: [VMRegionSlotRef] = []
-        surviving.reserveCapacity(slots.count)
-        for slot in slots {
-            if visited.contains(ObjectIdentifier(slot)) {
-                surviving.append(slot)
-            } else {
-                slot.isAlive = false
-                slot.value = .void
-            }
-        }
-        slots = surviving
-        allocsSinceGC = 0
-    }
-}
-
 public final class VMCaptureCell: @unchecked Sendable {
     public var value: VMValue
 
@@ -319,7 +260,6 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
     case captureCell(VMCaptureCell)
     case heapBox(VMHeapBox)
     case syncBoxField(box: VMSynchronizedBox, fieldIndex: Int)
-    case regionSlot(VMRegionSlotRef)
     case field(parent: VMRef, fieldIndex: Int)
     case bufferElement(parent: VMRef, index: Int)
 
@@ -335,8 +275,6 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
             return a === b
         case (.syncBoxField(let b1, let i1), .syncBoxField(let b2, let i2)):
             return b1 === b2 && i1 == i2
-        case (.regionSlot(let a), .regionSlot(let b)):
-            return a === b
         case (.field(let p1, let i1), .field(let p2, let i2)):
             return p1 == p2 && i1 == i2
         case (.bufferElement(let p1, let i1), .bufferElement(let p2, let i2)):
@@ -350,13 +288,11 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
 public enum VMPointerTarget: @unchecked Sendable, Equatable {
     case heapBox(VMHeapBox)
     case ref(VMRef)
-    case regionSlot(VMRegionSlotRef)
 
     public var asVMRef: VMRef {
         switch self {
         case .heapBox(let b): return .heapBox(b)
         case .ref(let r): return r
-        case .regionSlot(let s): return .regionSlot(s)
         }
     }
 
@@ -366,8 +302,6 @@ public enum VMPointerTarget: @unchecked Sendable, Equatable {
             return a === b
         case (.ref(let a), .ref(let b)):
             return a == b
-        case (.regionSlot(let a), .regionSlot(let b)):
-            return a === b
         default:
             return false
         }
@@ -471,7 +405,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case uninitialized
     case structVal(typeID: IRTypeID, fields: [VMValue])
     case objectVal(typeID: IRTypeID, fields: [VMValue])
-    case isolatedObject(typeID: IRTypeID, fields: [VMValue], region: VMRegionHeap)
     case syncObject(typeID: IRTypeID, box: VMSynchronizedBox)
     case unionVal(typeID: IRTypeID, variantIndex: Int, fields: [VMValue])
     case buffer(elements: [VMValue?], capacity: Int)
@@ -506,7 +439,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case (.void, .void), (.uninitialized, .uninitialized): return true
         case (.structVal(let t1, let f1), .structVal(let t2, let f2)): return t1 == t2 && f1 == f2
         case (.objectVal(let t1, let f1), .objectVal(let t2, let f2)): return t1 == t2 && f1 == f2
-        case (.isolatedObject(let t1, let f1, let r1), .isolatedObject(let t2, let f2, let r2)): return t1 == t2 && r1 === r2 && f1 == f2
         case (.syncObject(let t1, let b1), .syncObject(let t2, let b2)): return t1 == t2 && b1 === b2
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)): return t1 == t2 && v1 == v2 && f1 == f2
         case (.buffer(let e1, let c1), .buffer(let e2, let c2)): return c1 == c2 && e1 == e2
@@ -572,7 +504,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
                     switch target {
                     case .heapBox(let box): val = box.value
                     case .ref(let r): val = readRef?(r)
-                    case .regionSlot(let slot): val = slot.value
                     }
                     if case .buffer(let elems, _) = val { return elems }
                     return nil
@@ -608,7 +539,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 switch target {
                 case .heapBox(let box): return box.value
                 case .ref(let r): return readRef?(r)
-                case .regionSlot(let slot): return slot.value
                 }
             }
             if let v1 = derefLocal(target1), let v2 = derefLocal(target2) {
@@ -640,7 +570,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .bool: return "Bool"
         case .void, .uninitialized: return "Void"
         case .structVal(let tid, _): return tid < module.structs.count ? module.structs[tid].name : "Struct"
-        case .objectVal(let tid, _), .isolatedObject(let tid, _, _), .syncObject(let tid, _): return tid < module.objects.count ? module.objects[tid].name : "Object"
+        case .objectVal(let tid, _), .syncObject(let tid, _): return tid < module.objects.count ? module.objects[tid].name : "Object"
         case .unionVal(let tid, _, _): return tid < module.unions.count ? module.unions[tid].name : "Union"
         case .buffer: return "__Buffer"
         case .closure(let fid, _):
@@ -653,7 +583,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
             switch target {
             case .heapBox(let box): return "\(kind.modifierDescription) \(box.value.typeName(in: module))"
             case .ref: return "\(kind.modifierDescription) Ref"
-            case .regionSlot(let slot): return "\(kind.modifierDescription) \(slot.value.typeName(in: module))"
             }
         case .invocation(let box):
             return LilaType.invocation(returnType: box.returnType, effects: box.effects, isPure: box.isPure).descriptionName
@@ -721,8 +650,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return "\(layout.name)(\(str))"
         case .syncObject(let tid, _):
             return "<synchronized \(module.objects[tid].name)>"
-        case .isolatedObject(let tid, _, _):
-            return "<isolated \(module.objects[tid].name)>"
         case .unionVal(let tid, let vIdx, let fieldValues):
             let variant = module.unions[tid].variants[vIdx]
             if fieldValues.isEmpty {
@@ -741,8 +668,6 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 return box.value.format(in: module, readRef: readRef)
             case .ref(let r):
                 return readRef?(r).format(in: module, readRef: readRef) ?? "<ref>"
-            case .regionSlot(let slot):
-                return slot.value.format(in: module, readRef: readRef)
             }
         case .invocation(let box):
             let raw = box.funcID < module.functions.count ? module.functions[box.funcID].displayName : "fn#\(box.funcID)"
@@ -861,7 +786,6 @@ public final class VMCallFrame: @unchecked Sendable {
     public let isDropFrame: Bool
     public let lazyGlobalID: IRGlobalID?
     public let invocationBorrowedDrops: [VMValue]
-    public let savedRegionStackDepth: Int
 
     public init(
         funcID: IRFuncID,
@@ -870,8 +794,7 @@ public final class VMCallFrame: @unchecked Sendable {
         dstReg: IRReg?,
         isDropFrame: Bool = false,
         lazyGlobalID: IRGlobalID? = nil,
-        invocationBorrowedDrops: [VMValue] = [],
-        savedRegionStackDepth: Int = 0
+        invocationBorrowedDrops: [VMValue] = []
     ) {
         self.funcID = funcID
         self.function = function
@@ -881,7 +804,6 @@ public final class VMCallFrame: @unchecked Sendable {
         self.isDropFrame = isDropFrame
         self.lazyGlobalID = lazyGlobalID
         self.invocationBorrowedDrops = invocationBorrowedDrops
-        self.savedRegionStackDepth = savedRegionStackDepth
     }
 }
 

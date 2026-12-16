@@ -42,7 +42,6 @@ public enum BytecodeOp: Equatable, Sendable {
     case constructStruct(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructSyncObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
-    case constructIsolatedObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructUnion(dst: IRReg, typeID: IRTypeID, variantIndex: Int, fields: [IRReg])
     case constructBuffer(dst: IRReg, elements: [IRReg], capacity: Int)
     case getField(dst: IRReg, target: IRReg, fieldIndex: Int)
@@ -80,8 +79,6 @@ public enum BytecodeOp: Equatable, Sendable {
     case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
-    case pushRegion(obj: IRReg)
-    case popRegion
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
     case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
 
@@ -365,8 +362,6 @@ public enum LilaBytecodeCompiler {
             return .constructObject(dst: dst, typeID: typeID, fields: fields)
         case .constructSyncObject(let dst, let typeID, let fields):
             return .constructSyncObject(dst: dst, typeID: typeID, fields: fields)
-        case .constructIsolatedObject(let dst, let typeID, let fields):
-            return .constructIsolatedObject(dst: dst, typeID: typeID, fields: fields)
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
             return .constructUnion(dst: dst, typeID: typeID, variantIndex: variantIndex, fields: fields)
         case .constructBuffer(let dst, let elements, let capacity):
@@ -425,10 +420,6 @@ public enum LilaBytecodeCompiler {
             return .lockMonitor(syncObj: syncObj)
         case .unlockMonitor(let syncObj):
             return .unlockMonitor(syncObj: syncObj)
-        case .pushRegion(let obj):
-            return .pushRegion(obj: obj)
-        case .popRegion:
-            return .popRegion
         case .createInvocation(let dst, let funcID, let captures, let args):
             return .createInvocation(dst: dst, funcID: funcID, captures: captures, args: args)
         case .intrinsic(let dst, let op, let args):
@@ -507,8 +498,6 @@ extension BytecodeOp {
             return "CONSTRUCT_OBJECT r\(dst), obj#\(typeID), (\(regs(fields)))"
         case .constructSyncObject(let dst, let typeID, let fields):
             return "CONSTRUCT_SYNC r\(dst), sync#\(typeID), (\(regs(fields)))"
-        case .constructIsolatedObject(let dst, let typeID, let fields):
-            return "CONSTRUCT_ISOLATED r\(dst), iso#\(typeID), (\(regs(fields)))"
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
             return "CONSTRUCT_UNION r\(dst), union#\(typeID)#\(variantIndex), (\(regs(fields)))"
         case .constructBuffer(let dst, let elements, let capacity):
@@ -567,10 +556,6 @@ extension BytecodeOp {
             return "LOCK_MONITOR r\(syncObj)"
         case .unlockMonitor(let syncObj):
             return "UNLOCK_MONITOR r\(syncObj)"
-        case .pushRegion(let obj):
-            return "PUSH_REGION r\(obj)"
-        case .popRegion:
-            return "POP_REGION"
         case .createInvocation(let dst, let funcID, let captures, let args):
             return "CREATE_INV r\(dst), fn#\(funcID), caps=[\(regs(captures))], args=(\(regs(args)))"
         case .intrinsic(let dst, let op, let args):

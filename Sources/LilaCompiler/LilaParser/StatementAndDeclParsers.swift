@@ -937,9 +937,6 @@ struct ObjectDeclarationParser: Parser {
                 ))
 
             case "mutating", "fn":
-                if explicitVisibility == .isolated {
-                    throw LilaSyntaxError("'isolated' can only be used on object fields, not methods or initializers", at: visPos)
-                }
                 var isMutating = false
                 if kw == "mutating" {
                     isMutating = true
@@ -961,6 +958,9 @@ struct ObjectDeclarationParser: Parser {
                     throw LilaSyntaxError("'deinit' cannot be declared with 'fn'; write 'deinit { ... }'", at: memberPos)
                 }
                 if let (nextWord, restAfterInit) = LilaLexicon.peekWord(input), nextWord == "init" {
+                    if explicitVisibility == .isolated {
+                        throw LilaSyntaxError("'isolated' cannot be used on 'init'", at: visPos)
+                    }
                     if isMutating {
                         throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
                     }
@@ -990,7 +990,7 @@ struct ObjectDeclarationParser: Parser {
                         throw LilaSyntaxError("duplicate member name '\(methodName)' in object '\(name)'", at: memberPos)
                     }
                     seenMembers.insert(methodName)
-                    let methodVis = explicitVisibility ?? .private
+                    let methodVis = explicitVisibility ?? ((isIsolated || isSynchronized) ? .isolated : .private)
                     let params = try ParamListParser().parse(&input)
                     let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
                     let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
@@ -1032,7 +1032,7 @@ struct ObjectDeclarationParser: Parser {
 
             case "operator":
                 if explicitVisibility == .isolated {
-                    throw LilaSyntaxError("'isolated' can only be used on object fields, not operators", at: visPos)
+                    throw LilaSyntaxError("'isolated' cannot be used on 'operator' declarations", at: visPos)
                 }
                 input = kwProbe
                 let opPos = input
@@ -1789,7 +1789,7 @@ func parseAfterIsolatedKeyword(
         "isolated",
         visibility: visibility,
         annotations: annotations,
-        invalidTargetMessage: "'isolated' can only modify 'object' or 'ptr'",
+        invalidTargetMessage: "'isolated' can only modify 'object'",
         isIsolated: true,
         disallowedCombinations: [
             ("synchronized", "'isolated' and 'synchronized' cannot be combined on the same 'object' declaration"),
@@ -2098,7 +2098,7 @@ struct StatementParser: Parser {
                 if nextAfterIso == "object" || nextAfterIso == "synchronized" {
                     return try parseAfterIsolatedKeyword(visibility: .private, annotations: .empty, input: &input)
                 }
-                throw LilaSyntaxError("'isolated' can only be used on fields inside an 'object' declaration, on 'isolated object', or in 'isolated ptr'", at: probe)
+                throw LilaSyntaxError("'isolated' can only be used on object fields/methods or on 'isolated object'", at: probe)
             case "newtype": return try NewtypeDeclarationParser().parse(&input)
             case "alias": return try AliasDeclarationParser().parse(&input)
             case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)

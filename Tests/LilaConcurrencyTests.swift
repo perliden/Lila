@@ -593,16 +593,58 @@ final class LilaConcurrencyTests: XCTestCase {
         let cyclicUnionNonTransferable = """
         isolated object IsoItem { var v: Int := 0 }
         union BadList =
-            | Cons(head: single const ptr IsoItem, tail: BadList)
+            | Cons(head: IsoItem, tail: BadList)
             | Nil
 
-        fn inspect(l: BadList) -> Int { return 1 }
+        fn inspect(l: view BadList) -> Int { return 1 }
 
         fn main() {
-            let _ := std.threads.launch(invocation inspect(BadList.Nil))
+            let b := BadList.Nil
+            let _ := std.threads.launch(invocation inspect(b))
         }
         """
-        await assertCompileError(cyclicUnionNonTransferable, containing: "isolated object")
+        await assertCompileError(cyclicUnionNonTransferable, containing: "local borrow")
+
+        let bareIsoInUnionRejected = """
+        isolated object IsoItem { var v: Int := 0 }
+        union BadOpt =
+            | SomeIso(item: IsoItem)
+            | Empty
+
+        fn inspect(x: BadOpt) -> Int { return 1 }
+
+        fn main() {
+            let _ := std.threads.launch(invocation inspect(BadOpt.Empty))
+        }
+        """
+        await assertCompileError(bareIsoInUnionRejected, containing: "isolated object")
+
+        let singlePtrIsoInUnionTransferable = """
+        isolated object IsoItem {
+            var v: Int := 0
+            public fn init(v: Int) { self.v := v }
+            public fn get() -> Int = self.v
+        }
+        union GoodList =
+            | Cons(head: single const ptr IsoItem, tail: GoodList)
+            | Nil
+
+        fn sumHead(l: view GoodList) -> Int { return 1 }
+        fn makeAndRead(take p: single const ptr IsoItem) -> Int {
+            let l := GoodList.Cons(take p, GoodList.Nil)
+            match l {
+                GoodList.Cons(h, _) => { return h.get() }
+                GoodList.Nil => { return 0 }
+            }
+        }
+
+        fn main() {
+            let p: single const ptr IsoItem := IsoItem(v: 42)
+            let h := std.threads.launch(invocation makeAndRead(take p))
+            println(std.threads.join(take h))
+        }
+        """
+        try await assertEqualAsync(try await run(singlePtrIsoInUnionTransferable), "42\n")
 
         let cyclicUnionTransferable = """
         union GoodList =

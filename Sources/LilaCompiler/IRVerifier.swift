@@ -16,7 +16,6 @@ public enum IRVerificationError: Error, Equatable, Sendable, CustomStringConvert
     case undefinedRegisterUse(funcID: IRFuncID, name: String, blockID: IRBlockID, reg: IRReg)
     case unbalancedDropGuard(funcID: IRFuncID, name: String, blockID: IRBlockID, detail: String)
     case unbalancedMonitor(funcID: IRFuncID, name: String, blockID: IRBlockID, detail: String)
-    case unbalancedRegion(funcID: IRFuncID, name: String, blockID: IRBlockID, detail: String)
 
     public var description: String {
         switch self {
@@ -41,8 +40,6 @@ public enum IRVerificationError: Error, Equatable, Sendable, CustomStringConvert
             return "IR verification error: unbalanced drop guard in '\(name)' (#\(funcID)) at bb\(blockID): \(detail)"
         case .unbalancedMonitor(let funcID, let name, let blockID, let detail):
             return "IR verification error: unbalanced monitor lock in '\(name)' (#\(funcID)) at bb\(blockID): \(detail)"
-        case .unbalancedRegion(let funcID, let name, let blockID, let detail):
-            return "IR verification error: unbalanced region in '\(name)' (#\(funcID)) at bb\(blockID): \(detail)"
         }
     }
 }
@@ -261,8 +258,7 @@ public enum IRVerifier {
             try checkID(typeID, count: module.structs.count, kind: "structTypeID", in: fn, blockID: blockID)
 
         case .constructObject(_, let typeID, _),
-             .constructSyncObject(_, let typeID, _),
-             .constructIsolatedObject(_, let typeID, _):
+             .constructSyncObject(_, let typeID, _):
             try checkID(typeID, count: module.objects.count, kind: "objectTypeID", in: fn, blockID: blockID)
 
         case .constructUnion(_, let typeID, let variantIndex, _):
@@ -313,7 +309,6 @@ public enum IRVerifier {
         var defined: Set<IRReg>
         let dropGuardDepth: Int
         let monitorStack: [IRReg]
-        let regionDepth: Int
     }
 
     private static func verifyCFGDataflow(function fn: IRFunction) throws {
@@ -321,8 +316,7 @@ public enum IRVerifier {
         entryStates[0] = BlockEntryState(
             defined: Set(fn.paramRegs),
             dropGuardDepth: 0,
-            monitorStack: [],
-            regionDepth: 0
+            monitorStack: []
         )
 
         var worklist: [IRBlockID] = [0]
@@ -336,7 +330,6 @@ public enum IRVerifier {
             var defined = entry.defined
             var dropGuardDepth = entry.dropGuardDepth
             var monitorStack = entry.monitorStack
-            var regionDepth = entry.regionDepth
 
             let block = fn.blocks[blockID]
             for inst in block.instructions {
@@ -376,18 +369,6 @@ public enum IRVerifier {
                         )
                     }
                     monitorStack.removeLast()
-                case .pushRegion:
-                    regionDepth += 1
-                case .popRegion:
-                    guard regionDepth > 0 else {
-                        throw IRVerificationError.unbalancedRegion(
-                            funcID: fn.id,
-                            name: fn.name,
-                            blockID: blockID,
-                            detail: "popRegion with active depth 0"
-                        )
-                    }
-                    regionDepth -= 1
                 default:
                     break
                 }
@@ -431,14 +412,6 @@ public enum IRVerifier {
                         detail: "return with \(monitorStack.count) active monitor lock(s)"
                     )
                 }
-                if regionDepth != 0 {
-                    throw IRVerificationError.unbalancedRegion(
-                        funcID: fn.id,
-                        name: fn.name,
-                        blockID: blockID,
-                        detail: "return with regionDepth \(regionDepth) (expected 0)"
-                    )
-                }
                 successors = []
             case .unreachable:
                 successors = []
@@ -462,21 +435,12 @@ public enum IRVerifier {
                             detail: "predecessor bb\(blockID) monitor stack mismatch"
                         )
                     }
-                    if existing.regionDepth != regionDepth {
-                        throw IRVerificationError.unbalancedRegion(
-                            funcID: fn.id,
-                            name: fn.name,
-                            blockID: succ,
-                            detail: "predecessor bb\(blockID) has regionDepth \(regionDepth), expected \(existing.regionDepth)"
-                        )
-                    }
                     let narrowed = existing.defined.intersection(defined)
                     if narrowed != existing.defined {
                         entryStates[succ] = BlockEntryState(
                             defined: narrowed,
                             dropGuardDepth: existing.dropGuardDepth,
-                            monitorStack: existing.monitorStack,
-                            regionDepth: existing.regionDepth
+                            monitorStack: existing.monitorStack
                         )
                         if inWorklist.insert(succ).inserted {
                             worklist.append(succ)
@@ -486,8 +450,7 @@ public enum IRVerifier {
                     entryStates[succ] = BlockEntryState(
                         defined: defined,
                         dropGuardDepth: dropGuardDepth,
-                        monitorStack: monitorStack,
-                        regionDepth: regionDepth
+                        monitorStack: monitorStack
                     )
                     if inWorklist.insert(succ).inserted {
                         worklist.append(succ)
@@ -503,7 +466,7 @@ public enum IRVerifier {
              .loadCapture(let dst, _), .refGlobal(let dst, _), .initMoveFlag(let dst, _):
             return ([], [dst])
 
-        case .markGlobalMoved, .popDropGuard, .popRegion:
+        case .markGlobalMoved, .popDropGuard:
             return ([], [])
 
         case .copy(let dst, let src), .unary(let dst, _, let src), .numericConvert(let dst, _, let src),
@@ -520,7 +483,7 @@ public enum IRVerifier {
 
         case .storeGlobal(_, let src), .markMoved(let src), .markLive(let src),
              .checkNotMoved(let src, _), .dropValue(let src), .pushDropGuard(let src),
-             .lockMonitor(let src), .unlockMonitor(let src), .pushRegion(let src),
+             .lockMonitor(let src), .unlockMonitor(let src),
              .compileError(let src):
             return ([src], [])
 
@@ -531,7 +494,6 @@ public enum IRVerifier {
              .constructStruct(let dst, _, let regs),
              .constructObject(let dst, _, let regs),
              .constructSyncObject(let dst, _, let regs),
-             .constructIsolatedObject(let dst, _, let regs),
              .constructUnion(let dst, _, _, let regs),
              .constructBuffer(let dst, let regs, _),
              .callDirect(let dst, _, let regs),

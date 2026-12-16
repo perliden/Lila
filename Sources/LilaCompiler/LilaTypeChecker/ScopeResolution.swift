@@ -710,6 +710,16 @@ extension LilaTypeChecker {
                     ctx.program.env.objectWhereScopes[objectName] = ctx.program.env.scopes[objWhereScopeIdx]
                     ctx.whereCheckContext = nil
                     ctx.whereCaptureGuard = nil
+                    let rawPrivateWhereTypes = privateWhereTypeNames(in: ctx.program.env.scopes[objWhereScopeIdx])
+                    try validateObjectWhereVisibilityAndInitRules(
+                        objectName: objectName,
+                        privateWhereTypes: rawPrivateWhereTypes,
+                        associatedTypes: rawObj.associatedTypes.map { ($0.name, $0.type) },
+                        fields: rawObj.fields,
+                        initializer: rawObj.initializer,
+                        methods: rawObj.methods,
+                        operators: rawObj.operators
+                    )
                 }
                 defer {
                     if pushedObjWhereScope {
@@ -747,16 +757,17 @@ extension LilaTypeChecker {
                         throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
                     }
                     seenMembers.insert(field.name)
-                    if rawObj.isSynchronized && field.isMutable && field.visibility != .isolated {
-                        throw LilaCompileError.synchronizedObjectError(
-                            "mutable field '\(objectName).\(field.name)' in synchronized object must be 'isolated'"
-                        )
-                    }
-                    if rawObj.isIsolated && field.visibility != .isolated {
-                        throw LilaCompileError.isolationError(
-                            "field '\(objectName).\(field.name)' in an 'isolated object' cannot be declared '\(field.visibility == .public ? "public" : "private")'; all fields share the object's isolation domain"
-                        )
-                    }
+                    try validateRestrictedObjectMemberVisibility(
+                        objectName: objectName,
+                        isIsolated: rawObj.isIsolated,
+                        isSynchronized: rawObj.isSynchronized,
+                        memberDesc: "field '\(field.name)'",
+                        visibility: field.visibility,
+                        allowedVisibilities: field.isMutable ? [.isolated] : [.isolated, .public],
+                        reason: field.isMutable
+                            ? "mutable fields must be 'isolated'"
+                            : "fields must be 'isolated' or 'public let'"
+                    )
                     let t = try substituteType(
                         try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
                         map: [:],
@@ -778,6 +789,15 @@ extension LilaTypeChecker {
 
                 let resolvedInit: LilaObjectInit?
                 if let initDef = rawObj.initializer {
+                    try validateRestrictedObjectMemberVisibility(
+                        objectName: objectName,
+                        isIsolated: rawObj.isIsolated,
+                        isSynchronized: rawObj.isSynchronized,
+                        memberDesc: "initializer 'init'",
+                        visibility: initDef.visibility,
+                        allowedVisibilities: [.public],
+                        reason: "initializers must be 'public'"
+                    )
                     if rawObj.isSynchronized && initDef.annotations.isPure {
                         throw LilaCompileError.synchronizedObjectError(
                             "initializer of synchronized object '\(objectName)' cannot be marked '@pure'"
@@ -835,9 +855,23 @@ extension LilaTypeChecker {
                         throw LilaCompileError.duplicateMember(type: objectName, member: method.name)
                     }
                     seenMembers.insert(method.name)
+                    try validateRestrictedObjectMemberVisibility(
+                        objectName: objectName,
+                        isIsolated: rawObj.isIsolated,
+                        isSynchronized: rawObj.isSynchronized,
+                        memberDesc: "method '\(method.name)'",
+                        visibility: method.visibility,
+                        allowedVisibilities: [.isolated, .public],
+                        reason: "methods must be 'isolated' or 'public'"
+                    )
                     if rawObj.isSynchronized && method.annotations.isPure {
                         throw LilaCompileError.synchronizedObjectError(
                             "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@pure'"
+                        )
+                    }
+                    if rawObj.isSynchronized && method.annotations.lifetime != nil {
+                        throw LilaCompileError.synchronizedObjectError(
+                            "method '\(objectName).\(method.name)' of synchronized object cannot declare '@lifetime(...)'"
                         )
                     }
                     _ = try validateAndResolveObjectMemberEffects(
@@ -847,7 +881,7 @@ extension LilaTypeChecker {
                         objectDefault: objDefault,
                         objectIsPure: rawObj.annotations.isPure,
                         isMutating: method.isMutating,
-                        allowLifetime: true
+                        allowLifetime: !rawObj.isSynchronized
                     )
                     var seenParams = Set<String>()
                     let resolvedParams = try method.params.map { param in
@@ -891,6 +925,15 @@ extension LilaTypeChecker {
                 var operatorMap: [OperatorKey: LilaOperatorDecl] = [:]
                 var resolvedRawOperators: [LilaOperatorDecl] = []
                 for opDecl in rawObj.operators {
+                    try validateRestrictedObjectMemberVisibility(
+                        objectName: objectName,
+                        isIsolated: rawObj.isIsolated,
+                        isSynchronized: rawObj.isSynchronized,
+                        memberDesc: "operator '\(opDecl.op.rawValue)'",
+                        visibility: opDecl.visibility,
+                        allowedVisibilities: [.public],
+                        reason: "custom operators must be 'public'"
+                    )
                     let key = OperatorKey(op: opDecl.op, arity: opDecl.params.count)
                     if operatorMap[key] != nil {
                         throw LilaCompileError.duplicateMember(type: objectName, member: "operator \(opDecl.op.rawValue)")
@@ -1170,9 +1213,6 @@ extension LilaTypeChecker {
                                 syncHit: syncHit
                             )
                         }
-                        if st.deinitBody != nil {
-                            try forbidIsolatedPtrEverywhere(f.type, contextDesc: "struct '\(structName)' with 'deinit'", ctx: ctx)
-                        }
                         try ensureTypeReady(f.type, ctx: &ctx)
                     }
                 }
@@ -1237,11 +1277,9 @@ extension LilaTypeChecker {
                     for op in u.rawOperators {
                         for p in op.params {
                             try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
-                            try forbidIsolatedPtrEverywhere(p.type, contextDesc: "operator '\(op.op.rawValue)' on '\(unionName)'", ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                         try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
-                        try forbidIsolatedPtrEverywhere(op.returnType, contextDesc: "operator '\(op.op.rawValue)' on '\(unionName)'", ctx: ctx)
                         try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
@@ -1254,42 +1292,16 @@ extension LilaTypeChecker {
                     if let ws = ctx.program.env.objectWhereScopes[objectName] {
                         ctx.program.env.scopes.append(ws)
                         pushedObjWhere = true
-                        let privateWhereTypes = Set(ws.structs.keys)
-                            .union(ws.unions.keys)
-                            .union(ws.objects.keys)
-                            .union(ws.newtypes.keys)
-                            .union(ws.typeAliases.keys)
-                            .union(ws.genericAliases.keys)
-                        if !privateWhereTypes.isEmpty {
-                            func checkPublicSigType(_ t: LilaType, memberDesc: String) throws {
-                                var v = Set<LilaType>()
-                                if let hit = typeMentionsAny(t, names: privateWhereTypes, visited: &v) {
-                                    throw LilaCompileError.pointerError(
-                                        "public signature '\(memberDesc)' of object '\(objectName)' cannot expose private type '\(hit)' declared in 'where'"
-                                    )
-                                }
-                            }
-                            for f in obj.fields where f.visibility == .public {
-                                try checkPublicSigType(f.type, memberDesc: "field \(f.name)")
-                            }
-                            if let initDef = obj.initializer, initDef.visibility == .public {
-                                for p in initDef.params {
-                                    try checkPublicSigType(p.type, memberDesc: "init(\(p.name))")
-                                }
-                            }
-                            for m in obj.rawMethods where m.visibility == .public {
-                                for p in m.params {
-                                    try checkPublicSigType(p.type, memberDesc: "fn \(m.name)(\(p.name))")
-                                }
-                                try checkPublicSigType(m.returnType, memberDesc: "fn \(m.name) return type")
-                            }
-                            for op in obj.rawOperators where op.visibility == .public {
-                                for p in op.params {
-                                    try checkPublicSigType(p.type, memberDesc: "operator \(op.op.rawValue)(\(p.name))")
-                                }
-                                try checkPublicSigType(op.returnType, memberDesc: "operator \(op.op.rawValue) return type")
-                            }
-                        }
+                        let privateWhereTypes = privateWhereTypeNames(in: ws)
+                        try validateObjectWhereVisibilityAndInitRules(
+                            objectName: objectName,
+                            privateWhereTypes: privateWhereTypes,
+                            associatedTypes: obj.associatedTypes.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
+                            fields: obj.fields,
+                            initializer: obj.initializer,
+                            methods: obj.rawMethods,
+                            operators: obj.rawOperators
+                        )
                     }
                     defer {
                         if pushedObjWhere {
@@ -1317,9 +1329,6 @@ extension LilaTypeChecker {
                                 syncHit: syncHit
                             )
                         }
-                        if !obj.isIsolated {
-                            try forbidIsolatedPtrEverywhere(f.type, contextDesc: "non-isolated object field '\(objectName).\(f.name)'", ctx: ctx)
-                        }
                         if f.visibility == .isolated {
                             try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, ctx: ctx)
                         }
@@ -1327,21 +1336,28 @@ extension LilaTypeChecker {
                     }
                     if obj.isSynchronized {
                         try validateSynchronizedObjectFields(objectName: objectName, fields: obj.fields, ctx: ctx)
+                    } else if obj.isIsolated {
+                        try validateRestrictedObjectPublicLetFields(
+                            objectName: objectName,
+                            isIsolated: true,
+                            isSynchronized: false,
+                            fields: obj.fields,
+                            ctx: ctx
+                        )
                     }
                     if let initDef = obj.initializer {
                         for p in initDef.params {
                             try validatePointerType(p.type, position: .param(callable: "\(objectName).init", name: p.name), isTake: p.isTake, ctx: ctx)
-                            try forbidIsolatedPtrEverywhere(p.type, contextDesc: "initializer '\(objectName).init'", ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                     }
                     for m in obj.rawMethods {
                         for p in m.params {
                             try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
-                            if !obj.isIsolated || m.visibility == .public {
-                                try forbidIsolatedPtrEverywhere(p.type, contextDesc: "method '\(objectName).\(m.name)'", ctx: ctx)
-                            }
                             try ensureTypeReady(p.type, ctx: &ctx)
+                        }
+                        if obj.isSynchronized {
+                            try validateSynchronizedMethodNoBorrows(objectName: objectName, method: m, ctx: ctx)
                         }
                         try validateLifetimeAnnotation(
                             m.annotations,
@@ -1368,19 +1384,14 @@ extension LilaTypeChecker {
                             isTake: false,
                             ctx: ctx
                         )
-                        if !obj.isIsolated || m.visibility == .public {
-                            try forbidIsolatedPtrEverywhere(m.returnType, contextDesc: "method '\(objectName).\(m.name)'", ctx: ctx)
-                        }
                         try ensureTypeReady(m.returnType, ctx: &ctx)
                     }
                     for op in obj.rawOperators {
                         for p in op.params {
                             try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
-                            try forbidIsolatedPtrEverywhere(p.type, contextDesc: "operator '\(op.op.rawValue)' on '\(objectName)'", ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
                         }
                         try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
-                        try forbidIsolatedPtrEverywhere(op.returnType, contextDesc: "operator '\(op.op.rawValue)' on '\(objectName)'", ctx: ctx)
                         try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
@@ -1452,9 +1463,6 @@ extension LilaTypeChecker {
                     }
                     try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "function '\(funcName)'", allowComptimeOnly: rawFn.isComptime)
                     try validatePointerType(t, position: .param(callable: funcName, name: param.name), isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable, ctx: ctx)
-                    if ctx.whereCheckContext == nil {
-                        try forbidIsolatedPtrEverywhere(t, contextDesc: "function '\(funcName)'", ctx: ctx)
-                    }
                     try ensureTypeReady(t, ctx: &ctx)
                     return LilaParam(name: param.name, type: t, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable)
                 }
@@ -1491,9 +1499,6 @@ extension LilaTypeChecker {
                         isTake: false,
                         ctx: ctx
                     )
-                    if ctx.whereCheckContext == nil {
-                        try forbidIsolatedPtrEverywhere(resolvedR, contextDesc: "function '\(funcName)'", ctx: ctx)
-                    }
                     try ensureTypeReady(resolvedR, ctx: &ctx)
                     ret = resolvedR
                 }

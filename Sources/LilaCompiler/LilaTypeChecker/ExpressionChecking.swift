@@ -953,9 +953,6 @@ extension LilaTypeChecker {
         case .allocPointer(let kind, let value):
             let (checkedVal, valType) = try checkExpr(value, expectedType: expectedType?.pointeeType, ctx: &ctx)
             let ptrT = LilaType.pointer(kind, valType)
-            if kind == .isolated {
-                try ensureIsolatedPtrAllowedInContext(ptrT, contextDesc: "pointer allocation", ctx: ctx)
-            }
             return (.allocPointer(kind: kind, value: checkedVal), ptrT, nil)
 
         case .convertPointer(let kind, let inner):
@@ -1308,19 +1305,6 @@ extension LilaTypeChecker {
             if containsIsolatedObject(lType, env: ctx.program.env) {
                 throw LilaCompileError.isolationError(
                     "built-in equality operator '\(op.symbol)' is not supported for isolated object type '\(lType.descriptionName)'"
-                )
-            }
-            func isAllowedIsolatedEqualityType(_ t: LilaType) -> Bool {
-                if case .pointer(.isolated, _) = t { return true }
-                if case .generic("Optional", let args) = t, args.count == 1,
-                   case .pointer(.isolated, _) = args[0] {
-                    return true
-                }
-                return false
-            }
-            if !isAllowedIsolatedEqualityType(lType), let hit = containsIsolatedPtr(lType, ctx: ctx) {
-                throw LilaCompileError.isolationError(
-                    "built-in equality operator '\(op.symbol)' is not supported for isolation-confined type '\(lType.descriptionName)' (contains '\(hit)')"
                 )
             }
             if containsLocalType(lType, ctx: ctx) && isNonCopyable(lType, ctx: ctx) {

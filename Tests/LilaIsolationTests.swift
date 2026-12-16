@@ -59,8 +59,9 @@ final class LilaIsolationTests: XCTestCase {
         // Mutually exclusive modifiers rejected
         XCTAssertThrowsError(try parseLila(source: "object A { isolated private var x: Int := 0 }"))
         XCTAssertThrowsError(try parseLila(source: "object A { public isolated var x: Int := 0 }"))
-        // Invalid placements of `isolated`
-        XCTAssertThrowsError(try parseLila(source: "object A { isolated fn f() {} }"))
+        // Valid placements of `isolated` on methods; invalid placements rejected
+        _ = try parseLila(source: "object A { isolated fn f() {} }")
+        _ = try parseLila(source: "object A { isolated mutating fn f() {} }")
         XCTAssertThrowsError(try parseLila(source: "object A { isolated fn init() {} }"))
         XCTAssertThrowsError(try parseLila(source: "object A { isolated operator +(a: Self, b: Self) -> Self { return a } }"))
         XCTAssertThrowsError(try parseLila(source: "object A { isolated type Item = Int }"))
@@ -68,6 +69,7 @@ final class LilaIsolationTests: XCTestCase {
         XCTAssertThrowsError(try parseLila(source: "isolated let g: Int := 1"))
         XCTAssertThrowsError(try parseLila(source: "fn main() { isolated var x: Int := 1 }"))
         XCTAssertThrowsError(try parseLila(source: "typespec T = object { isolated var x: Int }"))
+        XCTAssertThrowsError(try parseLila(source: "typespec T = object { isolated fn f() }"))
     }
 
     func testMultipleConstPtrAllowedInIsolatedFieldsAndSyncForbidden() async throws {

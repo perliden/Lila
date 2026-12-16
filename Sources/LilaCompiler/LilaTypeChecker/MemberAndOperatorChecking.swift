@@ -76,10 +76,7 @@ extension LilaTypeChecker {
                 if let initState = ctx.flow.initState, !initState.definitelyInitialized.contains(member) {
                     throw LilaCompileError.uninitializedField(type: initState.objectName, field: member)
                 }
-                let isCopyableConfinedInDomain = objDef.isIsolated
-                    && !isNonCopyable(fieldDef.type, ctx: ctx)
-                    && containsIsolatedPtr(fieldDef.type, ctx: ctx) != nil
-                let origin: IsolationOrigin? = (fieldDef.visibility == .isolated && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx) && !isCopyableConfinedInDomain)
+                let origin: IsolationOrigin? = (fieldDef.visibility == .isolated && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
                     ? IsolationOrigin(objectName: objDef.name, fieldName: member, pathDescription: "self.\(member)")
                     : nil
                 return (.memberAccess(target: .selfRef, member: member), fieldDef.type, origin)
@@ -112,12 +109,8 @@ extension LilaTypeChecker {
         }
         let targetType = unwrapPointerPointee(rawTargetType)
         let readOnlyBase: Bool = {
-            if case .pointer(let pk, _) = rawTargetType {
-                if pk == .isolated {
-                    if !ctx.callable.isInIsolatedMutableContext { return true }
-                } else if !pk.isMutable {
-                    return true
-                }
+            if case .pointer(let pk, _) = rawTargetType, !pk.isMutable {
+                return true
             }
             return isPathThroughDeeplyImmutablePointer(targetExpr, ctx: ctx)
         }()
@@ -448,12 +441,6 @@ extension LilaTypeChecker {
                         context: "via '\(methodName)'"
                     )
                 }
-                if ["at", "atMut", "tryAt", "tryAtMut", "iter", "iterMut"].contains(methodName),
-                   case .pointer(.isolated, _) = elemType {
-                    throw LilaCompileError.pointerError(
-                        "cannot borrow elements of '\(targetType.descriptionName)' via '\(methodName)' because pointer-to-pointer types over 'isolated ptr' are not permitted"
-                    )
-                }
                 if ["get", "tryGet", "first", "last", "clone", "appendAll", "toArray"].contains(methodName),
                    isNonCopyable(elemType, ctx: ctx) {
                     if case .pointer(.single, _) = elemType {
@@ -481,20 +468,22 @@ extension LilaTypeChecker {
             try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
             let isLiteralSelf: Bool
             if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
+            if method.visibility == .isolated {
+                guard isLiteralSelf && ctx.callable.objectType == objDef.name && ctx.callable.selfMode != nil else {
+                    throw IsolationTransferValidator.isolatedMethodAccessError(
+                        target: targetExpr,
+                        objName: objDef.name,
+                        methodName: methodName,
+                        isRestrictedObject: objDef.isIsolated || objDef.isSynchronized,
+                        ctx: ctx
+                    )
+                }
+            }
             if objDef.isIsolated {
                 if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation(
                         "isolated object method '\(objDef.name).\(methodName)' cannot be called at compile time"
                     )
-                }
-                if method.visibility == .private && !isLiteralSelf {
-                    let touchesConfined = method.params.contains { containsIsolatedPtr($0.type, ctx: ctx) != nil }
-                        || containsIsolatedPtr(method.returnType, ctx: ctx) != nil
-                    if touchesConfined {
-                        throw LilaCompileError.isolationError(
-                            "private method '\(objDef.name).\(methodName)' referencing 'isolated ptr' can only be called on 'self', not on another instance"
-                        )
-                    }
                 }
             }
             if objDef.isSynchronized {
@@ -811,7 +800,6 @@ extension LilaTypeChecker {
                     recordVariableEscape(el, type: elType, context: "FixedArray literal", ctx: &ctx)
                     loweredElems.append(finalEl)
                 }
-                try ensureIsolatedPtrAllowedInContext(exp, contextDesc: "array literal", ctx: ctx)
                 try ensureTypeReady(exp, ctx: &ctx)
                 let mangled = mangleType(exp)
                 return (
@@ -858,7 +846,6 @@ extension LilaTypeChecker {
                     recordVariableEscape(el, type: elType, context: "Array literal", ctx: &ctx)
                     loweredElems.append(finalEl)
                 }
-                try ensureIsolatedPtrAllowedInContext(exp, contextDesc: "array literal", ctx: ctx)
                 try ensureTypeReady(exp, ctx: &ctx)
                 let mangled = mangleType(exp)
                 return (
@@ -923,7 +910,6 @@ extension LilaTypeChecker {
         }
 
         let arrType = LilaType.generic(name: LilaStdlibNames.array, args: [elemType])
-        try ensureIsolatedPtrAllowedInContext(arrType, contextDesc: "array literal", ctx: ctx)
         try ensureTypeReady(arrType, ctx: &ctx)
         let mangled = mangleType(arrType)
         return (

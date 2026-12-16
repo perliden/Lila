@@ -91,7 +91,7 @@ public final class LilaIRLowerer {
     func registerBuiltInReflectUnions() {
         guard module.unionIDByName["ReflectPointerAccess"] == nil else { return }
         let id = module.unions.count
-        let variants = ["Single", "Multiple", "Sync", "Local", "NotAPointer", "Isolated"].map {
+        let variants = ["Single", "Multiple", "Sync", "Local", "NotAPointer"].map {
             IRUnionVariantLayout(name: $0, fields: [])
         }
         module.unions.append(IRUnionLayout(

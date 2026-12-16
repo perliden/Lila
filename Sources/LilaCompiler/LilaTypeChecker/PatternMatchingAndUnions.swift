@@ -285,7 +285,6 @@ extension LilaTypeChecker {
                 if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
                     try ensureTypeReady(instantiatedType, ctx: &ctx)
                 }
-                try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant 'Result.Ok'", ctx: ctx)
                 return (.constructUnion(typeName: mangleType(instantiatedType), variant: "Ok", args: []), instantiatedType)
             } else {
                 if let explicit = explicitTypeArgs, explicit.count == 2,
@@ -348,7 +347,6 @@ extension LilaTypeChecker {
                     }
                 }
             }
-            try ensureIsolatedPtrAllowedInContext(.custom(unionDef.name), contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
             ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
                 params: fieldParams,
                 argExprs: args.map(\.expr),
@@ -423,7 +421,6 @@ extension LilaTypeChecker {
         if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             try ensureTypeReady(instantiatedType, ctx: &ctx)
         }
-        try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "union variant '\(unionDef.name).\(variant.name)'", ctx: ctx)
         ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
             params: fieldParams,
             argExprs: args.map(\.expr),
@@ -485,12 +482,8 @@ extension LilaTypeChecker {
         }()
         let isAddressable = !isTakeScrutinee && isAddressablePath(subjectExpr, ctx: ctx)
         let isReadOnlyViewScrutinee: Bool = {
-            if case .pointer(let pk, _) = subjectType {
-                if pk == .isolated {
-                    if !ctx.callable.isInIsolatedMutableContext { return true }
-                } else if !pk.isMutable {
-                    return true
-                }
+            if case .pointer(let pk, _) = subjectType, !pk.isMutable {
+                return true
             }
             return isAddressable && isPathThroughDeeplyImmutablePointer(subjectExpr, ctx: ctx)
         }()
@@ -498,7 +491,7 @@ extension LilaTypeChecker {
             if !isAddressable || isTakeScrutinee { return true }
             if isReadOnlyViewScrutinee { return false }
             if case .pointer(let pk, _) = subjectType {
-                return pk.isMutable || (pk == .isolated && ctx.callable.isInIsolatedMutableContext)
+                return pk.isMutable
             }
             return isAddressablePathMutable(subjectExpr, ctx: ctx) == .ordinaryVar
         }()
@@ -650,7 +643,6 @@ extension LilaTypeChecker {
         guard (try lookupCheckedUnionInfo(for: effectiveSubjectType, ctx: &ctx)) != nil else {
             throw LilaCompileError.invalidMatchTarget(effectiveSubjectType.descriptionName)
         }
-        try ensureIsolatedPtrAllowedInContext(effectiveSubjectType, contextDesc: "'match'", ctx: ctx)
 
         var matrix: [[LilaPattern]] = []
         var loweredArms: [LilaMatchArm] = []

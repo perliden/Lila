@@ -189,8 +189,6 @@ extension LilaTypeChecker {
         case syncMutPtr
         case view
         case mut
-        case isolatedPtr
-        case isolatedMutPtr
     }
 
     /// Unified semantic borrow/ownership capability for parameters and receivers.
@@ -205,8 +203,6 @@ extension LilaTypeChecker {
         case ownedTransfer(isMutable: Bool)
         /// Persistent shared handle (`multiple const ptr`, `sync mut ptr`).
         case persistentShared(isMutable: Bool)
-        /// Region-confined internal pointer handle (`isolated ptr`).
-        case isolatedHandle
 
         var isBorrow: Bool {
             switch self {
@@ -290,7 +286,6 @@ extension LilaTypeChecker {
         case takeSingleConstPtr
         case takeSingleMutPtr
         case takeOptionalSinglePtr
-        case isolatedPtr
         case borrowed
         case byValue
 
@@ -301,7 +296,6 @@ extension LilaTypeChecker {
             case .multipleConstPtr, .syncMutPtr: return .persistentShared(isMutable: false)
             case .takeSingleConstPtr, .takeOptionalSinglePtr: return .ownedTransfer(isMutable: false)
             case .takeSingleMutPtr: return .ownedTransfer(isMutable: true)
-            case .isolatedPtr: return .isolatedHandle
             case .borrowed: return .sharedBorrow(isExplicitLocal: false)
             case .byValue: return .valueCopy
             }
@@ -327,7 +321,6 @@ extension LilaTypeChecker {
             case .syncMutPtr: return { .pointer(.sync(isMutable: true), $0) }
             case .takeSingleConstPtr: return { .pointer(.single(isMutable: false), $0) }
             case .takeSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
-            case .isolatedPtr: return { .pointer(.isolated, $0) }
             case .takeOptionalSinglePtr, .localMutableView, .borrowed, .byValue: return { $0 }
             }
         }
@@ -733,7 +726,7 @@ extension LilaTypeChecker {
                 switch kind {
                 case .single:
                     return .stop(true)
-                case .local, .multiple, .sync, .isolated:
+                case .local, .multiple, .sync:
                     return .skip
                 }
             case .localComposite(let inner):
@@ -868,127 +861,39 @@ extension LilaTypeChecker {
         } ?? false
     }
 
-    /// Returns a description if `type` contains or reaches an `isolated ptr` outside an `isolated object` boundary.
-    /// Stops at `isolated object` itself because an `isolated object` encapsulates its own internal pointers.
-    static func containsIsolatedPtr(_ type: LilaType, ctx: CheckContext) -> String? {
-        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
+    static func containsUnwrappedIsolatedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        var walker = NominalCycleWalker(env: env)
         return walker.search(type) { current, info in
             switch current {
-            case .pointer(let kind, let inner):
-                return kind == .isolated ? .stop(current.descriptionName) : .descend([inner])
-            case .buffer(let elem):
-                return .descend([elem])
-            case .invocation(let ret, _, _), .threadHandle(let ret):
-                return .descend([ret])
-            case .function(let params, let ret, _, _):
-                return .descend(params + [ret])
-            case .custom, .generic:
-                if case .nominal(let flags, _) = info, flags.isIsolated {
-                    return .skip
-                }
-                var children: [LilaType] = []
-                if case .generic(_, let args) = current {
-                    children.append(contentsOf: args)
-                }
-                switch info {
-                case .activeTypeParam, .none:
-                    break
-                case .alias(let aliasT):
-                    children.append(aliasT)
-                case .newtype(_, let baseRuntimeType):
-                    children.append(baseRuntimeType)
-                case .nominal(_, let fieldTypes):
-                    children.append(contentsOf: fieldTypes)
-                }
-                return .descend(children)
-            default:
-                return .skip
-            }
-        }
-    }
-
-    static func validateIsolatedPtrPointee(
-        _ pointee: LilaType,
-        ctx: CheckContext
-    ) throws {
-        if case .pointer = pointee {
-            throw LilaCompileError.pointerError(
-                "pointer-to-pointer types ('isolated ptr \(pointee.descriptionName)') are not permitted"
-            )
-        }
-        if isSynchronizedObjectType(pointee, env: ctx.program.env) {
-            throw LilaCompileError.pointerError(
-                "synchronized object '\(pointee.descriptionName)' cannot be wrapped in 'isolated ptr'"
-            )
-        }
-        if let reason = findResourceViolationForIsolatedPtr(pointee, ctx: ctx) {
-            throw LilaCompileError.pointerError(
-                "type '\(pointee.descriptionName)' cannot be placed behind 'isolated ptr': \(reason)"
-            )
-        }
-    }
-
-    static func findResourceViolationForIsolatedPtr(
-        _ type: LilaType,
-        ctx: CheckContext
-    ) -> String? {
-        var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
-        return walker.search(type) { current, info in
-            switch current {
-            case .string, .int8, .int16, .int32, .int64,
-                 .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .bool, .void,
-                 .constant, .reflectDescriptor:
-                return .skip
-            case .invocation:
-                return .stop("contains non-copyable 'Invocation' type")
-            case .threadHandle:
-                return .stop("contains non-copyable 'LiThreadHandle' type")
-            case .buffer(let elem):
-                return .descend([elem])
-            case .pointer(let kind, let inner):
-                switch kind {
-                case .single:
-                    return .stop("contains 'single' pointer field of type '\(current.descriptionName)'")
-                case .multiple:
-                    return .stop("contains 'multiple' pointer field of type '\(current.descriptionName)'")
-                case .sync:
-                    return .stop("contains 'sync' pointer field of type '\(current.descriptionName)'")
-                case .local:
-                    return .stop("contains '\(kind.modifierDescription)' borrow field of type '\(current.descriptionName)'")
-                case .isolated:
-                    return .descend([inner])
-                }
             case .custom, .generic:
                 switch info {
-                case .activeTypeParam, .none:
-                    return .skip
                 case .alias(let aliasT):
                     return .descend([aliasT])
                 case .newtype(_, let baseRuntimeType):
                     return .descend([baseRuntimeType])
                 case .nominal(let flags, let fieldTypes):
-                    switch flags.kind {
-                    case .struct:
-                        if flags.isLocal { return .stop("contains 'local struct \(flags.name)'") }
-                        if flags.hasDeinit { return .stop("struct '\(flags.name)' declares 'deinit'") }
-                        return .descend(fieldTypes)
-                    case .object:
-                        if flags.isSynchronized { return .skip }
-                        if flags.isLocal { return .stop("contains 'local object \(flags.name)'") }
-                        if flags.isIsolated {
-                            return .stop("isolated object '\(flags.name)' cannot be placed behind 'isolated ptr'; own it directly as a field instead")
-                        }
-                        if flags.hasDeinit { return .stop("object '\(flags.name)' declares 'deinit'") }
-                        return .descend(fieldTypes)
-                    case .union:
-                        return .descend(fieldTypes)
+                    // A monitor encapsulates its NoDeinit isolated object fields; transfer is guarded by sync access.
+                    if flags.isSynchronized { return .skip }
+                    return flags.isIsolated ? .stop(true) : .descend(fieldTypes)
+                case .activeTypeParam, .none:
+                    if case .generic(_, let args) = current {
+                        return .descend(args)
                     }
+                    return .skip
+                }
+            case .buffer(let elem):
+                return .descend([elem])
+            case .pointer(let kind, let pointee):
+                switch kind {
+                case .single, .sync, .local:
+                    return .skip
+                case .multiple:
+                    return .descend([pointee])
                 }
             default:
                 return .skip
             }
-        }
+        } ?? false
     }
 
     static func isSynchronizedObjectType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
@@ -1237,8 +1142,6 @@ extension LilaTypeChecker {
                 }
             } else if case .multiple(isMutable: false) = kind {
                 try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
-            } else if case .isolated = kind {
-                try validateIsolatedPtrPointee(pointee, ctx: ctx)
             }
             let pointeePos: PointerTypePosition = kind.isLocal
                 ? .localPointerPointee(context: "pointee of '\(type.descriptionName)'")
@@ -1399,8 +1302,6 @@ extension LilaTypeChecker {
                     return .stop("contains mutable 'single mut ptr' field of type '\(current.descriptionName)'")
                 case .sync:
                     return .stop("contains 'sync mut ptr' field of type '\(current.descriptionName)'")
-                case .isolated:
-                    return .stop("contains 'isolated' pointer field of type '\(current.descriptionName)'")
                 case .multiple(isMutable: true), .local:
                     return .stop("contains '\(kind.modifierDescription)' field of type '\(current.descriptionName)'")
                 }
@@ -1488,7 +1389,7 @@ extension LilaTypeChecker {
                 switch kind {
                 case .single, .local(isMutable: true):
                     return .stop(true)
-                case .local(isMutable: false), .multiple, .sync, .isolated:
+                case .local(isMutable: false), .multiple, .sync:
                     return .skip
                 }
             case .localComposite(let inner):

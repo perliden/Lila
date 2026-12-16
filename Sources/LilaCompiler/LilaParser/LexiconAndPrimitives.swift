@@ -1202,12 +1202,9 @@ struct TypeAnnotation: Parser {
             )
         }
         let prefix = words.dropLast()
-        if prefix == ["isolated"] {
-            return .isolated
-        }
         if prefix.contains("isolated") {
             throw LilaSyntaxError(
-                "'isolated ptr' does not take extra modifiers; write 'isolated ptr T'",
+                "'isolated ptr' is not a valid pointer type; expected \(canonical)",
                 at: modifiers[0].pos
             )
         }

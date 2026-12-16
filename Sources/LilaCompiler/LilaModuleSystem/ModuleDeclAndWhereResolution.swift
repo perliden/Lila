@@ -32,8 +32,9 @@ extension ModuleResolutionContext {
             )
         }
         let resMethods = try methods.map { m -> LilaObjectMethod in
-            let resParams = try resolveParams(m.params, in: moduleID, openScopeID: openScopeID, localScopes: signatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
-            let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: signatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+            let methodSigScopes = (m.visibility == .isolated) ? baseScopes : signatureScopes
+            let resParams = try resolveParams(m.params, in: moduleID, openScopeID: openScopeID, localScopes: methodSigScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
+            let resRet = try resolveType(m.returnType, in: moduleID, openScopeID: openScopeID, localScopes: methodSigScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
             if !m.whereDecls.isEmpty {
                 let (resWhere, resBody) = try resolveWhereModule(
                     whereDecls: m.whereDecls,

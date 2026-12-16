@@ -369,11 +369,7 @@ extension FunctionLowerer {
         }
         let objIRType: IRType = .objectType(oid)
         let dst = allocReg(type: objIRType)
-        if objLayout.isIsolated {
-            emit(.constructIsolatedObject(dst: dst, typeID: oid, fields: orderedRegs))
-        } else {
-            emit(.constructObject(dst: dst, typeID: oid, fields: orderedRegs))
-        }
+        emit(.constructObject(dst: dst, typeID: oid, fields: orderedRegs))
         if recordIfTemp && objLayout.needsDrop { recordTemp(dst, needsDrop: true) }
         return (dst, objIRType)
     }
@@ -602,11 +598,11 @@ extension FunctionLowerer {
         let dst = allocReg(type: retIR)
 
         if objLayout.isSynchronized {
-            emitSynchronizedCall(dst: dst, syncObj: receiverArgReg, funcID: methodEntry.funcID, extraArgs: argRegs)
-        } else if objLayout.isIsolated {
-            emit(.pushRegion(obj: receiverArgReg))
-            emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [receiverArgReg] + argRegs))
-            emit(.popRegion)
+            if case .selfRef = targetExpr.kind {
+                emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [receiverArgReg] + argRegs))
+            } else {
+                emitSynchronizedCall(dst: dst, syncObj: receiverArgReg, funcID: methodEntry.funcID, extraArgs: argRegs)
+            }
         } else {
             emit(.callDirect(dst: dst, funcID: methodEntry.funcID, args: [receiverArgReg] + argRegs))
         }
@@ -1128,24 +1124,6 @@ extension FunctionLowerer {
     ) throws -> (reg: IRReg, irType: IRType) {
         var initFieldRegs: [IRReg] = []
         initFieldRegs.reserveCapacity(obj.fields.count)
-        if obj.isIsolated {
-            // Arguments are evaluated in caller's active region before entering the new region.
-            let argRegs = try lowerCallArgs(args, paramTypes: obj.initParams.map(\.type))
-            for _ in obj.fields {
-                initFieldRegs.append(emitConst(.uninitialized, type: .any))
-            }
-            let objReg = allocReg(type: objIRType)
-            emit(.constructIsolatedObject(dst: objReg, typeID: oid, fields: initFieldRegs))
-            let selfRef = allocReg(type: .ref(objIRType))
-            emit(.refLocal(dst: selfRef, target: objReg))
-            emit(.pushRegion(obj: selfRef))
-            emitIsolatedDefaultFills(fields: obj.fields, selfRef: selfRef) { _ in true }
-            let dummyRet = allocReg(type: .void)
-            emit(.callDirect(dst: dummyRet, funcID: initFuncID, args: [selfRef] + argRegs))
-            emit(.popRegion)
-            if recordIfTemp && obj.needsDrop { recordTemp(objReg, needsDrop: true) }
-            return (objReg, objIRType)
-        }
         for f in obj.fields {
             if let defFn = f.defaultFunc {
                 let r = allocReg(type: f.irType)
@@ -1187,28 +1165,6 @@ extension FunctionLowerer {
             type: \.type,
             unknownLabelError: { "unknown object field label '\($0)'" }
         )
-        if obj.isIsolated {
-            var needsDefaultFill = false
-            let initialFields = try ordered.enumerated().map { idx, r -> IRReg in
-                if let r { return r }
-                guard obj.fields[idx].defaultFunc != nil else {
-                    throw LilaIRLowererError.unsupportedConstruct("missing field '\(obj.fields[idx].name)' in constructor for '\(obj.name)'")
-                }
-                needsDefaultFill = true
-                return emitConst(.uninitialized, type: .any)
-            }
-            let objReg = allocReg(type: objIRType)
-            emit(.constructIsolatedObject(dst: objReg, typeID: oid, fields: initialFields))
-            if needsDefaultFill {
-                let selfRef = allocReg(type: .ref(objIRType))
-                emit(.refLocal(dst: selfRef, target: objReg))
-                emit(.pushRegion(obj: selfRef))
-                emitIsolatedDefaultFills(fields: obj.fields, selfRef: selfRef) { ordered[$0] == nil }
-                emit(.popRegion)
-            }
-            if recordIfTemp && obj.needsDrop { recordTemp(objReg, needsDrop: true) }
-            return (objReg, objIRType)
-        }
         let finalFields = try ordered.enumerated().map { idx, r -> IRReg in
             if let r { return r }
             if let defFn = obj.fields[idx].defaultFunc {
@@ -1681,22 +1637,6 @@ extension FunctionLowerer {
         }
         popPartialTemps(downTo: savedPartial)
         return ordered
-    }
-
-    private func emitIsolatedDefaultFills(
-        fields: [IRObjectFieldLayout],
-        selfRef: IRReg,
-        shouldFill: (Int) -> Bool
-    ) {
-        for (fIdx, f) in fields.enumerated() where shouldFill(fIdx) {
-            if let defFn = f.defaultFunc {
-                let defReg = allocReg(type: f.irType)
-                emit(.callDirect(dst: defReg, funcID: defFn, args: []))
-                let fRef = allocReg(type: .ref(f.irType))
-                emit(.refField(dst: fRef, baseRef: selfRef, fieldIndex: fIdx, autoDerefPointer: false))
-                emit(.storeRef(ref: fRef, src: defReg, dropOld: false))
-            }
-        }
     }
 
     private static func extractCallableSignature(from type: LilaType) -> (params: [LilaType]?, ret: LilaType) {

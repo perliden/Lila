@@ -551,20 +551,132 @@ extension LilaTypeChecker {
         } ?? false
     }
 
-    static func ensureIsolatedPtrAllowedInContext(
-        _ type: LilaType,
-        contextDesc: String,
-        ctx: CheckContext
-    ) throws {
-        try IsolationTransferValidator.checkNoIsolatedPtrInContext(type, contextDesc: contextDesc, ctx: ctx)
+    static func privateWhereTypeNames(in ws: LilaTypeScope) -> Set<String> {
+        Set(ws.structs.keys)
+            .union(ws.unions.keys)
+            .union(ws.objects.keys)
+            .union(ws.newtypes.keys)
+            .union(ws.typeAliases.keys)
+            .union(ws.genericAliases.keys)
     }
 
-    static func forbidIsolatedPtrEverywhere(
-        _ type: LilaType,
-        contextDesc: String,
+    static func validateObjectWhereVisibilityAndInitRules(
+        objectName: String,
+        privateWhereTypes: Set<String>,
+        associatedTypes: [(name: String, type: LilaType)],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    ) throws {
+        guard !privateWhereTypes.isEmpty else { return }
+        func checkNonIsolatedSig(_ t: LilaType, memberDesc: String) throws {
+            var v = Set<LilaType>()
+            if let hit = typeMentionsAny(t, names: privateWhereTypes, visited: &v) {
+                throw LilaCompileError.pointerError(
+                    "signature '\(memberDesc)' of object '\(objectName)' cannot expose private type '\(hit)' declared in 'where'"
+                )
+            }
+        }
+        for (assocName, assocType) in associatedTypes {
+            try checkNonIsolatedSig(assocType, memberDesc: "type \(assocName)")
+        }
+        for f in fields where f.visibility == .public {
+            try checkNonIsolatedSig(f.type, memberDesc: "field \(f.name)")
+        }
+        if initializer == nil {
+            for f in fields {
+                var v = Set<LilaType>()
+                if let hit = typeMentionsAny(f.type, names: privateWhereTypes, visited: &v) {
+                    throw LilaCompileError.pointerError(
+                        "object '\(objectName)' declares field '\(f.name)' referencing 'where'-declared type '\(hit)' and must declare an explicit 'fn init'"
+                    )
+                }
+            }
+        }
+        if let initDef = initializer {
+            for p in initDef.params {
+                try checkNonIsolatedSig(p.type, memberDesc: "init(\(p.name))")
+            }
+        }
+        for m in methods where m.visibility != .isolated {
+            for p in m.params {
+                try checkNonIsolatedSig(p.type, memberDesc: "fn \(m.name)(\(p.name))")
+            }
+            try checkNonIsolatedSig(m.returnType, memberDesc: "fn \(m.name) return type")
+        }
+        for op in operators {
+            for p in op.params {
+                try checkNonIsolatedSig(p.type, memberDesc: "operator \(op.op.rawValue)(\(p.name))")
+            }
+            try checkNonIsolatedSig(op.returnType, memberDesc: "operator \(op.op.rawValue) return type")
+        }
+    }
+
+    static func validateSynchronizedMethodNoBorrows(
+        objectName: String,
+        method: LilaObjectMethod,
         ctx: CheckContext
     ) throws {
-        try IsolationTransferValidator.forbidIsolatedPtrEverywhere(type, contextDesc: contextDesc, ctx: ctx)
+        if method.annotations.lifetime != nil {
+            throw LilaCompileError.synchronizedObjectError(
+                "method '\(objectName).\(method.name)' of synchronized object cannot declare '@lifetime(...)'"
+            )
+        }
+        if containsLocalType(method.returnType, ctx: ctx) || method.returnType == .localComposite(.selfType) {
+            throw LilaCompileError.synchronizedObjectError(
+                "method '\(objectName).\(method.name)' of synchronized object cannot return borrowed or local type '\(method.returnType.descriptionName)'"
+            )
+        }
+    }
+
+    static func validateRestrictedObjectMemberVisibility(
+        objectName: String,
+        isIsolated: Bool,
+        isSynchronized: Bool,
+        memberDesc: String,
+        visibility: LilaVisibility,
+        allowedVisibilities: Set<LilaVisibility>,
+        reason: String
+    ) throws {
+        guard isIsolated || isSynchronized else { return }
+        guard !allowedVisibilities.contains(visibility) else { return }
+        let kindName = isSynchronized ? "synchronized object" : "isolated object"
+        let msg = "\(memberDesc) in \(kindName) '\(objectName)' cannot be '\(visibility.displayName)' (\(reason))"
+        throw isSynchronized
+            ? LilaCompileError.synchronizedObjectError(msg)
+            : LilaCompileError.isolationError(msg)
+    }
+
+    static func validateRestrictedObjectPublicLetFields(
+        objectName: String,
+        isIsolated: Bool,
+        isSynchronized: Bool,
+        fields: [LilaObjectField],
+        ctx: CheckContext
+    ) throws {
+        guard isIsolated || isSynchronized else { return }
+        for field in fields where field.visibility == .public {
+            if field.isMutable {
+                let kindName = isSynchronized ? "synchronized object" : "isolated object"
+                let msg = "public field '\(objectName).\(field.name)' in \(kindName) must be 'let', not 'var'"
+                throw isSynchronized
+                    ? LilaCompileError.synchronizedObjectError(msg)
+                    : LilaCompileError.isolationError(msg)
+            }
+            if !isFrozenType(
+                field.type,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            ) {
+                let kindName = isSynchronized ? "synchronized object" : "isolated object"
+                let msg = "public let field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' in \(kindName) must satisfy 'Frozen' (deeply immutable and thread-transferable)"
+                throw isSynchronized
+                    ? LilaCompileError.synchronizedObjectError(msg)
+                    : LilaCompileError.isolationError(msg)
+            }
+        }
     }
 
     static func validateSynchronizedObjectFields(
@@ -573,16 +685,6 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         for field in fields {
-            if containsIsolatedObject(field.type, env: ctx.program.env) {
-                throw LilaCompileError.synchronizedObjectError(
-                    "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain an 'isolated object' inside a 'synchronized object' in v1"
-                )
-            }
-            if let hit = containsIsolatedPtr(field.type, ctx: ctx) {
-                throw LilaCompileError.synchronizedObjectError(
-                    "field '\(objectName).\(field.name)' cannot contain '\(hit)' inside a 'synchronized object'"
-                )
-            }
             if let syncHit = containsSyncPtr(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.synchronizedObjectError(
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain '\(syncHit)' inside a 'synchronized object'"
@@ -593,15 +695,14 @@ extension LilaTypeChecker {
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' is not allowed in a synchronized object: type must satisfy 'NoDeinit'"
                 )
             }
-            if field.visibility == .private || field.visibility == .public {
-                if !isFrozenType(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    let visStr = (field.visibility == .public) ? "public let" : "private let"
-                    throw LilaCompileError.synchronizedObjectError(
-                        "\(visStr) field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' must satisfy 'Frozen' (deeply immutable and thread-transferable)"
-                    )
-                }
-            }
         }
+        try validateRestrictedObjectPublicLetFields(
+            objectName: objectName,
+            isIsolated: false,
+            isSynchronized: true,
+            fields: fields,
+            ctx: ctx
+        )
     }
 
     static func verifySynchronizedDeadlockFreedom(env: LilaTypeEnv) throws {

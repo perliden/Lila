@@ -46,8 +46,8 @@ extension LilaTypeChecker {
                     let isLocalVarInit = contextDesc.hasPrefix("variable ")
                     let isLocalVarStore = isLocalVarInit || contextDesc.hasPrefix("assignment to ")
                     if allowLocalFieldStore || allowLocalReturn || isLocalVarStore {
-                        // Case A & B: Initializing `let v: view T := place` (1-level value -> view T or 2-level pointer -> view (ptr U))
-                        if targetKind == .local(isMutable: false) && isLocalVarInit {
+                        // Case A & B: Initializing `let v: view T := place` or returning `-> view T` under `@lifetime(...)`
+                        if targetKind == .local(isMutable: false) && (isLocalVarInit || allowLocalReturn) {
                             if targetPointee.isPointer, isTypeAssignable(inferredType, to: targetPointee) {
                                 guard isAddressablePath(rawValueExpr, ctx: ctx) else {
                                     throw LilaCompileError.pointerError(
@@ -197,34 +197,6 @@ extension LilaTypeChecker {
                     case (.sync(isMutable: true), .sync(isMutable: true)):
                         return (loweredValue, target, nil)
 
-                    case (.isolated, .isolated):
-                        guard ctx.callable.isolatedObjectName != nil || ctx.callable.isCheckingConfinedGenericContainer || !ctx.callable.activeTypeParams.isEmpty else {
-                            throw LilaCompileError.isolationError(
-                                "'isolated ptr' cannot be used outside an 'isolated object'"
-                            )
-                        }
-                        return (loweredValue, target, nil)
-
-                    case (.single(let srcMut), .isolated):
-                        guard ctx.callable.isolatedObjectName != nil || ctx.callable.isCheckingConfinedGenericContainer || !ctx.callable.activeTypeParams.isEmpty else {
-                            throw LilaCompileError.isolationError(
-                                "'isolated ptr' cannot be used outside an 'isolated object'"
-                            )
-                        }
-                        guard srcMut else {
-                            throw LilaCompileError.pointerError(
-                                "cannot absorb read-only '\(inferredType.descriptionName)' into '\(target.descriptionName)'; absorption requires 'single mut ptr'"
-                            )
-                        }
-                        let transferred = try resolveSingleTransfer()
-                        try validateIsolatedPtrPointee(targetPointee, ctx: ctx)
-                        return (.convertPointer(kind: .isolated, expr: transferred), target, nil)
-
-                    case (.isolated, .single), (.isolated, .multiple):
-                        throw LilaCompileError.pointerError(
-                            "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'; absorption into an isolated object is one-way"
-                        )
-
                     default:
                         throw LilaCompileError.pointerError(
                             "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
@@ -272,14 +244,6 @@ extension LilaTypeChecker {
                 }
                 if case .multiple = targetKind {
                     try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
-                }
-                if case .isolated = targetKind {
-                    guard ctx.callable.isolatedObjectName != nil || ctx.callable.isCheckingConfinedGenericContainer || !ctx.callable.activeTypeParams.isEmpty else {
-                        throw LilaCompileError.isolationError(
-                            "'isolated ptr' cannot be allocated outside an 'isolated object'"
-                        )
-                    }
-                    try validateIsolatedPtrPointee(targetPointee, ctx: ctx)
                 }
                 return (.allocPointer(kind: targetKind, value: loweredValue), target, nil)
             }
@@ -369,14 +333,6 @@ extension LilaTypeChecker {
 
             case .sync(isMutable: false):
                 throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported")
-
-            case .isolated:
-                guard ctx.callable.isolatedObjectName != nil || ctx.callable.isCheckingConfinedGenericContainer || !ctx.callable.activeTypeParams.isEmpty else {
-                    throw LilaCompileError.isolationError(
-                        "'isolated ptr' cannot be bound outside an 'isolated object'"
-                    )
-                }
-                return (loweredValue, inferredType, nil)
             }
         }
 

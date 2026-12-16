@@ -519,7 +519,6 @@ public enum IRInst: Equatable, Sendable {
     case constructStruct(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructSyncObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
-    case constructIsolatedObject(dst: IRReg, typeID: IRTypeID, fields: [IRReg])
     case constructUnion(dst: IRReg, typeID: IRTypeID, variantIndex: Int, fields: [IRReg])
     case constructBuffer(dst: IRReg, elements: [IRReg], capacity: Int)
     case getField(dst: IRReg, target: IRReg, fieldIndex: Int)
@@ -557,8 +556,6 @@ public enum IRInst: Equatable, Sendable {
     case callIndirect(dst: IRReg, callee: IRReg, args: [IRReg])
     case lockMonitor(syncObj: IRReg)
     case unlockMonitor(syncObj: IRReg)
-    case pushRegion(obj: IRReg)
-    case popRegion
     case createInvocation(dst: IRReg, funcID: IRFuncID, captures: [IRReg], args: [IRReg])
     case intrinsic(dst: IRReg, op: IRIntrinsic, args: [IRReg])
 
@@ -769,7 +766,6 @@ public struct IRLayoutTable: Equatable, Sendable {
             case .local(true): return .borrowMutable
             case .single: return .ownedTransfer
             case .multiple, .sync: return .sharedPointer
-            case .isolated: return .byValue
             }
         }
         if param.isTake {
@@ -1028,9 +1024,6 @@ extension IRInst {
         case .constructSyncObject(let dst, let typeID, let fields):
             let name = typeID < module.objects.count ? module.objects[typeID].name : "sync#\(typeID)"
             return "%r\(dst) = construct_sync_object \(name) (\(regs(fields)))"
-        case .constructIsolatedObject(let dst, let typeID, let fields):
-            let name = typeID < module.objects.count ? module.objects[typeID].name : "iso#\(typeID)"
-            return "%r\(dst) = construct_isolated_object \(name) (\(regs(fields)))"
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
             let name = typeID < module.unions.count ? module.unions[typeID].name : "union#\(typeID)"
             return "%r\(dst) = construct_union \(name)#\(variantIndex) (\(regs(fields)))"
@@ -1091,10 +1084,6 @@ extension IRInst {
             return "lock_monitor %r\(syncObj)"
         case .unlockMonitor(let syncObj):
             return "unlock_monitor %r\(syncObj)"
-        case .pushRegion(let obj):
-            return "push_region %r\(obj)"
-        case .popRegion:
-            return "pop_region"
         case .createInvocation(let dst, let funcID, let captures, let args):
             let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
             return "%r\(dst) = create_invocation @\(fnName) captures=[\(regs(captures))] args=(\(regs(args)))"

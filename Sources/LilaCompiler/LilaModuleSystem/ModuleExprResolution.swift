@@ -13,7 +13,7 @@ extension ModuleResolutionContext {
         if (name == "Some" || name == "None") && !unionNames.contains("Optional") {
             unionNames.append("Optional")
         }
-        if ["Single", "Multiple", "Sync", "Local", "NotAPointer", "Isolated"].contains(name) && !unionNames.contains("ReflectPointerAccess") {
+        if ["Single", "Multiple", "Sync", "Local", "NotAPointer"].contains(name) && !unionNames.contains("ReflectPointerAccess") {
             unionNames.append("ReflectPointerAccess")
         }
     }

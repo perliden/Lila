@@ -115,7 +115,6 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             case .multiple?: accessStr = "multiple"
             case .sync?: accessStr = "sync"
             case .local?: accessStr = "local"
-            case .isolated?: accessStr = "isolated"
             case nil: accessStr = "value"
             }
             return VMReflectParamInfo(
@@ -259,7 +258,6 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 case .multiple: variantName = "Multiple"
                 case .sync: variantName = "Sync"
                 case .local: variantName = "Local"
-                case .isolated: variantName = "Isolated"
                 }
             } else {
                 variantName = "NotAPointer"
@@ -836,7 +834,7 @@ public enum LilaVMComptimeEvaluator {
             }
             return .constructUnion(typeName: u.name, variant: variant.name, args: args)
 
-        case .pointer, .invocation, .threadHandle, .syncObject, .isolatedObject, .ref, .captureCell:
+        case .pointer, .invocation, .threadHandle, .syncObject, .ref, .captureCell:
             throw LilaCompileError.comptimeUnsupportedOperation("pointer, handle, or synchronized object value cannot escape compile time")
         }
     }

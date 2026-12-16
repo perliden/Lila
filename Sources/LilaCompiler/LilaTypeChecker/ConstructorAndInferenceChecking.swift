@@ -75,7 +75,6 @@ extension LilaTypeChecker {
         )
 
         if !ctx.callable.activeTypeParams.isEmpty || !typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
-            try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "struct construction '\(instantiatedType.descriptionName)'", ctx: ctx)
             let subFields = try stDef.fields.map {
                 LilaStructField(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx))
             }
@@ -92,7 +91,6 @@ extension LilaTypeChecker {
             return (.genericCall(name: name, typeArgs: typeArgs, args: loweredArgs), instantiatedType)
         }
 
-        try ensureIsolatedPtrAllowedInContext(instantiatedType, contextDesc: "struct construction '\(instantiatedType.descriptionName)'", ctx: ctx)
         try ensureTypeReady(instantiatedType, ctx: &ctx)
         let mangled = mangleType(instantiatedType)
         guard let monoDef = ctx.program.env.instantiatedStructs[mangled] else {
@@ -663,7 +661,6 @@ extension LilaTypeChecker {
                 ctx.flow.movedVariables = savedMoved
                 ctx.program.strictness = savedStrictness
             }
-            try ensureIsolatedPtrAllowedInContext(targetType, contextDesc: "struct construction '\(typeName)'", ctx: ctx)
             let loweredArgs = try checkStructConstructor(structDef: structDef, args: args, ctx: &ctx)
             return (.call(name: typeName, args: loweredArgs), targetType)
         }

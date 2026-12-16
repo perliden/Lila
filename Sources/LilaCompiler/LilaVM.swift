@@ -56,7 +56,6 @@ public final class LilaVM: @unchecked Sendable {
 
     var callStack: [VMCallFrame] = []
     var dropStack: [DropAction] = []
-    var regionStack: [(region: VMRegionHeap, rootSource: VMValue)] = []
     var stepCounter: UInt64 = 0
 
     // Comptime budget & lazy global state
@@ -68,7 +67,6 @@ public final class LilaVM: @unchecked Sendable {
     enum DropAction {
         case dropValue(VMValue)
         case dropFieldsAfterDeinit(box: VMHeapBox, isStruct: Bool, typeID: IRTypeID)
-        case disposeRegion(VMRegionHeap)
     }
 
     enum VMSuspension {
@@ -216,7 +214,6 @@ public final class LilaVM: @unchecked Sendable {
     func pushEntryFrame(funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue]) throws {
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
-        regionStack.removeAll(keepingCapacity: true)
         guard funcID >= 0 && funcID < module.functions.count else {
             throw LilaRuntimeError.undefinedFunction("fn#\(funcID)")
         }
@@ -240,7 +237,6 @@ public final class LilaVM: @unchecked Sendable {
         }
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
-        regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
     }
 
@@ -257,7 +253,6 @@ public final class LilaVM: @unchecked Sendable {
         }
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
-        regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
 
         guard !guardedValues.isEmpty else { return }

@@ -65,7 +65,6 @@ extension LilaTypeChecker {
             case .sync(true): kindTag = "SyncMutPtr"
             case .local(false): kindTag = "View"
             case .local(true): kindTag = "Mut"
-            case .isolated: kindTag = "IsolatedPtr"
             }
             return "\(kindTag)<\(mangleType(pointee))>"
         case .constant(let value):
@@ -246,7 +245,7 @@ extension LilaTypeChecker {
                 case .multiple(isMutable: false):
                     if case .function = inner { return .stop(false) }
                     return .descend([inner])
-                case .local, .multiple(isMutable: true), .isolated:
+                case .local, .multiple(isMutable: true):
                     return .stop(false)
                 }
             case .buffer(let elem):
@@ -323,7 +322,7 @@ extension LilaTypeChecker {
                 case .single(isMutable: false), .multiple(isMutable: false):
                     if case .function = inner { return .stop(false) }
                     return .descend([inner])
-                case .single(isMutable: true), .multiple(isMutable: true), .sync, .local, .isolated:
+                case .single(isMutable: true), .multiple(isMutable: true), .sync, .local:
                     return .stop(false)
                 }
             case .buffer(let elem):

@@ -298,29 +298,6 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
                 return XCTFail("Expected unbalancedMonitor, got \(err)")
             }
         }
-
-        let regionUnderflow = makeSingleBlockModule(
-            locals: [],
-            instructions: [.popRegion],
-            terminator: .returnValue(nil)
-        )
-        XCTAssertThrowsError(try IRVerifier.verify(regionUnderflow)) { err in
-            guard case .unbalancedRegion = err as? IRVerificationError else {
-                return XCTFail("Expected unbalancedRegion, got \(err)")
-            }
-        }
-
-        let regionLeak = makeSingleBlockModule(
-            locals: [IRLocal(reg: 0, name: "iso", type: .ref(.objectType(0)))],
-            paramRegs: [0],
-            instructions: [.pushRegion(obj: 0)],
-            terminator: .returnValue(nil)
-        )
-        XCTAssertThrowsError(try IRVerifier.verify(regionLeak)) { err in
-            guard case .unbalancedRegion = err as? IRVerificationError else {
-                return XCTFail("Expected unbalancedRegion, got \(err)")
-            }
-        }
     }
 
     // MARK: - ReflectMetadataTable & Pre-Registered Reflection Array Layouts

@@ -518,15 +518,6 @@ public enum DiagnosticBuilder {
         .isolationError("'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') \(action)")
     }
 
-    public static func isolatedConfinedToObject(
-        type: LilaType,
-        hit: String,
-        verb: String,
-        context: String
-    ) -> LilaCompileError {
-        .isolationError("'\(type.descriptionName)' (containing '\(hit)') is confined to an 'isolated object' and cannot \(verb) \(context)")
-    }
-
     public static func selfCannotEscape(selfMode: LilaSelfMode?) -> LilaCompileError {
         .pointerError("'self' cannot escape '\(selfMode == .initializing ? "init" : "deinit")'")
     }

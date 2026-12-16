@@ -222,7 +222,12 @@ extension FunctionLowerer {
     private func lowerReturnStmt(_ expr: LoweredExpr?) throws {
         if let expr {
             pushTempFrame()
-            let (retReg, _) = try lowerExpr(expr)
+            let retReg: IRReg
+            if case .pointer(.local(isMutable: false), _) = returnType, !isPointerTypedExpr(expr) {
+                (retReg, _) = try lowerLetValue(type: returnType, valueExpr: expr)
+            } else {
+                (retReg, _) = try lowerExpr(expr)
+            }
             flushCurrentTempFrame(excludingReg: retReg)
             emitCleanupAllScopes(excludingReg: retReg)
             emitUnlockHeldMonitors()

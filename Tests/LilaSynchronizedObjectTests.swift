@@ -364,13 +364,15 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         @sideEffects(none)
         synchronized object Store {
             public let label: String
-            private let tag: Tag
+            public let tag: Tag
             isolated var items: Array<Int> := []
             isolated var ptrBox: single mut ptr PtrCell := PtrCell(val: 10)
+            isolated var sharedCfg: multiple const ptr Tag
 
             public fn init(label: String, code: Int) {
                 self.label := label
                 self.tag := Tag(code: code)
+                self.sharedCfg := Tag(code: code + 10)
             }
 
             public mutating fn push(v: Int) {
@@ -378,10 +380,10 @@ final class LilaSynchronizedObjectTests: XCTestCase {
                 self.ptrBox.val := self.ptrBox.val + v
             }
 
-            public fn summary() -> Int = self.items.count() + self.ptrBox.val
+            public fn summary() -> Int = self.items.count() + self.ptrBox.val + self.sharedCfg.code
 
             public fn sameTag(other: sync mut ptr Store) -> Bool {
-                // Reading private let on another instance of same type is lock-free and allowed
+                // Reading public let on another instance of same type is lock-free and allowed
                 return self.tag.code == other.tag.code
             }
         }
@@ -395,7 +397,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             println(s1.sameTag(s2))
         }
         """
-        try await assertEqualAsync(try await run(validFieldsAndLockFreeReads), "alpha\n16\ntrue\n")
+        try await assertEqualAsync(try await run(validFieldsAndLockFreeReads), "alpha\n33\ntrue\n")
 
         let publicVarRejected = """
         @sideEffects(none)
@@ -404,7 +406,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(publicVarRejected, containing: "isolated")
+        await assertCompileError(publicVarRejected, containing: "public")
 
         let privateVarRejected = """
         @sideEffects(none)
@@ -413,7 +415,36 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(privateVarRejected, containing: "isolated")
+        await assertCompileError(privateVarRejected, containing: "private")
+
+        let privateLetRejected = """
+        @sideEffects(none)
+        synchronized object Bad {
+            private let x: Int := 0
+        }
+        fn main() {}
+        """
+        await assertCompileError(privateLetRejected, containing: "private")
+
+        let privateMethodRejected = """
+        @sideEffects(none)
+        synchronized object Bad {
+            isolated var x: Int := 0
+            private fn helper() -> Int = self.x
+        }
+        fn main() {}
+        """
+        await assertCompileError(privateMethodRejected, containing: "private")
+
+        let privateInitRejected = """
+        @sideEffects(none)
+        synchronized object Bad {
+            isolated var x: Int := 0
+            private fn init() { self.x := 0 }
+        }
+        fn main() {}
+        """
+        await assertCompileError(privateInitRejected, containing: "private")
 
         let publicLetMutablePtrRejected = """
         @sideEffects(none)
@@ -423,15 +454,6 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertCompileError(publicLetMutablePtrRejected, containing: "public let")
-
-        let privateLetMutablePtrRejected = """
-        @sideEffects(none)
-        synchronized object Bad {
-            private let p: single mut ptr Int := 0
-        }
-        fn main() {}
-        """
-        await assertCompileError(privateLetMutablePtrRejected, containing: "private let")
 
         let deinitBanned = """
         @sideEffects(none)
@@ -537,7 +559,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
                 self.step(n)
             }
 
-            private mutating fn step(remaining: Int) {
+            // Omitted method visibility defaults to `isolated` (self-only & reentrant without re-locking)
+            mutating fn step(remaining: Int) {
                 if remaining <= 0 {
                     return
                 }
@@ -545,7 +568,9 @@ final class LilaSynchronizedObjectTests: XCTestCase {
                 self.step(remaining - 1)
             }
 
-            public fn get() -> Int = self.total
+            isolated fn readInternal() -> Int = self.total
+
+            public fn get() -> Int = self.readInternal()
         }
 
         fn makeAndBump() -> sync mut ptr Accumulator {
@@ -950,6 +975,174 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             try await LilaRunner.runInteractiveAndCaptureOutput(source: badTurn, session: env)
         ) { err in
             XCTAssertTrue(err is LilaCompileError, "Expected LilaCompileError, got \(err)")
+        }
+    }
+
+    func testPart2ASynchronizedRefinementsZeroBorrowsAndIsolatedObjectField() async throws {
+        // 1. Zero borrows ever on synchronized object (public & isolated methods, generic <local? T>)
+        let borrowRejections: [String] = [
+            """
+            @sideEffects(none)
+            synchronized object Bad {
+                isolated var x: Int := 0
+                @lifetime(self)
+                public fn viewX() -> view Int = self.x
+            }
+            fn main() {}
+            """,
+            """
+            @sideEffects(none)
+            synchronized object Bad {
+                isolated var x: Int := 0
+                @lifetime(mut self)
+                isolated mutating fn mutX() -> mut Int {
+                    let m: mut Int := mut self.x
+                    return m
+                }
+            }
+            fn main() {}
+            """,
+            """
+            open std.collections
+            @sideEffects(none)
+            synchronized object Bad {
+                isolated var xs: Array<Int> := [1, 2]
+                public fn sliceX() -> local Slice<Int> = self.xs.asSlice()
+            }
+            fn main() {}
+            """,
+            """
+            open std.collections
+            @sideEffects(none)
+            synchronized object Bad {
+                isolated var xs: Array<Int> := [1, 2]
+                isolated fn sliceX() -> local Slice<Int> = self.xs.asSlice()
+            }
+            fn main() {}
+            """,
+            """
+            @sideEffects(none)
+            synchronized object Bad<local? T> {
+                isolated var v: T
+                public fn init(v: T) { self.v := v }
+                public fn get() -> T = self.v
+            }
+            fn main() {
+                let x := 10
+                let _ := Bad<view Int>(v: x)
+            }
+            """,
+        ]
+        for bad in borrowRejections {
+            await assertThrowsAsync(try await run(bad)) { err in
+                guard case LilaCompileError.synchronizedObjectError = err else {
+                    XCTFail("Expected synchronizedObjectError, got \(err)")
+                    return
+                }
+            }
+        }
+
+        // 2. isolated methods on synchronized object: self-only + @sideEffects(none) / no @pure
+        let crossInstanceIsoMethod = """
+        @sideEffects(none)
+        synchronized object S {
+            isolated var x: Int := 1
+            isolated fn helper() -> Int = self.x
+            public fn bad(other: sync mut ptr S) -> Int = other.helper()
+        }
+        fn main() {}
+        """
+        await assertThrowsAsync(try await run(crossInstanceIsoMethod)) { err in
+            guard case LilaCompileError.isolationError = err else {
+                XCTFail("Expected isolationError, got \(err)")
+                return
+            }
+        }
+
+        let pureIsoMethod = """
+        @sideEffects(none)
+        synchronized object S {
+            isolated var x: Int := 1
+            @pure isolated fn helper() -> Int = self.x
+        }
+        fn main() {}
+        """
+        await assertThrowsAsync(try await run(pureIsoMethod)) { err in
+            guard case LilaCompileError.synchronizedObjectError = err else {
+                XCTFail("Expected synchronizedObjectError, got \(err)")
+                return
+            }
+        }
+
+        // 3. NoDeinit isolated object allowed as isolated field in synchronized object; deinit-bearing rejected
+        let validIsoInSync = """
+        isolated object InnerState {
+            var count: Int := 0
+            public let tag: String
+            public fn init(tag: String, seed: Int) {
+                self.tag := tag
+                self.count := seed
+            }
+            public mutating fn bump(delta: Int) {
+                self.count := self.count + delta
+            }
+            public fn get() -> Int = self.count
+        }
+
+        @sideEffects(none)
+        synchronized object SharedWorker {
+            public let id: Int
+            isolated var state: InnerState
+
+            public fn init(id: Int, tag: String) {
+                self.id := id
+                self.state := InnerState(tag, id * 10)
+            }
+
+            isolated mutating fn step(d: Int) {
+                self.state.bump(d)
+            }
+
+            public mutating fn advance(d: Int) {
+                self.step(d)
+            }
+
+            public fn read() -> Int = self.state.get()
+        }
+
+        fn workerTask(w: sync mut ptr SharedWorker) -> Int {
+            w.advance(5)
+            return w.id
+        }
+
+        fn main() {
+            let w := SharedWorker(3, "ok")
+            let h := std.threads.launch(invocation workerTask(w))
+            let wid := std.threads.join(take h)
+            println(wid)
+            println(w.id)
+            println(w.read())
+        }
+        """
+        try await assertEqualAsync(try await run(validIsoInSync), "3\n3\n35\n")
+
+        let deinitIsoInSync = """
+        isolated object InnerWithDeinit {
+            var v: Int := 0
+            deinit {}
+        }
+        @sideEffects(none)
+        synchronized object BadSync {
+            isolated var inner: InnerWithDeinit
+            public fn init() { self.inner := InnerWithDeinit(v: 1) }
+        }
+        fn main() {}
+        """
+        await assertThrowsAsync(try await run(deinitIsoInSync)) { err in
+            guard case LilaCompileError.synchronizedObjectError = err else {
+                XCTFail("Expected synchronizedObjectError, got \(err)")
+                return
+            }
         }
     }
 }

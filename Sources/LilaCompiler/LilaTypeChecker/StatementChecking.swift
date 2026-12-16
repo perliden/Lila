@@ -377,11 +377,6 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            if depth == 0 {
-                try forbidIsolatedPtrEverywhere(valType, contextDesc: "global variable '\(name)'", ctx: ctx)
-            } else {
-                try ensureIsolatedPtrAllowedInContext(valType, contextDesc: "variable '\(name)'", ctx: ctx)
-            }
             let (finalVal, finalType, newLocalOrigin) = try checkAndLowerPointerValueTransfer(
                 rawValueExpr: valueExpr,
                 loweredValue: checkedVal,
@@ -900,7 +895,6 @@ extension LilaTypeChecker {
                         && ctx.callable.lifetime != nil
                         && (containsLocalType(exprType, ctx: ctx)
                             || containsLocalType(expectedRet, ctx: ctx))
-                        && exprType.pointerKind != .isolated
                     if !allowLocalLifetimeReturn {
                         throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be returned")
                     }
@@ -1189,8 +1183,6 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = nil
                 ctx.callable.selfType = nil
                 ctx.callable.associatedTypes = [:]
-                ctx.callable.isolatedObjectName = nil
-                ctx.callable.isInIsolatedMutableContext = false
             }
             ctx.callable.selfMode = nil
             ctx.callable.enclosingLocalSelfContext = hadLocalSelf
@@ -1482,7 +1474,6 @@ extension LilaTypeChecker {
                 )
             }
         }
-        try ensureIsolatedPtrAllowedInContext(optType, contextDesc: "'take'", ctx: ctx)
         ctx.lastExprProvenance = .empty
         return (.optionalTake(target: checkedTarget, unionType: optType), optType)
     }
@@ -1631,10 +1622,7 @@ extension LilaTypeChecker {
             }
         }
         if scopeIdx == 0 {
-            try forbidIsolatedPtrEverywhere(finalType, contextDesc: "global variable '\(name)'", ctx: ctx)
             recordVariableEscape(valueExpr, type: finalType, context: "global variable '\(name)'", ctx: &ctx)
-        } else {
-            try ensureIsolatedPtrAllowedInContext(finalType, contextDesc: "variable '\(name)'", ctx: ctx)
         }
 
         let storedInvOrigin: InvocationOrigin? = {
@@ -1779,12 +1767,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("use of moved variable '\(name)' after 'take'")
             }
             if case .pointer(let ptrKind, let pointee) = binding.type {
-                if ptrKind == .isolated {
-                    guard ctx.callable.isInIsolatedMutableContext else {
-                        throw LilaCompileError.pointerError("cannot mutate through 'isolated ptr' inside a non-mutating method; declare the method 'mutating fn'"
-                        )
-                    }
-                } else if !ptrKind.isMutable {
+                if !ptrKind.isMutable {
                     throw LilaCompileError.pointerError("cannot mutate through read-only pointer '\(name)' ('\(ptrKind.modifierDescription)')"
                     )
                 }
@@ -1892,12 +1875,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.undefinedMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
-                    if pKind == .isolated {
-                        guard ctx.callable.isInIsolatedMutableContext else {
-                            throw LilaCompileError.pointerError("cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
-                            )
-                        }
-                    } else if !pKind.isMutable {
+                    if !pKind.isMutable {
                         throw LilaCompileError.pointerError("cannot mutate through read-only pointer field '\(member)'"
                         )
                     }
@@ -1918,12 +1896,7 @@ extension LilaTypeChecker {
                     throw LilaCompileError.inaccessibleMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
-                    if pKind == .isolated {
-                        guard ctx.callable.isInIsolatedMutableContext else {
-                            throw LilaCompileError.pointerError("cannot mutate through 'isolated ptr' field '\(member)' inside a non-mutating method"
-                            )
-                        }
-                    } else if !pKind.isMutable {
+                    if !pKind.isMutable {
                         throw LilaCompileError.pointerError("cannot mutate through read-only pointer field '\(member)'"
                         )
                     }
@@ -1939,13 +1912,6 @@ extension LilaTypeChecker {
 
         default:
             if let (_, exprType) = try? checkExpr(target, expectedType: nil, ctx: &ctx) {
-                if case .pointer(.isolated, let pointee) = exprType {
-                    guard ctx.callable.isInIsolatedMutableContext else {
-                        throw LilaCompileError.pointerError("cannot mutate through 'isolated ptr' inside a non-mutating method; declare the method 'mutating fn'"
-                        )
-                    }
-                    return LValueInfo(type: pointee, canAssignLetField: false)
-                }
                 if case .pointer(.sync(isMutable: true), let pointee) = exprType {
                     return LValueInfo(type: pointee, canAssignLetField: false)
                 }

@@ -984,7 +984,6 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 LilaUnionVariant(name: "Sync", fields: []),
                 LilaUnionVariant(name: "Local", fields: []),
                 LilaUnionVariant(name: "NotAPointer", fields: []),
-                LilaUnionVariant(name: "Isolated", fields: []),
             ],
             methods: [:],
             definingScopeDepth: 0,

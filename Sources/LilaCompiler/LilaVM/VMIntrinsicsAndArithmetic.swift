@@ -431,11 +431,6 @@ extension LilaVM {
             return b.value
         case .ref(let r):
             return try readRefStatic(r)
-        case .regionSlot(let s):
-            guard s.isAlive && s.region?.isDisposed == false else {
-                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
-            }
-            return s.value
         }
     }
 
@@ -445,11 +440,6 @@ extension LilaVM {
             b.value = value
         case .ref(let r):
             try writeRefStatic(r, value: value)
-        case .regionSlot(let s):
-            guard s.isAlive && s.region?.isDisposed == false else {
-                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer write")
-            }
-            s.value = value
         }
     }
 
@@ -465,15 +455,10 @@ extension LilaVM {
             return box.value
         case .syncBoxField(let box, let idx):
             return box.getField(idx)
-        case .regionSlot(let slot):
-            guard slot.isAlive && slot.region?.isDisposed == false else {
-                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer access")
-            }
-            return slot.value
         case .field(let parent, let idx):
             let pVal = try readRefStatic(parent)
             switch pVal {
-            case .structVal(_, let fields), .objectVal(_, let fields), .isolatedObject(_, let fields, _):
+            case .structVal(_, let fields), .objectVal(_, let fields):
                 return fields[idx]
             case .syncObject(_, let box):
                 return box.getField(idx)
@@ -501,11 +486,6 @@ extension LilaVM {
             box.value = value
         case .syncBoxField(let box, let idx):
             box.setField(idx, value: value)
-        case .regionSlot(let slot):
-            guard slot.isAlive && slot.region?.isDisposed == false else {
-                throw LilaRuntimeError.invalidControlFlow("dangling isolated pointer write")
-            }
-            slot.value = value
         case .field(let parent, let idx):
             let pVal = try readRefStatic(parent)
             switch pVal {
@@ -515,9 +495,6 @@ extension LilaVM {
             case .objectVal(let tid, var fields):
                 fields[idx] = value
                 try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields))
-            case .isolatedObject(let tid, var fields, let region):
-                fields[idx] = value
-                try writeRefStatic(parent, value: .isolatedObject(typeID: tid, fields: fields, region: region))
             case .syncObject(_, let box):
                 box.setField(idx, value: value)
             default:

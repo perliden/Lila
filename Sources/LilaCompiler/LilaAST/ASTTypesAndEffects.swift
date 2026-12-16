@@ -211,7 +211,6 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
     case multiple(isMutable: Bool)
     case sync(isMutable: Bool)
     case local(isMutable: Bool)
-    case isolated
 
     public var isLocal: Bool {
         if case .local = self { return true }
@@ -223,21 +222,16 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         return false
     }
 
-    public var isIsolated: Bool {
-        if case .isolated = self { return true }
-        return false
-    }
-
-    /// Maps temporary `view` / `mut` borrow kinds onto the unified borrow model (`nil` for heap/isolated pointers).
+    /// Maps temporary `view` / `mut` borrow kinds onto the unified borrow model (`nil` for heap pointers).
     public var borrowKind: LilaBorrowKind? {
         switch self {
         case .local(false): return .shared
         case .local(true): return .exclusive
-        case .single, .multiple, .sync, .isolated: return nil
+        case .single, .multiple, .sync: return nil
         }
     }
 
-    public var isPersistent: Bool { !isLocal && !isIsolated }
+    public var isPersistent: Bool { !isLocal }
 
     public var isSingle: Bool {
         if case .single = self { return true }
@@ -252,7 +246,6 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
     public var isMutable: Bool {
         switch self {
         case .single(let m), .multiple(let m), .sync(let m), .local(let m): return m
-        case .isolated: return false
         }
     }
 
@@ -266,7 +259,6 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         case .sync(true): return "sync mut ptr"
         case .local(false): return "view"
         case .local(true): return "mut"
-        case .isolated: return "isolated ptr"
         }
     }
 }

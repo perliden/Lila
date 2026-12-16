@@ -234,7 +234,7 @@ final class LilaVMTests: XCTestCase {
                 self.addInner(n)
             }
 
-            private mutating fn addInner(n: Int) {
+            isolated mutating fn addInner(n: Int) {
                 self.sum := self.sum + n
             }
 

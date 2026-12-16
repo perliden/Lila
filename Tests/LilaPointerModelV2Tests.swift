@@ -178,7 +178,6 @@ final class LilaPointerModelV2Tests: XCTestCase {
                 ReflectPointerAccess.Sync => { return "Sync" }
                 ReflectPointerAccess.Local => { return "Local" }
                 ReflectPointerAccess.NotAPointer => { return "NotAPointer" }
-                ReflectPointerAccess.Isolated => { return "Isolated" }
             }
         }
 
@@ -571,6 +570,8 @@ final class LilaPointerModelV2Tests: XCTestCase {
         object Cache<K: Hashable & Equatable, V, comptime MaxEntries: Int> {
             var stats: Metadata := Metadata(hits: 0, misses: 0)
 
+            public fn init() {}
+
             public mutating fn recordHit() {
                 self.stats := bumpHit(self.stats)
             }
@@ -622,7 +623,7 @@ final class LilaPointerModelV2Tests: XCTestCase {
         // 2*5 + 10 = 20; 1; 6
         try await assertEqualAsync(try await run(validObjectWhere), "20\n1\n6\n")
 
-        // Object `where` types forbidden in public/private method signatures and outside the object
+        // Object `where` types forbidden in public/private method signatures, init, operators, assoc types, missing init, and outside the object
         for privacyError in [
             """
             object Box {
@@ -633,6 +634,12 @@ final class LilaPointerModelV2Tests: XCTestCase {
             """
             object Box {
                 private fn make() -> Helper = Helper(v: 1)
+            } where struct Helper { v: Int }
+            fn main() {}
+            """,
+            """
+            object Box {
+                var h: Helper := Helper(v: 1)
             } where struct Helper { v: Int }
             fn main() {}
             """,
