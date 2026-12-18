@@ -61,6 +61,9 @@ public struct VMReflectParamInfo: Equatable, Sendable {
 
 // MARK: - Runtime & VM Boxes
 
+/// Heap box for a `single ptr` allocation. Sendability is unchecked because the
+/// box is VM-task-confined; ownership crosses tasks only through unique `single ptr`
+/// moves, so no two tasks mutate the same box concurrently.
 public final class VMHeapBox: @unchecked Sendable {
     public var value: VMValue
     public var isCleanedUp: Bool = false
@@ -70,6 +73,8 @@ public final class VMHeapBox: @unchecked Sendable {
     }
 }
 
+/// Mutable cell captured by a closure. Sendability is unchecked because a closure
+/// and its cells are task-confined and moved (never shared) when transferred.
 public final class VMCaptureCell: @unchecked Sendable {
     public var value: VMValue
 
@@ -78,6 +83,9 @@ public final class VMCaptureCell: @unchecked Sendable {
     }
 }
 
+/// Shared synchronized-object storage. Sendability is unchecked because `fields` is
+/// guarded by `fieldsLock`; `monitor` implements the language lock protocol and is
+/// itself thread-safe.
 public final class VMSynchronizedBox: @unchecked Sendable {
     public let monitor = LilaReentrantMonitor()
     private let fieldsLock = NSLock()
@@ -95,11 +103,13 @@ public final class VMSynchronizedBox: @unchecked Sendable {
 
     public func setField(_ index: Int, value: VMValue) {
         fieldsLock.lock()
+        defer { fieldsLock.unlock() }
         fields[index] = value
-        fieldsLock.unlock()
     }
 }
 
+/// One-shot invocation payload. Sendability is unchecked because all metadata is
+/// immutable after init and the mutable `consumed` flag is guarded by `lock`.
 public final class VMInvocationBox: @unchecked Sendable {
     public let funcID: IRFuncID
     public let captures: [VMCaptureCell]
@@ -143,6 +153,8 @@ public final class VMInvocationBox: @unchecked Sendable {
     }
 }
 
+/// Handle shared between the owning VM and a detached worker task. Sendability is
+/// unchecked because the backing `task` and lifecycle `state` are guarded by `lock`.
 public final class VMThreadHandleBox: @unchecked Sendable {
     public enum JoinAction {
         case immediate(VMValue)
@@ -192,7 +204,7 @@ public final class VMThreadHandleBox: @unchecked Sendable {
             state = .completed(value)
             self.task = nil
             return false
-        default:
+        case .completed, .failed, .joined:
             return false
         }
     }
@@ -200,8 +212,15 @@ public final class VMThreadHandleBox: @unchecked Sendable {
     public func markFailed(with error: Error) {
         lock.lock()
         defer { lock.unlock() }
-        state = .failed(error)
-        self.task = nil
+        // Do not clobber terminal states (a detached or already-joined handle must
+        // stay closed even if the worker task reports its failure afterwards).
+        switch state {
+        case .running, .joining:
+            state = .failed(error)
+            self.task = nil
+        case .completed, .failed, .joined, .detached:
+            break
+        }
     }
 
     public func beginJoin() throws -> JoinAction {
@@ -222,7 +241,7 @@ public final class VMThreadHandleBox: @unchecked Sendable {
             }
             state = .joining
             return .awaitTask(task)
-        default:
+        case .joining, .joined, .detached:
             throw LilaRuntimeError.invalidControlFlow("thread handle already joined or detached")
         }
     }
@@ -230,8 +249,13 @@ public final class VMThreadHandleBox: @unchecked Sendable {
     public func endJoin() {
         lock.lock()
         defer { lock.unlock() }
-        if case .joining = state {
+        // A failed join leaves `state == .failed`; mark the handle consumed just like
+        // the immediate-error path in `beginJoin`.
+        switch state {
+        case .joining, .failed:
             state = .joined
+        case .running, .completed, .joined, .detached:
+            break
         }
         self.task = nil
     }
@@ -248,14 +272,15 @@ public final class VMThreadHandleBox: @unchecked Sendable {
             state = .detached
             self.task = nil
             return nil
-        default:
+        case .joining, .failed, .joined, .detached:
             return nil
         }
     }
 }
 
 /// Per-instance region heap backing internal `link T` (`multiple mut ptr T`) nodes inside an `isolated object`.
-/// Confined to the owning execution context (isolated objects are single-owner values, transferable only via `single ptr` moves).
+/// Sendability is unchecked because the heap is confined to the owning execution context (isolated objects are
+/// single-owner values, transferable only via `single ptr` moves), so slot/GC state is never shared concurrently.
 public final class VMRegionHeap: @unchecked Sendable {
     private final class SlotEntry {
         var value: VMValue
@@ -271,6 +296,19 @@ public final class VMRegionHeap: @unchecked Sendable {
 
     public init() {}
 
+    private func slotIfAlive(_ id: Int) -> SlotEntry? {
+        guard id >= 0 && id < slots.count else { return nil }
+        let entry = slots[id]
+        return entry.alive ? entry : nil
+    }
+
+    private func requireLiveSlot(_ id: Int) throws -> SlotEntry {
+        guard let entry = slotIfAlive(id) else {
+            throw LilaRuntimeError.invalidControlFlow("internal link target is no longer live")
+        }
+        return entry
+    }
+
     public func allocate(_ value: VMValue) -> Int {
         let id = slots.count
         slots.append(SlotEntry(value: value))
@@ -279,28 +317,20 @@ public final class VMRegionHeap: @unchecked Sendable {
     }
 
     public func readSlot(_ id: Int) throws -> VMValue {
-        guard id >= 0 && id < slots.count && slots[id].alive else {
-            throw LilaRuntimeError.invalidControlFlow("internal link target is no longer live")
-        }
-        return slots[id].value
+        return try requireLiveSlot(id).value
     }
 
     public func readSlotIfAlive(_ id: Int) -> VMValue? {
-        guard id >= 0 && id < slots.count && slots[id].alive else {
-            return nil
-        }
-        return slots[id].value
+        return slotIfAlive(id)?.value
     }
 
     public func writeSlot(_ id: Int, value: VMValue) throws {
-        guard id >= 0 && id < slots.count && slots[id].alive else {
-            throw LilaRuntimeError.invalidControlFlow("internal link target is no longer live")
-        }
-        slots[id].value = value
+        let slot = try requireLiveSlot(id)
+        slot.value = value
     }
 
     public func isAlive(_ id: Int) -> Bool {
-        id >= 0 && id < slots.count && slots[id].alive
+        slotIfAlive(id) != nil
     }
 
     public func resetGCCounter() {
@@ -337,6 +367,9 @@ public struct VMRegionSlotRef: Equatable, Sendable {
     }
 }
 
+/// Reference into VM-owned storage (frame registers, globals, capture cells, heap
+/// boxes, or region slots). Sendability is unchecked because refs stay confined to
+/// the owning VM task; borrow refs cannot escape it.
 public indirect enum VMRef: @unchecked Sendable, Equatable {
     case frameReg(frame: VMCallFrame, reg: IRReg)
     case global(storage: VMGlobalStorage, id: IRGlobalID)
@@ -371,6 +404,8 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
     }
 }
 
+/// Target of a VM pointer. Sendability is unchecked for the same reason as `VMRef`:
+/// targets are task-confined except for heap boxes moved across tasks by ownership.
 public enum VMPointerTarget: @unchecked Sendable, Equatable {
     case heapBox(VMHeapBox)
     case regionSlot(VMRegionSlotRef)
@@ -398,6 +433,8 @@ public enum VMPointerTarget: @unchecked Sendable, Equatable {
     }
 }
 
+/// Shared global variable table. Sendability is unchecked because `values` and
+/// `moved` are guarded by `lock` (spawned threads may share one storage instance).
 public final class VMGlobalStorage: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [VMValue?]
@@ -414,6 +451,17 @@ public final class VMGlobalStorage: @unchecked Sendable {
             values.append(contentsOf: Array(repeating: nil, count: delta))
             moved.append(contentsOf: Array(repeating: false, count: delta))
         }
+    }
+
+    /// Caller must hold `lock`.
+    private func unmovedValue(_ id: IRGlobalID, name: String) throws -> VMValue {
+        guard id >= 0 && id < values.count, let value = values[id] else {
+            throw LilaRuntimeError.undefinedVariable(name)
+        }
+        guard !moved[id] else {
+            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'take'")
+        }
+        return value
     }
 
     public func ensureCapacity(_ count: Int) {
@@ -452,25 +500,15 @@ public final class VMGlobalStorage: @unchecked Sendable {
     public func take(_ id: IRGlobalID, name: String) throws -> VMValue {
         lock.lock()
         defer { lock.unlock() }
-        guard id >= 0 && id < values.count, let val = values[id] else {
-            throw LilaRuntimeError.undefinedVariable(name)
-        }
-        guard !moved[id] else {
-            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'take'")
-        }
+        let value = try unmovedValue(id, name: name)
         moved[id] = true
-        return val
+        return value
     }
 
     public func markMoved(_ id: IRGlobalID, name: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        guard id >= 0 && id < values.count, values[id] != nil else {
-            throw LilaRuntimeError.undefinedVariable(name)
-        }
-        guard !moved[id] else {
-            throw LilaRuntimeError.invalidControlFlow("use of moved variable '\(name)' after 'take'")
-        }
+        _ = try unmovedValue(id, name: name)
         moved[id] = true
     }
 
@@ -490,6 +528,9 @@ public final class VMGlobalStorage: @unchecked Sendable {
 
 // MARK: - VMValue
 
+/// Runtime/comptime VM value. Sendability is unchecked because payloads include
+/// task-confined mutable boxes (`VMHeapBox`, `VMInvocationBox`, ...); values are
+/// only shared across tasks when the moved payload itself is a thread-safe box.
 public enum VMValue: @unchecked Sendable, Equatable {
     case int8(Int8)
     case int16(Int16)
@@ -523,6 +564,146 @@ public enum VMValue: @unchecked Sendable, Equatable {
     case reflectParamInfo(VMReflectParamInfo)
     case reflectType(LilaType)
     case invocationInfo(InvocationDescriptor)
+
+    private static func dereferencePointerTarget(
+        _ target: VMPointerTarget,
+        readRef: ((VMRef) -> VMValue)?
+    ) -> VMValue? {
+        switch target {
+        case .heapBox(let box): return box.value
+        case .regionSlot(let s): return s.region.readSlotIfAlive(s.slotID)
+        case .ref(let r): return readRef?(r)
+        }
+    }
+
+    private static func equalsObject(
+        typeID1 t1: IRTypeID,
+        typeID2 t2: IRTypeID,
+        fields1 f1: [VMValue],
+        fields2 f2: [VMValue],
+        module: BytecodeModule,
+        readRef: ((VMRef) -> VMValue)?
+    ) -> Bool {
+        guard t1 == t2 else { return false }
+        if t1 >= 0 && t1 < module.objects.count {
+            let layout = module.objects[t1]
+            if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
+               let storageIdx = layout.fieldIndex(named: "storage"),
+               let lenIdx = layout.fieldIndex(named: "len"),
+               case .int64(let len1) = f1[lenIdx],
+               case .int64(let len2) = f2[lenIdx],
+               case .buffer(let e1, _) = f1[storageIdx],
+               case .buffer(let e2, _) = f2[storageIdx] {
+                guard len1 == len2, len1 >= 0 else { return false }
+                let count = Int(len1)
+                guard count <= e1.count && count <= e2.count else { return false }
+                for i in 0..<count {
+                    switch (e1[i], e2[i]) {
+                    case (.none, .none): continue
+                    case (.some(let a), .some(let b)):
+                        if !equals(a, b, module: module, readRef: readRef) { return false }
+                    default:
+                        return false
+                    }
+                }
+                return true
+            }
+            if layout.name.hasPrefix("\(LilaStdlibNames.slice)__mono<"),
+               let bufIdx = layout.fieldIndex(named: "buf"),
+               let offIdx = layout.fieldIndex(named: "offset"),
+               let lenIdx = layout.fieldIndex(named: "len"),
+               case .int64(let off1) = f1[offIdx],
+               case .int64(let off2) = f2[offIdx],
+               case .int64(let len1) = f1[lenIdx],
+               case .int64(let len2) = f2[lenIdx],
+               case .pointer(_, let ptr1) = f1[bufIdx],
+               case .pointer(_, let ptr2) = f2[bufIdx],
+               let bufVal1 = dereferencePointerTarget(ptr1, readRef: readRef),
+               let bufVal2 = dereferencePointerTarget(ptr2, readRef: readRef),
+               case .buffer(let b1, _) = bufVal1,
+               case .buffer(let b2, _) = bufVal2 {
+                guard len1 == len2, len1 >= 0, off1 >= 0, off2 >= 0 else { return false }
+                let count = Int(len1)
+                let start1 = Int(off1)
+                let start2 = Int(off2)
+                guard count <= b1.count, count <= b2.count,
+                      start1 <= b1.count - count, start2 <= b2.count - count else { return false }
+                for i in 0..<count {
+                    switch (b1[start1 + i], b2[start2 + i]) {
+                    case (.none, .none): continue
+                    case (.some(let a), .some(let b)):
+                        if !equals(a, b, module: module, readRef: readRef) { return false }
+                    default:
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+        return f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
+    }
+
+    private func formatFieldList(
+        _ fields: [VMValue],
+        fieldNames: [String],
+        in module: BytecodeModule,
+        readRef: ((VMRef) -> VMValue)?
+    ) -> String {
+        let pairs = zip(fieldNames, fields).sorted { $0.0 < $1.0 }
+        return pairs.map { "\($0.0): \($0.1.format(in: module, readRef: readRef))" }.joined(separator: ", ")
+    }
+
+    private func formatStruct(
+        typeID tid: IRTypeID,
+        fields: [VMValue],
+        in module: BytecodeModule,
+        readRef: ((VMRef) -> VMValue)?
+    ) -> String {
+        let layout = module.structs[tid]
+        if layout.name.hasPrefix("\(LilaStdlibNames.range)__mono<"),
+           let startIdx = layout.fieldIndex(named: "start"),
+           let endIdx = layout.fieldIndex(named: "end") {
+            return "\(fields[startIdx].format(in: module, readRef: readRef))..<\(fields[endIdx].format(in: module, readRef: readRef))"
+        }
+        if layout.name.hasPrefix("\(LilaStdlibNames.closedRange)__mono<"),
+           let startIdx = layout.fieldIndex(named: "start"),
+           let endIdx = layout.fieldIndex(named: "end") {
+            return "\(fields[startIdx].format(in: module, readRef: readRef))..\(fields[endIdx].format(in: module, readRef: readRef))"
+        }
+        let str = formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
+        return "\(layout.name)(\(str))"
+    }
+
+    private func formatObject(
+        typeID tid: IRTypeID,
+        fields: [VMValue],
+        in module: BytecodeModule,
+        readRef: ((VMRef) -> VMValue)?
+    ) -> String {
+        let layout = module.objects[tid]
+        if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
+           let storageIdx = layout.fieldIndex(named: "storage"),
+           let lenIdx = layout.fieldIndex(named: "len"),
+           case .int64(let len) = fields[lenIdx],
+           case .buffer(let elems, _) = fields[storageIdx] {
+            let count = max(0, min(Int(len), elems.count))
+            let parts = (0..<count).map { elems[$0]?.format(in: module, readRef: readRef) ?? "<uninit>" }
+            return "[\(parts.joined(separator: ", "))]"
+        }
+        if layout.name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"),
+           let storageIdx = layout.fieldIndex(named: "storage"),
+           case .buffer(let elems, _) = fields[storageIdx] {
+            let parts = elems.map { $0?.format(in: module, readRef: readRef) ?? "<uninit>" }
+            return "[\(parts.joined(separator: ", "))]"
+        }
+        let str = formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
+        return "\(layout.name)(\(str))"
+    }
+
+    private func strippedFunctionName(_ fid: IRFuncID, in module: BytecodeModule) -> String {
+        let raw = fid >= 0 && fid < module.functions.count ? module.functions[fid].displayName : "fn#\(fid)"
+        return raw.split(separator: "#").first.map(String.init) ?? raw
+    }
 
     public static func == (lhs: VMValue, rhs: VMValue) -> Bool {
         switch (lhs, rhs) {
@@ -568,68 +749,14 @@ public enum VMValue: @unchecked Sendable, Equatable {
     ) -> Bool {
         switch (lhs, rhs) {
         case (.objectVal(let t1, let f1, _), .objectVal(let t2, let f2, _)):
-            guard t1 == t2 else { return false }
-            let name = t1 < module.objects.count ? module.objects[t1].name : ""
-            if name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
-               let storageIdx = module.objects[t1].fieldIndex(named: "storage"),
-               let lenIdx = module.objects[t1].fieldIndex(named: "len"),
-               case .int64(let len1) = f1[lenIdx],
-               case .int64(let len2) = f2[lenIdx],
-               case .buffer(let e1, _) = f1[storageIdx],
-               case .buffer(let e2, _) = f2[storageIdx] {
-                guard len1 == len2, len1 >= 0 else { return false }
-                let count = Int(len1)
-                guard count <= e1.count && count <= e2.count else { return false }
-                for i in 0..<count {
-                    switch (e1[i], e2[i]) {
-                    case (.none, .none): continue
-                    case (.some(let a), .some(let b)):
-                        if !equals(a, b, module: module, readRef: readRef) { return false }
-                    default:
-                        return false
-                    }
-                }
-                return true
-            }
-            if name.hasPrefix("\(LilaStdlibNames.slice)__mono<"),
-               let bufIdx = module.objects[t1].fieldIndex(named: "buf"),
-               let offIdx = module.objects[t1].fieldIndex(named: "offset"),
-               let lenIdx = module.objects[t1].fieldIndex(named: "len"),
-               case .int64(let off1) = f1[offIdx],
-               case .int64(let off2) = f2[offIdx],
-               case .int64(let len1) = f1[lenIdx],
-               case .int64(let len2) = f2[lenIdx],
-               case .pointer(_, let ptr1) = f1[bufIdx],
-               case .pointer(_, let ptr2) = f2[bufIdx] {
-                func extractBuf(_ target: VMPointerTarget) -> [VMValue?]? {
-                    let val: VMValue?
-                    switch target {
-                    case .heapBox(let box): val = box.value
-                    case .regionSlot(let s): val = s.region.readSlotIfAlive(s.slotID)
-                    case .ref(let r): val = readRef?(r)
-                    }
-                    if case .buffer(let elems, _) = val { return elems }
-                    return nil
-                }
-                if let b1 = extractBuf(ptr1), let b2 = extractBuf(ptr2) {
-                    guard len1 == len2, len1 >= 0, off1 >= 0, off2 >= 0 else { return false }
-                    let count = Int(len1)
-                    let start1 = Int(off1)
-                    let start2 = Int(off2)
-                    guard start1 + count <= b1.count && start2 + count <= b2.count else { return false }
-                    for i in 0..<count {
-                        switch (b1[start1 + i], b2[start2 + i]) {
-                        case (.none, .none): continue
-                        case (.some(let a), .some(let b)):
-                            if !equals(a, b, module: module, readRef: readRef) { return false }
-                        default:
-                            return false
-                        }
-                    }
-                    return true
-                }
-            }
-            return f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
+            return equalsObject(
+                typeID1: t1,
+                typeID2: t2,
+                fields1: f1,
+                fields2: f2,
+                module: module,
+                readRef: readRef
+            )
 
         case (.structVal(let t1, let f1), .structVal(let t2, let f2)):
             return t1 == t2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
@@ -638,14 +765,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
             return t1 == t2 && v1 == v2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
 
         case (.pointer(let k1, let target1), .pointer(let k2, let target2)) where k1.isLocal && k2.isLocal:
-            func derefLocal(_ target: VMPointerTarget) -> VMValue? {
-                switch target {
-                case .heapBox(let box): return box.value
-                case .regionSlot(let s): return s.region.readSlotIfAlive(s.slotID)
-                case .ref(let r): return readRef?(r)
-                }
-            }
-            if let v1 = derefLocal(target1), let v2 = derefLocal(target2) {
+            if let v1 = dereferencePointerTarget(target1, readRef: readRef),
+               let v2 = dereferencePointerTarget(target2, readRef: readRef) {
                 return equals(v1, v2, module: module, readRef: readRef)
             }
             return target1 == target2
@@ -673,12 +794,12 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .string: return "String"
         case .bool: return "Bool"
         case .void, .uninitialized: return "Void"
-        case .structVal(let tid, _): return tid < module.structs.count ? module.structs[tid].name : "Struct"
-        case .objectVal(let tid, _, _), .syncObject(let tid, _): return tid < module.objects.count ? module.objects[tid].name : "Object"
-        case .unionVal(let tid, _, _): return tid < module.unions.count ? module.unions[tid].name : "Union"
+        case .structVal(let tid, _): return tid >= 0 && tid < module.structs.count ? module.structs[tid].name : "Struct"
+        case .objectVal(let tid, _, _), .syncObject(let tid, _): return tid >= 0 && tid < module.objects.count ? module.objects[tid].name : "Object"
+        case .unionVal(let tid, _, _): return tid >= 0 && tid < module.unions.count ? module.unions[tid].name : "Union"
         case .buffer: return "__Buffer"
         case .closure(let fid, _):
-            if fid < module.functions.count {
+            if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
                 return LilaType.function(params: fn.paramTypes, returnType: fn.returnType, effects: fn.effects, isPure: fn.isPure).descriptionName
             }
@@ -721,40 +842,9 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .bool(let v): return String(v)
         case .void, .uninitialized: return ""
         case .structVal(let tid, let fields):
-            let layout = module.structs[tid]
-            if layout.name.hasPrefix("\(LilaStdlibNames.range)__mono<"),
-               let startIdx = layout.fieldIndex(named: "start"),
-               let endIdx = layout.fieldIndex(named: "end") {
-                return "\(fields[startIdx].format(in: module, readRef: readRef))..<\(fields[endIdx].format(in: module, readRef: readRef))"
-            }
-            if layout.name.hasPrefix("\(LilaStdlibNames.closedRange)__mono<"),
-               let startIdx = layout.fieldIndex(named: "start"),
-               let endIdx = layout.fieldIndex(named: "end") {
-                return "\(fields[startIdx].format(in: module, readRef: readRef))..\(fields[endIdx].format(in: module, readRef: readRef))"
-            }
-            let pairs = zip(layout.fields.map(\.name), fields).sorted { $0.0 < $1.0 }
-            let str = pairs.map { "\($0.0): \($0.1.format(in: module, readRef: readRef))" }.joined(separator: ", ")
-            return "\(layout.name)(\(str))"
+            return formatStruct(typeID: tid, fields: fields, in: module, readRef: readRef)
         case .objectVal(let tid, let fields, _):
-            let layout = module.objects[tid]
-            if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
-               let storageIdx = layout.fieldIndex(named: "storage"),
-               let lenIdx = layout.fieldIndex(named: "len"),
-               case .int64(let len) = fields[lenIdx],
-               case .buffer(let elems, _) = fields[storageIdx] {
-                let count = max(0, min(Int(len), elems.count))
-                let parts = (0..<count).map { elems[$0]?.format(in: module, readRef: readRef) ?? "<uninit>" }
-                return "[\(parts.joined(separator: ", "))]"
-            }
-            if layout.name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"),
-               let storageIdx = layout.fieldIndex(named: "storage"),
-               case .buffer(let elems, _) = fields[storageIdx] {
-                let parts = elems.map { $0?.format(in: module, readRef: readRef) ?? "<uninit>" }
-                return "[\(parts.joined(separator: ", "))]"
-            }
-            let pairs = zip(layout.fields.map(\.name), fields).sorted { $0.0 < $1.0 }
-            let str = pairs.map { "\($0.0): \($0.1.format(in: module, readRef: readRef))" }.joined(separator: ", ")
-            return "\(layout.name)(\(str))"
+            return formatObject(typeID: tid, fields: fields, in: module, readRef: readRef)
         case .syncObject(let tid, _):
             return "<synchronized \(module.objects[tid].name)>"
         case .unionVal(let tid, let vIdx, let fieldValues):
@@ -767,8 +857,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .buffer(_, let cap):
             return "<buffer capacity=\(cap)>"
         case .closure(let fid, _):
-            let raw = fid < module.functions.count ? module.functions[fid].displayName : "fn#\(fid)"
-            return "<function \(raw.split(separator: "#").first.map(String.init) ?? raw)>"
+            return "<function \(strippedFunctionName(fid, in: module))>"
         case .pointer(_, let target):
             switch target {
             case .heapBox(let box):
@@ -779,8 +868,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 return readRef?(r).format(in: module, readRef: readRef) ?? "<ref>"
             }
         case .invocation(let box):
-            let raw = box.funcID < module.functions.count ? module.functions[box.funcID].displayName : "fn#\(box.funcID)"
-            let fnName = raw.split(separator: "#").first.map(String.init) ?? raw
+            let fnName = strippedFunctionName(box.funcID, in: module)
             return "<invocation \(fnName) -> \(box.returnType.descriptionName)>"
         case .threadHandle(let box):
             return "<thread \(box.threadName) -> \(box.returnType.descriptionName)>"
@@ -827,6 +915,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
     }
 
     static func builtInHash(_ value: VMValue) -> UInt64? {
+        // Leading discriminant bytes keep different value kinds in distinct hash
+        // domains; these numbers are part of the runtime hash contract (do not renumber).
         var h: UInt64 = 0xcbf29ce484222325
         @inline(__always)
         func mixByte(_ b: UInt8) {
@@ -871,7 +961,9 @@ public enum VMValue: @unchecked Sendable, Equatable {
 
 // MARK: - Execution Mode & Call Frame
 
-public enum VMExecutionMode: @unchecked Sendable {
+/// Immutable execution configuration; both payload types (`@Sendable` output handler
+/// and `ComptimeVMHostProtocol`) are genuinely Sendable.
+public enum VMExecutionMode: Sendable {
     case runtime(output: LilaRuntimeHost.OutputHandler)
     case comptime(host: ComptimeVMHostProtocol, maxSteps: Int, maxCallDepth: Int)
 
@@ -881,6 +973,9 @@ public enum VMExecutionMode: @unchecked Sendable {
     }
 }
 
+/// One activation frame on a single VM task's call stack. Sendability is unchecked
+/// because mutable frame state is only touched by the owning task (`frameReg` refs
+/// stay confined to that frame/task).
 public final class VMCallFrame: @unchecked Sendable {
     public let funcID: IRFuncID
     public let function: BytecodeFunction

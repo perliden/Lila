@@ -24,7 +24,13 @@ extension LilaTypeChecker {
                 return .generic(name: rename(n), args: try args.map { try rewriteType($0) })
             case .constant(.function(let fn)):
                 return .constant(.function(rename(fn)))
-            default:
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .selfType, .constant, .reflectDescriptor, .inferred:
+                return type
+            case .buffer, .pointer, .function, .invocation,
+                 .threadHandle, .associated, .localComposite:
                 return try type.mapChildren { try rewriteType($0) }
             }
         }
@@ -57,15 +63,15 @@ extension LilaTypeChecker {
         }
 
         mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
-            switch stmt {
-            case .moduleHeader, .openDecl, .breakStmt, .continueStmt, .strictnessDirective:
-                return stmt
-            default:
-                break
-            }
-
             let mapped = try stmt.mapChildren(&self)
-            switch mapped {
+            return renameDecl(mapped)
+        }
+
+        /// Renames declaration names after children have been rewritten. Only
+        /// `where`-scope declarations carry the `oldPrefix.` qualifier; inline
+        /// declarations from function bodies are left unchanged by `rename`.
+        private func renameDecl(_ stmt: LilaStmt) -> LilaStmt {
+            switch stmt {
             case .letDecl(let vis, let name, let t, let v):
                 return .letDecl(visibility: vis, name: rename(name), type: t, value: v)
             case .funcDecl(let vis, let ann, let isCt, let name, let tp, let ps, let ret, let isSingleExprBody, let body, let w):
@@ -86,14 +92,28 @@ extension LilaTypeChecker {
                 return .genericAliasDecl(visibility: vis, name: rename(name), typeParams: tp, targetType: targetType)
             case .typespecDecl(let vis, let name, let isSealed, let tp, let perm, let body):
                 return .typespecDecl(visibility: vis, name: rename(name), isSealed: isSealed, typeParams: tp, permittedTypes: perm?.map(rename), body: body)
-            default:
-                return mapped
+            // Remaining statements carry no `where`-scope declaration name of
+            // their own; all child references were rewritten by `mapChildren`.
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+                 .openDecl, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .ifElse, .whileLoop, .forLoop,
+                 .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+                 .returnStmt, .block, .matchStmt, .comptimeBlock,
+                 .closureDecl, .stmtWithWhere, .expr:
+                return stmt
             }
         }
 
         mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
             let mapped = try expr.mapChildren(&self)
-            switch mapped {
+            return renameReferences(mapped)
+        }
+
+        /// Renames `where`-scoped references after child expressions and types
+        /// have been rewritten. Extracted from `rewriteExpr` to keep the
+        /// recursive dispatcher frame small under `-Onone`.
+        private func renameReferences(_ expr: LilaExpr) -> LilaExpr {
+            switch expr {
             case .variable(let name):
                 return .variable(rename(name))
             case .functionRef(let name):
@@ -114,8 +134,18 @@ extension LilaTypeChecker {
                 return .createInvocation(functionName: rename(fnName), args: args, movedVars: moved)
             case .tryExpr(let inner, let target):
                 return .tryExpr(inner, targetResultType: target.map(rename))
-            default:
-                return mapped
+            // All other expressions carry no `where`-prefixed name of their
+            // own; child expressions/types were rewritten by `mapChildren`.
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+                 .numericConvert, .string, .boolean, .selfRef, .unary,
+                 .binary, .memberAccess, .methodCall, .callValue,
+                 .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess,
+                 .rangeExpr, .rangeSlice, .intrinsicCall, .constructBuffer,
+                 .comptimeExpr, .compileError, .reflectCall, .take,
+                 .mutBorrow, .allocPointer, .convertPointer, .invocation,
+                 .closureExpr, .loweredClosure, .optionalTake:
+                return expr
             }
         }
     }

@@ -65,10 +65,7 @@ extension LilaASTRewriter {
     }
 
     public mutating func rewriteTypespecRef(_ ref: LilaTypespecRef) throws -> LilaTypespecRef {
-        LilaTypespecRef(
-            name: ref.name,
-            typeArgs: try ref.typeArgs.map { try rewriteType($0) }
-        )
+        LilaTypespecRef(name: ref.name, typeArgs: try rewriteTypes(ref.typeArgs))
     }
 
     public mutating func rewriteTypespecExpr(_ expr: LilaTypespecExpr) throws -> LilaTypespecExpr {
@@ -78,35 +75,9 @@ extension LilaASTRewriter {
     public mutating func defaultRewriteTypespecExpr(_ expr: LilaTypespecExpr) throws -> LilaTypespecExpr {
         switch expr {
         case .named(let name, let args):
-            return .named(name: name, typeArgs: try args.map { try rewriteType($0) })
+            return .named(name: name, typeArgs: try rewriteTypes(args))
         case .behavioral(let members):
-            let mappedMembers: [LilaTypespecMember] = try members.map { member in
-                switch member {
-                case .method(let annotations, let isMutating, let name, let params, let returnType):
-                    return .method(
-                        annotations: annotations,
-                        isMutating: isMutating,
-                        name: name,
-                        params: try params.map { try rewriteParam($0) },
-                        returnType: try rewriteType(returnType)
-                    )
-                case .field(let isMutable, let name, let type):
-                    return .field(isMutable: isMutable, name: name, type: try rewriteType(type))
-                case .operatorReq(let annotations, let op, let params, let returnType):
-                    return .operatorReq(
-                        annotations: annotations,
-                        op: op,
-                        params: try params.map { try rewriteParam($0) },
-                        returnType: try rewriteType(returnType)
-                    )
-                case .associatedType(let name, let constraint):
-                    return .associatedType(
-                        name: name,
-                        constraint: try constraint.map { try rewriteTypespecExpr($0) }
-                    )
-                }
-            }
-            return .behavioral(members: mappedMembers)
+            return .behavioral(members: try rewriteTypespecMembers(members))
         case .intersection(let lhs, let rhs):
             return .intersection(try rewriteTypespecExpr(lhs), try rewriteTypespecExpr(rhs))
         case .union(let lhs, let rhs):
@@ -115,6 +86,8 @@ extension LilaASTRewriter {
     }
 
     public mutating func rewriteStmts(_ stmts: [LilaStmt]) throws -> [LilaStmt] {
+        // A `nil` result from `rewriteStmt` is the rewriter's explicit request to
+        // remove that statement from its enclosing list, not a swallowed error.
         try stmts.compactMap { try rewriteStmt($0) }
     }
 
@@ -161,7 +134,7 @@ extension LilaASTRewriter {
         LilaObjectInit(
             annotations: initDecl.annotations,
             visibility: initDecl.visibility,
-            params: try initDecl.params.map { try rewriteParam($0) },
+            params: try rewriteParams(initDecl.params),
             body: try rewriteStmts(initDecl.body),
             whereDecls: try rewriteStmts(initDecl.whereDecls),
             docComment: initDecl.docComment
@@ -182,7 +155,7 @@ extension LilaASTRewriter {
             visibility: method.visibility,
             isMutating: method.isMutating,
             name: method.name,
-            params: try method.params.map { try rewriteParam($0) },
+            params: try rewriteParams(method.params),
             returnType: try rewriteType(method.returnType),
             isSingleExprBody: method.isSingleExprBody,
             body: try rewriteStmts(method.body),
@@ -196,13 +169,107 @@ extension LilaASTRewriter {
             annotations: opDecl.annotations,
             visibility: opDecl.visibility,
             op: opDecl.op,
-            params: try opDecl.params.map { try rewriteParam($0) },
+            params: try rewriteParams(opDecl.params),
             returnType: try rewriteType(opDecl.returnType),
             isSingleExprBody: opDecl.isSingleExprBody,
             body: try rewriteStmts(opDecl.body),
             whereDecls: try rewriteStmts(opDecl.whereDecls),
             docComment: opDecl.docComment
         )
+    }
+
+    // MARK: - Shared Child Mapping Helpers
+
+    // These one-line list mappers keep the recursive `mapChildren` dispatchers
+    // (and the declaration helpers above) free of repeated `map { try ... }`
+    // closures, so a child-mapping rule only needs to change in one place.
+
+    fileprivate mutating func rewriteTypeParams(_ typeParams: [LilaTypeParam]) throws -> [LilaTypeParam] {
+        try typeParams.map { try rewriteTypeParam($0) }
+    }
+
+    fileprivate mutating func rewriteParams(_ params: [LilaParam]) throws -> [LilaParam] {
+        try params.map { try rewriteParam($0) }
+    }
+
+    fileprivate mutating func rewriteCallArgs(_ args: [LilaCallArg]) throws -> [LilaCallArg] {
+        try args.map { try rewriteCallArg($0) }
+    }
+
+    fileprivate mutating func rewriteExprs(_ exprs: [LilaExpr]) throws -> [LilaExpr] {
+        try exprs.map { try rewriteExpr($0) }
+    }
+
+    fileprivate mutating func rewriteTypes(_ types: [LilaType]) throws -> [LilaType] {
+        try types.map { try rewriteType($0) }
+    }
+
+    fileprivate mutating func rewriteConformances(_ conformances: [LilaTypespecRef]) throws -> [LilaTypespecRef] {
+        try conformances.map { try rewriteTypespecRef($0) }
+    }
+
+    fileprivate mutating func rewriteObjectMethods(_ methods: [LilaObjectMethod]) throws -> [LilaObjectMethod] {
+        try methods.map { try rewriteObjectMethod($0) }
+    }
+
+    fileprivate mutating func rewriteOperatorDecls(_ operators: [LilaOperatorDecl]) throws -> [LilaOperatorDecl] {
+        try operators.map { try rewriteOperatorDecl($0) }
+    }
+
+    fileprivate mutating func rewriteStructFields(_ fields: [LilaStructField]) throws -> [LilaStructField] {
+        try fields.map { try rewriteStructField($0) }
+    }
+
+    /// Shared by struct declarations and union variant fields so both positions
+    /// rewrite a field's type identically.
+    fileprivate mutating func rewriteStructField(_ field: LilaStructField) throws -> LilaStructField {
+        LilaStructField(name: field.name, type: try rewriteType(field.type))
+    }
+
+    fileprivate mutating func rewriteAssociatedTypes(
+        _ bindings: [LilaAssociatedTypeBinding]
+    ) throws -> [LilaAssociatedTypeBinding] {
+        try bindings.map { try rewriteAssociatedTypeBinding($0) }
+    }
+
+    /// Shared by union and object declarations, which both carry associated-type bindings.
+    fileprivate mutating func rewriteAssociatedTypeBinding(
+        _ binding: LilaAssociatedTypeBinding
+    ) throws -> LilaAssociatedTypeBinding {
+        LilaAssociatedTypeBinding(name: binding.name, type: try rewriteType(binding.type))
+    }
+
+    fileprivate mutating func rewriteTypespecMembers(_ members: [LilaTypespecMember]) throws -> [LilaTypespecMember] {
+        try members.map { try rewriteTypespecMember($0) }
+    }
+
+    /// Behavioral-typespec member mapping, extracted from
+    /// `defaultRewriteTypespecExpr` to keep that recursive frame small.
+    fileprivate mutating func rewriteTypespecMember(_ member: LilaTypespecMember) throws -> LilaTypespecMember {
+        switch member {
+        case .method(let annotations, let isMutating, let name, let params, let returnType):
+            return .method(
+                annotations: annotations,
+                isMutating: isMutating,
+                name: name,
+                params: try rewriteParams(params),
+                returnType: try rewriteType(returnType)
+            )
+        case .field(let isMutable, let name, let type):
+            return .field(isMutable: isMutable, name: name, type: try rewriteType(type))
+        case .operatorReq(let annotations, let op, let params, let returnType):
+            return .operatorReq(
+                annotations: annotations,
+                op: op,
+                params: try rewriteParams(params),
+                returnType: try rewriteType(returnType)
+            )
+        case .associatedType(let name, let constraint):
+            return .associatedType(
+                name: name,
+                constraint: try constraint.map { try rewriteTypespecExpr($0) }
+            )
+        }
     }
 }
 
@@ -273,14 +340,7 @@ extension LilaStmt {
             }
 
         case .unionDecl(_, _, _, _, _, _, _, let methods, let operators):
-            for method in methods {
-                try visitor.walk(method.body)
-                try visitor.walk(method.whereDecls)
-            }
-            for opDecl in operators {
-                try visitor.walk(opDecl.body)
-                try visitor.walk(opDecl.whereDecls)
-            }
+            try walkMethodsAndOperators(&visitor, methods: methods, operators: operators)
 
         case .matchStmt(let subject, let arms):
             try visitor.walk(subject)
@@ -292,28 +352,15 @@ extension LilaStmt {
             }
 
         case .objectDecl(_, _, _, _, _, _, _, _, _, let fields, let initializer, let deinitDecl, let methods, let operators, let whereDecls):
-            for field in fields {
-                if let defaultValue = field.defaultValue {
-                    try visitor.walk(defaultValue)
-                }
-            }
-            if let initializer {
-                try visitor.walk(initializer.body)
-                try visitor.walk(initializer.whereDecls)
-            }
-            if let deinitDecl {
-                try visitor.walk(deinitDecl.body)
-                try visitor.walk(deinitDecl.whereDecls)
-            }
-            for method in methods {
-                try visitor.walk(method.body)
-                try visitor.walk(method.whereDecls)
-            }
-            for opDecl in operators {
-                try visitor.walk(opDecl.body)
-                try visitor.walk(opDecl.whereDecls)
-            }
-            try visitor.walk(whereDecls)
+            try walkObjectDeclChildren(
+                &visitor,
+                fields: fields,
+                initializer: initializer,
+                deinitDecl: deinitDecl,
+                methods: methods,
+                operators: operators,
+                whereDecls: whereDecls
+            )
 
         case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
             try visitor.walk(body)
@@ -335,6 +382,8 @@ extension LilaStmt {
             return self
 
         case .documented(let doc, let inner):
+            // `mapChildren` must return a statement, so a rewriter that removes the
+            // wrapped statement leaves an empty block rather than dropping the docs.
             guard let mapped = try rewriter.rewriteStmt(inner) else {
                 return .block([])
             }
@@ -425,8 +474,8 @@ extension LilaStmt {
                 annotations: annotations,
                 isComptime: isComptime,
                 name: name,
-                typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
-                params: try params.map { try rewriter.rewriteParam($0) },
+                typeParams: try rewriter.rewriteTypeParams(typeParams),
+                params: try rewriter.rewriteParams(params),
                 returnType: try rewriter.rewriteType(returnType),
                 isSingleExprBody: isSingleExprBody,
                 body: try rewriter.rewriteStmts(body),
@@ -447,9 +496,9 @@ extension LilaStmt {
                 visibility: visibility,
                 isLocal: isLocal,
                 name: name,
-                typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
-                conformances: try conformances.map { try rewriter.rewriteTypespecRef($0) },
-                fields: try fields.map { LilaStructField(name: $0.name, type: try rewriter.rewriteType($0.type)) },
+                typeParams: try rewriter.rewriteTypeParams(typeParams),
+                conformances: try rewriter.rewriteConformances(conformances),
+                fields: try rewriter.rewriteStructFields(fields),
                 deinitBody: try deinitBody.map { try rewriter.rewriteStmts($0) }
             )
 
@@ -458,19 +507,17 @@ extension LilaStmt {
                 visibility: visibility,
                 annotations: annotations,
                 name: name,
-                typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
-                conformances: try conformances.map { try rewriter.rewriteTypespecRef($0) },
-                variants: try variants.map { v in
+                typeParams: try rewriter.rewriteTypeParams(typeParams),
+                conformances: try rewriter.rewriteConformances(conformances),
+                variants: try variants.map { variant in
                     LilaUnionVariant(
-                        name: v.name,
-                        fields: try v.fields.map { LilaStructField(name: $0.name, type: try rewriter.rewriteType($0.type)) }
+                        name: variant.name,
+                        fields: try rewriter.rewriteStructFields(variant.fields)
                     )
                 },
-                associatedTypes: try associatedTypes.map {
-                    LilaAssociatedTypeBinding(name: $0.name, type: try rewriter.rewriteType($0.type))
-                },
-                methods: try methods.map { try rewriter.rewriteObjectMethod($0) },
-                operators: try operators.map { try rewriter.rewriteOperatorDecl($0) }
+                associatedTypes: try rewriter.rewriteAssociatedTypes(associatedTypes),
+                methods: try rewriter.rewriteObjectMethods(methods),
+                operators: try rewriter.rewriteOperatorDecls(operators)
             )
 
         case .matchStmt(let subject, let arms):
@@ -493,16 +540,14 @@ extension LilaStmt {
                 isIsolated: isIsolated,
                 isLocal: isLocal,
                 name: name,
-                typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
-                conformances: try conformances.map { try rewriter.rewriteTypespecRef($0) },
-                associatedTypes: try associatedTypes.map {
-                    LilaAssociatedTypeBinding(name: $0.name, type: try rewriter.rewriteType($0.type))
-                },
+                typeParams: try rewriter.rewriteTypeParams(typeParams),
+                conformances: try rewriter.rewriteConformances(conformances),
+                associatedTypes: try rewriter.rewriteAssociatedTypes(associatedTypes),
                 fields: try fields.map { try rewriter.rewriteObjectField($0) },
                 initializer: try initializer.map { try rewriter.rewriteObjectInit($0) },
                 deinitDecl: try deinitDecl.map { try rewriter.rewriteObjectDeinit($0) },
-                methods: try methods.map { try rewriter.rewriteObjectMethod($0) },
-                operators: try operators.map { try rewriter.rewriteOperatorDecl($0) },
+                methods: try rewriter.rewriteObjectMethods(methods),
+                operators: try rewriter.rewriteOperatorDecls(operators),
                 whereDecls: try rewriter.rewriteStmts(whereDecls)
             )
 
@@ -511,7 +556,7 @@ extension LilaStmt {
                 visibility: visibility,
                 name: name,
                 underlyingType: try rewriter.rewriteType(underlyingType),
-                conformances: try conformances.map { try rewriter.rewriteTypespecRef($0) }
+                conformances: try rewriter.rewriteConformances(conformances)
             )
 
         case .aliasTypeDecl(let visibility, let name, let targetType):
@@ -525,7 +570,7 @@ extension LilaStmt {
             return .genericAliasDecl(
                 visibility: visibility,
                 name: name,
-                typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
+                typeParams: try rewriter.rewriteTypeParams(typeParams),
                 targetType: try rewriter.rewriteType(targetType)
             )
 
@@ -534,7 +579,7 @@ extension LilaStmt {
                 visibility: visibility,
                 name: name,
                 isSealed: isSealed,
-                typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
+                typeParams: try rewriter.rewriteTypeParams(typeParams),
                 permittedTypes: permittedTypes,
                 body: try body.map { try rewriter.rewriteTypespecExpr($0) }
             )
@@ -544,7 +589,7 @@ extension LilaStmt {
                 annotations: annotations,
                 name: name,
                 captures: captures,
-                params: try params.map { try rewriter.rewriteParam($0) },
+                params: try rewriter.rewriteParams(params),
                 returnType: try returnType.map { try rewriter.rewriteType($0) },
                 isSingleExprBody: isSingleExprBody,
                 body: try rewriter.rewriteStmts(body),
@@ -552,6 +597,7 @@ extension LilaStmt {
             )
 
         case .stmtWithWhere(let inner, let whereDecls):
+            // A removed inner statement takes its scoped `where` declarations with it.
             guard let mapped = try rewriter.rewriteStmt(inner) else {
                 return .block([])
             }
@@ -560,6 +606,50 @@ extension LilaStmt {
         case .expr(let expr):
             return .expr(try rewriter.rewriteExpr(expr))
         }
+    }
+
+    /// Walks the member bodies shared by union and object declarations.
+    private func walkMethodsAndOperators(
+        _ visitor: inout some LilaASTVisitor,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl]
+    ) throws {
+        for method in methods {
+            try visitor.walk(method.body)
+            try visitor.walk(method.whereDecls)
+        }
+        for opDecl in operators {
+            try visitor.walk(opDecl.body)
+            try visitor.walk(opDecl.whereDecls)
+        }
+    }
+
+    /// Walks object-specific children: field defaults, initializer/deinit bodies and
+    /// `where` declarations. Extracted so the recursive `walkChildren` frame stays small.
+    private func walkObjectDeclChildren(
+        _ visitor: inout some LilaASTVisitor,
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt]
+    ) throws {
+        for field in fields {
+            if let defaultValue = field.defaultValue {
+                try visitor.walk(defaultValue)
+            }
+        }
+        if let initializer {
+            try visitor.walk(initializer.body)
+            try visitor.walk(initializer.whereDecls)
+        }
+        if let deinitDecl {
+            try visitor.walk(deinitDecl.body)
+            try visitor.walk(deinitDecl.whereDecls)
+        }
+        try walkMethodsAndOperators(&visitor, methods: methods, operators: operators)
+        try visitor.walk(whereDecls)
     }
 }
 
@@ -676,13 +766,13 @@ extension LilaExpr {
             return .binary(op: op, lhs: try rewriter.rewriteExpr(lhs), rhs: try rewriter.rewriteExpr(rhs))
 
         case .call(let name, let args):
-            return .call(name: name, args: try args.map { try rewriter.rewriteCallArg($0) })
+            return .call(name: name, args: try rewriter.rewriteCallArgs(args))
 
         case .genericCall(let name, let typeArgs, let args):
             return .genericCall(
                 name: name,
-                typeArgs: try typeArgs.map { try rewriter.rewriteType($0) },
-                args: try args.map { try rewriter.rewriteCallArg($0) }
+                typeArgs: try rewriter.rewriteTypes(typeArgs),
+                args: try rewriter.rewriteCallArgs(args)
             )
 
         case .memberAccess(let target, let member):
@@ -692,19 +782,19 @@ extension LilaExpr {
             return .methodCall(
                 target: try rewriter.rewriteExpr(target),
                 method: method,
-                args: try args.map { try rewriter.rewriteCallArg($0) }
+                args: try rewriter.rewriteCallArgs(args)
             )
 
         case .callValue(let callee, let args):
             return .callValue(
                 callee: try rewriter.rewriteExpr(callee),
-                args: try args.map { try rewriter.rewriteCallArg($0) }
+                args: try rewriter.rewriteCallArgs(args)
             )
 
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
             return .qualifiedVariant(
                 typeName: typeName,
-                typeArgs: try typeArgs.map { try rewriter.rewriteType($0) },
+                typeArgs: try rewriter.rewriteTypes(typeArgs),
                 variant: variant,
                 args: try args?.map { try rewriter.rewriteCallArg($0) }
             )
@@ -720,14 +810,14 @@ extension LilaExpr {
             return .constructUnion(
                 typeName: typeName,
                 variant: variant,
-                args: try args.map { try rewriter.rewriteCallArg($0) }
+                args: try rewriter.rewriteCallArgs(args)
             )
 
         case .arrayLiteral(let elems):
-            return .arrayLiteral(try elems.map { try rewriter.rewriteExpr($0) })
+            return .arrayLiteral(try rewriter.rewriteExprs(elems))
 
         case .unopenedArrayLiteral(let elems):
-            return .unopenedArrayLiteral(try elems.map { try rewriter.rewriteExpr($0) })
+            return .unopenedArrayLiteral(try rewriter.rewriteExprs(elems))
 
         case .subscriptAccess(let target, let index):
             return .subscriptAccess(target: try rewriter.rewriteExpr(target), index: try rewriter.rewriteExpr(index))
@@ -750,12 +840,12 @@ extension LilaExpr {
         case .intrinsicCall(let name, let typeArgs, let args):
             return .intrinsicCall(
                 name: name,
-                typeArgs: try typeArgs.map { try rewriter.rewriteType($0) },
-                args: try args.map { try rewriter.rewriteExpr($0) }
+                typeArgs: try rewriter.rewriteTypes(typeArgs),
+                args: try rewriter.rewriteExprs(args)
             )
 
         case .constructBuffer(let elements, let capacity):
-            return .constructBuffer(elements: try elements.map { try rewriter.rewriteExpr($0) }, capacity: capacity)
+            return .constructBuffer(elements: try rewriter.rewriteExprs(elements), capacity: capacity)
 
         case .constructObjectDirect(let typeName, let fields):
             return .constructObjectDirect(
@@ -773,7 +863,7 @@ extension LilaExpr {
             return .reflectCall(
                 method: method,
                 targetType: try targetType.map { try rewriter.rewriteType($0) },
-                args: try args.map { try rewriter.rewriteExpr($0) }
+                args: try rewriter.rewriteExprs(args)
             )
 
         case .take(let inner):
@@ -794,7 +884,7 @@ extension LilaExpr {
         case .createInvocation(let functionName, let args, let movedVars):
             return .createInvocation(
                 functionName: functionName,
-                args: try args.map { try rewriter.rewriteExpr($0) },
+                args: try rewriter.rewriteExprs(args),
                 movedVars: movedVars
             )
 
@@ -805,7 +895,7 @@ extension LilaExpr {
             return .closureExpr(
                 annotations: annotations,
                 captures: captures,
-                params: try params.map { try rewriter.rewriteParam($0) },
+                params: try rewriter.rewriteParams(params),
                 returnType: try returnType.map { try rewriter.rewriteType($0) },
                 isSingleExprBody: isSingleExprBody,
                 body: try rewriter.rewriteStmts(body)
@@ -824,7 +914,7 @@ extension LilaExpr {
                 name: name,
                 annotations: annotations,
                 captures: mappedCaptures,
-                params: try params.map { try rewriter.rewriteParam($0) },
+                params: try rewriter.rewriteParams(params),
                 returnType: try rewriter.rewriteType(returnType),
                 body: try rewriter.rewriteStmts(body)
             )

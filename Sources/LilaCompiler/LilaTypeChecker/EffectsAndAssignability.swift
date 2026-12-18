@@ -5,6 +5,296 @@
 
 import Foundation
 
+private struct PublicSignatureVisibilityChecker {
+    let tree: LilaModuleTree
+    let env: LilaTypeEnv
+    let topScope: LilaTypeScope
+    let canonicalAliasTargets: [String: String]
+
+    func verifyAllDeclarations() throws {
+        let visibilityEntries: [(canonicalName: String, info: DeclVisibilityInfo)]
+        if let symbolIndex = env.symbolIndex {
+            visibilityEntries = symbolIndex.allPublicOrPrivateVisibilityEntries()
+        } else {
+            visibilityEntries = tree.declVisibilityMap
+                .filter { $0.value.visibility == .public || $0.value.visibility == .private }
+                .map { (canonicalName: $0.key, info: $0.value) }
+                .sorted { $0.canonicalName < $1.canonicalName }
+        }
+        for (canon, info) in visibilityEntries {
+            let required = tree.effectiveVisibility(
+                owner: info.ownerModule,
+                visibility: info.visibility,
+                fileID: info.fileID
+            )
+            if let fn = topScope.functions[canon] {
+                try checkFunction(fn, canon: canon, required: required)
+            } else if let binding = topScope.variables[canon] {
+                try checkType(binding.type, inDecl: canon, required: required)
+            } else if let st = topScope.structs[canon] {
+                try checkStruct(st, canon: canon, required: required)
+            } else if let u = topScope.unions[canon] {
+                try checkUnion(u, canon: canon, required: required)
+            } else if let obj = topScope.objects[canon] {
+                try checkObject(obj, canon: canon, required: required)
+            } else if let nt = topScope.newtypes[canon] {
+                try checkNewtype(nt, canon: canon, required: required)
+            } else if let ts = topScope.typespecs[canon] {
+                try checkTypespec(ts, canon: canon, required: required)
+            } else if let aliasType = topScope.typeAliases[canon] {
+                try checkType(aliasType, inDecl: canon, required: required)
+            } else if let ga = topScope.genericAliases[canon] {
+                try checkGenericAlias(ga, canon: canon, required: required)
+            } else if let tsTarget = topScope.typespecAliases[canon] {
+                try checkType(.custom(tsTarget), inDecl: canon, required: required)
+            } else if topScope.functionAliases[canon] != nil, let targetCanon = canonicalAliasTargets[canon] {
+                try checkType(.custom(targetCanon), inDecl: canon, required: required)
+            } else if let gfa = topScope.genericFunctionAliases[canon] {
+                try checkGenericFunctionAlias(gfa, canon: canon, required: required)
+            }
+        }
+    }
+
+    private func checkType(
+        _ type: LilaType,
+        inDecl declName: String,
+        required: EffectiveVisibility,
+        ignoredTypeParams: Set<String> = []
+    ) throws {
+        switch type {
+        case .custom(let typeName):
+            if ignoredTypeParams.contains(typeName) {
+                return
+            }
+            if let info = env.symbolIndex?.visibility(forCanonical: typeName) ?? tree.declVisibilityMap[typeName] {
+                let typeEff = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
+                if !tree.isEffectiveVisibility(typeEff, atLeastAsWideAs: required) {
+                    throw LilaCompileError.publicSignatureExposesLessVisibleType(declaration: declName, type: typeName)
+                }
+            }
+        case .generic(let baseName, _):
+            try checkType(.custom(baseName), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            break
+        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated:
+            try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
+        }
+    }
+
+    private func checkTypespecRef(
+        _ ref: LilaTypespecRef,
+        inDecl declName: String,
+        required: EffectiveVisibility,
+        ignoredTypeParams: Set<String> = []
+    ) throws {
+        try checkType(.custom(ref.name), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+        for arg in ref.typeArgs {
+            try checkType(arg, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+        }
+    }
+
+    private func associatedTypeNames(in expr: LilaTypespecExpr) -> Set<String> {
+        switch expr {
+        case .named:
+            return []
+        case .behavioral(let members):
+            var names = Set<String>()
+            for member in members {
+                if case .associatedType(let name, _) = member {
+                    names.insert(name)
+                }
+            }
+            return names
+        case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
+            return associatedTypeNames(in: lhs).union(associatedTypeNames(in: rhs))
+        }
+    }
+
+    private func checkTypespecExpr(
+        _ expr: LilaTypespecExpr,
+        inDecl declName: String,
+        required: EffectiveVisibility,
+        ignoredTypeParams: Set<String> = []
+    ) throws {
+        switch expr {
+        case .named(let name, let args):
+            try checkType(.custom(name), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            for arg in args {
+                try checkType(arg, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            }
+        case .behavioral(let members):
+            for member in members {
+                switch member {
+                case .associatedType(_, let constraint):
+                    if let constraint {
+                        try checkTypespecExpr(constraint, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                    }
+                case .field(_, _, let type):
+                    try checkType(type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                case .method(_, _, _, let params, let returnType):
+                    for param in params {
+                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                    }
+                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                case .operatorReq(_, _, let params, let returnType):
+                    for param in params {
+                        try checkType(param.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                    }
+                    try checkType(returnType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+                }
+            }
+        case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
+            try checkTypespecExpr(lhs, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            try checkTypespecExpr(rhs, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+        }
+    }
+
+    private func checkTypeParams(
+        _ params: [LilaTypeParam],
+        inDecl declName: String,
+        required: EffectiveVisibility,
+        ignoredTypeParams: Set<String>
+    ) throws {
+        for typeParam in params {
+            if let constraint = typeParam.constraint {
+                try checkTypespecExpr(constraint, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            }
+            if let comptimeType = typeParam.comptimeType {
+                try checkType(comptimeType, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
+            }
+        }
+    }
+
+    private func checkFunction(_ fn: CheckedFunctionSig, canon: String, required: EffectiveVisibility) throws {
+        let ignored = Set(fn.typeParams.map(\.name))
+        try checkTypeParams(fn.typeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        for param in fn.params {
+            try checkType(param.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        try checkType(fn.returnType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+    }
+
+    private func checkStruct(_ st: CheckedStructDef, canon: String, required: EffectiveVisibility) throws {
+        let ignored = Set(st.typeParams.map(\.name))
+        try checkTypeParams(st.typeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        for conformance in st.conformances {
+            try checkTypespecRef(conformance, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for field in st.fields {
+            try checkType(field.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+    }
+
+    private func checkUnion(_ union: CheckedUnionDef, canon: String, required: EffectiveVisibility) throws {
+        let ignored = Set(union.typeParams.map(\.name)).union(union.associatedTypes.keys)
+        try checkTypeParams(union.typeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        for conformance in union.conformances {
+            try checkTypespecRef(conformance, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for (_, assocType) in union.associatedTypes {
+            try checkType(assocType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for variant in union.variants {
+            for field in variant.fields {
+                try checkType(field.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+        }
+        for method in union.rawMethods where method.visibility == .public {
+            for param in method.params {
+                try checkType(param.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+            try checkType(method.returnType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for op in union.rawOperators where op.visibility == .public {
+            for param in op.params {
+                try checkType(param.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+            try checkType(op.returnType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+    }
+
+    private func checkObject(_ object: CheckedObjectDef, canon: String, required: EffectiveVisibility) throws {
+        let ignored = Set(object.typeParams.map(\.name)).union(object.associatedTypes.keys)
+        try checkTypeParams(object.typeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        for conformance in object.conformances {
+            try checkTypespecRef(conformance, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for (_, assocType) in object.associatedTypes {
+            try checkType(assocType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for field in object.fields where field.visibility == .public {
+            try checkType(field.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        if let initDef = object.initializer, initDef.visibility == .public {
+            for param in initDef.params {
+                try checkType(param.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+        }
+        for method in object.rawMethods where method.visibility == .public {
+            for param in method.params {
+                try checkType(param.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+            try checkType(method.returnType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+        for op in object.rawOperators where op.visibility == .public {
+            for param in op.params {
+                try checkType(param.type, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+            try checkType(op.returnType, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+    }
+
+    private func checkNewtype(_ newtype: CheckedNewtypeDef, canon: String, required: EffectiveVisibility) throws {
+        try checkType(newtype.immediateUnderlying, inDecl: canon, required: required)
+        for conformance in newtype.conformances {
+            try checkTypespecRef(conformance, inDecl: canon, required: required)
+        }
+    }
+
+    private func checkTypespec(_ typespec: CheckedTypespecDef, canon: String, required: EffectiveVisibility) throws {
+        var ignored = Set(typespec.typeParams.map(\.name))
+        if let body = typespec.body {
+            ignored.formUnion(associatedTypeNames(in: body))
+        }
+        try checkTypeParams(typespec.typeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        if let permitted = typespec.permittedTypes {
+            for typeName in permitted {
+                try checkType(.custom(typeName), inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+        }
+        if let body = typespec.body {
+            try checkTypespecExpr(body, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        }
+    }
+
+    private func checkGenericAlias(_ alias: CheckedGenericAlias, canon: String, required: EffectiveVisibility) throws {
+        let ignored = Set(alias.typeParams.map(\.name))
+        try checkTypeParams(alias.typeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        try checkType(alias.target, inDecl: canon, required: required, ignoredTypeParams: ignored)
+    }
+
+    private func checkGenericFunctionAlias(
+        _ alias: CheckedGenericFunctionAlias,
+        canon: String,
+        required: EffectiveVisibility
+    ) throws {
+        let ignored = Set(alias.aliasTypeParams.map(\.name))
+        try checkType(.custom(alias.targetFunction.canonicalName), inDecl: canon, required: required, ignoredTypeParams: ignored)
+        try checkTypeParams(alias.aliasTypeParams, inDecl: canon, required: required, ignoredTypeParams: ignored)
+        for typeArg in alias.targetTypeArgs {
+            if case .constant(.function(let fnCanon)) = typeArg {
+                try checkType(.custom(fnCanon), inDecl: canon, required: required, ignoredTypeParams: ignored)
+            } else {
+                try checkType(typeArg, inDecl: canon, required: required, ignoredTypeParams: ignored)
+            }
+        }
+    }
+}
+
 extension LilaTypeChecker {
     // MARK: §3.1 Public Signature Effective-Visibility Verification
 
@@ -13,205 +303,13 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         canonicalAliasTargets: [String: String]
     ) throws {
-        let topScope = env.scopes[0]
-
-        func checkType(
-            _ type: LilaType,
-            inDecl declName: String,
-            required: EffectiveVisibility,
-            ignoredTypeParams: Set<String> = []
-        ) throws {
-            switch type {
-            case .custom(let typeName):
-                if ignoredTypeParams.contains(typeName) {
-                    return
-                }
-                if let info = env.symbolIndex?.visibility(forCanonical: typeName) ?? tree.declVisibilityMap[typeName] {
-                    let typeEff = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
-                    if !tree.isEffectiveVisibility(typeEff, atLeastAsWideAs: required) {
-                        throw LilaCompileError.publicSignatureExposesLessVisibleType(declaration: declName, type: typeName)
-                    }
-                }
-            case .generic(let baseName, _):
-                try checkType(.custom(baseName), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
-            default:
-                try type.forEachChild { try checkType($0, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
-            }
-        }
-
-        func checkTypespecRef(
-            _ ref: LilaTypespecRef,
-            inDecl declName: String,
-            required: EffectiveVisibility,
-            ignoredTypeParams: Set<String> = []
-        ) throws {
-            try checkType(.custom(ref.name), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-            for a in ref.typeArgs {
-                try checkType(a, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-            }
-        }
-
-        func associatedTypeNames(in expr: LilaTypespecExpr) -> Set<String> {
-            switch expr {
-            case .named:
-                return []
-            case .behavioral(let members):
-                var names = Set<String>()
-                for m in members {
-                    if case .associatedType(let name, _) = m {
-                        names.insert(name)
-                    }
-                }
-                return names
-            case .intersection(let l, let r), .union(let l, let r):
-                return associatedTypeNames(in: l).union(associatedTypeNames(in: r))
-            }
-        }
-
-        func checkTypespecExpr(
-            _ expr: LilaTypespecExpr,
-            inDecl declName: String,
-            required: EffectiveVisibility,
-            ignoredTypeParams: Set<String> = []
-        ) throws {
-            switch expr {
-            case .named(let name, let args):
-                try checkType(.custom(name), inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                for a in args {
-                    try checkType(a, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                }
-            case .behavioral(let members):
-                for m in members {
-                    switch m {
-                    case .associatedType(_, let c):
-                        if let c { try checkTypespecExpr(c, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
-                    case .field(_, _, let t):
-                        try checkType(t, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                    case .method(_, _, _, let params, let ret):
-                        for p in params { try checkType(p.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
-                        try checkType(ret, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                    case .operatorReq(_, _, let params, let ret):
-                        for p in params { try checkType(p.type, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams) }
-                        try checkType(ret, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                    }
-                }
-            case .intersection(let l, let r), .union(let l, let r):
-                try checkTypespecExpr(l, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                try checkTypespecExpr(r, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-            }
-        }
-
-        func checkTypeParams(
-            _ params: [LilaTypeParam],
-            inDecl declName: String,
-            required: EffectiveVisibility,
-            ignoredTypeParams: Set<String>
-        ) throws {
-            for tp in params {
-                if let c = tp.constraint {
-                    try checkTypespecExpr(c, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                }
-                if let ct = tp.comptimeType {
-                    try checkType(ct, inDecl: declName, required: required, ignoredTypeParams: ignoredTypeParams)
-                }
-            }
-        }
-
-        let visibilityEntries = env.symbolIndex?.allPublicOrPrivateVisibilityEntries()
-            ?? tree.declVisibilityMap.compactMap { ($0.value.visibility == .public || $0.value.visibility == .private) ? ($0.key, $0.value) : nil }
-        for (canon, info) in visibilityEntries {
-            let req = tree.effectiveVisibility(owner: info.ownerModule, visibility: info.visibility, fileID: info.fileID)
-
-            if let fn = topScope.functions[canon] {
-                let ignored = Set(fn.typeParams.map(\.name))
-                try checkTypeParams(fn.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                for p in fn.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                try checkType(fn.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
-            } else if let binding = topScope.variables[canon] {
-                try checkType(binding.type, inDecl: canon, required: req)
-            } else if let st = topScope.structs[canon] {
-                let ignored = Set(st.typeParams.map(\.name))
-                try checkTypeParams(st.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                for c in st.conformances { try checkTypespecRef(c, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                for f in st.fields { try checkType(f.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-            } else if let u = topScope.unions[canon] {
-                let ignored = Set(u.typeParams.map(\.name)).union(u.associatedTypes.keys)
-                try checkTypeParams(u.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                for c in u.conformances { try checkTypespecRef(c, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                for (_, assocT) in u.associatedTypes {
-                    try checkType(assocT, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-                for v in u.variants {
-                    for f in v.fields { try checkType(f.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                }
-                for m in u.rawMethods where m.visibility == .public {
-                    for p in m.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                    try checkType(m.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-                for op in u.rawOperators where op.visibility == .public {
-                    for p in op.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                    try checkType(op.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-            } else if let obj = topScope.objects[canon] {
-                let ignored = Set(obj.typeParams.map(\.name)).union(obj.associatedTypes.keys)
-                try checkTypeParams(obj.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                for c in obj.conformances { try checkTypespecRef(c, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                for (_, assocT) in obj.associatedTypes {
-                    try checkType(assocT, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-                for f in obj.fields where f.visibility == .public {
-                    try checkType(f.type, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-                if let initDef = obj.initializer, initDef.visibility == .public {
-                    for p in initDef.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                }
-                for m in obj.rawMethods where m.visibility == .public {
-                    for p in m.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                    try checkType(m.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-                for op in obj.rawOperators where op.visibility == .public {
-                    for p in op.params { try checkType(p.type, inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                    try checkType(op.returnType, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-            } else if let nt = topScope.newtypes[canon] {
-                try checkType(nt.immediateUnderlying, inDecl: canon, required: req)
-                for c in nt.conformances { try checkTypespecRef(c, inDecl: canon, required: req) }
-            } else if let ts = topScope.typespecs[canon] {
-                var ignored = Set(ts.typeParams.map(\.name))
-                if let body = ts.body {
-                    ignored.formUnion(associatedTypeNames(in: body))
-                }
-                try checkTypeParams(ts.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                if let permitted = ts.permittedTypes {
-                    for pName in permitted { try checkType(.custom(pName), inDecl: canon, required: req, ignoredTypeParams: ignored) }
-                }
-                if let body = ts.body {
-                    try checkTypespecExpr(body, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                }
-            } else if let aliasType = topScope.typeAliases[canon] {
-                try checkType(aliasType, inDecl: canon, required: req)
-            } else if let ga = topScope.genericAliases[canon] {
-                let ignored = Set(ga.typeParams.map(\.name))
-                try checkTypeParams(ga.typeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                try checkType(ga.target, inDecl: canon, required: req, ignoredTypeParams: ignored)
-            } else if let tsTarget = topScope.typespecAliases[canon] {
-                try checkType(.custom(tsTarget), inDecl: canon, required: req)
-            } else if topScope.functionAliases[canon] != nil, let targetCanon = canonicalAliasTargets[canon] {
-                try checkType(.custom(targetCanon), inDecl: canon, required: req)
-            } else if let gfa = topScope.genericFunctionAliases[canon] {
-                let ignored = Set(gfa.aliasTypeParams.map(\.name))
-                try checkType(.custom(gfa.targetFunction.canonicalName), inDecl: canon, required: req, ignoredTypeParams: ignored)
-                try checkTypeParams(gfa.aliasTypeParams, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                for ta in gfa.targetTypeArgs {
-                    if case .constant(.function(let fnCanon)) = ta {
-                        try checkType(.custom(fnCanon), inDecl: canon, required: req, ignoredTypeParams: ignored)
-                    } else {
-                        try checkType(ta, inDecl: canon, required: req, ignoredTypeParams: ignored)
-                    }
-                }
-            }
-        }
+        let checker = PublicSignatureVisibilityChecker(
+            tree: tree,
+            env: env,
+            topScope: env.scopes[0],
+            canonicalAliasTargets: canonicalAliasTargets
+        )
+        try checker.verifyAllDeclarations()
     }
 
     // MARK: Side-Effect, Purity & Type Assignability Helpers
@@ -380,7 +478,7 @@ extension LilaTypeChecker {
                         "'@lifetime(...)' on '\(callableName)' references unknown parameter '\(src.paramName)'"
                     )
                 }
-                if let pk = param.type.pointerKind, pk == .multiple(isMutable: true) {
+                if let pk = param.type.pointerKind, pk.isLink {
                     throw LilaCompileError.pointerError("'@lifetime(...)' on '\(callableName)' cannot reference '\(pk.modifierDescription)' parameter '\(src.paramName)'"
                     )
                 }
@@ -543,7 +641,12 @@ extension LilaTypeChecker {
         case .generic(let base, _):
             if names.contains(base) { return base }
             guard visited.insert(type).inserted else { return nil }
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .constant, .reflectDescriptor, .inferred:
+            return nil
+        case .pointer, .localComposite, .buffer, .function, .invocation, .threadHandle, .associated:
             break
         }
         var found: String? = nil
@@ -585,7 +688,10 @@ extension LilaTypeChecker {
                 return .descend([pointee])
             case .invocation(let ret, _, _), .threadHandle(let ret):
                 return .descend([ret])
-            default:
+            case .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void,
+                 .selfType, .constant, .reflectDescriptor, .localComposite, .function, .associated, .inferred:
                 return .skip
             }
         } ?? false
@@ -600,6 +706,48 @@ extension LilaTypeChecker {
             .union(ws.genericAliases.keys)
     }
 
+    /// Traverses every member signature of a restricted object in the canonical order used for
+    /// diagnostics. `checkImplicitInitField` is invoked for every field when no explicit initializer
+    /// exists, after public field signatures have already been checked.
+    private static func forEachRestrictedObjectMemberSignature(
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        associatedTypes: [(name: String, type: LilaType)],
+        checkSignature: (LilaType, String) throws -> Void,
+        checkImplicitInitField: (LilaObjectField, LilaType) throws -> Void
+    ) rethrows {
+        for (assocName, assocType) in associatedTypes {
+            try checkSignature(assocType, "type \(assocName)")
+        }
+        for field in fields where field.visibility == .public {
+            try checkSignature(field.type, "field \(field.name)")
+        }
+        if initializer == nil {
+            for field in fields {
+                try checkImplicitInitField(field, field.type)
+            }
+        }
+        if let initDef = initializer {
+            for param in initDef.params {
+                try checkSignature(param.type, "init(\(param.name))")
+            }
+        }
+        for method in methods where method.visibility != .isolated {
+            for param in method.params {
+                try checkSignature(param.type, "fn \(method.name)(\(param.name))")
+            }
+            try checkSignature(method.returnType, "fn \(method.name) return type")
+        }
+        for op in operators {
+            for param in op.params {
+                try checkSignature(param.type, "operator \(op.op.rawValue)(\(param.name))")
+            }
+            try checkSignature(op.returnType, "operator \(op.op.rawValue) return type")
+        }
+    }
+
     static func validateObjectWhereVisibilityAndInitRules(
         objectName: String,
         privateWhereTypes: Set<String>,
@@ -610,47 +758,30 @@ extension LilaTypeChecker {
         operators: [LilaOperatorDecl]
     ) throws {
         guard !privateWhereTypes.isEmpty else { return }
-        func checkNonIsolatedSig(_ t: LilaType, memberDesc: String) throws {
-            var v = Set<LilaType>()
-            if let hit = typeMentionsAny(t, names: privateWhereTypes, visited: &v) {
+        func checkNonIsolatedSig(_ type: LilaType, memberDesc: String) throws {
+            var visited = Set<LilaType>()
+            if let hit = typeMentionsAny(type, names: privateWhereTypes, visited: &visited) {
                 throw LilaCompileError.pointerError(
                     "signature '\(memberDesc)' of object '\(objectName)' cannot expose private type '\(hit)' declared in 'where'"
                 )
             }
         }
-        for (assocName, assocType) in associatedTypes {
-            try checkNonIsolatedSig(assocType, memberDesc: "type \(assocName)")
-        }
-        for f in fields where f.visibility == .public {
-            try checkNonIsolatedSig(f.type, memberDesc: "field \(f.name)")
-        }
-        if initializer == nil {
-            for f in fields {
-                var v = Set<LilaType>()
-                if let hit = typeMentionsAny(f.type, names: privateWhereTypes, visited: &v) {
+        try forEachRestrictedObjectMemberSignature(
+            fields: fields,
+            initializer: initializer,
+            methods: methods,
+            operators: operators,
+            associatedTypes: associatedTypes,
+            checkSignature: checkNonIsolatedSig,
+            checkImplicitInitField: { field, type in
+                var visited = Set<LilaType>()
+                if let hit = typeMentionsAny(type, names: privateWhereTypes, visited: &visited) {
                     throw LilaCompileError.pointerError(
-                        "object '\(objectName)' declares field '\(f.name)' referencing 'where'-declared type '\(hit)' and must declare an explicit 'fn init'"
+                        "object '\(objectName)' declares field '\(field.name)' referencing 'where'-declared type '\(hit)' and must declare an explicit 'fn init'"
                     )
                 }
             }
-        }
-        if let initDef = initializer {
-            for p in initDef.params {
-                try checkNonIsolatedSig(p.type, memberDesc: "init(\(p.name))")
-            }
-        }
-        for m in methods where m.visibility != .isolated {
-            for p in m.params {
-                try checkNonIsolatedSig(p.type, memberDesc: "fn \(m.name)(\(p.name))")
-            }
-            try checkNonIsolatedSig(m.returnType, memberDesc: "fn \(m.name) return type")
-        }
-        for op in operators {
-            for p in op.params {
-                try checkNonIsolatedSig(p.type, memberDesc: "operator \(op.op.rawValue)(\(p.name))")
-            }
-            try checkNonIsolatedSig(op.returnType, memberDesc: "operator \(op.op.rawValue) return type")
-        }
+        )
     }
 
     static func validateIsolatedObjectLinkRules(
@@ -662,45 +793,28 @@ extension LilaTypeChecker {
         associatedTypes: [(name: String, type: LilaType)],
         ctx: CheckContext
     ) throws {
-        func checkNoLink(_ t: LilaType, memberDesc: String) throws {
-            if let hit = containsLinkPtr(t, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        func checkNoLink(_ type: LilaType, memberDesc: String) throws {
+            if let hit = containsLinkPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError(
                     "signature '\(memberDesc)' of isolated object '\(objectName)' cannot expose '\(hit)' ('multiple mut ptr')"
                 )
             }
         }
-        for (assocName, assocType) in associatedTypes {
-            try checkNoLink(assocType, memberDesc: "type \(assocName)")
-        }
-        for f in fields where f.visibility == .public {
-            try checkNoLink(f.type, memberDesc: "field \(f.name)")
-        }
-        if initializer == nil {
-            for f in fields {
-                if let hit = containsLinkPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        try forEachRestrictedObjectMemberSignature(
+            fields: fields,
+            initializer: initializer,
+            methods: methods,
+            operators: operators,
+            associatedTypes: associatedTypes,
+            checkSignature: checkNoLink,
+            checkImplicitInitField: { field, type in
+                if let hit = containsLinkPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
-                        "isolated object '\(objectName)' declares field '\(f.name)' containing '\(hit)' and must declare an explicit 'fn init'"
+                        "isolated object '\(objectName)' declares field '\(field.name)' containing '\(hit)' and must declare an explicit 'fn init'"
                     )
                 }
             }
-        }
-        if let initDef = initializer {
-            for p in initDef.params {
-                try checkNoLink(p.type, memberDesc: "init(\(p.name))")
-            }
-        }
-        for m in methods where m.visibility != .isolated {
-            for p in m.params {
-                try checkNoLink(p.type, memberDesc: "fn \(m.name)(\(p.name))")
-            }
-            try checkNoLink(m.returnType, memberDesc: "fn \(m.name) return type")
-        }
-        for op in operators {
-            for p in op.params {
-                try checkNoLink(p.type, memberDesc: "operator \(op.op.rawValue)(\(p.name))")
-            }
-            try checkNoLink(op.returnType, memberDesc: "operator \(op.op.rawValue) return type")
-        }
+        )
     }
 
     static func validateSynchronizedMethodNoBorrows(
@@ -720,6 +834,10 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func restrictedObjectCompileError(isSynchronized: Bool, message: String) -> LilaCompileError {
+        isSynchronized ? .synchronizedObjectError(message) : .isolationError(message)
+    }
+
     static func validateRestrictedObjectMemberVisibility(
         objectName: String,
         isIsolated: Bool,
@@ -733,9 +851,7 @@ extension LilaTypeChecker {
         guard !allowedVisibilities.contains(visibility) else { return }
         let kindName = isSynchronized ? "synchronized object" : "isolated object"
         let msg = "\(memberDesc) in \(kindName) '\(objectName)' cannot be '\(visibility.displayName)' (\(reason))"
-        throw isSynchronized
-            ? LilaCompileError.synchronizedObjectError(msg)
-            : LilaCompileError.isolationError(msg)
+        throw restrictedObjectCompileError(isSynchronized: isSynchronized, message: msg)
     }
 
     static func validateRestrictedObjectPublicLetFields(
@@ -746,13 +862,11 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws {
         guard isIsolated || isSynchronized else { return }
+        let kindName = isSynchronized ? "synchronized object" : "isolated object"
         for field in fields where field.visibility == .public {
             if field.isMutable {
-                let kindName = isSynchronized ? "synchronized object" : "isolated object"
                 let msg = "public field '\(objectName).\(field.name)' in \(kindName) must be 'let', not 'var'"
-                throw isSynchronized
-                    ? LilaCompileError.synchronizedObjectError(msg)
-                    : LilaCompileError.isolationError(msg)
+                throw restrictedObjectCompileError(isSynchronized: isSynchronized, message: msg)
             }
             if !isFrozenType(
                 field.type,
@@ -760,11 +874,8 @@ extension LilaTypeChecker {
                 activeTypeParams: ctx.callable.activeTypeParams,
                 localTypeParams: ctx.callable.localTypeParams
             ) {
-                let kindName = isSynchronized ? "synchronized object" : "isolated object"
                 let msg = "public let field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' in \(kindName) must satisfy 'Frozen' (deeply immutable and thread-transferable)"
-                throw isSynchronized
-                    ? LilaCompileError.synchronizedObjectError(msg)
-                    : LilaCompileError.isolationError(msg)
+                throw restrictedObjectCompileError(isSynchronized: isSynchronized, message: msg)
             }
         }
     }

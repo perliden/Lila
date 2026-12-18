@@ -22,6 +22,9 @@ public struct LoweredExprID: Hashable, Sendable, CustomStringConvertible {
     }
 }
 
+/// Checked-expression type side table keyed by `LoweredExprID`.
+/// `maxID` tracks the largest recorded `rawValue` (`-1` when empty) and stays in sync via
+/// `record`/`merge`; `merge` overwrites existing entries for the same ID.
 public struct CheckedExprTypeTable: Equatable, Sendable {
     public private(set) var types: [LoweredExprID: LilaType] = [:]
     public private(set) var maxID: Int = -1
@@ -88,6 +91,9 @@ public struct LoweredClosureCapture: Equatable, Sendable {
     }
 }
 
+/// A lowered `match` arm. Unlike surface `LilaMatchArm.==` (which ignores type-checker
+/// metadata), synthesized equality includes `borrowedBindings` because IR lowering uses the
+/// borrowed/owned binding distinction to emit different code for otherwise identical arms.
 public struct LoweredMatchArm: Equatable, Sendable {
     public let pattern: LilaPattern
     public let guardExpr: LoweredExpr?
@@ -104,13 +110,6 @@ public struct LoweredMatchArm: Equatable, Sendable {
         self.guardExpr = guardExpr
         self.body = body
         self.borrowedBindings = borrowedBindings
-    }
-
-    public static func == (lhs: LoweredMatchArm, rhs: LoweredMatchArm) -> Bool {
-        lhs.pattern == rhs.pattern
-            && lhs.guardExpr == rhs.guardExpr
-            && lhs.body == rhs.body
-            && lhs.borrowedBindings == rhs.borrowedBindings
     }
 }
 
@@ -333,7 +332,9 @@ public struct LoweredProgram: Equatable, Sendable {
 }
 
 public protocol LoweredASTVisitor {
+    /// Visits a statement before its children. Return `false` to skip `stmt.walkChildren(&self)`.
     mutating func visitStmt(_ stmt: LoweredStmt) throws -> Bool
+    /// Visits an expression before its children. Return `false` to skip `expr.walkChildren(&self)`.
     mutating func visitExpr(_ expr: LoweredExpr) throws -> Bool
 }
 
@@ -410,22 +411,40 @@ extension LoweredStmt {
                 try visitor.walk(arm.body)
             }
         case .objectDecl(_, _, _, _, _, _, let fields, let initializer, let deinitDecl, let methods):
-            for field in fields {
-                if let def = field.defaultValue {
-                    try visitor.walk(def)
-                }
-            }
-            if let initializer {
-                try visitor.walk(initializer.body)
-            }
-            if let deinitDecl {
-                try visitor.walk(deinitDecl.body)
-            }
-            for method in methods {
-                try visitor.walk(method.body)
-            }
+            try walkObjectDeclChildren(
+                &visitor,
+                fields: fields,
+                initializer: initializer,
+                deinitDecl: deinitDecl,
+                methods: methods
+            )
         case .expr(let expr):
             try visitor.walk(expr)
+        }
+    }
+
+    /// Extracted from `walkChildren` so the recursive lowering walker's dispatcher frame
+    /// does not reserve slots for all of the object declaration's child payloads under `-Onone`.
+    private func walkObjectDeclChildren(
+        _ visitor: inout some LoweredASTVisitor,
+        fields: [LoweredObjectField],
+        initializer: LoweredObjectInit?,
+        deinitDecl: LoweredObjectDeinit?,
+        methods: [LoweredObjectMethod]
+    ) throws {
+        for field in fields {
+            if let def = field.defaultValue {
+                try visitor.walk(def)
+            }
+        }
+        if let initializer {
+            try visitor.walk(initializer.body)
+        }
+        if let deinitDecl {
+            try visitor.walk(deinitDecl.body)
+        }
+        for method in methods {
+            try visitor.walk(method.body)
         }
     }
 }

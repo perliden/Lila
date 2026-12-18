@@ -127,25 +127,29 @@ public struct LilaStrictnessTracker: Sendable {
             }
         }
         for token in uniqueTokens {
-            let coveringParent: LilaEffect? = {
-                switch token {
-                case .io, .environment, .time, .random:
-                    return seen.contains(.outside) ? .outside : nil
-                case .ioConsole, .ioFileSystem, .ioNetwork:
-                    if seen.contains(.outside) { return .outside }
-                    if seen.contains(.io) { return .io }
-                    return nil
-                case .globalsRead, .globalsWrite:
-                    return seen.contains(.globals) ? .globals : nil
-                case .outside, .globals:
-                    return nil
-                }
-            }()
-            if let parent = coveringParent {
+            if let parent = Self.coveringSideEffectParent(of: token, present: seen) {
                 warnings.append(LilaCompileWarning(
                     message: "[redundantSideEffects] redundant side effect '\(token.displayName)' is already covered by '\(parent.displayName)'"
                 ))
             }
+        }
+    }
+
+    private static func coveringSideEffectParent(
+        of token: LilaEffect,
+        present: Set<LilaEffect>
+    ) -> LilaEffect? {
+        switch token {
+        case .io, .environment, .time, .random:
+            return present.contains(.outside) ? .outside : nil
+        case .ioConsole, .ioFileSystem, .ioNetwork:
+            if present.contains(.outside) { return .outside }
+            if present.contains(.io) { return .io }
+            return nil
+        case .globalsRead, .globalsWrite:
+            return present.contains(.globals) ? .globals : nil
+        case .outside, .globals:
+            return nil
         }
     }
 
@@ -193,20 +197,10 @@ public struct LilaStrictnessTracker: Sendable {
             if isExempt || (isSingleExprBody && level == .moderate) {
                 return
             }
-            let detail: String
-            if usedEffects == .none {
-                if !violatesPurity {
-                    detail = "does not declare side effects (satisfies purity requirements); add '@pure' to make it callable from pure functions, or '@sideEffects(none)' for an effect-free signature only"
-                } else {
-                    detail = "does not declare side effects (body uses no external effects); add '@sideEffects(none)'"
-                }
-            } else if usedEffects == .outside {
-                detail = "does not declare side effects (body uses Outside); add '@sideEffects(Outside)'"
-            } else if usedEffects.isSubset(of: .outside) {
-                detail = "does not declare side effects (body uses \(usedEffects.canonicalString)); add '@sideEffects(\(usedEffects.canonicalString))' or '@sideEffects(Outside)'"
-            } else {
-                detail = "does not declare side effects (body uses \(usedEffects.canonicalString)); add '@sideEffects(\(usedEffects.canonicalString))'"
-            }
+            let detail = Self.missingSideEffectsDetail(
+                usedEffects: usedEffects,
+                violatesPurity: violatesPurity
+            )
             emit(
                 severity: Self.missingSideEffectsSeverity(for: level),
                 suppress: suppress,
@@ -223,6 +217,26 @@ public struct LilaStrictnessTracker: Sendable {
                 suppress: suppress
             )
         }
+    }
+
+    private static func missingSideEffectsDetail(
+        usedEffects: LilaEffectSet,
+        violatesPurity: Bool
+    ) -> String {
+        if usedEffects == .none {
+            if !violatesPurity {
+                return "does not declare side effects (satisfies purity requirements); add '@pure' to make it callable from pure functions, or '@sideEffects(none)' for an effect-free signature only"
+            }
+            return "does not declare side effects (body uses no external effects); add '@sideEffects(none)'"
+        }
+        if usedEffects == .outside {
+            return "does not declare side effects (body uses Outside); add '@sideEffects(Outside)'"
+        }
+        let effects = usedEffects.canonicalString
+        if usedEffects.isSubset(of: .outside) {
+            return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))' or '@sideEffects(Outside)'"
+        }
+        return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))'"
     }
 
     public mutating func recordImplicitNewtypeConversionWarning(
@@ -384,16 +398,16 @@ public struct LilaStrictnessTracker: Sendable {
     ) {
         let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         reportOverwrittenUnexaminedResultIfNeeded(key: key, name: name, level: level, suppress: suppress)
-        // The RHS is evaluated before the store, so forwarding a Result through `r = f(r)`
-        // consumes the old value here even though it is also overwritten.
+        // The RHS is evaluated before the store; when it transfers another Result variable
+        // (`r = other`), consume that source value even though `r` itself is being overwritten.
         if rhsIsVariableTransfer {
             consumeResultValueIfVariable(rhsExpr, env: env)
         }
         beginTrackingAssignedResult(key: key, name: name, newType: newType, level: level, suppress: suppress)
     }
 
-    /// Reports (once) a Result that is overwritten before any examination. The caller then
-    /// removes the key from `unexaminedResults` and optionally starts tracking the new RHS value.
+    /// Reports (once) a Result that is overwritten before any examination and removes the key
+    /// from `unexaminedResults`. The caller then optionally starts tracking the new RHS value.
     private mutating func reportOverwrittenUnexaminedResultIfNeeded(
         key: LilaTypeChecker.VarKey,
         name: String,

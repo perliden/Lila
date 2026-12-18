@@ -5,6 +5,11 @@
 
 import Foundation
 
+private enum ConstantVisitState {
+    case visiting
+    case visited
+}
+
 extension LilaModuleSystem {
     // MARK: - Qualified Path Helpers
 
@@ -15,7 +20,10 @@ extension LilaModuleSystem {
         case .associated(let base, let member):
             guard let prefix = extractDottedCustomChain(base) else { return nil }
             return prefix + [member]
-        default:
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .selfType,
+             .generic, .buffer, .pointer, .function, .invocation, .threadHandle,
+             .constant, .reflectDescriptor, .localComposite, .inferred:
             return nil
         }
     }
@@ -27,9 +35,35 @@ extension LilaModuleSystem {
         case .memberAccess(let target, let member):
             guard let prefix = extractDottedExprChain(target) else { return nil }
             return prefix + [member]
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return nil
         }
+    }
+
+    private static func modulePathError(_ fullPath: String, asType: Bool) -> LilaCompileError {
+        asType ? .moduleUsedAsType(fullPath) : .moduleUsedAsValue(fullPath)
+    }
+
+    private static func undefinedPathError(
+        _ fullPath: String,
+        segment: String,
+        node: LilaModuleNode,
+        asType: Bool
+    ) -> LilaCompileError {
+        asType ? .undefinedType(fullPath) : .undefinedMember(type: node.canonicalPrefix, member: segment)
+    }
+
+    private static func unresolvedDeclNameError(_ fullPath: String, asType: Bool) -> LilaCompileError {
+        asType ? .undefinedType(fullPath) : .undefinedFunction(fullPath)
     }
 
     static func walkModulePathToDecl(
@@ -42,39 +76,26 @@ extension LilaModuleSystem {
         tree: LilaModuleTree
     ) throws -> (decl: ModuleDeclEntry, remaining: [String]) {
         var curMod = startModule
-        for idx in 0..<segments.count {
-            let seg = segments[idx]
+        for (idx, seg) in segments.enumerated() {
             let node = tree.nodes[curMod]
             if let childID = node.lookupChildModule(seg, viewerFileID: viewerFileID) {
                 guard tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) else {
                     throw LilaCompileError.inaccessibleModule("\(node.canonicalPrefix).\(seg)")
                 }
                 if idx == segments.count - 1 {
-                    if asType {
-                        throw LilaCompileError.moduleUsedAsType(fullPath)
-                    } else {
-                        throw LilaCompileError.moduleUsedAsValue(fullPath)
-                    }
+                    throw modulePathError(fullPath, asType: asType)
                 }
                 curMod = childID
             } else if let decl = node.lookupDecl(seg, viewerFileID: viewerFileID) {
                 guard tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID) else {
                     throw LilaCompileError.inaccessibleDeclaration(decl.canonicalName)
                 }
-                return (decl, Array(segments[(idx + 1)...]))
+                return (decl, Array(segments.dropFirst(idx + 1)))
             } else {
-                if asType {
-                    throw LilaCompileError.undefinedType(fullPath)
-                } else {
-                    throw LilaCompileError.undefinedMember(type: node.canonicalPrefix, member: seg)
-                }
+                throw undefinedPathError(fullPath, segment: seg, node: node, asType: asType)
             }
         }
-        if asType {
-            throw LilaCompileError.moduleUsedAsType(fullPath)
-        } else {
-            throw LilaCompileError.moduleUsedAsValue(fullPath)
-        }
+        throw modulePathError(fullPath, asType: asType)
     }
 
     static func resolveDottedDeclName(
@@ -91,11 +112,8 @@ extension LilaModuleSystem {
             return parts.first ?? ""
         }
         let fullPath = parts.joined(separator: ".")
-        let makeUndefined: () -> LilaCompileError = {
-            asType ? .undefinedType(fullPath) : .undefinedFunction(fullPath)
-        }
         guard case .module(let startMod) = try lookupUnqualified(parts[0], in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: ignoreValueLocals, tree: tree, openTracker: openTracker) else {
-            throw makeUndefined()
+            throw unresolvedDeclNameError(fullPath, asType: asType)
         }
         let (decl, remaining) = try walkModulePathToDecl(
             Array(parts.dropFirst()),
@@ -107,14 +125,14 @@ extension LilaModuleSystem {
             tree: tree
         )
         guard remaining.isEmpty else {
-            throw makeUndefined()
+            throw unresolvedDeclNameError(fullPath, asType: asType)
         }
         return decl.canonicalName
     }
 
     // MARK: - Reachability Pruning Helpers
 
-    static func collectCanonicalRefs(in type: LilaType, into refs: inout Set<String>) {
+    private static func collectCanonicalRefs(in type: LilaType, into refs: inout Set<String>) {
         switch type {
         case .custom(let n):
             refs.insert(n)
@@ -134,12 +152,14 @@ extension LilaModuleSystem {
             collectCanonicalRefs(in: r, into: &refs)
         case .localComposite(let inner):
             collectCanonicalRefs(in: inner, into: &refs)
-        default:
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .selfType,
+             .constant, .reflectDescriptor, .inferred:
             break
         }
     }
 
-    static func collectCanonicalRefs(in ts: LilaTypespecExpr, into refs: inout Set<String>) {
+    private static func collectCanonicalRefs(in ts: LilaTypespecExpr, into refs: inout Set<String>) {
         switch ts {
         case .named(let n, let args):
             refs.insert(n)
@@ -162,17 +182,18 @@ extension LilaModuleSystem {
         }
     }
 
-    static func collectCanonicalRefs(in pattern: LilaPattern, into refs: inout Set<String>) {
+    private static func collectCanonicalRefs(in pattern: LilaPattern, into refs: inout Set<String>) {
         switch pattern {
         case .variant(let tn, _, let subs):
             if let tn { refs.insert(tn) }
             for s in subs { collectCanonicalRefs(in: s, into: &refs) }
-        default:
+        case .wildcard, .identifier, .binding, .mutableBinding,
+             .intLiteral, .boolLiteral, .stringLiteral:
             break
         }
     }
 
-    static func collectCanonicalRefs(in expr: LilaExpr, into refs: inout Set<String>) {
+    private static func collectCanonicalRefs(in expr: LilaExpr, into refs: inout Set<String>) {
         switch expr {
         case .variable(let n), .functionRef(let n):
             refs.insert(n)
@@ -256,8 +277,110 @@ extension LilaModuleSystem {
             for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
             collectCanonicalRefs(in: ret, into: &refs)
             for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .string, .boolean, .selfRef:
             break
+        }
+    }
+
+    private static func collectTypeParamRefs(_ typeParams: [LilaTypeParam], into refs: inout Set<String>) {
+        for p in typeParams {
+            if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
+            if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
+        }
+    }
+
+    private static func collectConformanceRefs(_ conformances: [LilaTypespecRef], into refs: inout Set<String>) {
+        for c in conformances {
+            refs.insert(c.name)
+            for a in c.typeArgs { collectCanonicalRefs(in: a, into: &refs) }
+        }
+    }
+
+    private static func collectCallableRefs(
+        params: [LilaParam],
+        returnType: LilaType,
+        body: [LilaStmt],
+        whereDecls: [LilaStmt],
+        into refs: inout Set<String>
+    ) {
+        for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
+        collectCanonicalRefs(in: returnType, into: &refs)
+        for s in body { collectCanonicalRefs(in: s, into: &refs) }
+        for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+    }
+
+    private static func collectStructDeclRefs(
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        fields: [LilaStructField],
+        deinitBody: [LilaStmt]?,
+        into refs: inout Set<String>
+    ) {
+        collectTypeParamRefs(typeParams, into: &refs)
+        collectConformanceRefs(conformances, into: &refs)
+        for f in fields { collectCanonicalRefs(in: f.type, into: &refs) }
+        if let deinitBody { for s in deinitBody { collectCanonicalRefs(in: s, into: &refs) } }
+    }
+
+    private static func collectUnionDeclRefs(
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        variants: [LilaUnionVariant],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        into refs: inout Set<String>
+    ) {
+        collectTypeParamRefs(typeParams, into: &refs)
+        collectConformanceRefs(conformances, into: &refs)
+        for v in variants {
+            for f in v.fields { collectCanonicalRefs(in: f.type, into: &refs) }
+        }
+        for a in associatedTypes { collectCanonicalRefs(in: a.type, into: &refs) }
+        for m in methods {
+            collectCallableRefs(params: m.params, returnType: m.returnType, body: m.body, whereDecls: m.whereDecls, into: &refs)
+        }
+        for o in operators {
+            collectCallableRefs(params: o.params, returnType: o.returnType, body: o.body, whereDecls: o.whereDecls, into: &refs)
+        }
+    }
+
+    private static func collectObjectDeclRefs(
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt],
+        into refs: inout Set<String>
+    ) {
+        for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+        collectTypeParamRefs(typeParams, into: &refs)
+        collectConformanceRefs(conformances, into: &refs)
+        for a in associatedTypes { collectCanonicalRefs(in: a.type, into: &refs) }
+        for f in fields {
+            collectCanonicalRefs(in: f.type, into: &refs)
+            if let d = f.defaultValue { collectCanonicalRefs(in: d, into: &refs) }
+        }
+        if let initializer {
+            for p in initializer.params { collectCanonicalRefs(in: p.type, into: &refs) }
+            for s in initializer.body { collectCanonicalRefs(in: s, into: &refs) }
+            for s in initializer.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+        }
+        if let deinitDecl {
+            for s in deinitDecl.body { collectCanonicalRefs(in: s, into: &refs) }
+            for s in deinitDecl.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+        }
+        for m in methods {
+            collectCallableRefs(params: m.params, returnType: m.returnType, body: m.body, whereDecls: m.whereDecls, into: &refs)
+        }
+        for o in operators {
+            collectCallableRefs(params: o.params, returnType: o.returnType, body: o.body, whereDecls: o.whereDecls, into: &refs)
         }
     }
 
@@ -299,107 +422,26 @@ extension LilaModuleSystem {
                 for s in arm.body { collectCanonicalRefs(in: s, into: &refs) }
             }
         case .funcDecl(_, _, _, _, let tp, let params, let ret, _, let body, let whereDecls):
-            for p in tp {
-                if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-                if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-            }
-            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
-            collectCanonicalRefs(in: ret, into: &refs)
-            for s in body { collectCanonicalRefs(in: s, into: &refs) }
-            for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+            collectTypeParamRefs(tp, into: &refs)
+            collectCallableRefs(params: params, returnType: ret, body: body, whereDecls: whereDecls, into: &refs)
         case .structDecl(_, _, _, let tp, let conf, let fields, let deinitBody):
-            for p in tp {
-                if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-                if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-            }
-            for c in conf {
-                refs.insert(c.name)
-                for a in c.typeArgs { collectCanonicalRefs(in: a, into: &refs) }
-            }
-            for f in fields { collectCanonicalRefs(in: f.type, into: &refs) }
-            if let deinitBody { for s in deinitBody { collectCanonicalRefs(in: s, into: &refs) } }
+            collectStructDeclRefs(typeParams: tp, conformances: conf, fields: fields, deinitBody: deinitBody, into: &refs)
         case .unionDecl(_, _, _, let tp, let conf, let variants, let assoc, let methods, let ops):
-            for p in tp {
-                if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-                if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-            }
-            for c in conf {
-                refs.insert(c.name)
-                for a in c.typeArgs { collectCanonicalRefs(in: a, into: &refs) }
-            }
-            for v in variants {
-                for f in v.fields { collectCanonicalRefs(in: f.type, into: &refs) }
-            }
-            for a in assoc { collectCanonicalRefs(in: a.type, into: &refs) }
-            for m in methods {
-                for p in m.params { collectCanonicalRefs(in: p.type, into: &refs) }
-                collectCanonicalRefs(in: m.returnType, into: &refs)
-                for s in m.body { collectCanonicalRefs(in: s, into: &refs) }
-                for s in m.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            }
-            for o in ops {
-                for p in o.params { collectCanonicalRefs(in: p.type, into: &refs) }
-                collectCanonicalRefs(in: o.returnType, into: &refs)
-                for s in o.body { collectCanonicalRefs(in: s, into: &refs) }
-                for s in o.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            }
+            collectUnionDeclRefs(typeParams: tp, conformances: conf, variants: variants, associatedTypes: assoc, methods: methods, operators: ops, into: &refs)
         case .objectDecl(_, _, _, _, _, _, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
-            for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            for p in tp {
-                if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-                if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-            }
-            for c in conf {
-                refs.insert(c.name)
-                for a in c.typeArgs { collectCanonicalRefs(in: a, into: &refs) }
-            }
-            for a in assoc { collectCanonicalRefs(in: a.type, into: &refs) }
-            for f in fields {
-                collectCanonicalRefs(in: f.type, into: &refs)
-                if let d = f.defaultValue { collectCanonicalRefs(in: d, into: &refs) }
-            }
-            if let initDecl {
-                for p in initDecl.params { collectCanonicalRefs(in: p.type, into: &refs) }
-                for s in initDecl.body { collectCanonicalRefs(in: s, into: &refs) }
-                for s in initDecl.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            }
-            if let deinitDecl {
-                for s in deinitDecl.body { collectCanonicalRefs(in: s, into: &refs) }
-                for s in deinitDecl.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            }
-            for m in methods {
-                for p in m.params { collectCanonicalRefs(in: p.type, into: &refs) }
-                collectCanonicalRefs(in: m.returnType, into: &refs)
-                for s in m.body { collectCanonicalRefs(in: s, into: &refs) }
-                for s in m.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            }
-            for o in ops {
-                for p in o.params { collectCanonicalRefs(in: p.type, into: &refs) }
-                collectCanonicalRefs(in: o.returnType, into: &refs)
-                for s in o.body { collectCanonicalRefs(in: s, into: &refs) }
-                for s in o.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-            }
+            collectObjectDeclRefs(typeParams: tp, conformances: conf, associatedTypes: assoc, fields: fields, initializer: initDecl, deinitDecl: deinitDecl, methods: methods, operators: ops, whereDecls: whereDecls, into: &refs)
         case .newtypeDecl(_, _, let u, let conf):
             collectCanonicalRefs(in: u, into: &refs)
-            for c in conf {
-                refs.insert(c.name)
-                for a in c.typeArgs { collectCanonicalRefs(in: a, into: &refs) }
-            }
+            collectConformanceRefs(conf, into: &refs)
         case .aliasDecl(_, _, let target):
             refs.insert(target)
         case .aliasTypeDecl(_, _, let targetType):
             collectCanonicalRefs(in: targetType, into: &refs)
         case .genericAliasDecl(_, _, let tp, let targetType):
-            for p in tp {
-                if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-                if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-            }
+            collectTypeParamRefs(tp, into: &refs)
             collectCanonicalRefs(in: targetType, into: &refs)
         case .typespecDecl(_, _, _, let tp, let permitted, let body):
-            for p in tp {
-                if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-                if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-            }
+            collectTypeParamRefs(tp, into: &refs)
             if let permitted { for p in permitted { refs.insert(p) } }
             if let body { collectCanonicalRefs(in: body, into: &refs) }
         case .comptimeBlock(let body), .block(let body):
@@ -412,9 +454,13 @@ extension LilaModuleSystem {
         case .stmtWithWhere(let innerStmt, let whereDecls):
             collectCanonicalRefs(in: innerStmt, into: &refs)
             for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
+        case .documented(_, let innerStmt):
+            collectCanonicalRefs(in: innerStmt, into: &refs)
+        case .moduleDecl(_, _, let body, _):
+            for s in body { collectCanonicalRefs(in: s, into: &refs) }
         case .expr(let e):
             collectCanonicalRefs(in: e, into: &refs)
-        default:
+        case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt:
             break
         }
     }
@@ -426,58 +472,74 @@ extension LilaModuleSystem {
         into refs: inout (vars: Set<String>, calls: Set<String>)
     ) {
         for stmt in stmts {
-            switch stmt {
-            case .letDecl(_, _, _, let val), .varDecl(_, _, let val), .assignment(_, let val):
-                collectExprReferences(val, into: &refs)
-            case .memberAssignment(let t, _, let v):
-                collectExprReferences(t, into: &refs)
-                collectExprReferences(v, into: &refs)
-            case .subscriptAssignment(let t, let i, let v):
-                collectExprReferences(t, into: &refs)
-                collectExprReferences(i, into: &refs)
-                collectExprReferences(v, into: &refs)
-            case .ifElse(let cond, let thenB, let elseB, _):
-                collectExprReferences(cond, into: &refs)
-                collectExprReferences(in: thenB, into: &refs)
-                if let elseB { collectExprReferences(in: elseB, into: &refs) }
-            case .whileLoop(let cond, let body):
-                collectExprReferences(cond, into: &refs)
-                collectExprReferences(in: body, into: &refs)
-            case .forLoop(_, let s, let e, let body), .forRangeLoop(_, let s, let e, _, let body):
-                collectExprReferences(s, into: &refs)
-                collectExprReferences(e, into: &refs)
-                collectExprReferences(in: body, into: &refs)
-            case .forEachLoop(_, _, let c, let body):
-                collectExprReferences(c, into: &refs)
-                collectExprReferences(in: body, into: &refs)
-            case .returnStmt(let expr):
-                if let expr { collectExprReferences(expr, into: &refs) }
-            case .matchStmt(let sub, let arms):
-                collectExprReferences(sub, into: &refs)
-                for arm in arms {
-                    if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
-                    collectExprReferences(in: arm.body, into: &refs)
-                }
-            case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
-                collectExprReferences(in: body, into: &refs)
-                collectExprReferences(in: whereDecls, into: &refs)
-            case .comptimeBlock(let body), .block(let body):
-                collectExprReferences(in: body, into: &refs)
-            case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
-                collectExprReferences(in: body, into: &refs)
-                collectExprReferences(in: whereDecls, into: &refs)
-            case .stmtWithWhere(let innerStmt, let whereDecls):
-                collectExprReferences(in: [innerStmt], into: &refs)
-                collectExprReferences(in: whereDecls, into: &refs)
-            case .expr(let e):
-                collectExprReferences(e, into: &refs)
-            default:
-                break
-            }
+            collectExprReference(in: stmt, into: &refs)
         }
     }
 
-    static func collectExprReferences(
+    private static func collectExprReference(
+        in stmt: LilaStmt,
+        into refs: inout (vars: Set<String>, calls: Set<String>)
+    ) {
+        switch stmt {
+        case .letDecl(_, _, _, let val), .varDecl(_, _, let val), .assignment(_, let val):
+            collectExprReferences(val, into: &refs)
+        case .memberAssignment(let t, _, let v):
+            collectExprReferences(t, into: &refs)
+            collectExprReferences(v, into: &refs)
+        case .subscriptAssignment(let t, let i, let v):
+            collectExprReferences(t, into: &refs)
+            collectExprReferences(i, into: &refs)
+            collectExprReferences(v, into: &refs)
+        case .ifElse(let cond, let thenB, let elseB, _):
+            collectExprReferences(cond, into: &refs)
+            collectExprReferences(in: thenB, into: &refs)
+            if let elseB { collectExprReferences(in: elseB, into: &refs) }
+        case .whileLoop(let cond, let body):
+            collectExprReferences(cond, into: &refs)
+            collectExprReferences(in: body, into: &refs)
+        case .forLoop(_, let s, let e, let body), .forRangeLoop(_, let s, let e, _, let body):
+            collectExprReferences(s, into: &refs)
+            collectExprReferences(e, into: &refs)
+            collectExprReferences(in: body, into: &refs)
+        case .forEachLoop(_, _, let c, let body):
+            collectExprReferences(c, into: &refs)
+            collectExprReferences(in: body, into: &refs)
+        case .returnStmt(let expr):
+            if let expr { collectExprReferences(expr, into: &refs) }
+        case .matchStmt(let sub, let arms):
+            collectExprReferences(sub, into: &refs)
+            for arm in arms {
+                if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
+                collectExprReferences(in: arm.body, into: &refs)
+            }
+        case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
+            collectExprReferences(in: body, into: &refs)
+            collectExprReferences(in: whereDecls, into: &refs)
+        case .comptimeBlock(let body), .block(let body):
+            collectExprReferences(in: body, into: &refs)
+        case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
+            collectExprReferences(in: body, into: &refs)
+            collectExprReferences(in: whereDecls, into: &refs)
+        case .stmtWithWhere(let innerStmt, let whereDecls):
+            collectExprReference(in: innerStmt, into: &refs)
+            collectExprReferences(in: whereDecls, into: &refs)
+        case .documented(_, let innerStmt):
+            collectExprReference(in: innerStmt, into: &refs)
+        case .moduleDecl(_, _, let body, _):
+            collectExprReferences(in: body, into: &refs)
+        case .expr(let e):
+            collectExprReferences(e, into: &refs)
+        case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt,
+             .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
+             .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
+            // Nested nominal declarations are not walked: their method/deinit
+            // bodies belong to separate callables, and attributing them to the
+            // enclosing function could fabricate constant dependency cycles.
+            break
+        }
+    }
+
+    private static func collectExprReferences(
         _ expr: LilaExpr,
         into refs: inout (vars: Set<String>, calls: Set<String>)
     ) {
@@ -538,7 +600,9 @@ extension LilaModuleSystem {
         case .loweredClosure(_, _, let captures, _, _, let body):
             for c in captures { collectExprReferences(c.initExpr, into: &refs) }
             collectExprReferences(in: body, into: &refs)
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .string, .boolean, .selfRef:
             break
         }
     }
@@ -551,14 +615,26 @@ extension LilaModuleSystem {
         let constSet = Set(consts.map(\.canonicalName))
         let stmtByName = Dictionary(uniqueKeysWithValues: consts.map { ($0.canonicalName, $0.stmt) })
 
+        // Cache transitive constant deps per function. The iterative worklist
+        // keeps cyclic call graphs complete (a recursive DFS could cache a
+        // partial result for a function whose callee was still on the stack).
         var funcCache: [String: Set<String>] = [:]
-        func transitiveConstDeps(ofFunc fnName: String, visitedFuncs: inout Set<String>) -> Set<String> {
+        func transitiveConstDeps(ofFunc fnName: String) -> Set<String> {
             if let cached = funcCache[fnName] { return cached }
-            guard !visitedFuncs.contains(fnName), let refs = funcReferencesByCanonical[fnName] else { return [] }
-            visitedFuncs.insert(fnName)
-            var deps = refs.vars.intersection(constSet)
-            for callee in refs.calls {
-                deps.formUnion(transitiveConstDeps(ofFunc: callee, visitedFuncs: &visitedFuncs))
+            var deps = Set<String>()
+            var visited = Set<String>()
+            var worklist = [fnName]
+            while let current = worklist.popLast() {
+                guard visited.insert(current).inserted else { continue }
+                if let cached = funcCache[current] {
+                    deps.formUnion(cached)
+                    continue
+                }
+                guard let refs = funcReferencesByCanonical[current] else { continue }
+                deps.formUnion(refs.vars.intersection(constSet))
+                for callee in refs.calls where !visited.contains(callee) {
+                    worklist.append(callee)
+                }
             }
             funcCache[fnName] = deps
             return deps
@@ -574,33 +650,32 @@ extension LilaModuleSystem {
                 if constSet.contains(fnName) {
                     deps.insert(fnName)
                 }
-                var vf = Set<String>()
-                deps.formUnion(transitiveConstDeps(ofFunc: fnName, visitedFuncs: &vf))
+                deps.formUnion(transitiveConstDeps(ofFunc: fnName))
             }
             directDeps[name] = deps.sorted()
         }
 
-        var state: [String: Int] = [:] // 0 = unvisited, 1 = visiting, 2 = visited
+        var state: [String: ConstantVisitState] = [:]
         var stack: [String] = []
         var sorted: [LilaStmt] = []
 
         func dfs(_ name: String) throws {
             switch state[name] {
-            case 2:
+            case .some(.visited):
                 return
-            case 1:
+            case .some(.visiting):
                 if let idx = stack.firstIndex(of: name) {
                     throw LilaCompileError.circularConstant(Array(stack[idx...]) + [name])
                 }
                 throw LilaCompileError.circularConstant([name, name])
-            default:
-                state[name] = 1
+            case .none:
+                state[name] = .visiting
                 stack.append(name)
                 for dep in directDeps[name] ?? [] {
                     try dfs(dep)
                 }
                 stack.removeLast()
-                state[name] = 2
+                state[name] = .visited
                 if let stmt = stmtByName[name] {
                     sorted.append(stmt)
                 }

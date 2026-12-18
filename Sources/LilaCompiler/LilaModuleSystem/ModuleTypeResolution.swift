@@ -26,71 +26,39 @@ extension ModuleResolutionContext {
             return .pointer(kind, try resolveType(pointee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .custom(let name):
-            if activeTypeParams.contains(name) || assocNames.contains(name) {
-                return type
-            }
-            if LilaType.builtInTypeNames.contains(name) || LilaType.builtInTypespecNames.contains(name) {
-                return type
-            }
-            switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
-            case .module:
-                throw LilaCompileError.moduleUsedAsType(name)
-            case .declaration(let decl):
-                return .custom(decl.canonicalName)
-            case .localBinding, .unionVariants, .none:
-                return type
-            }
+            return try resolveCustomType(
+                name,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams,
+                assocNames: assocNames
+            )
 
         case .generic(let name, let args):
-            let resolvedArgs = try args.map {
-                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-            }
-            if name == "__Buffer" {
-                return .generic(name: name, args: resolvedArgs)
-            }
-            if name.contains(".") {
-                let parts = name.split(separator: ".").map(String.init)
-                let resolvedName = try LilaModuleSystem.resolveDottedDeclName(parts, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, asType: true, ignoreValueLocals: true, tree: tree, openTracker: openTracker)
-                return .generic(name: resolvedName, args: resolvedArgs)
-            }
-            if activeTypeParams.contains(name) || assocNames.contains(name) {
-                return .generic(name: name, args: resolvedArgs)
-            }
-            switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
-            case .module:
-                throw LilaCompileError.moduleUsedAsType(name)
-            case .declaration(let decl):
-                return .generic(name: decl.canonicalName, args: resolvedArgs)
-            case .localBinding, .unionVariants, .none:
-                return .generic(name: name, args: resolvedArgs)
-            }
+            return try resolveGenericType(
+                name: name,
+                args: args,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams,
+                assocNames: assocNames,
+                asType: true,
+                ignoreValueLocals: true
+            )
 
         case .associated(let base, let member):
-            if let chain = LilaModuleSystem.extractDottedCustomChain(type) {
-                if let first = chain.first,
-                   !activeTypeParams.contains(first),
-                   !assocNames.contains(first),
-                   first != "Self" {
-                    if case .module(let startMod) = try LilaModuleSystem.lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
-                        let (decl, remaining) = try LilaModuleSystem.walkModulePathToDecl(
-                            Array(chain.dropFirst()),
-                            startModule: startMod,
-                            fullPath: chain.joined(separator: "."),
-                            viewerModule: moduleID,
-                            viewerFileID: openScopeID.flatMap { tree.openScopes[$0].fileID },
-                            asType: true,
-                            tree: tree
-                        )
-                        var result: LilaType = .custom(decl.canonicalName)
-                        for rem in remaining {
-                            result = .associated(base: result, member: rem)
-                        }
-                        return result
-                    }
-                }
-            }
-            let resolvedBase = try resolveType(base, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-            return .associated(base: resolvedBase, member: member)
+            return try resolveAssociatedType(
+                type,
+                base: base,
+                member: member,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams,
+                assocNames: assocNames
+            )
 
         case .function(let params, let ret, let effects, let isPure):
             return .function(
@@ -117,25 +85,149 @@ extension ModuleResolutionContext {
         }
     }
 
-    func resolveNamedTypeOrTypespec(
+    private func resolveCustomType(
         _ name: String,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        localScopes: [LocalScope]
-    ) throws -> String {
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>,
+        assocNames: Set<String>
+    ) throws -> LilaType {
+        if activeTypeParams.contains(name) || assocNames.contains(name) {
+            return .custom(name)
+        }
+        if LilaType.builtInTypeNames.contains(name) || LilaType.builtInTypespecNames.contains(name) {
+            return .custom(name)
+        }
+        return .custom(try resolveUnqualifiedTypeName(
+            name,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            ignoreValueLocals: true
+        ))
+    }
+
+    private func resolveGenericType(
+        name: String,
+        args: [LilaType],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>,
+        assocNames: Set<String>,
+        asType: Bool,
+        ignoreValueLocals: Bool
+    ) throws -> LilaType {
+        let resolvedArgs = try args.map {
+            try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        }
+        if name == "__Buffer" {
+            return .generic(name: name, args: resolvedArgs)
+        }
         if name.contains(".") {
-            return try LilaModuleSystem.resolveDottedDeclName(
-                name.split(separator: ".").map(String.init),
+            let resolvedName = try resolveDottedTypeName(
+                name,
                 in: moduleID,
                 openScopeID: openScopeID,
                 localScopes: localScopes,
-                asType: true,
-                ignoreValueLocals: true,
-                tree: tree,
-                openTracker: openTracker
+                asType: asType,
+                ignoreValueLocals: ignoreValueLocals
             )
+            return .generic(name: resolvedName, args: resolvedArgs)
         }
-        switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker) {
+        if activeTypeParams.contains(name) || assocNames.contains(name) {
+            return .generic(name: name, args: resolvedArgs)
+        }
+        let resolvedName = try resolveUnqualifiedTypeName(
+            name,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            ignoreValueLocals: ignoreValueLocals
+        )
+        return .generic(name: resolvedName, args: resolvedArgs)
+    }
+
+    private func resolveAssociatedType(
+        _ type: LilaType,
+        base: LilaType,
+        member: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>,
+        assocNames: Set<String>
+    ) throws -> LilaType {
+        if let chain = LilaModuleSystem.extractDottedCustomChain(type),
+           let first = chain.first,
+           !activeTypeParams.contains(first),
+           !assocNames.contains(first),
+           first != "Self",
+           case .module(let startMod) = try LilaModuleSystem.lookupUnqualified(
+               first,
+               in: moduleID,
+               openScopeID: openScopeID,
+               localScopes: localScopes,
+               ignoreValueLocals: true,
+               tree: tree,
+               openTracker: openTracker
+           ) {
+            let (decl, remaining) = try LilaModuleSystem.walkModulePathToDecl(
+                Array(chain.dropFirst()),
+                startModule: startMod,
+                fullPath: chain.joined(separator: "."),
+                viewerModule: moduleID,
+                viewerFileID: openScopeID.flatMap { tree.openScopes[$0].fileID },
+                asType: true,
+                tree: tree
+            )
+            var result: LilaType = .custom(decl.canonicalName)
+            for rem in remaining {
+                result = .associated(base: result, member: rem)
+            }
+            return result
+        }
+        let resolvedBase = try resolveType(base, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        return .associated(base: resolvedBase, member: member)
+    }
+
+    private func resolveDottedTypeName(
+        _ name: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        asType: Bool,
+        ignoreValueLocals: Bool
+    ) throws -> String {
+        try LilaModuleSystem.resolveDottedDeclName(
+            name.split(separator: ".").map(String.init),
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            asType: asType,
+            ignoreValueLocals: ignoreValueLocals,
+            tree: tree,
+            openTracker: openTracker
+        )
+    }
+
+    private func resolveUnqualifiedTypeName(
+        _ name: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        ignoreValueLocals: Bool
+    ) throws -> String {
+        switch try LilaModuleSystem.lookupUnqualified(
+            name,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            ignoreValueLocals: ignoreValueLocals,
+            tree: tree,
+            openTracker: openTracker
+        ) {
         case .module:
             throw LilaCompileError.moduleUsedAsType(name)
         case .declaration(let decl):
@@ -143,6 +235,31 @@ extension ModuleResolutionContext {
         case .localBinding, .unionVariants, .none:
             return name
         }
+    }
+
+    func resolveNamedTypeOrTypespec(
+        _ name: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope]
+    ) throws -> String {
+        if name.contains(".") {
+            return try resolveDottedTypeName(
+                name,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                asType: true,
+                ignoreValueLocals: true
+            )
+        }
+        return try resolveUnqualifiedTypeName(
+            name,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            ignoreValueLocals: true
+        )
     }
 
     func resolveParams(
@@ -169,6 +286,8 @@ extension ModuleResolutionContext {
         localScopes: [LocalScope],
         outerTypeParams: Set<String>
     ) throws -> ([LilaTypeParam], Set<String>) {
+        // Register every type parameter before resolving constraints so each
+        // constraint may reference sibling parameters regardless of order.
         var innerTypeParams = outerTypeParams
         for tp in typeParams {
             innerTypeParams.insert(tp.name)
@@ -207,34 +326,13 @@ extension ModuleResolutionContext {
             return .named(name: resolvedName, typeArgs: resolvedArgs)
 
         case .behavioral(let members):
-            var assocNames = Set<String>()
-            for m in members {
-                if case .associatedType(let aName, _) = m { assocNames.insert(aName) }
-            }
-            let resolvedMembers: [LilaTypespecMember] = try members.map { m in
-                switch m {
-                case .associatedType(let aName, let c):
-                    return .associatedType(
-                        name: aName,
-                        constraint: try c.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
-                    )
-                case .field(let isMut, let fName, let fType):
-                    return .field(
-                        isMutable: isMut,
-                        name: fName,
-                        type: try resolveType(fType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                    )
-                case .method(let ann, let isMut, let mName, let params, let ret):
-                    let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                    let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                    return .method(annotations: ann, isMutating: isMut, name: mName, params: resP, returnType: resR)
-                case .operatorReq(let ann, let op, let params, let ret):
-                    let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                    let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-                    return .operatorReq(annotations: ann, op: op, params: resP, returnType: resR)
-                }
-            }
-            return .behavioral(members: resolvedMembers)
+            return .behavioral(members: try resolveBehavioralTypespecMembers(
+                members,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams
+            ))
 
         case .intersection(let l, let r):
             return .intersection(
@@ -247,6 +345,44 @@ extension ModuleResolutionContext {
                 try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
                 try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
             )
+        }
+    }
+
+    private func resolveBehavioralTypespecMembers(
+        _ members: [LilaTypespecMember],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> [LilaTypespecMember] {
+        // Collect every associated type name before resolving member signatures
+        // so fields and methods can reference associated types declared later.
+        var assocNames = Set<String>()
+        for m in members {
+            if case .associatedType(let aName, _) = m { assocNames.insert(aName) }
+        }
+        return try members.map { m in
+            switch m {
+            case .associatedType(let aName, let c):
+                return .associatedType(
+                    name: aName,
+                    constraint: try c.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
+                )
+            case .field(let isMut, let fName, let fType):
+                return .field(
+                    isMutable: isMut,
+                    name: fName,
+                    type: try resolveType(fType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                )
+            case .method(let ann, let isMut, let mName, let params, let ret):
+                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                return .method(annotations: ann, isMutating: isMut, name: mName, params: resP, returnType: resR)
+            case .operatorReq(let ann, let op, let params, let ret):
+                let resP = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                let resR = try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+                return .operatorReq(annotations: ann, op: op, params: resP, returnType: resR)
+            }
         }
     }
 
@@ -273,25 +409,22 @@ extension ModuleResolutionContext {
         localScopes: [LocalScope]
     ) throws -> String {
         if target.contains(".") {
-            return try LilaModuleSystem.resolveDottedDeclName(
-                target.split(separator: ".").map(String.init),
+            return try resolveDottedTypeName(
+                target,
                 in: moduleID,
                 openScopeID: openScopeID,
                 localScopes: localScopes,
                 asType: false,
-                ignoreValueLocals: true,
-                tree: tree,
-                openTracker: openTracker
+                ignoreValueLocals: true
             )
         }
-        switch try LilaModuleSystem.lookupUnqualified(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
-        case .module:
-            throw LilaCompileError.moduleUsedAsType(target)
-        case .declaration(let decl):
-            return decl.canonicalName
-        case .localBinding, .unionVariants, .none:
-            return target
-        }
+        return try resolveUnqualifiedTypeName(
+            target,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            ignoreValueLocals: false
+        )
     }
 
     func resolveAliasTargetType(
@@ -303,37 +436,19 @@ extension ModuleResolutionContext {
         assocNames: Set<String>
     ) throws -> LilaType {
         if case .generic(let baseName, let args) = type {
-            let resolvedArgs = try args.map {
-                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
-            }
-            if baseName == "__Buffer" {
-                return .generic(name: baseName, args: resolvedArgs)
-            }
-            if baseName.contains(".") {
-                let parts = baseName.split(separator: ".").map(String.init)
-                let resolvedBase = try LilaModuleSystem.resolveDottedDeclName(
-                    parts,
-                    in: moduleID,
-                    openScopeID: openScopeID,
-                    localScopes: localScopes,
-                    asType: false,
-                    ignoreValueLocals: false,
-                    tree: tree,
-                    openTracker: openTracker
-                )
-                return .generic(name: resolvedBase, args: resolvedArgs)
-            }
-            if activeTypeParams.contains(baseName) || assocNames.contains(baseName) {
-                return .generic(name: baseName, args: resolvedArgs)
-            }
-            switch try LilaModuleSystem.lookupUnqualified(baseName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: false, tree: tree, openTracker: openTracker) {
-            case .module:
-                throw LilaCompileError.moduleUsedAsType(baseName)
-            case .declaration(let decl):
-                return .generic(name: decl.canonicalName, args: resolvedArgs)
-            case .localBinding, .unionVariants, .none:
-                return .generic(name: baseName, args: resolvedArgs)
-            }
+            // Alias generic targets preserve value-tolerant lookup flags
+            // (asType: false, ignoreValueLocals: false), unlike resolveType.
+            return try resolveGenericType(
+                name: baseName,
+                args: args,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                activeTypeParams: activeTypeParams,
+                assocNames: assocNames,
+                asType: false,
+                ignoreValueLocals: false
+            )
         }
         return try resolveType(type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
     }

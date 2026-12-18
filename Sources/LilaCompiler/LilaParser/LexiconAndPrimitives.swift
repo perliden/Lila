@@ -314,6 +314,13 @@ enum LilaLexicon {
             consecutiveNewlinesAfterDoc = 0
         }
 
+        func appendDoc(_ body: String) {
+            var lines = docLines ?? []
+            lines.append(body)
+            docLines = lines
+            consecutiveNewlinesAfterDoc = 0
+        }
+
         while idx < utf8.endIndex {
             let b = utf8[idx]
             if b == spaceByte || b == tabByte {
@@ -340,22 +347,8 @@ enum LilaLexicon {
                     skipLineComment(&sub)
                     let commentEnd = sub.startIndex
                     let commentSlice = input[commentStart..<commentEnd]
-                    let isLineDoc: Bool = {
-                        guard allowSameLineDoc || count > 0 else { return false }
-                        guard commentSlice.hasPrefix("///") else { return false }
-                        let afterThree = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-                        if afterThree < commentSlice.endIndex && commentSlice.utf8[afterThree] == slashByte {
-                            return false
-                        }
-                        return true
-                    }()
-                    if isLineDoc {
-                        let afterThree = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-                        let body = String(commentSlice[afterThree...])
-                        var lines = docLines ?? []
-                        lines.append(body)
-                        docLines = lines
-                        consecutiveNewlinesAfterDoc = 0
+                    if allowSameLineDoc || count > 0, let body = lineDocBody(in: commentSlice) {
+                        appendDoc(body)
                     } else {
                         clearDoc()
                     }
@@ -372,25 +365,8 @@ enum LilaLexicon {
                     }
                     let commentEnd = sub.startIndex
                     let commentSlice = input[commentStart..<commentEnd]
-                    let isBlockDoc: Bool = {
-                        guard allowSameLineDoc || count > 0 else { return false }
-                        guard commentSlice.hasPrefix("/**"), commentSlice.hasSuffix("*/") else { return false }
-                        guard commentSlice.utf8.count >= 5 else { return false }
-                        let fourth = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-                        if commentSlice.utf8[fourth] == starByte {
-                            return false
-                        }
-                        return true
-                    }()
-                    if isBlockDoc {
-                        let innerStart = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-                        let innerEnd = commentSlice.utf8.index(commentSlice.endIndex, offsetBy: -2)
-                        let rawBody = String(commentSlice[innerStart..<innerEnd])
-                        let cleaned = cleanBlockDocComment(rawBody)
-                        var lines = docLines ?? []
-                        lines.append(cleaned)
-                        docLines = lines
-                        consecutiveNewlinesAfterDoc = 0
+                    if allowSameLineDoc || count > 0, let cleaned = blockDocBody(in: commentSlice) {
+                        appendDoc(cleaned)
                     } else {
                         clearDoc()
                     }
@@ -405,6 +381,29 @@ enum LilaLexicon {
         input = input[idx...]
         let docComment = docLines.map { $0.joined(separator: "\n") }
         return (count, docComment, nil)
+    }
+
+    /// Returns the raw text after `///`, or `nil` for `////` divider comments.
+    private static func lineDocBody(in commentSlice: Substring) -> String? {
+        guard commentSlice.hasPrefix("///") else { return nil }
+        let afterThree = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+        if afterThree < commentSlice.endIndex && commentSlice.utf8[afterThree] == slashByte {
+            return nil
+        }
+        return String(commentSlice[afterThree...])
+    }
+
+    /// Returns the cleaned body of a `/** ... */` doc comment, or `nil` for `/***` banners and empty `/**/`.
+    private static func blockDocBody(in commentSlice: Substring) -> String? {
+        guard commentSlice.hasPrefix("/**"), commentSlice.hasSuffix("*/") else { return nil }
+        guard commentSlice.utf8.count >= 5 else { return nil }
+        let fourth = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+        if commentSlice.utf8[fourth] == starByte {
+            return nil
+        }
+        let innerStart = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
+        let innerEnd = commentSlice.utf8.index(commentSlice.endIndex, offsetBy: -2)
+        return cleanBlockDocComment(String(commentSlice[innerStart..<innerEnd]))
     }
 
     private static func cleanBlockDocComment(_ rawBody: String) -> String {
@@ -685,7 +684,11 @@ func isDocumentableStatement(_ stmt: LilaStmt) -> Bool {
          .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
          .moduleDecl, .moduleHeader:
         return true
-    default:
+    case .strictnessDirective, .documented, .openDecl, .varDecl,
+         .assignment, .memberAssignment, .subscriptAssignment,
+         .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+         .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+         .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
         return false
     }
 }
@@ -698,17 +701,28 @@ where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input =
     var captureDocComments = false
     var onStatementSpan: ((Int, Substring.Index, Substring.Index) -> Void)? = nil
 
+    private func consumeSeparators(
+        _ input: inout Substring,
+        capturingDoc: Bool,
+        allowSameLineDoc: Bool = false
+    ) throws -> (count: Int, docComment: String?) {
+        if capturingDoc {
+            let res = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: allowSameLineDoc)
+            if let errPos = res.errorPos {
+                throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
+            }
+            return (res.count, res.docComment)
+        }
+        return (try StatementSeparators().parse(&input), nil)
+    }
+
     func parse(_ input: inout Substring) throws -> [LilaStmt] {
         var statements: [LilaStmt] = []
         var pendingDoc: String? = nil
         if captureDocComments {
-            let res = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: true)
-            if let errPos = res.errorPos {
-                throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
-            }
-            pendingDoc = res.docComment
+            pendingDoc = try consumeSeparators(&input, capturingDoc: true, allowSameLineDoc: true).docComment
         } else {
-            _ = try StatementSeparators().parse(&input)
+            _ = try consumeSeparators(&input, capturingDoc: false)
         }
         while !closer.matchesAtStart(input) {
             let stmtStart = input.startIndex
@@ -721,23 +735,12 @@ where Statement.Input == Substring, Statement.Output == LilaStmt, Closer.Input =
             } else {
                 statements.append(parsed)
             }
-            if captureDocComments {
-                let res = LilaLexicon.scanStatementSeparatorsCapturingDoc(&input, allowSameLineDoc: false)
-                if let errPos = res.errorPos {
-                    throw LilaSyntaxError("unterminated block comment", at: input[errPos...])
-                }
-                if closer.matchesAtStart(input) { break }
-                guard res.count > 0 else {
-                    throw LilaSyntaxError("expected end of statement (newline or ';')", at: input)
-                }
-                pendingDoc = res.docComment
-            } else {
-                let separators = try StatementSeparators().parse(&input)
-                if closer.matchesAtStart(input) { break }
-                guard separators > 0 else {
-                    throw LilaSyntaxError("expected end of statement (newline or ';')", at: input)
-                }
+            let separators = try consumeSeparators(&input, capturingDoc: captureDocComments)
+            if closer.matchesAtStart(input) { break }
+            guard separators.count > 0 else {
+                throw LilaSyntaxError("expected end of statement (newline or ';')", at: input)
             }
+            pendingDoc = separators.docComment
         }
         return statements
     }
@@ -815,10 +818,10 @@ struct TypeArgParser: Parser {
         if input.first == "\"" {
             return .constant(.string(try StringLiteral().parse(&input)))
         }
-        if let first = input.first, first.isASCII, first.isNumber || first == "-" {
+        if let first = input.first, LilaLexicon.isDigit(first) || first == "-" {
             var probe = input
-            if let expr = try? NumericLiteral().parse(&probe),
-               case .intLiteral(let raw) = expr,
+            let expr = try NumericLiteral().parse(&probe)
+            if case .intLiteral(let raw) = expr,
                let value = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) {
                 input = probe
                 return .constant(.int(value))
@@ -861,7 +864,6 @@ func parseDelimitedList<T>(
     }
     var items: [T] = []
     while true {
-        try Spaces(includesLineBreaks: true).parse(&input)
         items.append(try parseElement(&input))
         try Spaces(includesLineBreaks: true).parse(&input)
         if input.first == "," {
@@ -1013,74 +1015,9 @@ struct AnnotationListParser: Parser {
                     throw LilaSyntaxError("duplicate '@sideEffects' annotation", at: annPos)
                 }
                 var cursor = afterWord
-                try Spaces(includesLineBreaks: false).parse(&cursor)
-                guard cursor.first == "(" else {
-                    throw LilaSyntaxError("expected '(' after '@sideEffects'", at: cursor)
-                }
-                cursor = cursor.dropFirst()
-                try Spaces(includesLineBreaks: true).parse(&cursor)
-                guard cursor.first != ")" else {
-                    throw LilaSyntaxError("expected side-effect category or 'none' in '@sideEffects(...)'", at: cursor)
-                }
-
-                var sawNone = false
-                var rawTokens: [LilaEffect] = []
-                while true {
-                    try Spaces(includesLineBreaks: true).parse(&cursor)
-                    let itemPos = cursor
-                    let head = try Name(role: "side-effect category").parse(&cursor)
-                    var segments = [head]
-                    var dotProbe = cursor
-                    while true {
-                        try Spaces(includesLineBreaks: false).parse(&dotProbe)
-                        if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
-                            dotProbe = dotProbe.dropFirst()
-                            try Spaces(includesLineBreaks: false).parse(&dotProbe)
-                            let sub = try Name(role: "side-effect subcategory").parse(&dotProbe)
-                            segments.append(sub)
-                            cursor = dotProbe
-                        } else {
-                            break
-                        }
-                    }
-                    let fullName = segments.joined(separator: ".")
-
-                    if segments.first == "Outside" && segments.count > 1 {
-                        let childName = segments.dropFirst().joined(separator: ".")
-                        throw LilaSyntaxError("write '\(childName)' directly without the 'Outside.' prefix", at: itemPos)
-                    }
-                    if fullName == "State" || fullName == "State.Read" || fullName == "State.Write" {
-                        throw LilaSyntaxError("'State' side effect was renamed to 'Globals'; use 'Globals', 'Globals.Read', or 'Globals.Write'", at: itemPos)
-                    }
-
-                    if fullName == "none" {
-                        sawNone = true
-                    } else if let effect = LilaEffect(sourceName: fullName) {
-                        rawTokens.append(effect)
-                    } else {
-                        throw LilaSyntaxError("unknown side-effect category '\(fullName)'", at: itemPos)
-                    }
-
-                    try Spaces(includesLineBreaks: true).parse(&cursor)
-                    if cursor.first == "," {
-                        cursor = cursor.dropFirst()
-                        try Spaces(includesLineBreaks: true).parse(&cursor)
-                        if cursor.first == ")" {
-                            throw LilaSyntaxError("expected side-effect category after ',' in '@sideEffects(...)'", at: cursor)
-                        }
-                    } else if cursor.first == ")" {
-                        cursor = cursor.dropFirst()
-                        break
-                    } else {
-                        throw LilaSyntaxError("expected ',' or ')' in '@sideEffects(...)'", at: cursor)
-                    }
-                }
-
-                guard !(sawNone && !rawTokens.isEmpty) else {
-                    throw LilaSyntaxError("'none' cannot be combined with other side-effect categories", at: annPos)
-                }
-                sideEffects = sawNone ? .none : LilaEffectSet(effects: rawTokens)
-                rawSideEffectTokens = sawNone ? [] : rawTokens
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos)
+                sideEffects = parsed.effects
+                rawSideEffectTokens = parsed.rawTokens
                 rawNames.append("sideEffects")
                 input = cursor
 
@@ -1089,71 +1026,7 @@ struct AnnotationListParser: Parser {
                     throw LilaSyntaxError("duplicate '@lifetime' annotation", at: annPos)
                 }
                 var cursor = afterWord
-                try Spaces(includesLineBreaks: false).parse(&cursor)
-                guard cursor.first == "(" else {
-                    throw LilaSyntaxError("expected '(' after '@lifetime'", at: cursor)
-                }
-                cursor = cursor.dropFirst()
-                try Spaces(includesLineBreaks: true).parse(&cursor)
-                guard cursor.first != ")" else {
-                    throw LilaSyntaxError("expected lifetime parameter in '@lifetime(...)'", at: cursor)
-                }
-                var sources: [LilaLifetimeSource] = []
-                while true {
-                    try Spaces(includesLineBreaks: true).parse(&cursor)
-                    var isMutable = false
-                    var isCopy = false
-                    if let (w, _) = LilaLexicon.peekWord(cursor), (w == "mut" || w == "copy"),
-                       LilaLexicon.matchContextualKeyword(String(w), in: &cursor, includesLineBreaks: true) {
-                        if w == "mut" {
-                            isMutable = true
-                        } else {
-                            isCopy = true
-                        }
-                        if let (w2, _) = LilaLexicon.peekWord(cursor), (w2 == "mut" || w2 == "copy"),
-                           LilaLexicon.matchContextualKeyword(String(w2), in: &cursor, includesLineBreaks: true, advance: false) {
-                            throw LilaSyntaxError("cannot combine '\(w)' and '\(w2)' on the same '@lifetime' source", at: cursor)
-                        }
-                    }
-                    let paramName: String
-                    if let (w, afterW) = LilaLexicon.peekWord(cursor), w == "self" {
-                        paramName = "self"
-                        cursor = afterW
-                    } else {
-                        paramName = try Name(role: "lifetime parameter").parse(&cursor)
-                    }
-                    if paramName == "immortal" {
-                        if isMutable || isCopy {
-                            throw LilaSyntaxError("'mut' and 'copy' cannot be combined with 'immortal' in '@lifetime(...)'", at: cursor)
-                        }
-                        if !sources.isEmpty {
-                            throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
-                        }
-                        sources.append(.immortal)
-                    } else {
-                        if sources.contains(where: { $0.isImmortal }) {
-                            throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
-                        }
-                        sources.append(LilaLifetimeSource(isMutable: isMutable, isCopy: isCopy, paramName: paramName))
-                    }
-                    try Spaces(includesLineBreaks: true).parse(&cursor)
-                    if cursor.first == "," {
-                        if sources.contains(where: { $0.isImmortal }) {
-                            throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
-                        }
-                        cursor = cursor.dropFirst()
-                        try Spaces(includesLineBreaks: true).parse(&cursor)
-                        if cursor.first == ")" {
-                            throw LilaSyntaxError("expected lifetime parameter after ',' in '@lifetime(...)'", at: cursor)
-                        }
-                    } else if cursor.first == ")" {
-                        cursor = cursor.dropFirst()
-                        break
-                    } else {
-                        throw LilaSyntaxError("expected ',' or ')' in '@lifetime(...)'", at: cursor)
-                    }
-                }
-                lifetime = sources
+                lifetime = try parseLifetimeArguments(&cursor)
                 rawNames.append("lifetime")
                 input = cursor
 
@@ -1180,6 +1053,155 @@ struct AnnotationListParser: Parser {
             lifetime: lifetime,
             rawNames: rawNames
         )
+    }
+
+    private struct SideEffectArguments {
+        let effects: LilaEffectSet
+        let rawTokens: [LilaEffect]
+    }
+
+    private func parseSideEffectsArguments(
+        _ cursor: inout Substring,
+        annPos: Substring
+    ) throws -> SideEffectArguments {
+        try Spaces(includesLineBreaks: false).parse(&cursor)
+        guard cursor.first == "(" else {
+            throw LilaSyntaxError("expected '(' after '@sideEffects'", at: cursor)
+        }
+        cursor = cursor.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&cursor)
+        guard cursor.first != ")" else {
+            throw LilaSyntaxError("expected side-effect category or 'none' in '@sideEffects(...)'", at: cursor)
+        }
+
+        var sawNone = false
+        var rawTokens: [LilaEffect] = []
+        while true {
+            try Spaces(includesLineBreaks: true).parse(&cursor)
+            let itemPos = cursor
+            let head = try Name(role: "side-effect category").parse(&cursor)
+            var segments = [head]
+            var dotProbe = cursor
+            while true {
+                try Spaces(includesLineBreaks: false).parse(&dotProbe)
+                if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
+                    dotProbe = dotProbe.dropFirst()
+                    try Spaces(includesLineBreaks: false).parse(&dotProbe)
+                    let sub = try Name(role: "side-effect subcategory").parse(&dotProbe)
+                    segments.append(sub)
+                    cursor = dotProbe
+                } else {
+                    break
+                }
+            }
+            let fullName = segments.joined(separator: ".")
+
+            if segments.first == "Outside" && segments.count > 1 {
+                let childName = segments.dropFirst().joined(separator: ".")
+                throw LilaSyntaxError("write '\(childName)' directly without the 'Outside.' prefix", at: itemPos)
+            }
+            if fullName == "State" || fullName == "State.Read" || fullName == "State.Write" {
+                throw LilaSyntaxError("'State' side effect was renamed to 'Globals'; use 'Globals', 'Globals.Read', or 'Globals.Write'", at: itemPos)
+            }
+
+            if fullName == "none" {
+                sawNone = true
+            } else if let effect = LilaEffect(sourceName: fullName) {
+                rawTokens.append(effect)
+            } else {
+                throw LilaSyntaxError("unknown side-effect category '\(fullName)'", at: itemPos)
+            }
+
+            try Spaces(includesLineBreaks: true).parse(&cursor)
+            if cursor.first == "," {
+                cursor = cursor.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+                if cursor.first == ")" {
+                    throw LilaSyntaxError("expected side-effect category after ',' in '@sideEffects(...)'", at: cursor)
+                }
+            } else if cursor.first == ")" {
+                cursor = cursor.dropFirst()
+                break
+            } else {
+                throw LilaSyntaxError("expected ',' or ')' in '@sideEffects(...)'", at: cursor)
+            }
+        }
+
+        guard !(sawNone && !rawTokens.isEmpty) else {
+            throw LilaSyntaxError("'none' cannot be combined with other side-effect categories", at: annPos)
+        }
+        return SideEffectArguments(
+            effects: sawNone ? .none : LilaEffectSet(effects: rawTokens),
+            rawTokens: sawNone ? [] : rawTokens
+        )
+    }
+
+    private func parseLifetimeArguments(_ cursor: inout Substring) throws -> [LilaLifetimeSource] {
+        try Spaces(includesLineBreaks: false).parse(&cursor)
+        guard cursor.first == "(" else {
+            throw LilaSyntaxError("expected '(' after '@lifetime'", at: cursor)
+        }
+        cursor = cursor.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&cursor)
+        guard cursor.first != ")" else {
+            throw LilaSyntaxError("expected lifetime parameter in '@lifetime(...)'", at: cursor)
+        }
+        var sources: [LilaLifetimeSource] = []
+        while true {
+            try Spaces(includesLineBreaks: true).parse(&cursor)
+            var isMutable = false
+            var isCopy = false
+            if let (w, _) = LilaLexicon.peekWord(cursor), (w == "mut" || w == "copy"),
+               LilaLexicon.matchContextualKeyword(String(w), in: &cursor, includesLineBreaks: true) {
+                if w == "mut" {
+                    isMutable = true
+                } else {
+                    isCopy = true
+                }
+                if let (w2, _) = LilaLexicon.peekWord(cursor), (w2 == "mut" || w2 == "copy"),
+                   LilaLexicon.matchContextualKeyword(String(w2), in: &cursor, includesLineBreaks: true, advance: false) {
+                    throw LilaSyntaxError("cannot combine '\(w)' and '\(w2)' on the same '@lifetime' source", at: cursor)
+                }
+            }
+            let paramName: String
+            if let (w, afterW) = LilaLexicon.peekWord(cursor), w == "self" {
+                paramName = "self"
+                cursor = afterW
+            } else {
+                paramName = try Name(role: "lifetime parameter").parse(&cursor)
+            }
+            if paramName == "immortal" {
+                if isMutable || isCopy {
+                    throw LilaSyntaxError("'mut' and 'copy' cannot be combined with 'immortal' in '@lifetime(...)'", at: cursor)
+                }
+                if !sources.isEmpty {
+                    throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
+                }
+                sources.append(.immortal)
+            } else {
+                if sources.contains(where: { $0.isImmortal }) {
+                    throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
+                }
+                sources.append(LilaLifetimeSource(isMutable: isMutable, isCopy: isCopy, paramName: paramName))
+            }
+            try Spaces(includesLineBreaks: true).parse(&cursor)
+            if cursor.first == "," {
+                if sources.contains(where: { $0.isImmortal }) {
+                    throw LilaSyntaxError("'immortal' cannot be combined with other '@lifetime' sources", at: cursor)
+                }
+                cursor = cursor.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&cursor)
+                if cursor.first == ")" {
+                    throw LilaSyntaxError("expected lifetime parameter after ',' in '@lifetime(...)'", at: cursor)
+                }
+            } else if cursor.first == ")" {
+                cursor = cursor.dropFirst()
+                break
+            } else {
+                throw LilaSyntaxError("expected ',' or ')' in '@lifetime(...)'", at: cursor)
+            }
+        }
+        return sources
     }
 }
 
@@ -1261,117 +1283,148 @@ struct TypeAnnotation: Parser {
 
     func parse(_ input: inout Substring) throws -> LilaType {
         if input.first == "@" {
-            let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
-            try Spaces(includesLineBreaks: false).parse(&input)
-            if input.first == "(" {
-                return try parseFunctionType(&input, annotations: annotations)
-            }
-            if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Invocation" {
-                let invPos = input
-                input = afterWord
-                var probe = input
-                try Spaces(includesLineBreaks: false).parse(&probe)
-                guard probe.first == "<" else {
-                    throw LilaSyntaxError("'Invocation' requires a type argument, e.g. 'Invocation<R>'", at: invPos)
-                }
-                let args = try TypeArgListParser().parse(&probe)
-                guard args.count == 1 else {
-                    throw LilaSyntaxError("'Invocation' expects exactly 1 type argument, found \(args.count)", at: invPos)
-                }
-                input = probe
-                return .invocation(
-                    returnType: args[0],
-                    effects: annotations.effectiveEffects(default: .outside),
-                    isPure: annotations.isPure
-                )
-            }
-            throw LilaSyntaxError("annotations in types can only be applied to function types '(...) -> R' or 'Invocation<R>'", at: input)
+            return try parseAnnotatedType(&input)
         }
         if input.first == "(" {
             return try parseFunctionType(&input, annotations: .empty)
         }
         if let (firstWord, _) = LilaLexicon.peekWord(input), Self.pointerModifierWords.contains(String(firstWord)) {
-            if (firstWord == "view" || firstWord == "mut" || firstWord == "link"),
-               LilaLexicon.matchContextualKeyword(
-                   String(firstWord),
-                   in: &input,
-                   followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" || $0 == "@" }
-               ) {
-                if firstWord == "mut", let (secondWord, _) = LilaLexicon.peekWord(input), secondWord == "ptr" {
-                    throw LilaSyntaxError(
-                        "'mut ptr' is not allowed; specify aliasing and mutability, e.g. 'single mut ptr T' or 'sync mut ptr T' (or 'mut T' for a mutable borrow)",
-                        at: input
-                    )
-                }
-                if firstWord == "link", let (secondWord, _) = LilaLexicon.peekWord(input), secondWord == "ptr" {
-                    throw LilaSyntaxError(
-                        "'link ptr' is not allowed; write 'link T' (or 'multiple mut ptr T')",
-                        at: input
-                    )
-                }
-                let ptrKind: LilaPointerKind = {
-                    switch firstWord {
-                    case "link": return .multiple(isMutable: true)
-                    case "mut": return .local(isMutable: true)
-                    default: return .local(isMutable: false)
-                    }
-                }()
-                if input.first == "(" {
-                    if Self.isFunctionTypeAfterParen(input) {
-                        if firstWord == "mut" {
-                            throw LilaSyntaxError(
-                                "'mut' cannot be applied to a local closure type; use 'view (...) -> R'",
-                                at: input
-                            )
-                        }
-                        if firstWord == "link" {
-                            throw LilaSyntaxError(
-                                "'link' cannot be applied to a function type",
-                                at: input
-                            )
-                        }
-                        let fnType = try parseFunctionType(&input, annotations: .empty)
-                        return .pointer(.local(isMutable: false), fnType)
-                    }
-                    input = input.dropFirst()
-                    try Spaces(includesLineBreaks: true).parse(&input)
-                    let inner = try TypeAnnotation().parse(&input)
-                    try Spaces(includesLineBreaks: true).parse(&input)
-                    try Symbol(")").parse(&input)
-                    return .pointer(ptrKind, inner)
-                }
-                let pointee = try TypeAnnotation().parse(&input)
-                return .pointer(ptrKind, pointee)
-            }
-
-            var scan = input
-            var modifiers: [(word: String, pos: Substring)] = []
-            while let (w, _) = LilaLexicon.peekWord(scan), Self.pointerModifierWords.contains(String(w)) {
-                let wordPos = scan
-                guard LilaLexicon.matchContextualKeyword(
-                    String(w),
-                    in: &scan,
-                    followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" || $0 == "@" }
-                ) else {
-                    break
-                }
-                modifiers.append((String(w), wordPos))
-                if w == "ptr" {
-                    break
-                }
-            }
-            if modifiers.count == 1 && modifiers[0].word == "local" {
-                input = scan
-                let inner = try TypeAnnotation().parse(&input)
-                return .localComposite(inner)
-            }
-            if !modifiers.isEmpty {
-                input = scan
-                let kind = try Self.parsePointerModifiers(modifiers)
-                let pointee = try TypeAnnotation().parse(&input)
-                return .pointer(kind, pointee)
+            if let pointerType = try parsePointerModifiedType(&input, firstWord: firstWord) {
+                return pointerType
             }
         }
+        return try parseNamedType(&input)
+    }
+
+    private func parseAnnotatedType(_ input: inout Substring) throws -> LilaType {
+        let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+        try Spaces(includesLineBreaks: false).parse(&input)
+        if input.first == "(" {
+            return try parseFunctionType(&input, annotations: annotations)
+        }
+        if let (word, afterWord) = LilaLexicon.peekWord(input), word == "Invocation" {
+            let invPos = input
+            input = afterWord
+            var probe = input
+            try Spaces(includesLineBreaks: false).parse(&probe)
+            guard probe.first == "<" else {
+                throw LilaSyntaxError("'Invocation' requires a type argument, e.g. 'Invocation<R>'", at: invPos)
+            }
+            let args = try TypeArgListParser().parse(&probe)
+            guard args.count == 1 else {
+                throw LilaSyntaxError("'Invocation' expects exactly 1 type argument, found \(args.count)", at: invPos)
+            }
+            input = probe
+            return .invocation(
+                returnType: args[0],
+                effects: annotations.effectiveEffects(default: .outside),
+                isPure: annotations.isPure
+            )
+        }
+        throw LilaSyntaxError("annotations in types can only be applied to function types '(...) -> R' or 'Invocation<R>'", at: input)
+    }
+
+    private static func rejectFunctionTypePointerModifier(_ modifier: Substring, at pos: Substring) throws {
+        if modifier == "mut" {
+            throw LilaSyntaxError(
+                "'mut' cannot be applied to a local closure type; use 'view (...) -> R'",
+                at: pos
+            )
+        }
+        if modifier == "link" {
+            throw LilaSyntaxError("'link' cannot be applied to a function type", at: pos)
+        }
+    }
+
+    private func parsePointerModifiedType(
+        _ input: inout Substring,
+        firstWord: Substring
+    ) throws -> LilaType? {
+        if (firstWord == "view" || firstWord == "mut" || firstWord == "link"),
+           LilaLexicon.matchContextualKeyword(
+               String(firstWord),
+               in: &input,
+               followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" || $0 == "@" }
+           ) {
+            if firstWord == "mut", let (secondWord, _) = LilaLexicon.peekWord(input), secondWord == "ptr" {
+                throw LilaSyntaxError(
+                    "'mut ptr' is not allowed; specify aliasing and mutability, e.g. 'single mut ptr T' or 'sync mut ptr T' (or 'mut T' for a mutable borrow)",
+                    at: input
+                )
+            }
+            if firstWord == "link", let (secondWord, _) = LilaLexicon.peekWord(input), secondWord == "ptr" {
+                throw LilaSyntaxError(
+                    "'link ptr' is not allowed; write 'link T' (or 'multiple mut ptr T')",
+                    at: input
+                )
+            }
+            let ptrKind: LilaPointerKind
+            switch firstWord {
+            case "link": ptrKind = .multiple(isMutable: true)
+            case "mut": ptrKind = .local(isMutable: true)
+            default: ptrKind = .local(isMutable: false)
+            }
+            // Parse leading annotations before parsing the pointee so that
+            // `mut`/`link` cannot bypass the function-type rejection via `view @pure (...) -> R`-style syntax.
+            if input.first == "@" {
+                let annotationStart = input
+                let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+                try Spaces(includesLineBreaks: false).parse(&input)
+                if input.first == "(" {
+                    try Self.rejectFunctionTypePointerModifier(firstWord, at: input)
+                    let fnType = try parseFunctionType(&input, annotations: annotations)
+                    return .pointer(.local(isMutable: false), fnType)
+                }
+                input = annotationStart
+            }
+            if input.first == "(" {
+                if Self.isFunctionTypeAfterParen(input) {
+                    try Self.rejectFunctionTypePointerModifier(firstWord, at: input)
+                    let fnType = try parseFunctionType(&input, annotations: .empty)
+                    return .pointer(.local(isMutable: false), fnType)
+                }
+                input = input.dropFirst()
+                try Spaces(includesLineBreaks: true).parse(&input)
+                let inner = try TypeAnnotation().parse(&input)
+                try Spaces(includesLineBreaks: true).parse(&input)
+                try Symbol(")").parse(&input)
+                return .pointer(ptrKind, inner)
+            }
+            let pointee = try TypeAnnotation().parse(&input)
+            return .pointer(ptrKind, pointee)
+        }
+
+        var scan = input
+        var modifiers: [(word: String, pos: Substring)] = []
+        while let (w, _) = LilaLexicon.peekWord(scan), Self.pointerModifierWords.contains(String(w)) {
+            let wordPos = scan
+            guard LilaLexicon.matchContextualKeyword(
+                String(w),
+                in: &scan,
+                followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" || $0 == "@" }
+            ) else {
+                break
+            }
+            modifiers.append((String(w), wordPos))
+            if w == "ptr" {
+                break
+            }
+        }
+        if modifiers.count == 1 && modifiers[0].word == "local" {
+            input = scan
+            let inner = try TypeAnnotation().parse(&input)
+            return .localComposite(inner)
+        }
+        if !modifiers.isEmpty {
+            input = scan
+            let kind = try Self.parsePointerModifiers(modifiers)
+            let pointee = try TypeAnnotation().parse(&input)
+            return .pointer(kind, pointee)
+        }
+        return nil
+    }
+
+    private func parseNamedType(_ input: inout Substring) throws -> LilaType {
         let basePos = input
         let baseName = try Name(role: "type name").parse(&input)
         var current = LilaType(name: baseName)
@@ -1402,18 +1455,6 @@ struct TypeAnnotation: Parser {
             hasSeenGenericArgs = true
         }
 
-        func dottedCustomChain(_ type: LilaType) -> [String]? {
-            switch type {
-            case .custom(let n):
-                return [n]
-            case .associated(let base, let member):
-                guard let prefix = dottedCustomChain(base) else { return nil }
-                return prefix + [member]
-            default:
-                return nil
-            }
-        }
-
         while true {
             var dotProbe = input
             try Spaces(includesLineBreaks: false).parse(&dotProbe)
@@ -1423,7 +1464,7 @@ struct TypeAnnotation: Parser {
             dotProbe = dotProbe.dropFirst()
             try Spaces(includesLineBreaks: false).parse(&dotProbe)
             let member = try Name(role: "associated type name").parse(&dotProbe)
-            if !hasSeenGenericArgs, let chain = dottedCustomChain(current) {
+            if !hasSeenGenericArgs, let chain = Self.dottedCustomChain(current) {
                 var angleProbe = dotProbe
                 try Spaces(includesLineBreaks: false).parse(&angleProbe)
                 if angleProbe.first == "<" {
@@ -1440,11 +1481,23 @@ struct TypeAnnotation: Parser {
 
         return current
     }
+
+    private static func dottedCustomChain(_ type: LilaType) -> [String]? {
+        switch type {
+        case .custom(let n):
+            return [n]
+        case .associated(let base, let member):
+            guard let prefix = dottedCustomChain(base) else { return nil }
+            return prefix + [member]
+        default:
+            return nil
+        }
+    }
 }
 
 extension TypeAnnotation {
     /// `(T1, T2) -> R` — right-associative, so `() -> () -> Int` is a function returning a function.
-    func parseFunctionType(_ input: inout Substring, annotations: LilaAnnotations = .empty) throws -> LilaType {
+    private func parseFunctionType(_ input: inout Substring, annotations: LilaAnnotations = .empty) throws -> LilaType {
         let start = input
         input = input.dropFirst()
         var params: [LilaType] = []

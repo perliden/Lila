@@ -103,6 +103,8 @@ public struct LilaMatchArm: Equatable, Sendable {
     }
 
     public static func == (lhs: LilaMatchArm, rhs: LilaMatchArm) -> Bool {
+        // Compare source structure only; `borrowedBindings` is type-checker metadata.
+        // (Note: `LoweredMatchArm.==` includes its `borrowedBindings`.)
         lhs.pattern == rhs.pattern && lhs.guardExpr == rhs.guardExpr && lhs.body == rhs.body
     }
 }
@@ -226,6 +228,13 @@ public struct LilaObjectMethod: Equatable, Sendable {
     }
 }
 
+/// Renders `Name<Arg, ...>` (or just `Name` without arguments), shared by the
+/// typespec reference and expression descriptions so their formatting stays in sync.
+private func genericDescriptionName(_ name: String, _ typeArgs: [LilaType]) -> String {
+    if typeArgs.isEmpty { return name }
+    return "\(name)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+}
+
 public struct LilaTypespecRef: Equatable, Hashable, Sendable {
     public let name: String
     public let typeArgs: [LilaType]
@@ -236,8 +245,7 @@ public struct LilaTypespecRef: Equatable, Hashable, Sendable {
     }
 
     public var descriptionName: String {
-        if typeArgs.isEmpty { return name }
-        return "\(name)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+        genericDescriptionName(name, typeArgs)
     }
 }
 
@@ -274,8 +282,7 @@ public indirect enum LilaTypespecExpr: Equatable, Hashable, Sendable {
     public var descriptionName: String {
         switch self {
         case .named(let name, let typeArgs):
-            if typeArgs.isEmpty { return name }
-            return "\(name)<\(typeArgs.map(\.descriptionName).joined(separator: ", "))>"
+            return genericDescriptionName(name, typeArgs)
         case .behavioral:
             return "object { ... }"
         case .intersection(let lhs, let rhs):
@@ -410,7 +417,6 @@ public struct LilaLoweredCapture: Equatable, Sendable {
     }
 }
 
-
 /// A named LILA source file passed to the compiler or interpreter.
 public struct LilaSourceFile: Equatable, Sendable {
     public let name: String
@@ -466,7 +472,6 @@ public enum LilaForEachMode: Equatable, Hashable, Sendable {
     case localBorrow
     case localMutBorrow
 }
-
 
 public enum LilaSelfMode: Equatable, Sendable {
     case readOnly

@@ -6,11 +6,20 @@
 import Foundation
 
 extension FunctionLowerer {
-    struct PatternBinding {
+    private struct PatternBinding {
         let name: String
         let reg: IRReg
         let lilaType: LilaType
         let irType: IRType
+    }
+
+    /// Lowered match subject (after a single pointer deref, if applicable) and whether
+    /// an owned rvalue subject must be dropped once an arm matches.
+    private struct MatchSubject {
+        let reg: IRReg
+        let irType: IRType
+        let lilaType: LilaType
+        let dropUnusedRvalue: Bool
     }
 
     // MARK: - Statements
@@ -35,12 +44,7 @@ extension FunctionLowerer {
             try lowerAssignment(name: name, valueExpr: valueExpr)
 
         case .memberAssignment(let target, let member, let valueExpr):
-            pushTempFrame()
-            let (valReg, _) = try lowerExpr(valueExpr)
-            flushCurrentTempFrame(excludingReg: valReg)
-            let (fieldRef, fieldLilaType) = try resolveMemberRef(target: target, member: member)
-            let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
-            emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
+            try lowerMemberAssignment(target: target, member: member, valueExpr: valueExpr)
 
         case .ifElse(let condExpr, let thenBranch, let elseBranch):
             try lowerIfElse(condExpr: condExpr, thenBranch: thenBranch, elseBranch: elseBranch)
@@ -98,6 +102,16 @@ extension FunctionLowerer {
     }
 
     // MARK: - Statement Case Helpers
+
+    private func lowerMemberAssignment(target: LoweredExpr, member: String, valueExpr: LoweredExpr) throws {
+        pushTempFrame()
+        let (valReg, _) = try lowerExpr(valueExpr)
+        // Value temporaries are flushed before lowering `target`; see docs/CODE_HEALTH.md #10.
+        flushCurrentTempFrame(excludingReg: valReg)
+        let (fieldRef, fieldLilaType) = try resolveMemberRef(target: target, member: member)
+        let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
+        emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
+    }
 
     private func lowerVarBinding(name: String, type: LilaType, valueExpr: LoweredExpr, isLet: Bool) throws {
         pushTempFrame()
@@ -182,7 +196,7 @@ extension FunctionLowerer {
             }
         }
 
-        if thenTerminated && (elseBranch != nil && elseTerminated) {
+        if thenTerminated && elseTerminated {
             // Both branches exited; mergeBlock stays unreachable.
             switchToBlock(mergeBlock)
             terminate(.unreachable)
@@ -240,54 +254,25 @@ extension FunctionLowerer {
     }
 
     private func lowerMatchStmt(subjectExpr: LoweredExpr, arms: [LoweredMatchArm]) throws {
-        let (subjectReg, subjectIRType, dropUnusedRvalueSubject) = try lowerMatchSubject(subjectExpr)
+        let subject = try lowerMatchSubject(subjectExpr)
         let mergeBlock = newBlock(label: "match_end")
         var allArmsTerminated = true
 
         var nextTestBlock = newBlock(label: "match_arm0_test")
         terminate(.jump(nextTestBlock))
 
-        let subjectLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
-            let unwrapped = $0.pointeeType ?? $0
-            return unwrapped != .void ? unwrapped : nil
-        } ?? inferLilaType(from: subjectIRType)
-
         for (armIdx, arm) in arms.enumerated() {
-            switchToBlock(nextTestBlock)
-            let armMatchBlock = newBlock(label: "match_arm\(armIdx)_match")
-            let failBlock = (armIdx + 1 < arms.count)
-                ? newBlock(label: "match_arm\(armIdx + 1)_test")
-                : newBlock(label: "match_trap")
-
-            var bindings: [PatternBinding] = []
-            try emitPatternCheck(
-                pattern: arm.pattern,
-                valueReg: subjectReg,
-                valueIRType: subjectIRType,
-                valueLilaType: subjectLilaType,
-                onMatch: armMatchBlock,
-                onFail: failBlock,
-                bindings: &bindings
+            let (failBlock, armTerminated) = try lowerMatchArm(
+                arm,
+                armIdx: armIdx,
+                isLastArm: armIdx + 1 == arms.count,
+                testBlock: nextTestBlock,
+                mergeBlock: mergeBlock,
+                subject: subject
             )
-
-            switchToBlock(armMatchBlock)
-            try enterMatchArmAndBind(
-                labelPrefix: "match_arm\(armIdx)",
-                bindings: bindings,
-                borrowedBindings: arm.borrowedBindings,
-                guardExpr: arm.guardExpr,
-                failBlock: failBlock,
-                dropUnusedRvalueSubject: dropUnusedRvalueSubject,
-                subjectReg: subjectReg
-            )
-            try lowerStatements(arm.body)
-            let armTerminated = isCurrentBlockTerminated
-            popScope(emitCleanup: !armTerminated)
             if !armTerminated {
                 allArmsTerminated = false
-                terminate(.jump(mergeBlock))
             }
-
             nextTestBlock = failBlock
         }
 
@@ -299,6 +284,50 @@ extension FunctionLowerer {
         if allArmsTerminated {
             terminate(.unreachable)
         }
+    }
+
+    private func lowerMatchArm(
+        _ arm: LoweredMatchArm,
+        armIdx: Int,
+        isLastArm: Bool,
+        testBlock: IRBlockID,
+        mergeBlock: IRBlockID,
+        subject: MatchSubject
+    ) throws -> (failBlock: IRBlockID, armTerminated: Bool) {
+        switchToBlock(testBlock)
+        let armMatchBlock = newBlock(label: "match_arm\(armIdx)_match")
+        let failBlock = isLastArm
+            ? newBlock(label: "match_trap")
+            : newBlock(label: "match_arm\(armIdx + 1)_test")
+
+        var bindings: [PatternBinding] = []
+        try emitPatternCheck(
+            pattern: arm.pattern,
+            valueReg: subject.reg,
+            valueIRType: subject.irType,
+            valueLilaType: subject.lilaType,
+            onMatch: armMatchBlock,
+            onFail: failBlock,
+            bindings: &bindings
+        )
+
+        switchToBlock(armMatchBlock)
+        try enterMatchArmAndBind(
+            labelPrefix: "match_arm\(armIdx)",
+            bindings: bindings,
+            borrowedBindings: arm.borrowedBindings,
+            guardExpr: arm.guardExpr,
+            failBlock: failBlock,
+            dropUnusedRvalueSubject: subject.dropUnusedRvalue,
+            subjectReg: subject.reg
+        )
+        try lowerStatements(arm.body)
+        let armTerminated = isCurrentBlockTerminated
+        popScope(emitCleanup: !armTerminated)
+        if !armTerminated {
+            terminate(.jump(mergeBlock))
+        }
+        return (failBlock, armTerminated)
     }
 
     private func lowerNestedFuncDecl(
@@ -385,41 +414,7 @@ extension FunctionLowerer {
         subjectReg: IRReg
     ) throws {
         pushScope()
-        for b in bindings {
-            let borrowedType = borrowedBindings[b.name]
-            let slotLilaType: LilaType
-            let slotIRType: IRType
-            let boundReg: IRReg
-            let needsDrop: Bool
-            if let borrowedType {
-                let borrowKind = borrowedType.pointerKind ?? .local(isMutable: false)
-                if case .pointer(.local(isMutable: true), let ptIR) = b.irType, borrowKind == .local(isMutable: false) {
-                    (boundReg, slotIRType) = emitConvertPointer(src: b.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
-                } else if case .pointer(.multiple(isMutable: true), let ptIR) = b.irType,
-                          borrowKind == .local(isMutable: false),
-                          case .pointer(.local(isMutable: false), let targetPt) = borrowedType,
-                          !targetPt.isPointer {
-                    (boundReg, slotIRType) = emitConvertPointer(src: b.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
-                } else {
-                    (boundReg, slotIRType) = emitMakeLocalPtrFromValue(reg: b.reg, irType: b.irType, kind: borrowKind)
-                }
-                slotLilaType = borrowedType
-                needsDrop = false
-            } else {
-                slotLilaType = b.lilaType
-                slotIRType = b.irType
-                boundReg = b.reg
-                needsDrop = lowerer.module.typeNeedsDrop(b.lilaType)
-            }
-            bindLocalSlot(
-                name: b.name,
-                lilaType: slotLilaType,
-                irType: slotIRType,
-                valueReg: boundReg,
-                needsDrop: needsDrop,
-                reuseUnownedReg: true
-            )
-        }
+        bindMatchArmBindings(bindings, borrowedBindings: borrowedBindings)
         if let guardExpr {
             let guardFailBlock = newBlock(label: "\(labelPrefix)_guard_fail")
             let armBodyBlock = newBlock(label: "\(labelPrefix)_body")
@@ -441,7 +436,49 @@ extension FunctionLowerer {
         }
     }
 
-    func emitPatternCheck(
+    private func bindMatchArmBindings(_ bindings: [PatternBinding], borrowedBindings: [String: LilaType]) {
+        for binding in bindings {
+            if let borrowedType = borrowedBindings[binding.name] {
+                let (boundReg, slotIRType) = emitBorrowedPatternBinding(binding, borrowedType: borrowedType)
+                bindLocalSlot(
+                    name: binding.name,
+                    lilaType: borrowedType,
+                    irType: slotIRType,
+                    valueReg: boundReg,
+                    needsDrop: false,
+                    reuseUnownedReg: true
+                )
+            } else {
+                bindLocalSlot(
+                    name: binding.name,
+                    lilaType: binding.lilaType,
+                    irType: binding.irType,
+                    valueReg: binding.reg,
+                    needsDrop: lowerer.module.typeNeedsDrop(binding.lilaType),
+                    reuseUnownedReg: true
+                )
+            }
+        }
+    }
+
+    private func emitBorrowedPatternBinding(
+        _ binding: PatternBinding,
+        borrowedType: LilaType
+    ) -> (boundReg: IRReg, slotIRType: IRType) {
+        let borrowKind = borrowedType.pointerKind ?? .local(isMutable: false)
+        if case .pointer(.local(isMutable: true), let ptIR) = binding.irType, borrowKind == .local(isMutable: false) {
+            return emitConvertPointer(src: binding.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
+        }
+        if case .pointer(.multiple(isMutable: true), let ptIR) = binding.irType,
+           borrowKind == .local(isMutable: false),
+           case .pointer(.local(isMutable: false), let targetPt) = borrowedType,
+           !targetPt.isPointer {
+            return emitConvertPointer(src: binding.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
+        }
+        return emitMakeLocalPtrFromValue(reg: binding.reg, irType: binding.irType, kind: borrowKind)
+    }
+
+    private func emitPatternCheck(
         pattern: LilaPattern,
         valueReg: IRReg,
         valueIRType: IRType,
@@ -471,94 +508,112 @@ extension FunctionLowerer {
             emitBranchEqualConst(valueReg: valueReg, const: .string(s), type: .string, onMatch: onMatch, onFail: onFail)
 
         case .variant(let expectedTypeName, let variantName, let subpatterns):
-            let uid: IRTypeID?
-            if let expectedTypeName, let found = lowerer.module.unionIDByName[expectedTypeName] {
-                uid = found
-            } else if case .unionType(let id) = valueIRType {
-                uid = id
-            } else {
-                uid = nil
-            }
-            guard let uid else {
-                throw LilaIRLowererError.unsupportedConstruct("unknown union type in pattern")
-            }
-            let uLayout = lowerer.module.unions[uid]
-            guard let vIdx = uLayout.variantIndex(named: variantName) else {
-                throw LilaIRLowererError.unsupportedConstruct("unknown variant '\(variantName)' in union '\(uLayout.name)'")
-            }
-            let tagReg = allocReg(type: .int64)
-            emit(.getUnionTag(dst: tagReg, target: valueReg))
-            let subTestBlock = newBlock(label: "pat_fields_\(variantName)")
-            terminate(.switchTag(tag: tagReg, cases: [IRSwitchCase(variantIndex: vIdx, block: subTestBlock)], defaultBlock: onFail))
-
-            switchToBlock(subTestBlock)
-            let vFields = uLayout.variants[vIdx].fields
-            guard subpatterns.count == vFields.count else {
-                terminate(.jump(onFail))
-                return
-            }
-            for (fIdx, subPat) in subpatterns.enumerated() {
-                let fLayout = vFields[fIdx]
-                let fReg = allocReg(type: fLayout.irType)
-                emit(.getUnionField(dst: fReg, target: valueReg, fieldIndex: fIdx))
-                let nextSubBlock = newBlock(label: "pat_sub_\(variantName)_\(fIdx)")
-                try emitPatternCheck(
-                    pattern: subPat,
-                    valueReg: fReg,
-                    valueIRType: fLayout.irType,
-                    valueLilaType: fLayout.type,
-                    onMatch: nextSubBlock,
-                    onFail: onFail,
-                    bindings: &bindings
-                )
-                switchToBlock(nextSubBlock)
-            }
-            terminate(.jump(onMatch))
+            try emitUnionVariantPatternCheck(
+                expectedTypeName: expectedTypeName,
+                variantName: variantName,
+                subpatterns: subpatterns,
+                valueReg: valueReg,
+                valueIRType: valueIRType,
+                onMatch: onMatch,
+                onFail: onFail,
+                bindings: &bindings
+            )
         }
+    }
+
+    /// Emits the tag test and recursive field checks for a union variant pattern.
+    /// Kept out of `emitPatternCheck` so the recursive pattern-check frame stays small.
+    private func emitUnionVariantPatternCheck(
+        expectedTypeName: String?,
+        variantName: String,
+        subpatterns: [LilaPattern],
+        valueReg: IRReg,
+        valueIRType: IRType,
+        onMatch: IRBlockID,
+        onFail: IRBlockID,
+        bindings: inout [PatternBinding]
+    ) throws {
+        let uid: IRTypeID?
+        if let expectedTypeName, let found = lowerer.module.unionIDByName[expectedTypeName] {
+            uid = found
+        } else if case .unionType(let id) = valueIRType {
+            uid = id
+        } else {
+            uid = nil
+        }
+        guard let uid else {
+            throw LilaIRLowererError.unsupportedConstruct("unknown union type in pattern")
+        }
+        let uLayout = lowerer.module.unions[uid]
+        guard let vIdx = uLayout.variantIndex(named: variantName) else {
+            throw LilaIRLowererError.unsupportedConstruct("unknown variant '\(variantName)' in union '\(uLayout.name)'")
+        }
+        let tagReg = allocReg(type: .int64)
+        emit(.getUnionTag(dst: tagReg, target: valueReg))
+        let subTestBlock = newBlock(label: "pat_fields_\(variantName)")
+        terminate(.switchTag(tag: tagReg, cases: [IRSwitchCase(variantIndex: vIdx, block: subTestBlock)], defaultBlock: onFail))
+
+        switchToBlock(subTestBlock)
+        let vFields = uLayout.variants[vIdx].fields
+        guard subpatterns.count == vFields.count else {
+            terminate(.jump(onFail))
+            return
+        }
+        for (fIdx, subPat) in subpatterns.enumerated() {
+            let fLayout = vFields[fIdx]
+            let fReg = allocReg(type: fLayout.irType)
+            emit(.getUnionField(dst: fReg, target: valueReg, fieldIndex: fIdx))
+            let nextSubBlock = newBlock(label: "pat_sub_\(variantName)_\(fIdx)")
+            try emitPatternCheck(
+                pattern: subPat,
+                valueReg: fReg,
+                valueIRType: fLayout.irType,
+                valueLilaType: fLayout.type,
+                onMatch: nextSubBlock,
+                onFail: onFail,
+                bindings: &bindings
+            )
+            switchToBlock(nextSubBlock)
+        }
+        terminate(.jump(onMatch))
     }
 
     private static func exactIntPatternConst(_ v: Int64, for irType: IRType) throws -> IRConst {
         switch irType {
         case .int8:
-            guard let exact = Int8(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .int8(exact)
+            return try checkedIntPatternConst(v, for: irType, as: Int8.self) { .int8($0) }
         case .int16:
-            guard let exact = Int16(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .int16(exact)
+            return try checkedIntPatternConst(v, for: irType, as: Int16.self) { .int16($0) }
         case .int32:
-            guard let exact = Int32(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .int32(exact)
+            return try checkedIntPatternConst(v, for: irType, as: Int32.self) { .int32($0) }
         case .int64:
             return .int64(v)
         case .uint8:
-            guard let exact = UInt8(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .uint8(exact)
+            return try checkedIntPatternConst(v, for: irType, as: UInt8.self) { .uint8($0) }
         case .uint16:
-            guard let exact = UInt16(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .uint16(exact)
+            return try checkedIntPatternConst(v, for: irType, as: UInt16.self) { .uint16($0) }
         case .uint32:
-            guard let exact = UInt32(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .uint32(exact)
+            return try checkedIntPatternConst(v, for: irType, as: UInt32.self) { .uint32($0) }
         case .uint64:
-            guard let exact = UInt64(exactly: v) else {
-                throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
-            }
-            return .uint64(exact)
-        default:
+            return try checkedIntPatternConst(v, for: irType, as: UInt64.self) { .uint64($0) }
+        case .float32, .float64, .string, .bool, .void,
+             .structType, .objectType, .syncObjectType, .unionType, .buffer,
+             .pointer, .function, .invocation, .threadHandle, .reflectDescriptor,
+             .invocationInfo, .ref, .captureCell, .any:
             throw LilaIRLowererError.unsupportedConstruct("integer pattern for non-integer IR type '\(irType)'")
         }
+    }
+
+    private static func checkedIntPatternConst<T: FixedWidthInteger>(
+        _ v: Int64,
+        for irType: IRType,
+        as _: T.Type,
+        _ convert: (T) -> IRConst
+    ) throws -> IRConst {
+        guard let exact = T(exactly: v) else {
+            throw LilaIRLowererError.unsupportedConstruct("integer pattern '\(v)' out of range for IR type '\(irType)'")
+        }
+        return convert(exact)
     }
 
     // MARK: - Statement Lowering Helpers
@@ -569,44 +624,61 @@ extension FunctionLowerer {
         }
         let kind: LilaPointerKind = .local(isMutable: isMut)
         if case .mutBorrow(let inner) = valueExpr.kind {
-            if !pointeeType.isPointer && isPointerTypedExpr(inner) {
-                let (rawReg, rawType) = try lowerExpr(inner)
-                let (baseReg, baseType) = emitUnwrapDoublePtr(rawReg, rawType, paramPointeeIsPointer: false)
-                return emitConvertPointer(src: baseReg, pointeeIR: Self.pointeeIRType(of: baseType), kind: kind)
-            } else if Self.isAddressableExpr(inner) {
-                let (refReg, targetIR, _) = try resolveMutableRefTyped(inner, allowShallowPointerDeref: !pointeeType.isPointer)
-                return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
-            } else {
-                let (rawReg, rawType) = try lowerExpr(inner)
-                return emitMakeLocalPtrFromValue(reg: rawReg, irType: rawType, kind: kind)
-            }
-        } else if pointeeType.isPointer && isPointerTypedExpr(valueExpr) {
-            if Self.isAddressableExpr(valueExpr) {
-                if case .pointer(_, let inner) = exprLilaType(valueExpr), inner.isPointer {
-                    let (rawReg, rawType) = try lowerExpr(valueExpr)
-                    return emitConvertPointer(src: rawReg, pointeeIR: Self.pointeeIRType(of: rawType), kind: kind)
-                }
-                let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr, allowShallowPointerDeref: false)
-                return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
-            } else {
-                let (rawReg, rawType) = try lowerExpr(valueExpr)
-                if case .pointer(_, let innerIR) = rawType, case .pointer = innerIR {
-                    return emitConvertPointer(src: rawReg, pointeeIR: innerIR, kind: kind)
-                }
-                return emitMakeLocalPtrFromValue(reg: rawReg, irType: rawType, kind: kind)
-            }
-        } else if !isPointerTypedExpr(valueExpr) {
-            if Self.isAddressableExpr(valueExpr) {
-                let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr)
-                return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
-            }
-            let (rawReg, rawType) = try lowerExpr(valueExpr)
-            if needsDropForIRType(rawType) {
-                recordTemp(rawReg, needsDrop: true)
-            }
-            return emitMakeLocalPtrFromValue(reg: rawReg, irType: rawType, kind: kind)
+            return try lowerMutBorrowLetValue(inner: inner, pointeeType: pointeeType, kind: kind)
+        }
+        if pointeeType.isPointer && isPointerTypedExpr(valueExpr) {
+            return try lowerPointerTypedLetValue(valueExpr, kind: kind)
+        }
+        if !isPointerTypedExpr(valueExpr) {
+            return try lowerValueLetPointer(valueExpr, kind: kind)
         }
         return try lowerExpr(valueExpr)
+    }
+
+    private func lowerMutBorrowLetValue(
+        inner: LoweredExpr,
+        pointeeType: LilaType,
+        kind: LilaPointerKind
+    ) throws -> (IRReg, IRType) {
+        if !pointeeType.isPointer && isPointerTypedExpr(inner) {
+            let (rawReg, rawType) = try lowerExpr(inner)
+            let (baseReg, baseType) = emitUnwrapDoublePtr(rawReg, rawType, paramPointeeIsPointer: false)
+            return emitConvertPointer(src: baseReg, pointeeIR: Self.pointeeIRType(of: baseType), kind: kind)
+        }
+        if Self.isAddressableExpr(inner) {
+            let (refReg, targetIR, _) = try resolveMutableRefTyped(inner, allowShallowPointerDeref: !pointeeType.isPointer)
+            return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
+        }
+        let (rawReg, rawType) = try lowerExpr(inner)
+        return emitMakeLocalPtrFromValue(reg: rawReg, irType: rawType, kind: kind)
+    }
+
+    private func lowerPointerTypedLetValue(_ valueExpr: LoweredExpr, kind: LilaPointerKind) throws -> (IRReg, IRType) {
+        if Self.isAddressableExpr(valueExpr) {
+            if case .pointer(_, let inner) = exprLilaType(valueExpr), inner.isPointer {
+                let (rawReg, rawType) = try lowerExpr(valueExpr)
+                return emitConvertPointer(src: rawReg, pointeeIR: Self.pointeeIRType(of: rawType), kind: kind)
+            }
+            let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr, allowShallowPointerDeref: false)
+            return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
+        }
+        let (rawReg, rawType) = try lowerExpr(valueExpr)
+        if case .pointer(_, let innerIR) = rawType, case .pointer = innerIR {
+            return emitConvertPointer(src: rawReg, pointeeIR: innerIR, kind: kind)
+        }
+        return emitMakeLocalPtrFromValue(reg: rawReg, irType: rawType, kind: kind)
+    }
+
+    private func lowerValueLetPointer(_ valueExpr: LoweredExpr, kind: LilaPointerKind) throws -> (IRReg, IRType) {
+        if Self.isAddressableExpr(valueExpr) {
+            let (refReg, targetIR, _) = try resolveMutableRefTyped(valueExpr)
+            return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: targetIR, kind: kind)
+        }
+        let (rawReg, rawType) = try lowerExpr(valueExpr)
+        if needsDropForIRType(rawType) {
+            recordTemp(rawReg, needsDrop: true)
+        }
+        return emitMakeLocalPtrFromValue(reg: rawReg, irType: rawType, kind: kind)
     }
 
     private func lowerForRangeLoop(
@@ -659,12 +731,6 @@ extension FunctionLowerer {
         }
 
         switchToBlock(stepBlock)
-        func emitStepIncrement() throws {
-            let oneReg = emitConst(try typedOneConstant(for: startIRType), type: startIRType)
-            let nextVal = allocReg(type: startIRType)
-            emit(.binary(dst: nextVal, op: .add, lhs: curReg, rhs: oneReg))
-            emit(.copy(dst: curReg, src: nextVal))
-        }
         if isInclusive {
             // Check `cur == bound` before incrementing so inclusive loops up to `T.max` do not overflow.
             let eqReg = allocReg(type: .bool)
@@ -672,10 +738,10 @@ extension FunctionLowerer {
             let incBlock = newBlock(label: "for_inc")
             terminate(.branch(cond: eqReg, thenBlock: exitBlock, elseBlock: incBlock))
             switchToBlock(incBlock)
-            try emitStepIncrement()
+            try emitForRangeStepIncrement(curReg: curReg, startIRType: startIRType)
             terminate(.jump(checkBlock))
         } else {
-            try emitStepIncrement()
+            try emitForRangeStepIncrement(curReg: curReg, startIRType: startIRType)
             let condStepReg = allocReg(type: .bool)
             emit(.binary(dst: condStepReg, op: .lessThan, lhs: curReg, rhs: boundReg))
             terminate(.branch(cond: condStepReg, thenBlock: checkBlock, elseBlock: exitBlock))
@@ -684,24 +750,37 @@ extension FunctionLowerer {
         switchToBlock(exitBlock)
     }
 
-    private func lowerMatchSubject(_ subjectExpr: LoweredExpr) throws -> (subjectReg: IRReg, subjectIRType: IRType, dropUnusedRvalueSubject: Bool) {
+    private func emitForRangeStepIncrement(curReg: IRReg, startIRType: IRType) throws {
+        let oneReg = emitConst(try typedOneConstant(for: startIRType), type: startIRType)
+        let nextVal = allocReg(type: startIRType)
+        emit(.binary(dst: nextVal, op: .add, lhs: curReg, rhs: oneReg))
+        emit(.copy(dst: curReg, src: nextVal))
+    }
+
+    private func lowerMatchSubject(_ subjectExpr: LoweredExpr) throws -> MatchSubject {
         pushTempFrame()
-        let (rawSubjectReg, rawSubjectIRType) = try lowerExpr(subjectExpr)
-        flushCurrentTempFrame(excludingReg: rawSubjectReg)
-        let subjectReg: IRReg
-        let subjectIRType: IRType
-        if case .pointer(_, let innerIR) = rawSubjectIRType {
-            let derefReg = allocReg(type: innerIR)
-            emit(.derefPointer(dst: derefReg, ptr: rawSubjectReg))
-            subjectReg = derefReg
-            subjectIRType = innerIR
-        } else {
-            subjectReg = rawSubjectReg
-            subjectIRType = rawSubjectIRType
+        let (rawReg, rawIRType) = try lowerExpr(subjectExpr)
+        flushCurrentTempFrame(excludingReg: rawReg)
+        let rawLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
+            let unwrapped = $0.pointeeType ?? $0
+            return unwrapped != .void ? unwrapped : nil
         }
-        let wasPointer: Bool = { if case .pointer = rawSubjectIRType { return true }; return false }()
-        let dropUnused = !wasPointer && !Self.isAddressableExpr(subjectExpr) && needsDropForIRType(subjectIRType)
-        return (subjectReg, subjectIRType, dropUnused)
+        if case .pointer(_, let innerIR) = rawIRType {
+            let derefReg = allocReg(type: innerIR)
+            emit(.derefPointer(dst: derefReg, ptr: rawReg))
+            return MatchSubject(
+                reg: derefReg,
+                irType: innerIR,
+                lilaType: rawLilaType ?? inferLilaType(from: innerIR),
+                dropUnusedRvalue: false
+            )
+        }
+        return MatchSubject(
+            reg: rawReg,
+            irType: rawIRType,
+            lilaType: rawLilaType ?? inferLilaType(from: rawIRType),
+            dropUnusedRvalue: !Self.isAddressableExpr(subjectExpr) && needsDropForIRType(rawIRType)
+        )
     }
 
     private func emitMatchTrap() {

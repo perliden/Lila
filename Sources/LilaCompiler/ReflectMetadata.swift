@@ -210,7 +210,11 @@ public struct ReflectMetadataTable: Equatable, Sendable {
             )
         case .threadHandle(let returnType):
             return .threadHandle(returnType: eraseToRuntimeType(returnType))
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .function, .constant,
+             .reflectDescriptor, .localComposite, .inferred:
             return type
         }
     }
@@ -227,169 +231,218 @@ public struct ReflectMetadataTable: Equatable, Sendable {
         LilaTypeChecker.isFrozenType(type, source: .reflect(self))
     }
 
+    /// Mirrors `LilaTypeChecker.resolveNominalInfo` against this snapshot only
+    /// (no live environment or active type parameters).
     func resolveNominalInfo(
         _ type: LilaType,
         includeFields: Bool = true
     ) -> LilaTypeChecker.ResolvedNominalInfo? {
         switch type {
         case .custom(let name):
-            if let aliasT = typeAliases[name] {
-                return .alias(aliasT)
-            }
-            if let nt = newtypes[name] {
-                return .newtype(immediateUnderlying: nt.immediateUnderlying, baseRuntimeType: nt.baseRuntimeType)
-            }
-            if let obj = objects[name] {
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .object,
-                        name: name,
-                        isLocal: obj.isLocal,
-                        isIsolated: obj.isIsolated,
-                        isSynchronized: obj.isSynchronized,
-                        hasDeinit: obj.hasDeinit
-                    ),
-                    fieldTypes: includeFields ? obj.fields.map(\.type) : []
-                )
-            }
-            if let st = structs[name] {
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .struct,
-                        name: name,
-                        isLocal: st.isLocal,
-                        isIsolated: false,
-                        isSynchronized: false,
-                        hasDeinit: st.hasDeinit
-                    ),
-                    fieldTypes: includeFields ? st.fields.map(\.type) : []
-                )
-            }
-            if let u = unions[name] {
-                let fields: [LilaType] = includeFields ? u.variants.flatMap { $0.fields.map(\.type) } : []
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .union,
-                        name: name,
-                        isLocal: false,
-                        isIsolated: false,
-                        isSynchronized: false,
-                        hasDeinit: false
-                    ),
-                    fieldTypes: fields
-                )
-            }
-            return nil
-
+            return resolveCustomNominalInfo(name, includeFields: includeFields)
         case .generic(let baseName, let args):
-            let mangled = LilaTypeChecker.mangleType(type)
-            if let obj = objects[baseName] {
-                let fields: [LilaType]
-                if includeFields {
-                    let subMap = LilaTypeChecker.typeParamSubstitutionMap(obj.typeParams, args: args)
-                    fields = obj.fields.map { LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: type) }
-                } else {
-                    fields = []
-                }
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .object,
-                        name: baseName,
-                        isLocal: obj.isLocal,
-                        isIsolated: obj.isIsolated,
-                        isSynchronized: obj.isSynchronized,
-                        hasDeinit: obj.hasDeinit
-                    ),
-                    fieldTypes: fields
-                )
-            }
-            if let st = structs[baseName] {
-                let fields: [LilaType]
-                if includeFields {
-                    let subMap = LilaTypeChecker.typeParamSubstitutionMap(st.typeParams, args: args)
-                    fields = st.fields.map { LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: type) }
-                } else {
-                    fields = []
-                }
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .struct,
-                        name: baseName,
-                        isLocal: st.isLocal,
-                        isIsolated: false,
-                        isSynchronized: false,
-                        hasDeinit: st.hasDeinit
-                    ),
-                    fieldTypes: fields
-                )
-            }
-            if let u = unions[baseName] {
-                let fields: [LilaType]
-                if includeFields {
-                    let subMap = LilaTypeChecker.typeParamSubstitutionMap(u.typeParams, args: args)
-                    fields = u.variants.flatMap { v in
-                        v.fields.map { LilaTypeChecker.substituteTypeRaw($0.type, map: subMap, selfType: type) }
-                    }
-                } else {
-                    fields = []
-                }
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .union,
-                        name: baseName,
-                        isLocal: false,
-                        isIsolated: false,
-                        isSynchronized: false,
-                        hasDeinit: false
-                    ),
-                    fieldTypes: fields
-                )
-            }
-            if let obj = objects[mangled] {
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .object,
-                        name: baseName,
-                        isLocal: obj.isLocal,
-                        isIsolated: obj.isIsolated,
-                        isSynchronized: obj.isSynchronized,
-                        hasDeinit: obj.hasDeinit
-                    ),
-                    fieldTypes: includeFields ? obj.fields.map(\.type) : []
-                )
-            }
-            if let st = structs[mangled] {
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .struct,
-                        name: baseName,
-                        isLocal: st.isLocal,
-                        isIsolated: false,
-                        isSynchronized: false,
-                        hasDeinit: st.hasDeinit
-                    ),
-                    fieldTypes: includeFields ? st.fields.map(\.type) : []
-                )
-            }
-            if let u = unions[mangled] {
-                let fields: [LilaType] = includeFields ? u.variants.flatMap { $0.fields.map(\.type) } : []
-                return .nominal(
-                    flags: LilaTypeChecker.NominalTypeFlags(
-                        kind: .union,
-                        name: baseName,
-                        isLocal: false,
-                        isIsolated: false,
-                        isSynchronized: false,
-                        hasDeinit: false
-                    ),
-                    fieldTypes: fields
-                )
-            }
-            return nil
-
-        default:
+            return resolveGenericNominalInfo(
+                type,
+                baseName: baseName,
+                args: args,
+                includeFields: includeFields
+            )
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .buffer, .pointer, .associated, .function,
+             .invocation, .threadHandle, .constant, .reflectDescriptor,
+             .localComposite, .inferred:
             return nil
         }
+    }
+}
+
+private extension ReflectMetadataTable {
+    func resolveCustomNominalInfo(
+        _ name: String,
+        includeFields: Bool
+    ) -> LilaTypeChecker.ResolvedNominalInfo? {
+        if let aliasT = typeAliases[name] {
+            return .alias(aliasT)
+        }
+        if let nt = newtypes[name] {
+            return .newtype(immediateUnderlying: nt.immediateUnderlying, baseRuntimeType: nt.baseRuntimeType)
+        }
+        if let obj = objects[name] {
+            return makeNominalInfo(
+                kind: .object,
+                name: name,
+                isLocal: obj.isLocal,
+                isIsolated: obj.isIsolated,
+                isSynchronized: obj.isSynchronized,
+                hasDeinit: obj.hasDeinit,
+                fieldTypes: includeFields ? obj.fields.map(\.type) : []
+            )
+        }
+        if let st = structs[name] {
+            return makeNominalInfo(
+                kind: .struct,
+                name: name,
+                isLocal: st.isLocal,
+                isIsolated: false,
+                isSynchronized: false,
+                hasDeinit: st.hasDeinit,
+                fieldTypes: includeFields ? st.fields.map(\.type) : []
+            )
+        }
+        if let u = unions[name] {
+            return makeUnionNominalInfo(
+                u,
+                name: name,
+                fieldTypes: includeFields ? unionFieldTypes(u) : []
+            )
+        }
+        return nil
+    }
+
+    func resolveGenericNominalInfo(
+        _ type: LilaType,
+        baseName: String,
+        args: [LilaType],
+        includeFields: Bool
+    ) -> LilaTypeChecker.ResolvedNominalInfo? {
+        // Prefer the generic declaration by base name and substitute its type
+        // parameters; fall back to pre-instantiated entries keyed by mangled name,
+        // whose fields are already concrete.
+        if let obj = objects[baseName] {
+            return makeNominalInfo(
+                kind: .object,
+                name: baseName,
+                isLocal: obj.isLocal,
+                isIsolated: obj.isIsolated,
+                isSynchronized: obj.isSynchronized,
+                hasDeinit: obj.hasDeinit,
+                fieldTypes: substitutedFields(
+                    obj.typeParams,
+                    fields: obj.fields.map(\.type),
+                    args: args,
+                    selfType: type,
+                    includeFields: includeFields
+                )
+            )
+        }
+        if let st = structs[baseName] {
+            return makeNominalInfo(
+                kind: .struct,
+                name: baseName,
+                isLocal: st.isLocal,
+                isIsolated: false,
+                isSynchronized: false,
+                hasDeinit: st.hasDeinit,
+                fieldTypes: substitutedFields(
+                    st.typeParams,
+                    fields: st.fields.map(\.type),
+                    args: args,
+                    selfType: type,
+                    includeFields: includeFields
+                )
+            )
+        }
+        if let u = unions[baseName] {
+            return makeUnionNominalInfo(
+                u,
+                name: baseName,
+                fieldTypes: substitutedFields(
+                    u.typeParams,
+                    fields: unionFieldTypes(u),
+                    args: args,
+                    selfType: type,
+                    includeFields: includeFields
+                )
+            )
+        }
+
+        let mangled = LilaTypeChecker.mangleType(type)
+        if let obj = objects[mangled] {
+            return makeNominalInfo(
+                kind: .object,
+                name: baseName,
+                isLocal: obj.isLocal,
+                isIsolated: obj.isIsolated,
+                isSynchronized: obj.isSynchronized,
+                hasDeinit: obj.hasDeinit,
+                fieldTypes: includeFields ? obj.fields.map(\.type) : []
+            )
+        }
+        if let st = structs[mangled] {
+            return makeNominalInfo(
+                kind: .struct,
+                name: baseName,
+                isLocal: st.isLocal,
+                isIsolated: false,
+                isSynchronized: false,
+                hasDeinit: st.hasDeinit,
+                fieldTypes: includeFields ? st.fields.map(\.type) : []
+            )
+        }
+        if let u = unions[mangled] {
+            return makeUnionNominalInfo(
+                u,
+                name: baseName,
+                fieldTypes: includeFields ? unionFieldTypes(u) : []
+            )
+        }
+        return nil
+    }
+
+    func makeNominalInfo(
+        kind: LilaTypeChecker.NominalKind,
+        name: String,
+        isLocal: Bool,
+        isIsolated: Bool,
+        isSynchronized: Bool,
+        hasDeinit: Bool,
+        fieldTypes: [LilaType]
+    ) -> LilaTypeChecker.ResolvedNominalInfo {
+        .nominal(
+            flags: LilaTypeChecker.NominalTypeFlags(
+                kind: kind,
+                name: name,
+                isLocal: isLocal,
+                isIsolated: isIsolated,
+                isSynchronized: isSynchronized,
+                hasDeinit: hasDeinit
+            ),
+            fieldTypes: fieldTypes
+        )
+    }
+
+    func makeUnionNominalInfo(
+        _ meta: ReflectUnionMeta,
+        name: String,
+        fieldTypes: [LilaType]
+    ) -> LilaTypeChecker.ResolvedNominalInfo {
+        makeNominalInfo(
+            kind: .union,
+            name: name,
+            isLocal: false,
+            isIsolated: false,
+            isSynchronized: false,
+            hasDeinit: false,
+            fieldTypes: fieldTypes
+        )
+    }
+
+    func unionFieldTypes(_ meta: ReflectUnionMeta) -> [LilaType] {
+        meta.variants.flatMap { $0.fields.map(\.type) }
+    }
+
+    func substitutedFields(
+        _ typeParams: [LilaTypeParam],
+        fields: [LilaType],
+        args: [LilaType],
+        selfType: LilaType,
+        includeFields: Bool
+    ) -> [LilaType] {
+        guard includeFields else { return [] }
+        let subMap = LilaTypeChecker.typeParamSubstitutionMap(typeParams, args: args)
+        return fields.map { LilaTypeChecker.substituteTypeRaw($0, map: subMap, selfType: selfType) }
     }
 }
 
@@ -469,6 +522,7 @@ extension LilaTypeEnv {
             )
         }
 
+        // Later scopes shadow earlier declarations in the nominal/alias tables.
         for scope in scopes {
             var declaredNames = Set<String>()
             declaredNames.formUnion(scope.functions.keys)
@@ -507,6 +561,8 @@ extension LilaTypeEnv {
         for (name, o) in instantiatedObjects { objects[name] = makeObjectMeta(o) }
         for (name, u) in instantiatedUnions { unions[name] = makeUnionMeta(u) }
 
+        // Declared-key entries override canonical-name entries; comptime and
+        // instantiated signatures then take precedence over both.
         var functions = functionsByCanonical
         for (name, meta) in functionsByKey {
             functions[name] = meta

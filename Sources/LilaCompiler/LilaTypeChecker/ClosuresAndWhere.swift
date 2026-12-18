@@ -5,6 +5,51 @@
 
 import Foundation
 
+// Per-closure capture-lowering accumulators shared by the capture handlers below.
+private struct ClosureCaptureState {
+    var loweredCaptures: [LilaLoweredCapture] = []
+    var capturedBindings: [(name: String, type: LilaType)] = []
+    var capturedPathMap: [[String]: String] = [:]
+    var capturedVarNames: Set<String> = []
+    var introducedNames: Set<String> = []
+    var capturedPathKeys: Set<[String]> = []
+    var capturesSinglePtr = false
+    var capturesLocalPtr = false
+    var capturesLinkSelf = false
+    var capCounter = 0
+}
+
+// Result of checking and validating one capture path expression before it is
+// recorded into the closure's capture tables.
+private struct ValidatedPathCapture {
+    let loweredInit: LilaExpr
+    let capType: LilaType
+    let erasedType: LilaType
+    let isLocalCap: Bool
+    let isSingleCap: Bool
+    let linksSelf: Bool
+}
+
+// Result of type-checking a closure body in isolated state.
+private struct ClosureBodyCheckResult {
+    let loweredBody: [LilaStmt]
+    let returnType: LilaType
+    let isPure: Bool
+    let effects: LilaEffectSet
+}
+
+// Statement-level `where` helper accepted eagerly (no captures or type inference).
+private struct EagerWhereFunc {
+    let visibility: LilaVisibility
+    let annotations: LilaAnnotations
+    let name: String
+    let params: [LilaParam]
+    let returnType: LilaType
+    let isSingleExprBody: Bool
+    let body: [LilaStmt]
+    let nestedWhere: [LilaStmt]
+}
+
 extension LilaTypeChecker {
     // MARK: Closures & Statement-Level `where`
 
@@ -13,14 +58,13 @@ extension LilaTypeChecker {
             return (true, params.contains { $0.type == .inferred })
         }
         if case .variable(let vn) = expr, let pending = ctx.pendingStatementWhereDecls[vn] {
-            switch pending.decl {
-            case .closureDecl(_, _, _, let params, _, _, _, _):
+            if case .closureDecl(_, _, _, let params, _, _, _, _) = pending.decl {
                 return (true, params.contains { $0.type == .inferred })
-            case .funcDecl(_, _, _, _, _, let params, _, _, _, _):
-                return (true, params.contains { $0.type == .inferred })
-            default:
-                return (true, false)
             }
+            if case .funcDecl(_, _, _, _, _, let params, _, _, _, _) = pending.decl {
+                return (true, params.contains { $0.type == .inferred })
+            }
+            return (true, false)
         }
         return (false, false)
     }
@@ -58,17 +102,17 @@ extension LilaTypeChecker {
     }
 
     static func extractCapturePathSegments(_ expr: LilaExpr) -> [String]? {
-        switch expr {
-        case .selfRef:
+        if case .selfRef = expr {
             return ["self"]
-        case .variable(let name):
+        }
+        if case .variable(let name) = expr {
             return [name]
-        case .memberAccess(let target, let member):
+        }
+        if case .memberAccess(let target, let member) = expr {
             guard let prefix = extractCapturePathSegments(target) else { return nil }
             return prefix + [member]
-        default:
-            return nil
         }
+        return nil
     }
 
     static func isPathInCapturedPaths(_ segs: [String], ctx: CheckContext) -> Bool {
@@ -95,7 +139,7 @@ extension LilaTypeChecker {
         return nil
     }
 
-    static func checkCapturePathExpr(
+    private static func checkCapturePathExpr(
         _ segs: [String],
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
@@ -115,7 +159,7 @@ extension LilaTypeChecker {
         return try checkExprFull(cur, expectedType: nil, ctx: &ctx)
     }
 
-    static func validateCopyableOrSharedCapture(
+    private static func validateCopyableOrSharedCapture(
         type capType: LilaType,
         isolation: IsolationOrigin?,
         pathDesc: String,
@@ -202,50 +246,235 @@ extension LilaTypeChecker {
         return (capturesLocalPtr: false, capturesSinglePtr: false)
     }
 
-    static func checkClosureExpr(
-        annotations: LilaAnnotations,
-        captures: [LilaCaptureSpec],
-        params: [LilaParam],
-        returnType: LilaType?,
-        isSingleExprBody: Bool,
-        body: [LilaStmt],
-        whereDecls: [LilaStmt],
+    // Resolve a type annotation written on a closure/where helper, substituting self and associated types.
+    private static func resolveClosureAnnotationType(_ raw: LilaType, ctx: CheckContext) throws -> LilaType {
+        let r = try ctx.program.env.resolveType(raw, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
+        let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
+        let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
+        return try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
+    }
+
+    private static func validatePathCapture(
+        segs: [String],
+        pathDesc: String,
         isLocalArg: Bool,
-        expectedType: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> ValidatedPathCapture {
+        let (loweredInit, capType, capIso) = try checkCapturePathExpr(segs, ctx: &ctx)
+        let (isLocalCap, isSingleCap) = try validateCopyableOrSharedCapture(
+            type: capType,
+            isolation: capIso,
+            pathDesc: pathDesc,
+            isLocalArg: isLocalArg,
+            ctx: ctx
+        )
+        let linksSelf = containsLinkPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+        return ValidatedPathCapture(
+            loweredInit: loweredInit,
+            capType: capType,
+            erasedType: ctx.program.env.eraseToRuntimeType(capType),
+            isLocalCap: isLocalCap,
+            isSingleCap: isSingleCap,
+            linksSelf: linksSelf
+        )
+    }
+
+    private static func applyPathCapture(
+        _ capture: ValidatedPathCapture,
+        name: String,
+        state: inout ClosureCaptureState
+    ) {
+        state.capturesLocalPtr = state.capturesLocalPtr || capture.isLocalCap
+        state.capturesSinglePtr = state.capturesSinglePtr || capture.isSingleCap
+        if capture.linksSelf {
+            state.capturesLinkSelf = true
+        }
+        state.loweredCaptures.append(LilaLoweredCapture(
+            name: name,
+            type: capture.erasedType,
+            initExpr: capture.loweredInit,
+            isOwnedMove: false
+        ))
+        state.capturedBindings.append((name: name, type: capture.capType))
+        state.capturedVarNames.insert(name)
+    }
+
+    private static func handleMoveVarCapture(
+        varName: String,
+        paramNameSet: Set<String>,
+        ctx: inout CheckContext,
+        state: inout ClosureCaptureState
+    ) throws {
+        try PureReadConditionValidator.forbidTake(ctx: ctx)
+        guard state.introducedNames.insert(varName).inserted else {
+            throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
+        }
+        if paramNameSet.contains(varName) {
+            throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: varName, isAlias: false)
+        }
+        guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
+            throw LilaCompileError.undefinedVariable(varName)
+        }
+        try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
+        if ctx.closureCapturedVarNames.contains(varName) {
+            throw LilaCompileError.closureError(
+                "'\(varName)' is captured by the closure and cannot be given away inside it, because the closure may be called more than once"
+            )
+        }
+        if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName) {
+            throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single' pointer type"
+            )
+        }
+        let varKey = VarKey(scopeDepth: depth, name: varName)
+        if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
+            throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'"
+            )
+        }
+        let takePath = binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: varName, fields: [])
+        if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(takePath) }) {
+            throw LilaCompileError.pointerError("cannot transfer '\(varName)' via 'take' while iterating over it in 'for..in'"
+            )
+        }
+        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        try checkBorrowLocks(
+            accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
+            isWrite: true,
+            ctx: ctx
+        )
+        if let isoOrigin = ctx.flow.isolatedVariables[varKey] ?? binding.isolationOrigin {
+            throw DiagnosticBuilder.closureCannotCaptureIsolated(varName: varName, origin: isoOrigin)
+        }
+        if containsSynchronizedObject(binding.type, env: ctx.program.env) {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot capture 'synchronized object' value '\(varName)'"
+            )
+        }
+        if containsIsolatedObject(binding.type, env: ctx.program.env) {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot capture 'isolated object' value '\(varName)'"
+            )
+        }
+        if let syncHit = containsSyncPtr(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot capture '\(syncHit)' ('\(varName)')"
+            )
+        }
+        if isOptionalSinglePtr(binding.type) != nil {
+            let (optTakeExpr, optType) = try checkOptionalTake(targetExpr: .variable(varName), expectedType: nil, ctx: &ctx)
+            ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
+            state.capturesSinglePtr = true
+            let erasedType = ctx.program.env.eraseToRuntimeType(optType)
+            state.loweredCaptures.append(LilaLoweredCapture(
+                name: varName,
+                type: erasedType,
+                initExpr: optTakeExpr,
+                isOwnedMove: true
+            ))
+            state.capturedBindings.append((name: varName, type: optType))
+            state.capturedVarNames.insert(varName)
+        } else {
+            if typeHasDeinit(binding.type, ctx: ctx) {
+                throw LilaCompileError.closureError(
+                    "closures in v1 cannot capture value '\(varName)' of a type with 'deinit'"
+                )
+            }
+            guard case .pointer(let ptrKind, _) = binding.type else {
+                throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place, found '\(binding.type.descriptionName)'"
+                )
+            }
+            if ptrKind.isLocal {
+                throw LilaCompileError.pointerError("local access '\(varName)' cannot escape via 'take'"
+                )
+            }
+            guard case .single = ptrKind else {
+                throw LilaCompileError.pointerError("'take' requires a 'single (const | mut) ptr' variable, found '\(binding.type.descriptionName)'"
+                )
+            }
+            ctx.flow.movedVariables.insert(varKey)
+            ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
+            state.capturesSinglePtr = true
+            let erasedType = ctx.program.env.eraseToRuntimeType(binding.type)
+            state.loweredCaptures.append(LilaLoweredCapture(
+                name: varName,
+                type: erasedType,
+                initExpr: .take(.variable(varName)),
+                isOwnedMove: true
+            ))
+            state.capturedBindings.append((name: varName, type: binding.type))
+            state.capturedVarNames.insert(varName)
+        }
+    }
+
+    private static func handleAliasPathCapture(
+        alias: String,
+        segs: [String],
+        paramNameSet: Set<String>,
+        isLocalArg: Bool,
+        ctx: inout CheckContext,
+        state: inout ClosureCaptureState
+    ) throws {
+        guard state.introducedNames.insert(alias).inserted else {
+            throw DiagnosticBuilder.duplicateClosureCapture(name: alias, isAlias: true)
+        }
+        if paramNameSet.contains(alias) {
+            throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: alias, isAlias: true)
+        }
+        let pathDesc = segs.joined(separator: ".")
+        let capture = try validatePathCapture(segs: segs, pathDesc: pathDesc, isLocalArg: isLocalArg, ctx: &ctx)
+        applyPathCapture(capture, name: alias, state: &state)
+    }
+
+    private static func handleCopyPathCapture(
+        segs: [String],
+        paramNameSet: Set<String>,
+        isLocalArg: Bool,
+        ctx: inout CheckContext,
+        state: inout ClosureCaptureState
+    ) throws {
+        let pathDesc = segs.joined(separator: ".")
+        guard state.capturedPathKeys.insert(segs).inserted else {
+            throw DiagnosticBuilder.duplicateClosureCapture(name: pathDesc, isAlias: false)
+        }
+        if segs.count == 1 && segs[0] != "self" {
+            let varName = segs[0]
+            guard state.introducedNames.insert(varName).inserted else {
+                throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
+            }
+            if paramNameSet.contains(varName) {
+                throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: varName, isAlias: false)
+            }
+            if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) {
+                try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
+                let varKey = VarKey(scopeDepth: depth, name: varName)
+                if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
+                    throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'"
+                    )
+                }
+                try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .read, ctx: &ctx)
+                try checkBorrowLocks(
+                    accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
+                    isWrite: false,
+                    ctx: ctx
+                )
+            }
+            let capture = try validatePathCapture(segs: segs, pathDesc: pathDesc, isLocalArg: isLocalArg, ctx: &ctx)
+            applyPathCapture(capture, name: varName, state: &state)
+        } else {
+            let capture = try validatePathCapture(segs: segs, pathDesc: pathDesc, isLocalArg: isLocalArg, ctx: &ctx)
+            let synName = "__cap_\(state.capCounter)_\(segs.joined(separator: "_"))"
+            state.capCounter += 1
+            applyPathCapture(capture, name: synName, state: &state)
+            state.capturedPathMap[segs] = synName
+        }
+    }
+
+    private static func resolveClosureParams(
+        _ params: [LilaParam],
+        isLocalArg: Bool,
+        expectedFunction: (params: [LilaType], ret: LilaType, effects: LilaEffectSet, isPure: Bool)?,
         nameHint: String?,
         ctx: inout CheckContext
-    ) throws -> (expr: LilaExpr, type: LilaType) {
-        if let badAnnotation = annotations.rawNames.first(where: { $0 != "pure" && $0 != "sideEffects" }) {
-            throw LilaCompileError.closureError(
-                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@pure' and '@sideEffects(...)'"
-            )
-        }
-        if let se = annotations.sideEffects, se.hasAnyGlobals {
-            throw LilaCompileError.closureError(
-                "closures in v1 cannot declare 'Globals' side effects"
-            )
-        }
-        ctx.program.strictness.checkRedundantSideEffects(
-            annotations: annotations,
-            level: ctx.callable.strictness,
-            suppress: ctx.callable.isCheckingMonomorphizedCopy
-        )
-
-        let hasExplicitPure = annotations.isPure
-        let hasExplicitSideEffects = (!annotations.isPure && annotations.sideEffects != nil)
-        let closureAllowedEffects: LilaEffectSet = hasExplicitPure
-            ? .none
-            : (annotations.sideEffects ?? .outside)
-
-        let expFn: (params: [LilaType], ret: LilaType, effects: LilaEffectSet, isPure: Bool)? = {
-            guard let exp = expectedType else { return nil }
-            let base = exp.pointeeType ?? exp
-            if case .function(let p, let r, let e, let pure) = base {
-                return (p, r, e, pure)
-            }
-            return nil
-        }()
-
+    ) throws -> [LilaParam] {
         // Resolve parameter types
         var resolvedParams: [LilaParam] = []
         resolvedParams.reserveCapacity(params.count)
@@ -257,7 +486,7 @@ extension LilaTypeChecker {
                         "standalone closure parameter '\(param.name)' must have an explicit type"
                     )
                 }
-                guard let exp = expFn else {
+                guard let exp = expectedFunction else {
                     throw LilaCompileError.closureError(
                         "cannot infer type for closure parameter '\(param.name)'"
                     )
@@ -273,10 +502,7 @@ extension LilaTypeChecker {
                 }
                 pType = candidate
             } else {
-                let r = try ctx.program.env.resolveType(param.type, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
-                let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
-                let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
-                pType = try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
+                pType = try resolveClosureAnnotationType(param.type, ctx: ctx)
             }
             if pType == .void || ctx.program.env.eraseToRuntimeType(pType) == .void {
                 throw LilaCompileError.voidVariable(param.name)
@@ -286,265 +512,57 @@ extension LilaTypeChecker {
             try ensureTypeReady(pType, ctx: &ctx)
             resolvedParams.append(LilaParam(name: param.name, type: pType, isTake: param.isTake, isComptime: param.isComptime, isMutable: param.isMutable))
         }
+        return resolvedParams
+    }
 
+    private static func resolveClosureReturnType(
+        _ returnType: LilaType?,
+        isLocalArg: Bool,
+        isSingleExprBody: Bool,
+        expectedReturn: LilaType?,
+        nameHint: String?,
+        ctx: inout CheckContext
+    ) throws -> LilaType? {
         // Resolve explicit or expected return type (nil = infer from body when local)
-        let resolvedExplicitReturnType: LilaType?
         if let rawRet = returnType {
-            let r = try ctx.program.env.resolveType(rawRet, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
-            let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
-            let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
-            let subRet = try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
+            let subRet = try resolveClosureAnnotationType(rawRet, ctx: ctx)
             try forbidComptimeOnlyTypeAtRuntime(subRet, contextDesc: "closure return type", allowComptimeOnly: ctx.callable.isInComptimeContext)
             if subRet != .void {
                 try validatePointerType(subRet, position: .returnType(callable: nameHint ?? "closure"), isTake: false, ctx: ctx)
                 try ensureTypeReady(subRet, ctx: &ctx)
             }
-            resolvedExplicitReturnType = subRet
-        } else if !isLocalArg {
+            return subRet
+        }
+        if !isLocalArg {
             if isSingleExprBody {
                 throw LilaCompileError.closureError(
                     "standalone single-expression closure must declare an explicit return type '-> ReturnType'"
                 )
             }
-            resolvedExplicitReturnType = .void
-        } else if let expR = expFn?.ret, expR != .inferred {
-            resolvedExplicitReturnType = expR
-        } else {
-            resolvedExplicitReturnType = nil
+            return .void
         }
-
-        // Evaluate and validate captures in caller scope BEFORE entering closure scope
-        var loweredCaptures: [LilaLoweredCapture] = []
-        var capturedBindings: [(name: String, type: LilaType)] = []
-        var capturedPathMap: [[String]: String] = [:]
-        var capturedVarNames: Set<String> = []
-        var introducedNames: Set<String> = []
-        var capturedPathKeys: Set<[String]> = []
-        var capturesSinglePtr = false
-        var capturesLocalPtr = false
-        var capturesLinkSelf = false
-        var capCounter = 0
-
-        let paramNameSet = Set(resolvedParams.map(\.name))
-
-        for cap in captures {
-            switch cap {
-            case .moveVar(let varName):
-                try PureReadConditionValidator.forbidTake(ctx: ctx)
-                guard introducedNames.insert(varName).inserted else {
-                    throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
-                }
-                if paramNameSet.contains(varName) {
-                    throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: varName, isAlias: false)
-                }
-                guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) else {
-                    throw LilaCompileError.undefinedVariable(varName)
-                }
-                try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
-                if ctx.closureCapturedVarNames.contains(varName) {
-                    throw LilaCompileError.closureError(
-                        "'\(varName)' is captured by the closure and cannot be given away inside it, because the closure may be called more than once"
-                    )
-                }
-                if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName) {
-                    throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single' pointer type"
-                    )
-                }
-                let varKey = VarKey(scopeDepth: depth, name: varName)
-                if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
-                    throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'"
-                    )
-                }
-                let takePath = binding.localOrigin ?? AccessPath(rootScopeDepth: depth, rootName: varName, fields: [])
-                if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(takePath) }) {
-                    throw LilaCompileError.pointerError("cannot transfer '\(varName)' via 'take' while iterating over it in 'for..in'"
-                    )
-                }
-                try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
-                try checkBorrowLocks(
-                    accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
-                    isWrite: true,
-                    ctx: ctx
-                )
-                if let isoOrigin = ctx.flow.isolatedVariables[varKey] ?? binding.isolationOrigin {
-                    throw DiagnosticBuilder.closureCannotCaptureIsolated(varName: varName, origin: isoOrigin)
-                }
-                if containsSynchronizedObject(binding.type, env: ctx.program.env) {
-                    throw LilaCompileError.closureError(
-                        "closures in v1 cannot capture 'synchronized object' value '\(varName)'"
-                    )
-                }
-                if containsIsolatedObject(binding.type, env: ctx.program.env) {
-                    throw LilaCompileError.closureError(
-                        "closures in v1 cannot capture 'isolated object' value '\(varName)'"
-                    )
-                }
-                if let syncHit = containsSyncPtr(binding.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.closureError(
-                        "closures in v1 cannot capture '\(syncHit)' ('\(varName)')"
-                    )
-                }
-                if isOptionalSinglePtr(binding.type) != nil {
-                    let (optTakeExpr, optType) = try checkOptionalTake(targetExpr: .variable(varName), expectedType: nil, ctx: &ctx)
-                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
-                    capturesSinglePtr = true
-                    let erasedType = ctx.program.env.eraseToRuntimeType(optType)
-                    loweredCaptures.append(LilaLoweredCapture(
-                        name: varName,
-                        type: erasedType,
-                        initExpr: optTakeExpr,
-                        isOwnedMove: true
-                    ))
-                    capturedBindings.append((name: varName, type: optType))
-                    capturedVarNames.insert(varName)
-                } else {
-                    if typeHasDeinit(binding.type, ctx: ctx) {
-                        throw LilaCompileError.closureError(
-                            "closures in v1 cannot capture value '\(varName)' of a type with 'deinit'"
-                        )
-                    }
-                    guard case .pointer(let ptrKind, _) = binding.type else {
-                        throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place, found '\(binding.type.descriptionName)'"
-                        )
-                    }
-                    if ptrKind.isLocal {
-                        throw LilaCompileError.pointerError("local access '\(varName)' cannot escape via 'take'"
-                        )
-                    }
-                    guard case .single = ptrKind else {
-                        throw LilaCompileError.pointerError("'take' requires a 'single (const | mut) ptr' variable, found '\(binding.type.descriptionName)'"
-                        )
-                    }
-                    ctx.flow.movedVariables.insert(varKey)
-                    ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
-                    capturesSinglePtr = true
-                    let erasedType = ctx.program.env.eraseToRuntimeType(binding.type)
-                    loweredCaptures.append(LilaLoweredCapture(
-                        name: varName,
-                        type: erasedType,
-                        initExpr: .take(.variable(varName)),
-                        isOwnedMove: true
-                    ))
-                    capturedBindings.append((name: varName, type: binding.type))
-                    capturedVarNames.insert(varName)
-                }
-
-            case .aliasPath(let alias, let segs):
-                guard introducedNames.insert(alias).inserted else {
-                    throw DiagnosticBuilder.duplicateClosureCapture(name: alias, isAlias: true)
-                }
-                if paramNameSet.contains(alias) {
-                    throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: alias, isAlias: true)
-                }
-                let pathDesc = segs.joined(separator: ".")
-                let (loweredInit, capType, capIso) = try checkCapturePathExpr(segs, ctx: &ctx)
-                let (isLocalCap, isSingleCap) = try validateCopyableOrSharedCapture(
-                    type: capType,
-                    isolation: capIso,
-                    pathDesc: pathDesc,
-                    isLocalArg: isLocalArg,
-                    ctx: ctx
-                )
-                capturesLocalPtr = capturesLocalPtr || isLocalCap
-                capturesSinglePtr = capturesSinglePtr || isSingleCap
-                if containsLinkPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
-                    capturesLinkSelf = true
-                }
-                let erasedType = ctx.program.env.eraseToRuntimeType(capType)
-                loweredCaptures.append(LilaLoweredCapture(
-                    name: alias,
-                    type: erasedType,
-                    initExpr: loweredInit,
-                    isOwnedMove: false
-                ))
-                capturedBindings.append((name: alias, type: capType))
-                capturedVarNames.insert(alias)
-
-            case .copyPath(let segs):
-                let pathDesc = segs.joined(separator: ".")
-                guard capturedPathKeys.insert(segs).inserted else {
-                    throw DiagnosticBuilder.duplicateClosureCapture(name: pathDesc, isAlias: false)
-                }
-                if segs.count == 1 && segs[0] != "self" {
-                    let varName = segs[0]
-                    guard introducedNames.insert(varName).inserted else {
-                        throw DiagnosticBuilder.duplicateClosureCapture(name: varName, isAlias: false)
-                    }
-                    if paramNameSet.contains(varName) {
-                        throw DiagnosticBuilder.closureCaptureConflictsWithParam(name: varName, isAlias: false)
-                    }
-                    if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(varName) {
-                        try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
-                        let varKey = VarKey(scopeDepth: depth, name: varName)
-                        if ctx.flow.movedVariables.contains(varKey) || ctx.pendingWhereMovedVars.contains(varName) {
-                            throw LilaCompileError.pointerError("use of moved variable '\(varName)' after 'take'"
-                            )
-                        }
-                        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .read, ctx: &ctx)
-                        try checkBorrowLocks(
-                            accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
-                            isWrite: false,
-                            ctx: ctx
-                        )
-                    }
-                    let (loweredInit, capType, capIso) = try checkCapturePathExpr(segs, ctx: &ctx)
-                    let (isLocalCap, isSingleCap) = try validateCopyableOrSharedCapture(
-                        type: capType,
-                        isolation: capIso,
-                        pathDesc: pathDesc,
-                        isLocalArg: isLocalArg,
-                        ctx: ctx
-                    )
-                    capturesLocalPtr = capturesLocalPtr || isLocalCap
-                    capturesSinglePtr = capturesSinglePtr || isSingleCap
-                    if containsLinkPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
-                        capturesLinkSelf = true
-                    }
-                    let erasedType = ctx.program.env.eraseToRuntimeType(capType)
-                    loweredCaptures.append(LilaLoweredCapture(
-                        name: varName,
-                        type: erasedType,
-                        initExpr: loweredInit,
-                        isOwnedMove: false
-                    ))
-                    capturedBindings.append((name: varName, type: capType))
-                    capturedVarNames.insert(varName)
-                } else {
-                    let (loweredInit, capType, capIso) = try checkCapturePathExpr(segs, ctx: &ctx)
-                    let (isLocalCap, isSingleCap) = try validateCopyableOrSharedCapture(
-                        type: capType,
-                        isolation: capIso,
-                        pathDesc: pathDesc,
-                        isLocalArg: isLocalArg,
-                        ctx: ctx
-                    )
-                    capturesLocalPtr = capturesLocalPtr || isLocalCap
-                    capturesSinglePtr = capturesSinglePtr || isSingleCap
-                    if containsLinkPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
-                        capturesLinkSelf = true
-                    }
-                    let synName = "__cap_\(capCounter)_\(segs.joined(separator: "_"))"
-                    capCounter += 1
-                    let erasedType = ctx.program.env.eraseToRuntimeType(capType)
-                    loweredCaptures.append(LilaLoweredCapture(
-                        name: synName,
-                        type: erasedType,
-                        initExpr: loweredInit,
-                        isOwnedMove: false
-                    ))
-                    capturedBindings.append((name: synName, type: capType))
-                    capturedPathMap[segs] = synName
-                    capturedVarNames.insert(synName)
-                }
-            }
+        if let expR = expectedReturn, expR != .inferred {
+            return expR
         }
+        return nil
+    }
 
-        // Synthesize lowered closure function name
-        let idx = ctx.program.closureCounter
-        ctx.program.closureCounter += 1
-        let closureFnName = "__closure_\(idx)"
-
-        // Type-check closure body in isolated state
+    private static func checkClosureBody(
+        annotations: LilaAnnotations,
+        resolvedParams: [LilaParam],
+        resolvedExplicitReturnType: LilaType?,
+        capturedBindings: [(name: String, type: LilaType)],
+        capturedPathMap: [[String]: String],
+        capturedVarNames: Set<String>,
+        closureAllowedEffects: LilaEffectSet,
+        whereDecls: [LilaStmt],
+        body: [LilaStmt],
+        isLocalArg: Bool,
+        nameHint: String?,
+        closureFnName: String,
+        ctx: inout CheckContext
+    ) throws -> ClosureBodyCheckResult {
+        let hasExplicitPure = annotations.isPure
         var finalIsPure = hasExplicitPure
         var finalEffects: LilaEffectSet = closureAllowedEffects
         var finalReturnType: LilaType = resolvedExplicitReturnType ?? .void
@@ -580,6 +598,13 @@ extension LilaTypeChecker {
 
             var preWhereStmts: [LilaStmt] = []
             var pushedWhereScope = false
+            defer {
+                if pushedWhereScope {
+                    let wScopeIdx = bodyCtx.program.env.scopes.count - 1
+                    _ = bodyCtx.program.emittedMonoDeclsByDepth.removeValue(forKey: wScopeIdx)
+                    bodyCtx.popScope()
+                }
+            }
             if !whereDecls.isEmpty {
                 bodyCtx.program.env.pushScope()
                 pushedWhereScope = true
@@ -599,13 +624,6 @@ extension LilaTypeChecker {
                     isInteractiveRoot: false,
                     ctx: &bodyCtx
                 )
-            }
-            defer {
-                if pushedWhereScope {
-                    let wScopeIdx = bodyCtx.program.env.scopes.count - 1
-                    _ = bodyCtx.program.emittedMonoDeclsByDepth.removeValue(forKey: wScopeIdx)
-                    bodyCtx.popScope()
-                }
             }
 
             bodyCtx.program.env.pushScope()
@@ -684,9 +702,9 @@ extension LilaTypeChecker {
             if hasExplicitPure {
                 finalIsPure = true
                 finalEffects = .none
-            } else if hasExplicitSideEffects {
+            } else if let explicitEffects = annotations.sideEffects {
                 finalIsPure = false
-                finalEffects = annotations.sideEffects ?? .none
+                finalEffects = explicitEffects
             } else if isLocalArg {
                 if !bodyCtx.callable.violatesPurity && bodyCtx.callable.usedEffects.isEmpty && !bodyCtx.closureInferredImpure {
                     finalIsPure = true
@@ -700,20 +718,140 @@ extension LilaTypeChecker {
                 finalEffects = .outside
             }
         }
+        return ClosureBodyCheckResult(
+            loweredBody: loweredBody,
+            returnType: finalReturnType,
+            isPure: finalIsPure,
+            effects: finalEffects
+        )
+    }
+
+    static func checkClosureExpr(
+        annotations: LilaAnnotations,
+        captures: [LilaCaptureSpec],
+        params: [LilaParam],
+        returnType: LilaType?,
+        isSingleExprBody: Bool,
+        body: [LilaStmt],
+        whereDecls: [LilaStmt],
+        isLocalArg: Bool,
+        expectedType: LilaType?,
+        nameHint: String?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType) {
+        if let badAnnotation = annotations.rawNames.first(where: { $0 != "pure" && $0 != "sideEffects" }) {
+            throw LilaCompileError.closureError(
+                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@pure' and '@sideEffects(...)'"
+            )
+        }
+        if let se = annotations.sideEffects, se.hasAnyGlobals {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot declare 'Globals' side effects"
+            )
+        }
+        ctx.program.strictness.checkRedundantSideEffects(
+            annotations: annotations,
+            level: ctx.callable.strictness,
+            suppress: ctx.callable.isCheckingMonomorphizedCopy
+        )
+
+        let hasExplicitPure = annotations.isPure
+        let closureAllowedEffects: LilaEffectSet = hasExplicitPure
+            ? .none
+            : (annotations.sideEffects ?? .outside)
+
+        let expFn: (params: [LilaType], ret: LilaType, effects: LilaEffectSet, isPure: Bool)? = {
+            guard let exp = expectedType else { return nil }
+            let base = exp.pointeeType ?? exp
+            if case .function(let p, let r, let e, let pure) = base {
+                return (p, r, e, pure)
+            }
+            return nil
+        }()
+
+        let resolvedParams = try resolveClosureParams(
+            params,
+            isLocalArg: isLocalArg,
+            expectedFunction: expFn,
+            nameHint: nameHint,
+            ctx: &ctx
+        )
+        let resolvedExplicitReturnType = try resolveClosureReturnType(
+            returnType,
+            isLocalArg: isLocalArg,
+            isSingleExprBody: isSingleExprBody,
+            expectedReturn: expFn?.ret,
+            nameHint: nameHint,
+            ctx: &ctx
+        )
+
+        // Evaluate and validate captures in caller scope BEFORE entering closure scope
+        var captureState = ClosureCaptureState()
+        let paramNameSet = Set(resolvedParams.map(\.name))
+        for cap in captures {
+            switch cap {
+            case .moveVar(let varName):
+                try handleMoveVarCapture(
+                    varName: varName,
+                    paramNameSet: paramNameSet,
+                    ctx: &ctx,
+                    state: &captureState
+                )
+            case .aliasPath(let alias, let segs):
+                try handleAliasPathCapture(
+                    alias: alias,
+                    segs: segs,
+                    paramNameSet: paramNameSet,
+                    isLocalArg: isLocalArg,
+                    ctx: &ctx,
+                    state: &captureState
+                )
+            case .copyPath(let segs):
+                try handleCopyPathCapture(
+                    segs: segs,
+                    paramNameSet: paramNameSet,
+                    isLocalArg: isLocalArg,
+                    ctx: &ctx,
+                    state: &captureState
+                )
+            }
+        }
+
+        // Synthesize lowered closure function name
+        let idx = ctx.program.closureCounter
+        ctx.program.closureCounter += 1
+        let closureFnName = "__closure_\(idx)"
+
+        // Type-check closure body in isolated state
+        let bodyResult = try checkClosureBody(
+            annotations: annotations,
+            resolvedParams: resolvedParams,
+            resolvedExplicitReturnType: resolvedExplicitReturnType,
+            capturedBindings: captureState.capturedBindings,
+            capturedPathMap: captureState.capturedPathMap,
+            capturedVarNames: captureState.capturedVarNames,
+            closureAllowedEffects: closureAllowedEffects,
+            whereDecls: whereDecls,
+            body: body,
+            isLocalArg: isLocalArg,
+            nameHint: nameHint,
+            closureFnName: closureFnName,
+            ctx: &ctx
+        )
 
         let builtClosure = ClosureLifter.buildLoweredClosure(
             name: closureFnName,
-            effects: finalEffects,
-            isPure: finalIsPure,
-            captures: loweredCaptures,
+            effects: bodyResult.effects,
+            isPure: bodyResult.isPure,
+            captures: captureState.loweredCaptures,
             params: resolvedParams,
-            returnType: finalReturnType,
-            body: loweredBody,
-            capturesLocalPtr: capturesLocalPtr,
-            capturesSinglePtr: capturesSinglePtr,
+            returnType: bodyResult.returnType,
+            body: bodyResult.loweredBody,
+            capturesLocalPtr: captureState.capturesLocalPtr,
+            capturesSinglePtr: captureState.capturesSinglePtr,
             env: ctx.program.env
         )
-        if capturesLinkSelf {
+        if captureState.capturesLinkSelf {
             let selfRoot = ProvenanceRoot(path: AccessPath(rootScopeDepth: -1, rootName: "self", fields: []), mode: .read)
             ctx.lastExprProvenance = TwoComponentProvenance(inherited: [selfRoot])
             ctx.lastExprDerivedThroughLink = true
@@ -774,7 +912,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedVariable(name)
         }
         if let resolvedType = pending.resolvedType {
-            guard let (binding, depth) = ctx.program.env.lookupVariableWithDepth(pending.mangledName) else {
+            guard let (_, depth) = ctx.program.env.lookupVariableWithDepth(pending.mangledName) else {
                 throw LilaCompileError.undefinedVariable(pending.mangledName)
             }
             let varKey = VarKey(scopeDepth: depth, name: pending.mangledName)
@@ -787,7 +925,6 @@ extension LilaTypeChecker {
                 )
             }
             ctx.program.strictness.markVariableRead(scopeDepth: depth, name: pending.mangledName)
-            _ = binding
             return (.variable(pending.mangledName), resolvedType, nil)
         }
 
@@ -868,6 +1005,106 @@ extension LilaTypeChecker {
         return (.variable(pending.mangledName), resolvedType, nil)
     }
 
+    private static func registerDeferredWhereClosure(
+        decl: LilaStmt,
+        name: String,
+        ctx: inout CheckContext,
+        deferredNames: inout [String]
+    ) {
+        let idx = ctx.program.closureCounter
+        ctx.program.closureCounter += 1
+        let mangled = "__stmt_closure_\(idx)_\(name)"
+        ctx.pendingStatementWhereDecls[name] = PendingStmtWhereDecl(
+            mangledName: mangled,
+            decl: decl
+        )
+        deferredNames.append(name)
+    }
+
+    private static func checkEagerWhereFuncs(
+        _ eagerFuncs: [EagerWhereFunc],
+        scopeIdx: Int,
+        savedFunctions: inout [String: CheckedFunctionSig?],
+        ctx: inout CheckContext
+    ) throws -> [LilaStmt] {
+        guard !eagerFuncs.isEmpty else { return [] }
+        let savedGuard = ctx.whereCaptureGuard
+        let savedWhereCtx = ctx.whereCheckContext
+        ctx.whereCaptureGuard = WhereCaptureGuard(
+            minAllowedScopeDepth: scopeIdx + 1,
+            enclosingDisplayName: "<statement where>"
+        )
+        ctx.whereCheckContext = WhereCheckContext(
+            enclosingDisplayName: "<statement where>",
+            enclosingAllowedEffects: ctx.callable.allowedEffects,
+            enclosingIsPure: ctx.callable.isPure
+        )
+        defer {
+            ctx.whereCaptureGuard = savedGuard
+            ctx.whereCheckContext = savedWhereCtx
+        }
+
+        var preResolvedEager: [(vis: LilaVisibility, localName: String, sig: CheckedFunctionSig, body: [LilaStmt], nestedWhere: [LilaStmt])] = []
+        for fn in eagerFuncs {
+            let uniqueIdx = ctx.program.closureCounter
+            ctx.program.closureCounter += 1
+            let canonical = "__stmt_where_\(uniqueIdx)_\(fn.name)"
+            let resolvedParams: [LilaParam] = try fn.params.map { p in
+                let t = try resolveClosureAnnotationType(p.type, ctx: ctx)
+                try validatePointerType(t, position: .param(callable: fn.name, name: p.name), isTake: p.isTake, ctx: ctx)
+                try ensureTypeReady(t, ctx: &ctx)
+                return LilaParam(name: p.name, type: t, isTake: p.isTake, isComptime: p.isComptime)
+            }
+            let resolvedRet = try resolveClosureAnnotationType(fn.returnType, ctx: ctx)
+            if resolvedRet != .void {
+                try validatePointerType(resolvedRet, position: .returnType(callable: fn.name), isTake: false, ctx: ctx)
+                try ensureTypeReady(resolvedRet, ctx: &ctx)
+            }
+            let sig = CheckedFunctionSig(
+                annotations: fn.annotations,
+                isComptime: false,
+                canonicalName: canonical,
+                callGraphID: canonical,
+                typeParams: [],
+                params: resolvedParams,
+                returnType: resolvedRet,
+                isSingleExprBody: fn.isSingleExprBody,
+                definingScopeDepth: scopeIdx
+            )
+            savedFunctions[fn.name] = ctx.program.env.scopes[scopeIdx].functions[fn.name]
+            ctx.program.env.scopes[scopeIdx].functions[fn.name] = sig
+            preResolvedEager.append((vis: fn.visibility, localName: fn.name, sig: sig, body: fn.body, nestedWhere: fn.nestedWhere))
+        }
+
+        var eagerLoweredDecls: [LilaStmt] = []
+        for item in preResolvedEager {
+            let sig = item.sig
+            if let loweredFn = try checkStatement(
+                .funcDecl(
+                    visibility: item.vis,
+                    annotations: sig.annotations,
+                    isComptime: sig.isComptime,
+                    name: item.localName,
+                    typeParams: [],
+                    params: sig.params,
+                    returnType: sig.returnType,
+                    isSingleExprBody: sig.isSingleExprBody,
+                    body: item.body,
+                    whereDecls: item.nestedWhere
+                ),
+                ctx: &ctx
+            ) {
+                if ctx.callable.activeTypeParams.isEmpty {
+                    ctx.program.env.instantiatedFunctions[sig.canonicalName] = sig
+                    ctx.program.emittedMonoDeclsByDepth[0, default: []].append(loweredFn)
+                } else {
+                    eagerLoweredDecls.append(loweredFn)
+                }
+            }
+        }
+        return eagerLoweredDecls
+    }
+
     static func checkStmtWithWhere(
         _ innerStmt: LilaStmt,
         whereDecls: [LilaStmt],
@@ -882,7 +1119,7 @@ extension LilaTypeChecker {
 
         let scopeIdx = ctx.program.env.scopes.count - 1
         var seenNames: Set<String> = []
-        var eagerFuncs: [LilaStmt] = []
+        var eagerFuncs: [EagerWhereFunc] = []
         var deferredNames: [String] = []
 
         for decl in whereDecls {
@@ -893,17 +1130,15 @@ extension LilaTypeChecker {
                 }
                 if captures.isEmpty && params.allSatisfy({ $0.type != .inferred }),
                    let explicitRet = returnType, explicitRet != .inferred {
-                    eagerFuncs.append(.funcDecl(
+                    eagerFuncs.append(EagerWhereFunc(
                         visibility: .private,
                         annotations: annotations,
-                        isComptime: false,
                         name: name,
-                        typeParams: [],
                         params: params,
                         returnType: explicitRet,
                         isSingleExprBody: isSingleExprBody,
                         body: body,
-                        whereDecls: nestedWhere
+                        nestedWhere: nestedWhere
                     ))
                     continue
                 }
@@ -915,14 +1150,7 @@ extension LilaTypeChecker {
                         }
                     }
                 }
-                let idx = ctx.program.closureCounter
-                ctx.program.closureCounter += 1
-                let mangled = "__stmt_closure_\(idx)_\(name)"
-                ctx.pendingStatementWhereDecls[name] = PendingStmtWhereDecl(
-                    mangledName: mangled,
-                    decl: decl
-                )
-                deferredNames.append(name)
+                registerDeferredWhereClosure(decl: decl, name: name, ctx: &ctx, deferredNames: &deferredNames)
 
             case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let returnType, let isSingleExprBody, let body, let nestedWhere):
                 if isComptime {
@@ -935,27 +1163,18 @@ extension LilaTypeChecker {
                     throw LilaCompileError.duplicateDeclaration(name)
                 }
                 if params.allSatisfy({ $0.type != .inferred }) && returnType != .inferred {
-                    eagerFuncs.append(.funcDecl(
+                    eagerFuncs.append(EagerWhereFunc(
                         visibility: vis,
                         annotations: annotations,
-                        isComptime: false,
                         name: name,
-                        typeParams: [],
                         params: params,
                         returnType: returnType,
                         isSingleExprBody: isSingleExprBody,
                         body: body,
-                        whereDecls: nestedWhere
+                        nestedWhere: nestedWhere
                     ))
                 } else {
-                    let idx = ctx.program.closureCounter
-                    ctx.program.closureCounter += 1
-                    let mangled = "__stmt_closure_\(idx)_\(name)"
-                    ctx.pendingStatementWhereDecls[name] = PendingStmtWhereDecl(
-                        mangledName: mangled,
-                        decl: decl
-                    )
-                    deferredNames.append(name)
+                    registerDeferredWhereClosure(decl: decl, name: name, ctx: &ctx, deferredNames: &deferredNames)
                 }
 
             default:
@@ -965,91 +1184,6 @@ extension LilaTypeChecker {
 
         // Handle eager non-capturing typed helper functions in temporary scope bindings
         var savedFunctions: [String: CheckedFunctionSig?] = [:]
-        var eagerLoweredDecls: [LilaStmt] = []
-        if !eagerFuncs.isEmpty {
-            let savedGuard = ctx.whereCaptureGuard
-            let savedWhereCtx = ctx.whereCheckContext
-            ctx.whereCaptureGuard = WhereCaptureGuard(
-                minAllowedScopeDepth: scopeIdx + 1,
-                enclosingDisplayName: "<statement where>"
-            )
-            ctx.whereCheckContext = WhereCheckContext(
-                enclosingDisplayName: "<statement where>",
-                enclosingAllowedEffects: ctx.callable.allowedEffects,
-                enclosingIsPure: ctx.callable.isPure
-            )
-            defer {
-                ctx.whereCaptureGuard = savedGuard
-                ctx.whereCheckContext = savedWhereCtx
-            }
-
-            var preResolvedEager: [(vis: LilaVisibility, localName: String, sig: CheckedFunctionSig, body: [LilaStmt], nestedWhere: [LilaStmt])] = []
-            for fnStmt in eagerFuncs {
-                guard case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let rawRet, let isSingleExprBody, let body, let nestedWhere) = fnStmt else {
-                    continue
-                }
-                let uniqueIdx = ctx.program.closureCounter
-                ctx.program.closureCounter += 1
-                let canonical = "__stmt_where_\(uniqueIdx)_\(name)"
-                let resolvedParams: [LilaParam] = try params.map { p in
-                    let r = try ctx.program.env.resolveType(p.type, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
-                    let s = try resolveSelfTypeIfValid(r, ctx: ctx)
-                    let a = try resolveAssociatedType(s, ctx: ctx)
-                    let t = try substituteType(a, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
-                    try validatePointerType(t, position: .param(callable: name, name: p.name), isTake: p.isTake, ctx: ctx)
-                    try ensureTypeReady(t, ctx: &ctx)
-                    return LilaParam(name: p.name, type: t, isTake: p.isTake, isComptime: p.isComptime)
-                }
-                let rRet = try ctx.program.env.resolveType(rawRet, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
-                let sRet = try resolveSelfTypeIfValid(rRet, ctx: ctx)
-                let aRet = try resolveAssociatedType(sRet, ctx: ctx)
-                let resolvedRet = try substituteType(aRet, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
-                if resolvedRet != .void {
-                    try validatePointerType(resolvedRet, position: .returnType(callable: name), isTake: false, ctx: ctx)
-                    try ensureTypeReady(resolvedRet, ctx: &ctx)
-                }
-                let sig = CheckedFunctionSig(
-                    annotations: annotations,
-                    isComptime: isComptime,
-                    canonicalName: canonical,
-                    callGraphID: canonical,
-                    typeParams: typeParams,
-                    params: resolvedParams,
-                    returnType: resolvedRet,
-                    isSingleExprBody: isSingleExprBody,
-                    definingScopeDepth: scopeIdx
-                )
-                savedFunctions[name] = ctx.program.env.scopes[scopeIdx].functions[name]
-                ctx.program.env.scopes[scopeIdx].functions[name] = sig
-                preResolvedEager.append((vis: vis, localName: name, sig: sig, body: body, nestedWhere: nestedWhere))
-            }
-
-            for item in preResolvedEager {
-                let sig = item.sig
-                if let loweredFn = try checkStatement(
-                    .funcDecl(
-                        visibility: item.vis,
-                        annotations: sig.annotations,
-                        isComptime: sig.isComptime,
-                        name: item.localName,
-                        typeParams: [],
-                        params: sig.params,
-                        returnType: sig.returnType,
-                        isSingleExprBody: sig.isSingleExprBody,
-                        body: item.body,
-                        whereDecls: item.nestedWhere
-                    ),
-                    ctx: &ctx
-                ) {
-                    if ctx.callable.activeTypeParams.isEmpty {
-                        ctx.program.env.instantiatedFunctions[sig.canonicalName] = sig
-                        ctx.program.emittedMonoDeclsByDepth[0, default: []].append(loweredFn)
-                    } else {
-                        eagerLoweredDecls.append(loweredFn)
-                    }
-                }
-            }
-        }
         defer {
             for (fnName, prev) in savedFunctions {
                 if let prevFn = prev {
@@ -1059,9 +1193,16 @@ extension LilaTypeChecker {
                 }
             }
         }
+        let eagerLoweredDecls = try checkEagerWhereFuncs(
+            eagerFuncs,
+            scopeIdx: scopeIdx,
+            savedFunctions: &savedFunctions,
+            ctx: &ctx
+        )
 
         let priorEmitted = ctx.emittedStatementWhereStmts
         ctx.emittedStatementWhereStmts = eagerLoweredDecls
+        defer { ctx.emittedStatementWhereStmts = priorEmitted + ctx.emittedStatementWhereStmts }
         let loweredInner = try checkStatement(innerStmt, ctx: &ctx)
 
         // Ensure any unreferenced pending statement-where closures still get checked and moved
@@ -1076,7 +1217,6 @@ extension LilaTypeChecker {
             }
         }
 
-        ctx.emittedStatementWhereStmts = priorEmitted + ctx.emittedStatementWhereStmts
         return loweredInner
     }
 }

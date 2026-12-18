@@ -6,11 +6,53 @@
 import Foundation
 
 extension LilaTypeChecker {
+    private struct EvaluatedCallArg {
+        let expr: LilaExpr
+        let type: LilaType
+        let isolation: IsolationOrigin?
+    }
+
+    private struct CallArgEvaluationState {
+        let arg: LilaCallArg
+        let param: LilaParam
+        let expectedExprType: LilaType
+        let isTemp: Bool
+        let isLocalSelfRef: Bool
+        let isClosureArg: Bool
+        let preCheckedArg: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?
+        let preCheckedProvenance: TwoComponentProvenance
+        var capturedProvenance: TwoComponentProvenance = .empty
+    }
+
+    private struct CheckedCallArgument {
+        let expr: LilaExpr
+        let type: LilaType
+        let takeVarKey: VarKey?
+        let isBorrowOnlyReborrow: Bool
+
+        init(
+            expr: LilaExpr,
+            type: LilaType,
+            takeVarKey: VarKey? = nil,
+            isBorrowOnlyReborrow: Bool = false
+        ) {
+            self.expr = expr
+            self.type = type
+            self.takeVarKey = takeVarKey
+            self.isBorrowOnlyReborrow = isBorrowOnlyReborrow
+        }
+    }
+
+    private struct EffectiveBorrowAccess {
+        let path: AccessPath
+        let isExclusive: Bool
+    }
+
     // MARK: - Conversion Matrix (Section 7) & Automatic Read-Only Borrowing (Option B)
 
     /// Returns `true` when an ordinary (non-pointer) parameter of `type` is passed as an
     /// automatic read-only borrow rather than a small register/scalar value copy.
-    static func isBorrowedValueType(_ type: LilaType, ctx: CheckContext) -> Bool {
+    private static func isBorrowedValueType(_ type: LilaType, ctx: CheckContext) -> Bool {
         if containsSyncPtr(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
             return false
         }
@@ -22,7 +64,7 @@ extension LilaTypeChecker {
         return isBorrowedValueType(type, ctx: ctx, visited: &visited)
     }
 
-    static func isBorrowedValueType(
+    private static func isBorrowedValueType(
         _ type: LilaType,
         ctx: CheckContext,
         visited: inout Set<LilaType>
@@ -68,7 +110,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func paramAccessMode(for param: LilaParam, ctx: CheckContext) -> ParamAccessMode {
+    private static func paramAccessMode(for param: LilaParam, ctx: CheckContext) -> ParamAccessMode {
         if param.isTake {
             if case .pointer(.single(let isMut), _) = param.type {
                 return isMut ? .takeSingleMutPtr : .takeSingleConstPtr
@@ -95,7 +137,7 @@ extension LilaTypeChecker {
     }
 
     /// Returns `nil` when allowed, or a descriptive error message when rejected.
-    static func checkPointerConversion(
+    private static func checkPointerConversion(
         paramName: String,
         source: PointerSourceKind,
         sourceType: LilaType,
@@ -225,7 +267,16 @@ extension LilaTypeChecker {
             return true
         case .memberAccess(let inner, _):
             return isAddressablePath(inner, ctx: ctx)
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return false
         }
     }
@@ -257,7 +308,16 @@ extension LilaTypeChecker {
             return resolveAccessPath(for: inner, ctx: ctx)?.appending(member)
         case .subscriptAccess(let inner, _), .rangeSlice(let inner, _, _, _):
             return resolveAccessPath(for: inner, ctx: ctx)?.appending("[]")
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .rangeExpr,
+             .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return nil
         }
     }
@@ -275,7 +335,16 @@ extension LilaTypeChecker {
                 curr = inner
             case .subscriptAccess(let inner, _), .rangeSlice(let inner, _, _, _):
                 curr = inner
-            default:
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+                 .numericConvert, .string, .boolean, .variable, .selfRef, .unary, .binary,
+                 .call, .genericCall, .methodCall, .callValue, .functionRef,
+                 .qualifiedVariant, .variantCandidates, .constructUnion,
+                 .arrayLiteral, .unopenedArrayLiteral, .rangeExpr,
+                 .intrinsicCall, .constructBuffer, .constructObjectDirect,
+                 .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+                 .allocPointer, .convertPointer, .invocation, .createInvocation,
+                 .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
                 return false
             }
         }
@@ -291,7 +360,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func sourceKind(for expr: LilaExpr, type: LilaType, ctx: CheckContext) -> PointerSourceKind {
+    private static func sourceKind(for expr: LilaExpr, type: LilaType, ctx: CheckContext) -> PointerSourceKind {
         if case .selfRef = expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
             return .mut
         }
@@ -306,23 +375,13 @@ extension LilaTypeChecker {
                isAddressablePathMutable(inner, ctx: ctx) == .ordinaryLet {
                 return .singleConstPtr
             }
-            switch kind {
-            case .single(false): return .singleConstPtr
-            case .single(true): return .singleMutPtr
-            case .multiple(false): return .multipleConstPtr
-            case .multiple(true):
-                let isCaptured: Bool = {
-                    if case .variable(let vName) = expr {
-                        return ctx.closureCapturedVarNames.contains(vName)
-                    }
-                    return false
-                }()
-                let isReadOnly = (ctx.callable.selfMode == .readOnly) || isCaptured
-                return .linkPtr(isReadOnly: isReadOnly)
-            case .sync: return .syncMutPtr
-            case .local(false): return .view
-            case .local(true): return .mut
-            }
+            let isCaptured: Bool = {
+                if case .variable(let vName) = expr {
+                    return ctx.closureCapturedVarNames.contains(vName)
+                }
+                return false
+            }()
+            return pointerSourceKind(for: kind, selfMode: ctx.callable.selfMode, isCaptured: isCaptured)
         }
         return isAddressablePathMutable(expr, ctx: ctx)
     }
@@ -368,7 +427,16 @@ extension LilaTypeChecker {
                 return .ordinaryLet
             }
             return .ordinaryVar
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return .temporary
         }
     }
@@ -392,7 +460,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func isSlotMutablePath(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
+    private static func isSlotMutablePath(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
         switch expr {
         case .variable(let name):
             guard let b = ctx.program.env.lookupVariable(name) else { return false }
@@ -415,7 +483,16 @@ extension LilaTypeChecker {
                 return f.isMutable
             }
             return false
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return false
         }
     }
@@ -436,7 +513,16 @@ extension LilaTypeChecker {
                 return obj.fields.first(where: { $0.name == member })?.type
             }
             return nil
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return nil
         }
     }
@@ -447,7 +533,11 @@ extension LilaTypeChecker {
             return ctx.program.env.lookupStruct(name)
         case .generic(let baseName, _):
             return ctx.program.env.instantiatedStructs[mangleType(type)] ?? ctx.program.env.lookupStruct(baseName)
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .string, .bool, .void, .selfType, .buffer, .pointer, .associated,
+             .function, .invocation, .threadHandle, .constant,
+             .reflectDescriptor, .localComposite, .inferred:
             return nil
         }
     }
@@ -458,7 +548,11 @@ extension LilaTypeChecker {
             return ctx.program.env.lookupObject(name)
         case .generic(let baseName, _):
             return ctx.program.env.instantiatedObjects[mangleType(type)] ?? ctx.program.env.lookupObject(baseName)
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .string, .bool, .void, .selfType, .buffer, .pointer, .associated,
+             .function, .invocation, .threadHandle, .constant,
+             .reflectDescriptor, .localComposite, .inferred:
             return nil
         }
     }
@@ -538,690 +632,51 @@ extension LilaTypeChecker {
                 if case .variable(let vn) = arg.expr, ctx.pendingStatementWhereDecls[vn] != nil { return true }
                 return false
             }()
-            var capturedArgProvenance: TwoComponentProvenance = .empty
-            func evaluateArg() throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
-                if let pre = preChecked?[i] {
-                    capturedArgProvenance = (preCheckedProvenances != nil && i < preCheckedProvenances!.count)
-                        ? preCheckedProvenances![i]
-                        : .empty
-                    return pre
-                }
-                ctx.lastExprProvenance = .empty
-                let res: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)
-                if isClosureArg {
-                    let prev = ctx.isCheckingLocalClosureArg
-                    ctx.isCheckingLocalClosureArg = true
-                    defer { ctx.isCheckingLocalClosureArg = prev }
-                    res = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
-                } else {
-                    res = try checkExprFull(arg.expr, expectedType: expectedExprType, ctx: &ctx)
-                }
-                capturedArgProvenance = ctx.lastExprProvenance
-                return res
+            let preCheckedArg = preChecked?[i]
+            let preCheckedProvenance: TwoComponentProvenance
+            if preCheckedArg != nil,
+               let provenances = preCheckedProvenances,
+               i < provenances.count {
+                preCheckedProvenance = provenances[i]
+            } else {
+                preCheckedProvenance = .empty
             }
+            var argState = CallArgEvaluationState(
+                arg: arg,
+                param: param,
+                expectedExprType: expectedExprType,
+                isTemp: isTemp,
+                isLocalSelfRef: isLocalSelfRef,
+                isClosureArg: isClosureArg,
+                preCheckedArg: preCheckedArg,
+                preCheckedProvenance: preCheckedProvenance
+            )
 
-            func verifyBaseType(_ valType: LilaType) throws {
-                let actualBaseType = valType.pointeeType ?? valType
-                let expectedBaseType = param.type.pointeeType ?? param.type
-                if param.type.isPointer {
-                    // 1-level `view U` or `mut U` receiving a 2-level `view|mut (innerPtr U)`
-                    if case .pointer(let outerK, .pointer(let innerK, let innerPt)) = valType,
-                       outerK.isLocal, !innerK.isLocal,
-                       case .pointer(let paramK, _) = param.type, paramK.isLocal,
-                       !expectedBaseType.isPointer,
-                       isTypeAssignable(innerPt, to: expectedBaseType) {
-                        return
-                    }
-                    // 2-level `view|mut (expectedInnerPtr U)` parameter
-                    if case .pointer(let paramK, .pointer(let expInnerK, let expInnerPt)) = param.type, paramK.isLocal {
-                        if case .pointer(let valK, .pointer(let valInnerK, let valInnerPt)) = valType, valK.isLocal {
-                            let innerOk = valInnerK == expInnerK
-                                || (!paramK.isMutable && !expInnerK.isMutable && expInnerK.isSingle && valInnerK.isSingle)
-                            if innerOk && isTypeAssignable(valInnerPt, to: expInnerPt) {
-                                return
-                            }
-                        } else if case .pointer(let srcK, let srcPt) = valType, !srcK.isLocal {
-                            let innerOk = srcK == expInnerK
-                                || (!paramK.isMutable && !expInnerK.isMutable && expInnerK.isSingle && srcK.isSingle)
-                            if innerOk && isTypeAssignable(srcPt, to: expInnerPt) {
-                                return
-                            }
-                        }
-                    }
-                    if !valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type) {
-                        try checkImplicitNewtypeConversion(from: valType, to: param.type, ctx: &ctx)
-                        return
-                    }
-                    guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
-                        throw LilaCompileError.typeMismatch(
-                            expected: param.type.descriptionName,
-                            actual: valType.descriptionName
-                        )
-                    }
-                } else if !valType.isPointer {
-                    try checkTypeAssignableOrImplicitNewtype(actual: valType, expected: param.type, ctx: &ctx)
-                } else {
-                    guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
-                        throw LilaCompileError.typeMismatch(
-                            expected: param.type.descriptionName,
-                            actual: valType.descriptionName
-                        )
-                    }
-                }
-            }
-
-            var takeVarKey: VarKey? = nil
-            var outExpr: LilaExpr
-            let valType: LilaType
-            var isBorrowOnlyReborrow = false
-
+            let result: CheckedCallArgument
             switch targetMode {
             case .takeSingleConstPtr, .takeSingleMutPtr:
-                if arg.marker == .mut {
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected 'take', found 'mut'"
-                    )
-                }
-                if arg.marker == .none {
-                    if isLocalSelfRef {
-                        throw LilaCompileError.pointerError(
-                            "'self' has local access only and cannot be passed to 'take' parameter '\(param.name)'"
-                        )
-                    }
-                    if !isTemp {
-                        throw LilaCompileError.pointerError(
-                            "call-site marker mismatch for parameter '\(param.name)': expected 'take', found no marker"
-                        )
-                    }
-                    let (checkedExpr, evaluatedType, valIsolation) = try evaluateArg()
-                    valType = evaluatedType
-                    try verifyBaseType(valType)
-                    if let origin = valIsolation {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to non-local parameter '\(param.name)'"
-                        )
-                    }
-                    if case .pointer(let k, let srcPointee) = valType {
-                        if k.isLocal {
-                            throw LilaCompileError.pointerError(
-                                "borrow '\(valType.descriptionName)' cannot escape to 'take' parameter '\(param.name)'"
-                            )
-                        }
-                        if case .multiple = k {
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                            )
-                        }
-                        if case .sync = k {
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                            )
-                        }
-                        if case .single(let srcMut) = k {
-                            if targetMode == .takeSingleMutPtr && !srcMut {
-                                throw LilaCompileError.pointerError(
-                                    "cannot obtain mutable access '\(param.type.descriptionName)' for parameter '\(param.name)' from read-only '\(valType.descriptionName)'"
-                                )
-                            }
-                            if targetMode == .takeSingleConstPtr,
-                               let offending = containsSyncPtr(srcPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                                throw LilaCompileError.pointerError(
-                                    "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
-                                )
-                            }
-                            if srcMut && targetMode == .takeSingleConstPtr {
-                                if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                                   let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
-                                    takeVarKey = VarKey(scopeDepth: mDepth, name: mangledName)
-                                    outExpr = .convertPointer(kind: .single(isMutable: false), expr: .take(checkedExpr))
-                                } else {
-                                    outExpr = .convertPointer(kind: .single(isMutable: false), expr: checkedExpr)
-                                }
-                            } else {
-                                if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                                   let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
-                                    takeVarKey = VarKey(scopeDepth: mDepth, name: mangledName)
-                                    outExpr = .take(checkedExpr)
-                                } else {
-                                    outExpr = checkedExpr
-                                }
-                            }
-                        } else {
-                            outExpr = checkedExpr
-                        }
-                    } else {
-                        let targetKind: LilaPointerKind = (targetMode == .takeSingleMutPtr) ? .single(isMutable: true) : .single(isMutable: false)
-                        if !targetKind.isMutable,
-                           let offending = containsSyncPtr(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                            throw LilaCompileError.pointerError(
-                                "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
-                            )
-                        }
-                        outExpr = .allocPointer(kind: targetKind, value: checkedExpr)
-                    }
-                } else {
-                    // arg.marker == .take
-                    if isLocalSelfRef {
-                        throw LilaCompileError.pointerError(
-                            "'self' has local access only and cannot be passed to 'take' parameter '\(param.name)'"
-                        )
-                    }
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    let resolvedNameAndDepth: (String, Int)? = {
-                        if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
-                            return (mangledName, mDepth)
-                        }
-                        if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
-                            return (vName, vDepth)
-                        }
-                        return nil
-                    }()
-                    guard let (varName, depth) = resolvedNameAndDepth else {
-                        throw LilaCompileError.pointerError(
-                            "'take' can only move out of a whole variable of 'single const ptr' / 'single mut ptr' or a mutable 'Optional<single (const | mut) ptr T>' place"
-                        )
-                    }
-                    if ctx.callable.isInStructDeinit && depth == ctx.callable.structDeinitFieldScopeDepth && ctx.callable.structDeinitFields.contains(varName) {
-                        throw LilaCompileError.pointerError(
-                            "'take' cannot move out of field '\(varName)'"
-                        )
-                    }
-                    if ctx.closureCapturedVarNames.contains(varName) {
-                        throw LilaCompileError.closureError(
-                            "'\(varName)' is captured by the closure and cannot be moved inside it, because the closure may be called more than once"
-                        )
-                    }
-                    let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                        ? ctx.program.env.eraseToRuntimeType(valType)
-                        : valType
-                    let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
-                    if case .view = srcKind {
-                        throw LilaCompileError.pointerError("borrow '\(valType.descriptionName)' cannot be passed to 'take' parameter '\(param.name)'")
-                    }
-                    if case .mut = srcKind {
-                        throw LilaCompileError.pointerError("borrow '\(valType.descriptionName)' cannot be passed to 'take' parameter '\(param.name)'")
-                    }
-                    try verifyBaseType(valType)
-                    let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
-                    if let msg = checkPointerConversion(
-                        paramName: param.name,
-                        source: srcKind,
-                        sourceType: valType,
-                        target: targetMode,
-                        targetType: param.type,
-                        isNonCopyableValue: nonCopyable
-                    ) {
-                        throw LilaCompileError.pointerError(msg)
-                    }
-                    if targetMode == .takeSingleConstPtr,
-                       case .pointer(_, let pt) = effectiveValType,
-                       let offending = containsSyncPtr(pt, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw LilaCompileError.pointerError(
-                            "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
-                        )
-                    }
-                    takeVarKey = VarKey(scopeDepth: depth, name: varName)
-                    if srcKind == .singleMutPtr && targetMode == .takeSingleConstPtr {
-                        outExpr = .convertPointer(kind: .single(isMutable: false), expr: .take(checkedExpr))
-                    } else {
-                        outExpr = .take(checkedExpr)
-                    }
-                }
-
+                result = try checkTakeSinglePointerArgument(&argState, targetMode: targetMode, ctx: &ctx)
             case .takeOptionalSinglePtr:
-                if arg.marker == .mut {
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected 'take', found 'mut'"
-                    )
-                }
-                if arg.marker == .none {
-                    if !isTemp {
-                        throw LilaCompileError.pointerError(
-                            "call-site marker mismatch for parameter '\(param.name)': expected 'take', found no marker"
-                        )
-                    }
-                    let (checkedExpr, evaluatedType, valIsolation) = try evaluateArg()
-                    valType = evaluatedType
-                    try verifyBaseType(valType)
-                    if let origin = valIsolation {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to non-local parameter '\(param.name)'"
-                        )
-                    }
-                    outExpr = checkedExpr
-                } else {
-                    let (optTakeExpr, optType) = try checkOptionalTake(targetExpr: arg.expr, expectedType: param.type, ctx: &ctx)
-                    valType = optType
-                    outExpr = optTakeExpr
-                }
-
+                result = try checkTakeOptionalSinglePointerArgument(&argState, ctx: &ctx)
             case .mut:
-                if arg.marker == .take {
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found 'take'"
-                    )
-                }
-                if isTemp {
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    guard case .pointer(let pk, _) = valType,
-                          pk == .local(isMutable: true) else {
-                        throw LilaCompileError.pointerError(
-                            "cannot pass a temporary expression as 'mut' parameter '\(param.name)'"
-                        )
-                    }
-                    if arg.marker != .mut && !isBorrowOnlyMutableLocal(valType, ctx: ctx) {
-                        throw LilaCompileError.pointerError(
-                            "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
-                        )
-                    }
-                    try verifyBaseType(valType)
-                    outExpr = checkedExpr
-                } else {
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    if arg.marker != .mut {
-                        guard case .pointer(let pk, _) = valType,
-                              pk == .local(isMutable: true),
-                              isBorrowOnlyMutableLocal(valType, ctx: ctx) else {
-                            throw LilaCompileError.pointerError(
-                                "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
-                            )
-                        }
-                    }
-                    try verifyBaseType(valType)
-                    let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                        ? ctx.program.env.eraseToRuntimeType(valType)
-                        : valType
-                    let isTwoLevelParam = param.type.pointeeType?.isPointer == true
-                    let srcKind: PointerSourceKind
-                    if isTwoLevelParam {
-                        if case .pointer(let outerK, .pointer) = effectiveValType, outerK.isLocal {
-                            srcKind = outerK.isMutable ? .mut : .view
-                        } else {
-                            srcKind = isSlotMutablePath(arg.expr, ctx: ctx) ? .mut : .view
-                        }
-                    } else if case .pointer(let outerK, .pointer(let innerK, _)) = effectiveValType, outerK.isLocal {
-                        srcKind = (outerK.isMutable && innerK.isMutable && !innerK.isLink) ? .mut : .view
-                    } else {
-                        srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
-                    }
-                    let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
-                    if let msg = checkPointerConversion(
-                        paramName: param.name,
-                        source: srcKind,
-                        sourceType: valType,
-                        target: targetMode,
-                        targetType: param.type,
-                        isNonCopyableValue: nonCopyable
-                    ) {
-                        throw LilaCompileError.pointerError(msg)
-                    }
-                    outExpr = checkedExpr
-                }
-
+                result = try checkMutArgument(&argState, targetMode: targetMode, ctx: &ctx)
             case .multipleConstPtr:
-                if arg.marker == .mut {
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected no marker or 'take', found 'mut'"
-                    )
-                }
-                if isLocalSelfRef {
-                    throw LilaCompileError.pointerError(
-                        "'self' has local access only and cannot escape to parameter '\(param.name)' ('\(param.type.descriptionName)')"
-                    )
-                }
-                if arg.marker == .take {
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    let resolvedNameAndDepth: (String, Int)? = {
-                        if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
-                            return (mangledName, mDepth)
-                        }
-                        if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
-                            return (vName, vDepth)
-                        }
-                        return nil
-                    }()
-                    guard let (varName, depth) = resolvedNameAndDepth else {
-                        throw LilaCompileError.pointerError(
-                            "'take' can only be applied to a whole variable of 'single const ptr' or 'single mut ptr' type"
-                        )
-                    }
-                    if ctx.closureCapturedVarNames.contains(varName) {
-                        throw LilaCompileError.closureError(
-                            "'\(varName)' is captured by the closure and cannot be moved inside it"
-                        )
-                    }
-                    try verifyBaseType(valType)
-                    guard case .pointer(.single, _) = valType else {
-                        throw LilaCompileError.pointerError(
-                            "'take' for '\(param.type.descriptionName)' requires a 'single const ptr' or 'single mut ptr' variable, found '\(valType.descriptionName)'"
-                        )
-                    }
-                    if let pointee = param.type.pointeeType {
-                        try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: param.type, ctx: ctx)
-                    }
-                    takeVarKey = VarKey(scopeDepth: depth, name: varName)
-                    outExpr = .convertPointer(kind: .multiple(isMutable: false), expr: .take(checkedExpr))
-                } else {
-                    let (checkedExpr, evaluatedType, valIsolation) = try evaluateArg()
-                    valType = evaluatedType
-                    try verifyBaseType(valType)
-                    if let origin = valIsolation {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to non-local parameter '\(param.name)' of type '\(param.type.descriptionName)'; use a 'view' parameter"
-                        )
-                    }
-                    if isTemp && !valType.isPointer {
-                        if let pointee = param.type.pointeeType {
-                            try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: param.type, ctx: ctx)
-                        }
-                        outExpr = .allocPointer(kind: .multiple(isMutable: false), value: checkedExpr)
-                    } else if isTemp, case .pointer(let k, _) = valType {
-                        switch k {
-                        case .multiple(false):
-                            outExpr = checkedExpr
-                        case .single:
-                            if let pointee = param.type.pointeeType {
-                                try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: param.type, ctx: ctx)
-                            }
-                            outExpr = .convertPointer(kind: .multiple(isMutable: false), expr: checkedExpr)
-                        case .multiple(true), .sync:
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                            )
-                        case .local:
-                            throw LilaCompileError.pointerError(
-                                "borrow '\(valType.descriptionName)' cannot escape to parameter '\(param.name)'"
-                            )
-                        }
-                    } else {
-                        let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                            ? ctx.program.env.eraseToRuntimeType(valType)
-                            : valType
-                        let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
-                        if srcKind == .singleConstPtr || srcKind == .singleMutPtr {
-                            throw LilaCompileError.pointerError(
-                                "cannot share single pointer without 'take'; use 'take \(arg.expr)' to promote to '\(param.type.descriptionName)'"
-                            )
-                        }
-                        let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
-                        if let msg = checkPointerConversion(
-                            paramName: param.name,
-                            source: srcKind,
-                            sourceType: valType,
-                            target: targetMode,
-                            targetType: param.type,
-                            isNonCopyableValue: nonCopyable
-                        ) {
-                            throw LilaCompileError.pointerError(msg)
-                        }
-                        outExpr = checkedExpr
-                    }
-                }
-
+                result = try checkMultipleConstPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
             case .linkPtr:
-                if arg.marker == .mut {
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected no marker or 'take', found 'mut'"
-                    )
-                }
-                guard ctx.callable.isInsideIsolatedObject else {
-                    throw LilaCompileError.pointerError(
-                        "'\(param.type.descriptionName)' ('multiple mut ptr') is only permitted inside an 'isolated object'"
-                    )
-                }
-                if arg.marker == .take {
-                    guard ctx.callable.selfMode != .readOnly else {
-                        throw LilaCompileError.pointerError(
-                            "cannot absorb into '\(param.type.descriptionName)' for parameter '\(param.name)' in a non-mutating method"
-                        )
-                    }
-                    let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                    valType = evaluatedType
-                    let resolvedNameAndDepth: (String, Int)? = {
-                        if isClosureArg, case .variable(let mangledName) = checkedExpr,
-                           let (_, mDepth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
-                            return (mangledName, mDepth)
-                        }
-                        if case .variable(let vName) = arg.expr,
-                           let (_, vDepth) = ctx.program.env.lookupVariableWithDepth(vName) {
-                            return (vName, vDepth)
-                        }
-                        return nil
-                    }()
-                    guard let (varName, depth) = resolvedNameAndDepth else {
-                        throw LilaCompileError.pointerError(
-                            "'take' can only be applied to a whole variable of 'single mut ptr' type"
-                        )
-                    }
-                    if ctx.closureCapturedVarNames.contains(varName) {
-                        throw LilaCompileError.closureError(
-                            "'\(varName)' is captured by the closure and cannot be moved inside it"
-                        )
-                    }
-                    try verifyBaseType(valType)
-                    guard case .pointer(.single(isMutable: true), _) = valType else {
-                        throw LilaCompileError.pointerError(
-                            "cannot absorb '\(valType.descriptionName)' into '\(param.type.descriptionName)' for parameter '\(param.name)'; 'take' absorption requires 'single mut ptr'"
-                        )
-                    }
-                    if let pointee = param.type.pointeeType {
-                        try validateLinkPtrPointee(pointee: pointee, pointerType: param.type, ctx: ctx)
-                    }
-                    takeVarKey = VarKey(scopeDepth: depth, name: varName)
-                    outExpr = .convertPointer(kind: .multiple(isMutable: true), expr: .take(checkedExpr))
-                } else {
-                    let (checkedExpr, evaluatedType, valIsolation) = try evaluateArg()
-                    valType = evaluatedType
-                    try verifyBaseType(valType)
-                    if let origin = valIsolation {
-                        throw LilaCompileError.isolationError(
-                            "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to parameter '\(param.name)'"
-                        )
-                    }
-                    if isTemp && !valType.isPointer {
-                        guard ctx.callable.selfMode != .readOnly else {
-                            throw LilaCompileError.pointerError(
-                                "cannot allocate '\(param.type.descriptionName)' for parameter '\(param.name)' in a non-mutating method"
-                            )
-                        }
-                        if let pointee = param.type.pointeeType {
-                            try validateLinkPtrPointee(pointee: pointee, pointerType: param.type, ctx: ctx)
-                        }
-                        outExpr = .allocPointer(kind: .multiple(isMutable: true), value: checkedExpr)
-                    } else if isTemp, case .pointer(let k, _) = valType {
-                        switch k {
-                        case .multiple(true):
-                            outExpr = checkedExpr
-                        case .single(true):
-                            guard ctx.callable.selfMode != .readOnly else {
-                                throw LilaCompileError.pointerError(
-                                    "cannot absorb '\(valType.descriptionName)' into '\(param.type.descriptionName)' for parameter '\(param.name)' in a non-mutating method"
-                                )
-                            }
-                            if let pointee = param.type.pointeeType {
-                                try validateLinkPtrPointee(pointee: pointee, pointerType: param.type, ctx: ctx)
-                            }
-                            outExpr = .convertPointer(kind: .multiple(isMutable: true), expr: checkedExpr)
-                        case .single(false), .multiple(false), .sync:
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                            )
-                        case .local:
-                            throw LilaCompileError.pointerError(
-                                "borrow '\(valType.descriptionName)' cannot escape to parameter '\(param.name)'"
-                            )
-                        }
-                    } else {
-                        let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                            ? ctx.program.env.eraseToRuntimeType(valType)
-                            : valType
-                        let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
-                        if srcKind == .singleMutPtr || srcKind == .singleConstPtr {
-                            throw LilaCompileError.pointerError(
-                                "cannot absorb single pointer without 'take'; use 'take \(arg.expr)' to absorb into '\(param.type.descriptionName)'"
-                            )
-                        }
-                        let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
-                        if let msg = checkPointerConversion(
-                            paramName: param.name,
-                            source: srcKind,
-                            sourceType: valType,
-                            target: targetMode,
-                            targetType: param.type,
-                            isNonCopyableValue: nonCopyable
-                        ) {
-                            throw LilaCompileError.pointerError(msg)
-                        }
-                        outExpr = checkedExpr
-                    }
-                }
-
+                result = try checkLinkPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
             case .syncMutPtr:
-                if arg.marker != .none {
-                    let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected no marker, found \(actDesc)"
-                    )
-                }
-                let (checkedExpr, evaluatedType, valIsolation) = try evaluateArg()
-                valType = evaluatedType
-                try verifyBaseType(valType)
-                if let origin = valIsolation {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to parameter '\(param.name)'"
-                    )
-                }
-                guard case .pointer(.sync(isMutable: true), _) = valType else {
-                    throw LilaCompileError.pointerError(
-                        "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
-                    )
-                }
-                outExpr = checkedExpr
-
+                result = try checkSyncMutPtrArgument(&argState, ctx: &ctx)
             case .localMutableView:
-                if arg.marker != .none {
-                    let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected no marker, found \(actDesc)"
-                    )
-                }
-                let (checkedExpr, evaluatedType, _) = try evaluateArg()
-                valType = evaluatedType
-                try verifyBaseType(valType)
-                if !isTemp {
-                    if isAddressablePathMutable(arg.expr, ctx: ctx) == .ordinaryLet {
-                        throw LilaCompileError.pointerError(
-                            "cannot obtain mutable view for parameter '\(param.name)' from read-only binding"
-                        )
-                    }
-                }
-                outExpr = checkedExpr
-
+                result = try checkLocalMutableViewArgument(&argState, ctx: &ctx)
             case .view, .borrowed, .byValue:
-                let isNonPointerMode = (targetMode == .byValue || targetMode == .borrowed)
-                let isLocalViewParam = containsLocalType(param.type, ctx: ctx)
-                if arg.marker != .none {
-                    let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
-                    throw LilaCompileError.pointerError(
-                        "call-site marker mismatch for parameter '\(param.name)': expected no marker, found \(actDesc)"
-                    )
-                }
-                if isNonPointerMode && isLocalSelfRef {
-                    throw LilaCompileError.pointerError(
-                        "'self' has local access only and cannot escape to parameter '\(param.name)'"
-                    )
-                }
-                let (checkedExpr, evaluatedType, valIsolation) = try evaluateArg()
-                valType = evaluatedType
-                try verifyBaseType(valType)
-                if let origin = valIsolation, !targetMode.isLocal && !isLocalViewParam {
-                    throw LilaCompileError.isolationError(
-                        "'\(origin.pathDescription)' (from 'isolated' field '\(origin.fieldName)' of '\(origin.objectName)') cannot be passed to non-local parameter '\(param.name)' of type '\(param.type.descriptionName)'; use a 'view' parameter"
-                    )
-                }
-                if case .view = targetMode,
-                   containsSyncPtr(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil || isSynchronizedObjectType(valType, env: ctx.program.env) {
-                    throw LilaCompileError.pointerError(
-                        "cannot form 'view' borrow from synchronized type '\(valType.descriptionName)'"
-                    )
-                }
-                if case .pointer(let outerK, .pointer(let innerK, _)) = valType, outerK.isLocal {
-                    let srcKind: PointerSourceKind = (outerK.isMutable && innerK.isMutable && !innerK.isLink) ? .mut : .view
-                    let nonCopyable = !isTemp && isNonCopyable(valType, ctx: ctx)
-                    if let msg = checkPointerConversion(
-                        paramName: param.name,
-                        source: srcKind,
-                        sourceType: valType,
-                        target: targetMode,
-                        targetType: param.type,
-                        isNonCopyableValue: nonCopyable
-                    ) {
-                        throw LilaCompileError.pointerError(msg)
-                    }
-                } else if isTemp, case .pointer(let k, _) = valType {
-                    let srcKind: PointerSourceKind
-                    switch k {
-                    case .single(false): srcKind = .singleConstPtr
-                    case .single(true): srcKind = .singleMutPtr
-                    case .multiple(false): srcKind = .multipleConstPtr
-                    case .multiple(true): srcKind = .linkPtr(isReadOnly: ctx.callable.selfMode == .readOnly)
-                    case .sync: srcKind = .syncMutPtr
-                    case .local(false): srcKind = .view
-                    case .local(true): srcKind = .mut
-                    }
-                    let nonCopyable = isNonCopyable(valType, ctx: ctx)
-                    if let msg = checkPointerConversion(
-                        paramName: param.name,
-                        source: srcKind,
-                        sourceType: valType,
-                        target: targetMode,
-                        targetType: param.type,
-                        isNonCopyableValue: nonCopyable
-                    ) {
-                        if isNonPointerMode, case .pointer(let lk, .function) = valType, lk.isLocal {
-                            throw LilaCompileError.pointerError(
-                                "local closure '\(valType.descriptionName)' cannot escape to non-local parameter '\(param.name)' ('\(param.type.descriptionName)')"
-                            )
-                        }
-                        throw LilaCompileError.pointerError(msg)
-                    }
-                } else {
-                    let effectiveValType = (!valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type))
-                        ? ctx.program.env.eraseToRuntimeType(valType)
-                        : valType
-                    let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
-                    let nonCopyable = !isTemp && isNonCopyable(effectiveValType, ctx: ctx)
-                    let canReborrowBorrowOnly = isNonPointerMode && nonCopyable && isBorrowOnlyMutableLocal(effectiveValType, ctx: ctx)
-                    if canReborrowBorrowOnly {
-                        isBorrowOnlyReborrow = true
-                        try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
-                    }
-                    if let msg = checkPointerConversion(
-                        paramName: param.name,
-                        source: srcKind,
-                        sourceType: valType,
-                        target: targetMode,
-                        targetType: param.type,
-                        isNonCopyableValue: canReborrowBorrowOnly ? false : nonCopyable
-                    ) {
-                        if isNonPointerMode, case .pointer(let lk, .function) = valType, lk.isLocal {
-                            throw LilaCompileError.pointerError(
-                                "local closure '\(valType.descriptionName)' cannot escape to non-local parameter '\(param.name)' ('\(param.type.descriptionName)')"
-                            )
-                        }
-                        throw LilaCompileError.pointerError(msg)
-                    }
-                }
-                outExpr = checkedExpr
+                result = try checkViewOrValueArgument(&argState, targetMode: targetMode, ctx: &ctx)
             }
+
+            let valType = result.type
+            let outExpr = result.expr
+            let takeVarKey = result.takeVarKey
+            let isBorrowOnlyReborrow = result.isBorrowOnlyReborrow
+            let capturedArgProvenance = argState.capturedProvenance
 
             try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
 
@@ -1294,6 +749,837 @@ extension LilaTypeChecker {
         }
 
         return (loweredArgs, argProvenances)
+    }
+
+    // MARK: - Per-Argument Call Checking Helpers
+
+    private static func evaluateCallArg(
+        _ state: inout CallArgEvaluationState,
+        ctx: inout CheckContext
+    ) throws -> EvaluatedCallArg {
+        if let pre = state.preCheckedArg {
+            state.capturedProvenance = state.preCheckedProvenance
+            return EvaluatedCallArg(expr: pre.expr, type: pre.type, isolation: pre.isolation)
+        }
+        ctx.lastExprProvenance = .empty
+        let evaluated: (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)
+        if state.isClosureArg {
+            let prev = ctx.isCheckingLocalClosureArg
+            ctx.isCheckingLocalClosureArg = true
+            defer { ctx.isCheckingLocalClosureArg = prev }
+            evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+        } else {
+            evaluated = try checkExprFull(state.arg.expr, expectedType: state.expectedExprType, ctx: &ctx)
+        }
+        state.capturedProvenance = ctx.lastExprProvenance
+        return EvaluatedCallArg(expr: evaluated.expr, type: evaluated.type, isolation: evaluated.isolation)
+    }
+
+    private static func verifyCallArgBaseType(
+        _ valType: LilaType,
+        param: LilaParam,
+        ctx: inout CheckContext
+    ) throws {
+        let actualBaseType = valType.pointeeType ?? valType
+        let expectedBaseType = param.type.pointeeType ?? param.type
+        if param.type.isPointer {
+            // 1-level `view U` or `mut U` receiving a 2-level `view|mut (innerPtr U)`
+            if case .pointer(let outerK, .pointer(let innerK, let innerPt)) = valType,
+               outerK.isLocal, !innerK.isLocal,
+               case .pointer(let paramK, _) = param.type, paramK.isLocal,
+               !expectedBaseType.isPointer,
+               isTypeAssignable(innerPt, to: expectedBaseType) {
+                return
+            }
+            // 2-level `view|mut (expectedInnerPtr U)` parameter
+            if case .pointer(let paramK, .pointer(let expInnerK, let expInnerPt)) = param.type, paramK.isLocal {
+                if case .pointer(let valK, .pointer(let valInnerK, let valInnerPt)) = valType, valK.isLocal {
+                    let innerOk = valInnerK == expInnerK
+                        || (!paramK.isMutable && !expInnerK.isMutable && expInnerK.isSingle && valInnerK.isSingle)
+                    if innerOk && isTypeAssignable(valInnerPt, to: expInnerPt) {
+                        return
+                    }
+                } else if case .pointer(let srcK, let srcPt) = valType, !srcK.isLocal {
+                    let innerOk = srcK == expInnerK
+                        || (!paramK.isMutable && !expInnerK.isMutable && expInnerK.isSingle && srcK.isSingle)
+                    if innerOk && isTypeAssignable(srcPt, to: expInnerPt) {
+                        return
+                    }
+                }
+            }
+            if !valType.isPointer && ctx.program.env.isImmediateNewtypeConversion(from: valType, to: param.type) {
+                try checkImplicitNewtypeConversion(from: valType, to: param.type, ctx: &ctx)
+                return
+            }
+            guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
+                throw LilaCompileError.typeMismatch(
+                    expected: param.type.descriptionName,
+                    actual: valType.descriptionName
+                )
+            }
+        } else if !valType.isPointer {
+            try checkTypeAssignableOrImplicitNewtype(actual: valType, expected: param.type, ctx: &ctx)
+        } else {
+            guard isTypeAssignable(actualBaseType, to: expectedBaseType) else {
+                throw LilaCompileError.typeMismatch(
+                    expected: param.type.descriptionName,
+                    actual: valType.descriptionName
+                )
+            }
+        }
+    }
+
+    private static func checkTakeSinglePointerArgument(
+        _ state: inout CallArgEvaluationState,
+        targetMode: ParamAccessMode,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let arg = state.arg
+        let param = state.param
+        if arg.marker == .mut {
+            throw LilaCompileError.pointerError(
+                "call-site marker mismatch for parameter '\(param.name)': expected 'take', found 'mut'"
+            )
+        }
+        if arg.marker == .none {
+            if state.isLocalSelfRef {
+                throw LilaCompileError.pointerError(
+                    "'self' has local access only and cannot be passed to 'take' parameter '\(param.name)'"
+                )
+            }
+            if !state.isTemp {
+                throw LilaCompileError.pointerError(
+                    "call-site marker mismatch for parameter '\(param.name)': expected 'take', found no marker"
+                )
+            }
+            let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+            let valType = evaluated.type
+            try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+            if let origin = evaluated.isolation {
+                throw DiagnosticBuilder.isolatedEscape(
+                    origin: origin,
+                    action: "cannot be passed to non-local parameter '\(param.name)'"
+                )
+            }
+            var takeVarKey: VarKey?
+            var outExpr: LilaExpr
+            if case .pointer(let kind, let srcPointee) = valType {
+                switch kind {
+                case .local:
+                    throw LilaCompileError.pointerError(
+                        "borrow '\(valType.descriptionName)' cannot escape to 'take' parameter '\(param.name)'"
+                    )
+                case .multiple, .sync:
+                    throw LilaCompileError.pointerError(
+                        "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+                    )
+                case .single(let srcMut):
+                    if targetMode == .takeSingleMutPtr && !srcMut {
+                        throw LilaCompileError.pointerError(
+                            "cannot obtain mutable access '\(param.type.descriptionName)' for parameter '\(param.name)' from read-only '\(valType.descriptionName)'"
+                        )
+                    }
+                    if targetMode == .takeSingleConstPtr {
+                        try validateSingleConstPointeeNoSyncPtr(pointee: srcPointee, param: param, ctx: ctx)
+                    }
+                    if srcMut && targetMode == .takeSingleConstPtr {
+                        if let key = closureArgTakeKey(
+                            isClosureArg: state.isClosureArg,
+                            checkedExpr: evaluated.expr,
+                            ctx: ctx
+                        ) {
+                            takeVarKey = key
+                            outExpr = .convertPointer(kind: .single(isMutable: false), expr: .take(evaluated.expr))
+                        } else {
+                            outExpr = .convertPointer(kind: .single(isMutable: false), expr: evaluated.expr)
+                        }
+                    } else if let key = closureArgTakeKey(
+                        isClosureArg: state.isClosureArg,
+                        checkedExpr: evaluated.expr,
+                        ctx: ctx
+                    ) {
+                        takeVarKey = key
+                        outExpr = .take(evaluated.expr)
+                    } else {
+                        outExpr = evaluated.expr
+                    }
+                }
+            } else {
+                let targetKind: LilaPointerKind = (targetMode == .takeSingleMutPtr) ? .single(isMutable: true) : .single(isMutable: false)
+                if !targetKind.isMutable {
+                    try validateSingleConstPointeeNoSyncPtr(pointee: valType, param: param, ctx: ctx)
+                }
+                outExpr = .allocPointer(kind: targetKind, value: evaluated.expr)
+            }
+            return CheckedCallArgument(expr: outExpr, type: valType, takeVarKey: takeVarKey)
+        }
+
+        // arg.marker == .take
+        if state.isLocalSelfRef {
+            throw LilaCompileError.pointerError(
+                "'self' has local access only and cannot be passed to 'take' parameter '\(param.name)'"
+            )
+        }
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        guard let takeKey = resolveTakeVarKey(
+            isClosureArg: state.isClosureArg,
+            argExpr: arg.expr,
+            checkedExpr: evaluated.expr,
+            ctx: ctx
+        ) else {
+            throw LilaCompileError.pointerError(
+                "'take' can only move out of a whole variable of 'single const ptr' / 'single mut ptr' or a mutable 'Optional<single (const | mut) ptr T>' place"
+            )
+        }
+        let varName = takeKey.name
+        if ctx.callable.isInStructDeinit
+            && takeKey.scopeDepth == ctx.callable.structDeinitFieldScopeDepth
+            && ctx.callable.structDeinitFields.contains(varName) {
+            throw LilaCompileError.pointerError(
+                "'take' cannot move out of field '\(varName)'"
+            )
+        }
+        try forbidTakeOfClosureCapturedVariable(varName, includeRepeatReason: true, ctx: ctx)
+        let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
+        let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+        if case .view = srcKind {
+            throw LilaCompileError.pointerError(
+                "borrow '\(valType.descriptionName)' cannot be passed to 'take' parameter '\(param.name)'"
+            )
+        }
+        if case .mut = srcKind {
+            throw LilaCompileError.pointerError(
+                "borrow '\(valType.descriptionName)' cannot be passed to 'take' parameter '\(param.name)'"
+            )
+        }
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
+        try validateArgumentConversion(
+            param: param,
+            source: srcKind,
+            sourceType: valType,
+            target: targetMode,
+            isNonCopyableValue: nonCopyable
+        )
+        if targetMode == .takeSingleConstPtr,
+           case .pointer(_, let pointee) = effectiveValType {
+            try validateSingleConstPointeeNoSyncPtr(pointee: pointee, param: param, ctx: ctx)
+        }
+        let outExpr: LilaExpr
+        if srcKind == .singleMutPtr && targetMode == .takeSingleConstPtr {
+            outExpr = .convertPointer(kind: .single(isMutable: false), expr: .take(evaluated.expr))
+        } else {
+            outExpr = .take(evaluated.expr)
+        }
+        return CheckedCallArgument(expr: outExpr, type: valType, takeVarKey: takeKey)
+    }
+
+    private static func checkTakeOptionalSinglePointerArgument(
+        _ state: inout CallArgEvaluationState,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let arg = state.arg
+        let param = state.param
+        if arg.marker == .mut {
+            throw LilaCompileError.pointerError(
+                "call-site marker mismatch for parameter '\(param.name)': expected 'take', found 'mut'"
+            )
+        }
+        if arg.marker == .none {
+            if !state.isTemp {
+                throw LilaCompileError.pointerError(
+                    "call-site marker mismatch for parameter '\(param.name)': expected 'take', found no marker"
+                )
+            }
+            let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+            try verifyCallArgBaseType(evaluated.type, param: param, ctx: &ctx)
+            if let origin = evaluated.isolation {
+                throw DiagnosticBuilder.isolatedEscape(
+                    origin: origin,
+                    action: "cannot be passed to non-local parameter '\(param.name)'"
+                )
+            }
+            return CheckedCallArgument(expr: evaluated.expr, type: evaluated.type)
+        }
+        let (optTakeExpr, optType) = try checkOptionalTake(targetExpr: arg.expr, expectedType: param.type, ctx: &ctx)
+        return CheckedCallArgument(expr: optTakeExpr, type: optType)
+    }
+
+    private static func checkMutArgument(
+        _ state: inout CallArgEvaluationState,
+        targetMode: ParamAccessMode,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let arg = state.arg
+        let param = state.param
+        if arg.marker == .take {
+            throw LilaCompileError.pointerError(
+                "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found 'take'"
+            )
+        }
+        if state.isTemp {
+            let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+            let valType = evaluated.type
+            guard case .pointer(let pk, _) = valType,
+                  pk == .local(isMutable: true) else {
+                throw LilaCompileError.pointerError(
+                    "cannot pass a temporary expression as 'mut' parameter '\(param.name)'"
+                )
+            }
+            if arg.marker != .mut && !isBorrowOnlyMutableLocal(valType, ctx: ctx) {
+                throw LilaCompileError.pointerError(
+                    "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
+                )
+            }
+            try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+            return CheckedCallArgument(expr: evaluated.expr, type: valType)
+        }
+
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        if arg.marker != .mut {
+            guard case .pointer(let pk, _) = valType,
+                  pk == .local(isMutable: true),
+                  isBorrowOnlyMutableLocal(valType, ctx: ctx) else {
+                throw LilaCompileError.pointerError(
+                    "call-site marker mismatch for parameter '\(param.name)': expected 'mut', found no marker"
+                )
+            }
+        }
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
+        let isTwoLevelParam = param.type.pointeeType?.isPointer == true
+        let srcKind: PointerSourceKind
+        if isTwoLevelParam {
+            if case .pointer(let outerK, .pointer) = effectiveValType, outerK.isLocal {
+                srcKind = outerK.isMutable ? .mut : .view
+            } else {
+                srcKind = isSlotMutablePath(arg.expr, ctx: ctx) ? .mut : .view
+            }
+        } else if case .pointer(let outerK, .pointer(let innerK, _)) = effectiveValType, outerK.isLocal {
+            srcKind = (outerK.isMutable && innerK.isMutable && !innerK.isLink) ? .mut : .view
+        } else {
+            srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+        }
+        let nonCopyable = isNonCopyable(effectiveValType, ctx: ctx)
+        try validateArgumentConversion(
+            param: param,
+            source: srcKind,
+            sourceType: valType,
+            target: targetMode,
+            isNonCopyableValue: nonCopyable
+        )
+        return CheckedCallArgument(expr: evaluated.expr, type: valType)
+    }
+
+    private static func checkMultipleConstPtrArgument(
+        _ state: inout CallArgEvaluationState,
+        targetMode: ParamAccessMode,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let arg = state.arg
+        let param = state.param
+        if arg.marker == .mut {
+            throw LilaCompileError.pointerError(
+                "call-site marker mismatch for parameter '\(param.name)': expected no marker or 'take', found 'mut'"
+            )
+        }
+        if state.isLocalSelfRef {
+            throw LilaCompileError.pointerError(
+                "'self' has local access only and cannot escape to parameter '\(param.name)' ('\(param.type.descriptionName)')"
+            )
+        }
+        if arg.marker == .take {
+            let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+            let valType = evaluated.type
+            guard let takeKey = resolveTakeVarKey(
+                isClosureArg: state.isClosureArg,
+                argExpr: arg.expr,
+                checkedExpr: evaluated.expr,
+                ctx: ctx
+            ) else {
+                throw LilaCompileError.pointerError(
+                    "'take' can only be applied to a whole variable of 'single const ptr' or 'single mut ptr' type"
+                )
+            }
+            try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: ctx)
+            try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+            guard case .pointer(.single, _) = valType else {
+                throw LilaCompileError.pointerError(
+                    "'take' for '\(param.type.descriptionName)' requires a 'single const ptr' or 'single mut ptr' variable, found '\(valType.descriptionName)'"
+                )
+            }
+            try validateMultipleConstPtrPointeeIfNeeded(param: param, ctx: ctx)
+            return CheckedCallArgument(
+                expr: .convertPointer(kind: .multiple(isMutable: false), expr: .take(evaluated.expr)),
+                type: valType,
+                takeVarKey: takeKey
+            )
+        }
+
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        if let origin = evaluated.isolation {
+            throw DiagnosticBuilder.isolatedEscape(
+                origin: origin,
+                action: "cannot be passed to non-local parameter '\(param.name)' of type '\(param.type.descriptionName)'; use a 'view' parameter"
+            )
+        }
+        if state.isTemp && !valType.isPointer {
+            try validateMultipleConstPtrPointeeIfNeeded(param: param, ctx: ctx)
+            return CheckedCallArgument(
+                expr: .allocPointer(kind: .multiple(isMutable: false), value: evaluated.expr),
+                type: valType
+            )
+        }
+        if state.isTemp, case .pointer(let k, _) = valType {
+            switch k {
+            case .multiple(false):
+                return CheckedCallArgument(expr: evaluated.expr, type: valType)
+            case .single:
+                try validateMultipleConstPtrPointeeIfNeeded(param: param, ctx: ctx)
+                return CheckedCallArgument(
+                    expr: .convertPointer(kind: .multiple(isMutable: false), expr: evaluated.expr),
+                    type: valType
+                )
+            case .multiple(true), .sync:
+                throw LilaCompileError.pointerError(
+                    "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+                )
+            case .local:
+                throw LilaCompileError.pointerError(
+                    "borrow '\(valType.descriptionName)' cannot escape to parameter '\(param.name)'"
+                )
+            }
+        }
+        let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
+        let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+        if srcKind == .singleConstPtr || srcKind == .singleMutPtr {
+            throw LilaCompileError.pointerError(
+                "cannot share single pointer without 'take'; use 'take \(arg.expr)' to promote to '\(param.type.descriptionName)'"
+            )
+        }
+        let nonCopyable = !state.isTemp && isNonCopyable(effectiveValType, ctx: ctx)
+        try validateArgumentConversion(
+            param: param,
+            source: srcKind,
+            sourceType: valType,
+            target: targetMode,
+            isNonCopyableValue: nonCopyable
+        )
+        return CheckedCallArgument(expr: evaluated.expr, type: valType)
+    }
+
+    private static func checkLinkPtrArgument(
+        _ state: inout CallArgEvaluationState,
+        targetMode: ParamAccessMode,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let arg = state.arg
+        let param = state.param
+        if arg.marker == .mut {
+            throw LilaCompileError.pointerError(
+                "call-site marker mismatch for parameter '\(param.name)': expected no marker or 'take', found 'mut'"
+            )
+        }
+        guard ctx.callable.isInsideIsolatedObject else {
+            throw LilaCompileError.pointerError(
+                "'\(param.type.descriptionName)' ('multiple mut ptr') is only permitted inside an 'isolated object'"
+            )
+        }
+        if arg.marker == .take {
+            guard ctx.callable.selfMode != .readOnly else {
+                throw LilaCompileError.pointerError(
+                    "cannot absorb into '\(param.type.descriptionName)' for parameter '\(param.name)' in a non-mutating method"
+                )
+            }
+            let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+            let valType = evaluated.type
+            guard let takeKey = resolveTakeVarKey(
+                isClosureArg: state.isClosureArg,
+                argExpr: arg.expr,
+                checkedExpr: evaluated.expr,
+                ctx: ctx
+            ) else {
+                throw LilaCompileError.pointerError(
+                    "'take' can only be applied to a whole variable of 'single mut ptr' type"
+                )
+            }
+            try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: ctx)
+            try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+            guard case .pointer(.single(isMutable: true), _) = valType else {
+                throw LilaCompileError.pointerError(
+                    "cannot absorb '\(valType.descriptionName)' into '\(param.type.descriptionName)' for parameter '\(param.name)'; 'take' absorption requires 'single mut ptr'"
+                )
+            }
+            try validateLinkPtrPointeeIfNeeded(param: param, ctx: ctx)
+            return CheckedCallArgument(
+                expr: .convertPointer(kind: .multiple(isMutable: true), expr: .take(evaluated.expr)),
+                type: valType,
+                takeVarKey: takeKey
+            )
+        }
+
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        if let origin = evaluated.isolation {
+            throw DiagnosticBuilder.isolatedEscape(
+                origin: origin,
+                action: "cannot be passed to parameter '\(param.name)'"
+            )
+        }
+        if state.isTemp && !valType.isPointer {
+            guard ctx.callable.selfMode != .readOnly else {
+                throw LilaCompileError.pointerError(
+                    "cannot allocate '\(param.type.descriptionName)' for parameter '\(param.name)' in a non-mutating method"
+                )
+            }
+            try validateLinkPtrPointeeIfNeeded(param: param, ctx: ctx)
+            return CheckedCallArgument(
+                expr: .allocPointer(kind: .multiple(isMutable: true), value: evaluated.expr),
+                type: valType
+            )
+        }
+        if state.isTemp, case .pointer(let k, _) = valType {
+            switch k {
+            case .multiple(true):
+                return CheckedCallArgument(expr: evaluated.expr, type: valType)
+            case .single(true):
+                guard ctx.callable.selfMode != .readOnly else {
+                    throw LilaCompileError.pointerError(
+                        "cannot absorb '\(valType.descriptionName)' into '\(param.type.descriptionName)' for parameter '\(param.name)' in a non-mutating method"
+                    )
+                }
+                try validateLinkPtrPointeeIfNeeded(param: param, ctx: ctx)
+                return CheckedCallArgument(
+                    expr: .convertPointer(kind: .multiple(isMutable: true), expr: evaluated.expr),
+                    type: valType
+                )
+            case .single(false), .multiple(false), .sync:
+                throw LilaCompileError.pointerError(
+                    "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+                )
+            case .local:
+                throw LilaCompileError.pointerError(
+                    "borrow '\(valType.descriptionName)' cannot escape to parameter '\(param.name)'"
+                )
+            }
+        }
+        let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
+        let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+        if srcKind == .singleMutPtr || srcKind == .singleConstPtr {
+            throw LilaCompileError.pointerError(
+                "cannot absorb single pointer without 'take'; use 'take \(arg.expr)' to absorb into '\(param.type.descriptionName)'"
+            )
+        }
+        let nonCopyable = !state.isTemp && isNonCopyable(effectiveValType, ctx: ctx)
+        try validateArgumentConversion(
+            param: param,
+            source: srcKind,
+            sourceType: valType,
+            target: targetMode,
+            isNonCopyableValue: nonCopyable
+        )
+        return CheckedCallArgument(expr: evaluated.expr, type: valType)
+    }
+
+    private static func checkSyncMutPtrArgument(
+        _ state: inout CallArgEvaluationState,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let param = state.param
+        try rejectUnexpectedCallMarker(state.arg, param: param)
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        if let origin = evaluated.isolation {
+            throw DiagnosticBuilder.isolatedEscape(
+                origin: origin,
+                action: "cannot be passed to parameter '\(param.name)'"
+            )
+        }
+        guard case .pointer(.sync(isMutable: true), _) = valType else {
+            throw LilaCompileError.pointerError(
+                "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
+            )
+        }
+        return CheckedCallArgument(expr: evaluated.expr, type: valType)
+    }
+
+    private static func checkLocalMutableViewArgument(
+        _ state: inout CallArgEvaluationState,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let param = state.param
+        try rejectUnexpectedCallMarker(state.arg, param: param)
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        if !state.isTemp && isAddressablePathMutable(state.arg.expr, ctx: ctx) == .ordinaryLet {
+            throw LilaCompileError.pointerError(
+                "cannot obtain mutable view for parameter '\(param.name)' from read-only binding"
+            )
+        }
+        return CheckedCallArgument(expr: evaluated.expr, type: valType)
+    }
+
+    private static func checkViewOrValueArgument(
+        _ state: inout CallArgEvaluationState,
+        targetMode: ParamAccessMode,
+        ctx: inout CheckContext
+    ) throws -> CheckedCallArgument {
+        let arg = state.arg
+        let param = state.param
+        let isNonPointerMode = (targetMode == .byValue || targetMode == .borrowed)
+        let isLocalViewParam = containsLocalType(param.type, ctx: ctx)
+        try rejectUnexpectedCallMarker(arg, param: param)
+        if isNonPointerMode && state.isLocalSelfRef {
+            throw LilaCompileError.pointerError(
+                "'self' has local access only and cannot escape to parameter '\(param.name)'"
+            )
+        }
+        let evaluated = try evaluateCallArg(&state, ctx: &ctx)
+        let valType = evaluated.type
+        try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
+        if let origin = evaluated.isolation, !targetMode.isLocal && !isLocalViewParam {
+            throw DiagnosticBuilder.isolatedEscape(
+                origin: origin,
+                action: "cannot be passed to non-local parameter '\(param.name)' of type '\(param.type.descriptionName)'; use a 'view' parameter"
+            )
+        }
+        if case .view = targetMode,
+           containsSyncPtr(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil || isSynchronizedObjectType(valType, env: ctx.program.env) {
+            throw LilaCompileError.pointerError(
+                "cannot form 'view' borrow from synchronized type '\(valType.descriptionName)'"
+            )
+        }
+        if case .pointer(let outerK, .pointer(let innerK, _)) = valType, outerK.isLocal {
+            let srcKind: PointerSourceKind = (outerK.isMutable && innerK.isMutable && !innerK.isLink) ? .mut : .view
+            let nonCopyable = !state.isTemp && isNonCopyable(valType, ctx: ctx)
+            try validateArgumentConversion(
+                param: param,
+                source: srcKind,
+                sourceType: valType,
+                target: targetMode,
+                isNonCopyableValue: nonCopyable
+            )
+        } else if state.isTemp, case .pointer(let k, _) = valType {
+            let srcKind = pointerSourceKind(for: k, selfMode: ctx.callable.selfMode, isCaptured: false)
+            let nonCopyable = isNonCopyable(valType, ctx: ctx)
+            if let msg = checkPointerConversion(
+                paramName: param.name,
+                source: srcKind,
+                sourceType: valType,
+                target: targetMode,
+                targetType: param.type,
+                isNonCopyableValue: nonCopyable
+            ) {
+                try throwViewArgumentConversionError(
+                    msg: msg,
+                    valType: valType,
+                    param: param,
+                    isNonPointerMode: isNonPointerMode
+                )
+            }
+        } else {
+            let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
+            let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
+            let nonCopyable = !state.isTemp && isNonCopyable(effectiveValType, ctx: ctx)
+            let canReborrowBorrowOnly = isNonPointerMode && nonCopyable && isBorrowOnlyMutableLocal(effectiveValType, ctx: ctx)
+            var isBorrowOnlyReborrow = false
+            if canReborrowBorrowOnly {
+                isBorrowOnlyReborrow = true
+                try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
+            }
+            if let msg = checkPointerConversion(
+                paramName: param.name,
+                source: srcKind,
+                sourceType: valType,
+                target: targetMode,
+                targetType: param.type,
+                isNonCopyableValue: canReborrowBorrowOnly ? false : nonCopyable
+            ) {
+                try throwViewArgumentConversionError(
+                    msg: msg,
+                    valType: valType,
+                    param: param,
+                    isNonPointerMode: isNonPointerMode
+                )
+            }
+            return CheckedCallArgument(
+                expr: evaluated.expr,
+                type: valType,
+                isBorrowOnlyReborrow: isBorrowOnlyReborrow
+            )
+        }
+        return CheckedCallArgument(expr: evaluated.expr, type: valType)
+    }
+
+    private static func resolveTakeVarKey(
+        isClosureArg: Bool,
+        argExpr: LilaExpr,
+        checkedExpr: LilaExpr,
+        ctx: CheckContext
+    ) -> VarKey? {
+        if isClosureArg, case .variable(let mangledName) = checkedExpr,
+           let (_, depth) = ctx.program.env.lookupVariableWithDepth(mangledName) {
+            return VarKey(scopeDepth: depth, name: mangledName)
+        }
+        if case .variable(let vName) = argExpr,
+           let (_, depth) = ctx.program.env.lookupVariableWithDepth(vName) {
+            return VarKey(scopeDepth: depth, name: vName)
+        }
+        return nil
+    }
+
+    private static func closureArgTakeKey(
+        isClosureArg: Bool,
+        checkedExpr: LilaExpr,
+        ctx: CheckContext
+    ) -> VarKey? {
+        guard isClosureArg, case .variable(let mangledName) = checkedExpr,
+              let (_, depth) = ctx.program.env.lookupVariableWithDepth(mangledName) else {
+            return nil
+        }
+        return VarKey(scopeDepth: depth, name: mangledName)
+    }
+
+    private static func forbidTakeOfClosureCapturedVariable(
+        _ varName: String,
+        includeRepeatReason: Bool,
+        ctx: CheckContext
+    ) throws {
+        guard ctx.closureCapturedVarNames.contains(varName) else { return }
+        let reason = includeRepeatReason ? ", because the closure may be called more than once" : ""
+        throw LilaCompileError.closureError(
+            "'\(varName)' is captured by the closure and cannot be moved inside it\(reason)"
+        )
+    }
+
+    private static func effectiveCallArgType(
+        _ valType: LilaType,
+        paramType: LilaType,
+        ctx: CheckContext
+    ) -> LilaType {
+        guard !valType.isPointer,
+              ctx.program.env.isImmediateNewtypeConversion(from: valType, to: paramType) else {
+            return valType
+        }
+        return ctx.program.env.eraseToRuntimeType(valType)
+    }
+
+    private static func validateArgumentConversion(
+        param: LilaParam,
+        source: PointerSourceKind,
+        sourceType: LilaType,
+        target: ParamAccessMode,
+        isNonCopyableValue: Bool
+    ) throws {
+        if let msg = checkPointerConversion(
+            paramName: param.name,
+            source: source,
+            sourceType: sourceType,
+            target: target,
+            targetType: param.type,
+            isNonCopyableValue: isNonCopyableValue
+        ) {
+            throw LilaCompileError.pointerError(msg)
+        }
+    }
+
+    private static func throwViewArgumentConversionError(
+        msg: String,
+        valType: LilaType,
+        param: LilaParam,
+        isNonPointerMode: Bool
+    ) throws {
+        if isNonPointerMode, case .pointer(let lk, .function) = valType, lk.isLocal {
+            throw LilaCompileError.pointerError(
+                "local closure '\(valType.descriptionName)' cannot escape to non-local parameter '\(param.name)' ('\(param.type.descriptionName)')"
+            )
+        }
+        throw LilaCompileError.pointerError(msg)
+    }
+
+    private static func validateSingleConstPointeeNoSyncPtr(
+        pointee: LilaType,
+        param: LilaParam,
+        ctx: CheckContext
+    ) throws {
+        if let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.pointerError(
+                "'\(param.type.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
+            )
+        }
+    }
+
+    private static func validateMultipleConstPtrPointeeIfNeeded(
+        param: LilaParam,
+        ctx: CheckContext
+    ) throws {
+        if let pointee = param.type.pointeeType {
+            try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: param.type, ctx: ctx)
+        }
+    }
+
+    private static func validateLinkPtrPointeeIfNeeded(
+        param: LilaParam,
+        ctx: CheckContext
+    ) throws {
+        if let pointee = param.type.pointeeType {
+            try validateLinkPtrPointee(pointee: pointee, pointerType: param.type, ctx: ctx)
+        }
+    }
+
+    private static func rejectUnexpectedCallMarker(_ arg: LilaCallArg, param: LilaParam) throws {
+        guard arg.marker != .none else { return }
+        let actDesc = (arg.marker == .mut) ? "'mut'" : "'take'"
+        throw LilaCompileError.pointerError(
+            "call-site marker mismatch for parameter '\(param.name)': expected no marker, found \(actDesc)"
+        )
+    }
+
+    private static func pointerSourceKind(
+        for kind: LilaPointerKind,
+        selfMode: LilaSelfMode?,
+        isCaptured: Bool
+    ) -> PointerSourceKind {
+        switch kind {
+        case .single(false): return .singleConstPtr
+        case .single(true): return .singleMutPtr
+        case .multiple(false): return .multipleConstPtr
+        case .multiple(true):
+            let isReadOnly = (selfMode == .readOnly) || isCaptured
+            return .linkPtr(isReadOnly: isReadOnly)
+        case .sync: return .syncMutPtr
+        case .local(false): return .view
+        case .local(true): return .mut
+        }
+    }
+
+    private static func effectiveBorrowAccesses(_ access: CallAccessRecord) -> [EffectiveBorrowAccess] {
+        var list: [EffectiveBorrowAccess] = []
+        if let path = access.path {
+            list.append(EffectiveBorrowAccess(path: path, isExclusive: access.isExclusive))
+        }
+        for root in access.provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
+            list.append(EffectiveBorrowAccess(
+                path: root.path,
+                isExclusive: root.mode == .exclusive || access.isExclusive
+            ))
+        }
+        return list
+    }
+
+    private static func areDisjointFieldsOnSameVariable(_ a: AccessPath?, _ b: AccessPath?) -> Bool {
+        guard let a, let b else { return false }
+        return !a.fields.isEmpty && !b.fields.isEmpty
+            && a.rootScopeDepth == b.rootScopeDepth
+            && a.rootName == b.rootName
+            && !a.overlaps(b)
     }
 
     /// Unified call-site borrow & exclusivity checker.
@@ -1402,46 +1688,22 @@ extension LilaTypeChecker {
             )
         }
 
-        func effectiveAccesses(_ access: CallAccessRecord) -> [(path: AccessPath, isExclusive: Bool)] {
-            var list: [(path: AccessPath, isExclusive: Bool)] = []
-            if let p = access.path {
-                list.append((p, access.isExclusive))
-            }
-            for root in access.provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
-                list.append((root.path, (root.mode == .exclusive) || access.isExclusive))
-            }
-            return list
-        }
-
-        func areDisjointFieldsOnSameVariable(_ a: AccessPath?, _ b: AccessPath?) -> Bool {
-            guard let a, let b else { return false }
-            return !a.fields.isEmpty && !b.fields.isEmpty
-                && a.rootScopeDepth == b.rootScopeDepth
-                && a.rootName == b.rootName
-                && !a.overlaps(b)
-        }
-
         // 3. Argument vs argument: overlapping paths conflict if either access is exclusive.
         for i in 0..<args.count {
-            let effI = effectiveAccesses(args[i])
+            let effI = effectiveBorrowAccesses(args[i])
             guard !effI.isEmpty else { continue }
             for j in (i + 1)..<args.count {
-                if areDisjointFieldsOnSameVariable(args[i].path, args[j].path),
-                   let pI = args[i].path, let pJ = args[j].path {
-                    if pI.overlaps(pJ) && (args[i].isExclusive || args[j].isExclusive) {
-                        throw LilaCompileError.pointerError(
-                            "conflicting access to overlapping path '\(pI.rootName)' in function call"
-                        )
-                    }
+                // Same-variable disjoint fields bypass provenance-root checks below.
+                if areDisjointFieldsOnSameVariable(args[i].path, args[j].path) {
                     continue
                 }
-                let effJ = effectiveAccesses(args[j])
+                let effJ = effectiveBorrowAccesses(args[j])
                 guard !effJ.isEmpty else { continue }
-                for (pathI, excI) in effI {
-                    for (pathJ, excJ) in effJ {
-                        if pathI.overlaps(pathJ) && (excI || excJ) {
+                for accessI in effI {
+                    for accessJ in effJ {
+                        if accessI.path.overlaps(accessJ.path) && (accessI.isExclusive || accessJ.isExclusive) {
                             throw LilaCompileError.pointerError(
-                                "conflicting access to overlapping path '\(pathI.rootName)' in function call"
+                                "conflicting access to overlapping path '\(accessI.path.rootName)' in function call"
                             )
                         }
                     }
@@ -1451,32 +1713,29 @@ extension LilaTypeChecker {
 
         // 4. Receiver vs argument: mutating receiver conflicts with overlapping
         // pointer or addressable borrowed arguments; read-only receiver conflicts with exclusive arguments.
-        var receiverEntries: [(path: AccessPath, isExclusive: Bool)] = []
+        var receiverEntries: [EffectiveBorrowAccess] = []
         if let recvPath = receiverPath {
-            receiverEntries.append((recvPath, receiverCapability.isExclusive))
+            receiverEntries.append(EffectiveBorrowAccess(path: recvPath, isExclusive: receiverCapability.isExclusive))
         }
         for root in receiverProvenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
-            receiverEntries.append((root.path, (root.mode == .exclusive) || receiverCapability.isExclusive))
+            receiverEntries.append(EffectiveBorrowAccess(
+                path: root.path,
+                isExclusive: root.mode == .exclusive || receiverCapability.isExclusive
+            ))
         }
         if !receiverEntries.isEmpty {
             for access in args {
                 if case .valueCopy = access.capability, access.provenance.isEmpty { continue }
                 if case .sharedBorrow(isExplicitLocal: false) = access.capability, access.isTemp, access.provenance.isEmpty { continue }
-                if areDisjointFieldsOnSameVariable(receiverPath, access.path),
-                   let recvP = receiverPath, let argP = access.path {
-                    if recvP.overlaps(argP) && (receiverCapability.isExclusive || access.isExclusive) {
-                        throw LilaCompileError.pointerError(
-                            "conflicting access to overlapping path '\(recvP.rootName)' between method receiver and argument"
-                        )
-                    }
+                if areDisjointFieldsOnSameVariable(receiverPath, access.path) {
                     continue
                 }
-                let effArgs = effectiveAccesses(access)
-                for (recvPath, recvIsExclusive) in receiverEntries {
-                    for (argPath, argIsExclusive) in effArgs {
-                        if recvPath.overlaps(argPath) && (recvIsExclusive || argIsExclusive) {
+                let effArgs = effectiveBorrowAccesses(access)
+                for receiver in receiverEntries {
+                    for argAccess in effArgs {
+                        if receiver.path.overlaps(argAccess.path) && (receiver.isExclusive || argAccess.isExclusive) {
                             throw LilaCompileError.pointerError(
-                                "conflicting access to overlapping path '\(recvPath.rootName)' between method receiver and argument"
+                                "conflicting access to overlapping path '\(receiver.path.rootName)' between method receiver and argument"
                             )
                         }
                     }

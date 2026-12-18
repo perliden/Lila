@@ -8,7 +8,7 @@ import Parsing
 // MARK: - Statements
 
 /// `name [: Type] := expr`, shared by `let` and `var`.
-struct BindingClause: Parser {
+private struct BindingClause: Parser {
     func parse(_ input: inout Substring) throws -> (String, LilaType?, LilaExpr) {
         try Spaces().parse(&input)
         let name = try Name(role: "variable name").parse(&input)
@@ -26,7 +26,7 @@ struct BindingClause: Parser {
     }
 }
 
-struct LetDeclaration: Parser {
+private struct LetDeclaration: Parser {
     var visibility: LilaVisibility = .private
 
     var body: some Parser<Substring, LilaStmt> {
@@ -39,7 +39,7 @@ struct LetDeclaration: Parser {
     }
 }
 
-struct VarDeclaration: Parser {
+private struct VarDeclaration: Parser {
     var body: some Parser<Substring, LilaStmt> {
         Parse(input: Substring.self) {
             Spaces()
@@ -51,7 +51,7 @@ struct VarDeclaration: Parser {
 }
 
 /// `if expr block`, `if expr block else block`, and `if expr block else if ...`.
-struct IfStatementParser: Parser {
+private struct IfStatementParser: Parser {
     let isElseIf: Bool
 
     init(isElseIf: Bool = false) {
@@ -86,7 +86,7 @@ struct IfStatementParser: Parser {
 }
 
 /// `while expr block`
-struct WhileStatementParser: Parser {
+private struct WhileStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("while").parse(&input)
@@ -97,7 +97,7 @@ struct WhileStatementParser: Parser {
 }
 
 /// `for [view | mut | var] varName in start..end` or `for [view | mut | var] varName in collection block`
-struct ForStatementParser: Parser {
+private struct ForStatementParser: Parser {
     private static func modeLabel(_ mode: LilaForEachMode) -> String {
         switch mode {
         case .value: return "for"
@@ -107,10 +107,11 @@ struct ForStatementParser: Parser {
         }
     }
 
-    func parse(_ input: inout Substring) throws -> LilaStmt {
-        try Spaces().parse(&input)
-        try Keyword("for").parse(&input)
-        try Spaces().parse(&input)
+    private static func scalarRangeError(mode: LilaForEachMode, at position: Substring) -> LilaSyntaxError {
+        LilaSyntaxError("cannot use '\(modeLabel(mode))' over a scalar range", at: position)
+    }
+
+    private func parseLoopMode(_ input: inout Substring) throws -> LilaForEachMode {
         var mode: LilaForEachMode = .value
         if let (w, _) = LilaLexicon.peekWord(input) {
             if w == "local" {
@@ -150,25 +151,33 @@ struct ForStatementParser: Parser {
                 mode = .localMutBorrow
             }
         }
+        return mode
+    }
+
+    func parse(_ input: inout Substring) throws -> LilaStmt {
+        try Spaces().parse(&input)
+        try Keyword("for").parse(&input)
+        try Spaces().parse(&input)
+        let mode = try parseLoopMode(&input)
         let varName = try Name(role: "loop variable name").parse(&input)
         try Spaces().parse(&input)
         try Keyword("in").parse(&input)
         let firstExpr = try ExpressionParser().parse(&input)
         if case .rangeExpr(let start, let end, true) = firstExpr {
             if mode != .value {
-                throw LilaSyntaxError("cannot use '\(Self.modeLabel(mode))' over a scalar range", at: input)
+                throw Self.scalarRangeError(mode: mode, at: input)
             }
             let body = try BlockParser().parse(&input)
             return .forLoop(varName: varName, start: start, end: end, body: body)
         }
         if case .rangeExpr = firstExpr, mode != .value {
-            throw LilaSyntaxError("cannot use '\(Self.modeLabel(mode))' over a scalar range", at: input)
+            throw Self.scalarRangeError(mode: mode, at: input)
         }
         var probe = input
         try Spaces().parse(&probe)
         if probe.hasPrefix("..") {
             if mode != .value {
-                throw LilaSyntaxError("cannot use '\(Self.modeLabel(mode))' over a scalar range", at: probe)
+                throw Self.scalarRangeError(mode: mode, at: probe)
             }
             input = probe.dropFirst(2)
             let end = try ExpressionParser().parse(&input)
@@ -181,7 +190,7 @@ struct ForStatementParser: Parser {
 }
 
 /// Parses a dotted module path `Seg1[.Seg2...]`.
-func parseDottedModulePath(_ input: inout Substring, role: String = "module name") throws -> [String] {
+private func parseDottedModulePath(_ input: inout Substring, role: String = "module name") throws -> [String] {
     var segments: [String] = []
     segments.append(try Name(role: role).parse(&input))
     while true {
@@ -199,8 +208,23 @@ func parseDottedModulePath(_ input: inout Substring, role: String = "module name
     return segments
 }
 
+/// Parses the alias identifier after an `as` keyword, requiring at least one whitespace character.
+private func parseAliasAfterAs(
+    _ afterAs: inout Substring,
+    role: String,
+    missingWhitespaceError: String,
+    at errorPosition: Substring
+) throws -> String {
+    let beforeSpace = afterAs.startIndex
+    try Spaces(includesLineBreaks: false).parse(&afterAs)
+    guard afterAs.startIndex > beforeSpace else {
+        throw LilaSyntaxError(missingWhitespaceError, at: errorPosition)
+    }
+    return try Name(role: role).parse(&afterAs)
+}
+
 /// `[public] open Module[.Submodule...] [as Alias | { item1 [as alias1], ... }]`
-struct OpenDeclarationParser: Parser {
+private struct OpenDeclarationParser: Parser {
     var isPublic: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -214,12 +238,12 @@ struct OpenDeclarationParser: Parser {
 
         if let (nextWord, afterWord) = LilaLexicon.peekWord(sameLineProbe), nextWord == "as" {
             var afterAs = afterWord
-            let beforeSpace = afterAs.startIndex
-            try Spaces(includesLineBreaks: false).parse(&afterAs)
-            guard afterAs.startIndex > beforeSpace else {
-                throw LilaSyntaxError("expected whitespace and module alias after 'as'", at: sameLineProbe)
-            }
-            let aliasName = try Name(role: "module alias").parse(&afterAs)
+            let aliasName = try parseAliasAfterAs(
+                &afterAs,
+                role: "module alias",
+                missingWhitespaceError: "expected whitespace and module alias after 'as'",
+                at: sameLineProbe
+            )
             input = afterAs
             return .openDecl(isPublic: isPublic, path: segments, kind: .moduleAlias(aliasName))
         }
@@ -241,12 +265,12 @@ struct OpenDeclarationParser: Parser {
                 try Spaces(includesLineBreaks: false).parse(&aliasProbe)
                 if let (word, afterWord) = LilaLexicon.peekWord(aliasProbe), word == "as" {
                     var afterAs = afterWord
-                    let beforeSpace = afterAs.startIndex
-                    try Spaces(includesLineBreaks: false).parse(&afterAs)
-                    guard afterAs.startIndex > beforeSpace else {
-                        throw LilaSyntaxError("expected whitespace and symbol alias after 'as'", at: aliasProbe)
-                    }
-                    itemAlias = try Name(role: "symbol alias").parse(&afterAs)
+                    itemAlias = try parseAliasAfterAs(
+                        &afterAs,
+                        role: "symbol alias",
+                        missingWhitespaceError: "expected whitespace and symbol alias after 'as'",
+                        at: aliasProbe
+                    )
                     cursor = afterAs
                 }
                 return LilaOpenItem(name: itemName, alias: itemAlias)
@@ -269,7 +293,7 @@ struct OpenDeclarationParser: Parser {
 }
 
 /// `[public|private] module Name[.Sub] [{ ... }]`
-struct ModuleDeclarationParser: Parser {
+private struct ModuleDeclarationParser: Parser {
     var visibility: LilaVisibility? = nil
     var strictness: LilaStrictnessLevel? = nil
 
@@ -316,7 +340,7 @@ struct ModuleDeclarationParser: Parser {
 }
 
 /// `break`
-struct BreakStatementParser: Parser {
+private struct BreakStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("break").parse(&input)
@@ -325,7 +349,7 @@ struct BreakStatementParser: Parser {
 }
 
 /// `continue`
-struct ContinueStatementParser: Parser {
+private struct ContinueStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("continue").parse(&input)
@@ -408,7 +432,7 @@ struct ParamListParser: Parser {
 }
 
 /// Shared implementation for declaration-level and statement-level `where` clauses.
-func parseOptionalWhereBlock<ItemParser: Parser>(
+private func parseOptionalWhereBlock<ItemParser: Parser>(
     _ input: inout Substring,
     ownerKind: String,
     itemParser: ItemParser
@@ -451,13 +475,13 @@ func parseOptionalWhereBlock<ItemParser: Parser>(
 }
 
 /// Parses an optional trailing `where { ... }` or braceless `where <decl>` clause.
-func parseOptionalWhereClause(_ input: inout Substring) throws -> [LilaStmt] {
+private func parseOptionalWhereClause(_ input: inout Substring) throws -> [LilaStmt] {
     try parseOptionalWhereBlock(&input, ownerKind: "declaration", itemParser: WhereDeclarationParser())
 }
 
 /// Parses one declaration inside a `where` module, enabling type inference on non-generic helpers
 /// and rejecting direct visibility modifiers (`public`/`private`/`isolated`).
-struct WhereDeclarationParser: Parser {
+private struct WhereDeclarationParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         var probe = input
         try Spaces().parse(&probe)
@@ -551,12 +575,12 @@ struct WhereDeclarationParser: Parser {
 }
 
 /// Parses an optional trailing statement-level `where { ... }` or braceless `where <fn_decl>` clause.
-func parseOptionalStatementWhereClause(_ input: inout Substring) throws -> [LilaStmt] {
+private func parseOptionalStatementWhereClause(_ input: inout Substring) throws -> [LilaStmt] {
     try parseOptionalWhereBlock(&input, ownerKind: "statement", itemParser: StatementWhereDeclarationParser())
 }
 
 /// Parses one declaration inside a statement-level `where` clause (only `fn` closures/helpers in v1).
-struct StatementWhereDeclarationParser: Parser {
+private struct StatementWhereDeclarationParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         var probe = input
         try Spaces().parse(&probe)
@@ -597,7 +621,7 @@ struct StatementWhereDeclarationParser: Parser {
 }
 
 /// `[public|private] [comptime] fn name [<T, ...> | [captures...]] (p1: T1, p2: T2) [-> TR] (block | = expr) [where ...]`
-struct FuncDeclarationParser: Parser {
+private struct FuncDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
     var isComptime = false
@@ -645,7 +669,11 @@ struct FuncDeclarationParser: Parser {
             }
             let params = try ParamListParser(allowInferredTypes: true).parse(&input)
             let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: true)
-            let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: true, allowInferredReturnType: true)
+            let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(
+                &input,
+                hasExplicitReturnType: hasExplicitReturnType,
+                allowInferredReturnType: true
+            )
             return .closureDecl(
                 annotations: annotations,
                 name: name,
@@ -679,7 +707,7 @@ struct FuncDeclarationParser: Parser {
 }
 
 /// `return [expr]`
-struct ReturnStatementParser: Parser {
+private struct ReturnStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("return").parse(&input)
@@ -695,7 +723,7 @@ struct ReturnStatementParser: Parser {
 }
 
 /// `[public|private] struct Name [<T, ...>] [implements ...] { field1: Type1, field2: Type2 }`
-struct StructDeclarationParser: Parser {
+private struct StructDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var isLocal: Bool = false
 
@@ -799,8 +827,248 @@ struct StructDeclarationParser: Parser {
     }
 }
 
+private func parseAssociatedTypeBindingMember(
+    ownerKind: String,
+    ownerName: String,
+    keywordProbe kwProbe: Substring,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    seenAssocTypes: inout Set<String>,
+    input: inout Substring
+) throws -> LilaAssociatedTypeBinding {
+    if !annotations.isEmpty {
+        throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
+    }
+    if explicitVisibility != nil {
+        throw LilaSyntaxError("visibility modifier cannot be used on associated type binding", at: input)
+    }
+    input = kwProbe
+    try Spaces().parse(&input)
+    let assocPos = input
+    let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
+    guard !seenAssocTypes.contains(assocName) else {
+        throw LilaSyntaxError("duplicate associated type '\(assocName)' in \(ownerKind) '\(ownerName)'", at: assocPos)
+    }
+    seenAssocTypes.insert(assocName)
+    try Spaces().parse(&input)
+    guard input.first == "=" && !input.hasPrefix("==") else {
+        throw LilaSyntaxError("expected '=' in associated type binding", at: input)
+    }
+    input = input.dropFirst()
+    try Spaces().parse(&input)
+    let boundType = try TypeAnnotation().parse(&input)
+    return LilaAssociatedTypeBinding(name: assocName, type: boundType)
+}
+
+private func parseOperatorDeclarationMember(
+    ownerKind: String,
+    ownerName: String,
+    keywordProbe kwProbe: Substring,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    seenOperators: inout Set<ParserOperatorKey>,
+    docComment: String?,
+    input: inout Substring
+) throws -> LilaOperatorDecl {
+    input = kwProbe
+    let opPos = input
+    let op = try OperatorSymbolParser().parse(&input)
+    let params = try ParamListParser().parse(&input)
+    try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
+    let key = ParserOperatorKey(op: op, arity: params.count)
+    guard !seenOperators.contains(key) else {
+        throw LilaSyntaxError("duplicate operator '\(op.rawValue)' in \(ownerKind) '\(ownerName)'", at: opPos)
+    }
+    seenOperators.insert(key)
+
+    let returnType = try parseRequiredOperatorReturnType(
+        &input,
+        missingArrowMessage: "expected '->' and return type in operator declaration"
+    )
+    let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: true)
+    let whereDecls = try parseOptionalWhereClause(&input)
+    return LilaOperatorDecl(
+        annotations: annotations,
+        visibility: explicitVisibility ?? .private,
+        op: op,
+        params: params,
+        returnType: returnType,
+        isSingleExprBody: isSingleExprBody,
+        body: body,
+        whereDecls: whereDecls,
+        docComment: docComment
+    )
+}
+
+private func parseObjectFieldMember(
+    isMutable: Bool,
+    keywordProbe kwProbe: Substring,
+    ownerName: String,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    seenMembers: inout Set<String>,
+    docComment: String?,
+    input: inout Substring
+) throws -> LilaObjectField {
+    if !annotations.isEmpty {
+        throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
+    }
+    input = kwProbe
+    try Spaces().parse(&input)
+    let fieldPos = input
+    let fieldName = try Name(role: "field name").parse(&input)
+    guard !seenMembers.contains(fieldName) else {
+        throw LilaSyntaxError("duplicate member name '\(fieldName)' in object '\(ownerName)'", at: fieldPos)
+    }
+    seenMembers.insert(fieldName)
+    try Spaces().parse(&input)
+    try Symbol(":").parse(&input)
+    try Spaces().parse(&input)
+    let fieldType = try TypeAnnotation().parse(&input)
+
+    var defaultValue: LilaExpr? = nil
+    var defaultProbe = input
+    try Spaces(includesLineBreaks: false).parse(&defaultProbe)
+    if defaultProbe.hasPrefix(":=") {
+        defaultProbe = defaultProbe.dropFirst(2)
+        input = defaultProbe
+        defaultValue = try ExpressionParser().parse(&input)
+    }
+
+    return LilaObjectField(
+        visibility: explicitVisibility ?? .isolated,
+        isMutable: isMutable,
+        name: fieldName,
+        type: fieldType,
+        defaultValue: defaultValue,
+        docComment: docComment
+    )
+}
+
+private enum ObjectCallableMember {
+    case initializer(LilaObjectInit)
+    case method(LilaObjectMethod)
+}
+
+private func parseObjectCallableMember(
+    keyword: String,
+    keywordProbe kwProbe: Substring,
+    ownerName: String,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    visibilityPosition visPos: Substring,
+    isIsolated: Bool,
+    isSynchronized: Bool,
+    hasExistingInitializer: Bool,
+    seenMembers: inout Set<String>,
+    docComment: String?,
+    input: inout Substring
+) throws -> ObjectCallableMember {
+    var isMutating = false
+    if keyword == "mutating" {
+        isMutating = true
+        input = kwProbe
+        try Spaces().parse(&input)
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
+            throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
+        }
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+            throw LilaSyntaxError("'deinit' cannot be marked 'mutating'", at: input)
+        }
+        try Keyword("fn").parse(&input)
+    } else {
+        input = kwProbe
+    }
+    try Spaces().parse(&input)
+    let memberPos = input
+    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+        throw LilaSyntaxError("'deinit' cannot be declared with 'fn'; write 'deinit { ... }'", at: memberPos)
+    }
+    if let (nextWord, restAfterInit) = LilaLexicon.peekWord(input), nextWord == "init" {
+        if explicitVisibility == .isolated {
+            throw LilaSyntaxError("'isolated' cannot be used on 'init'", at: visPos)
+        }
+        if isMutating {
+            throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
+        }
+        guard !hasExistingInitializer else {
+            throw LilaSyntaxError("duplicate 'init' in object '\(ownerName)'", at: memberPos)
+        }
+        input = restAfterInit
+        let params = try ParamListParser().parse(&input)
+        var retProbe = input
+        try Spaces().parse(&retProbe)
+        if retProbe.hasPrefix("->") {
+            throw LilaSyntaxError("'init' cannot specify a return type", at: retProbe)
+        }
+        let body = try BlockParser().parse(&input)
+        let whereDecls = try parseOptionalWhereClause(&input)
+        return .initializer(LilaObjectInit(
+            annotations: annotations,
+            visibility: explicitVisibility ?? .public,
+            params: params,
+            body: body,
+            whereDecls: whereDecls,
+            docComment: docComment
+        ))
+    }
+    let methodName = try Name(role: "method name").parse(&input)
+    guard !seenMembers.contains(methodName) else {
+        throw LilaSyntaxError("duplicate member name '\(methodName)' in object '\(ownerName)'", at: memberPos)
+    }
+    seenMembers.insert(methodName)
+    let methodVis = explicitVisibility ?? ((isIsolated || isSynchronized) ? .isolated : .private)
+    let params = try ParamListParser().parse(&input)
+    let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
+    let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
+    let whereDecls = try parseOptionalWhereClause(&input)
+    return .method(LilaObjectMethod(
+        annotations: annotations,
+        visibility: methodVis,
+        isMutating: isMutating,
+        name: methodName,
+        params: params,
+        returnType: returnType,
+        isSingleExprBody: isSingleExprBody,
+        body: body,
+        whereDecls: whereDecls,
+        docComment: docComment
+    ))
+}
+
+private func parseObjectDeinitMember(
+    keywordProbe kwProbe: Substring,
+    ownerName: String,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    visibilityPosition visPos: Substring,
+    hasExistingDeinit: Bool,
+    input: inout Substring
+) throws -> LilaObjectDeinit {
+    if explicitVisibility != nil {
+        throw LilaSyntaxError("'deinit' cannot have a visibility modifier ('public', 'private', or 'isolated')", at: visPos)
+    }
+    if annotations.isPure {
+        throw LilaSyntaxError("'deinit' cannot be marked '@pure'", at: input)
+    }
+    guard !hasExistingDeinit else {
+        throw LilaSyntaxError("duplicate 'deinit' block in object '\(ownerName)'", at: input)
+    }
+    input = kwProbe
+    try Spaces().parse(&input)
+    if input.first == "(" {
+        throw LilaSyntaxError("'deinit' takes no parameters", at: input)
+    }
+    if input.hasPrefix("->") {
+        throw LilaSyntaxError("'deinit' cannot specify a return type", at: input)
+    }
+    let body = try BlockParser().parse(&input)
+    let whereDecls = try parseOptionalWhereClause(&input)
+    return LilaObjectDeinit(annotations: annotations, body: body, whereDecls: whereDecls)
+}
+
 /// `[public|private] [synchronized | isolated | local] object Name [<T, ...>] [implements ...] { members }`
-struct ObjectDeclarationParser: Parser {
+private struct ObjectDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations = LilaAnnotations.empty
     var isSynchronized: Bool = false
@@ -878,191 +1146,73 @@ struct ObjectDeclarationParser: Parser {
                 )
 
             case "type":
-                if !memberAnnotations.isEmpty {
-                    throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
-                }
-                if explicitVisibility != nil {
-                    throw LilaSyntaxError("visibility modifier cannot be used on associated type binding", at: input)
-                }
-                input = kwProbe
-                try Spaces().parse(&input)
-                let assocPos = input
-                let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
-                guard !seenAssocTypes.contains(assocName) else {
-                    throw LilaSyntaxError("duplicate associated type '\(assocName)' in object '\(name)'", at: assocPos)
-                }
-                seenAssocTypes.insert(assocName)
-                try Spaces().parse(&input)
-                guard input.first == "=" && !input.hasPrefix("==") else {
-                    throw LilaSyntaxError("expected '=' in associated type binding", at: input)
-                }
-                input = input.dropFirst()
-                try Spaces().parse(&input)
-                let boundType = try TypeAnnotation().parse(&input)
-                associatedTypes.append(LilaAssociatedTypeBinding(name: assocName, type: boundType))
+                associatedTypes.append(try parseAssociatedTypeBindingMember(
+                    ownerKind: "object",
+                    ownerName: name,
+                    keywordProbe: kwProbe,
+                    annotations: memberAnnotations,
+                    explicitVisibility: explicitVisibility,
+                    seenAssocTypes: &seenAssocTypes,
+                    input: &input
+                ))
 
             case "let", "var":
-                if !memberAnnotations.isEmpty {
-                    throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
-                }
-                let isMutable = (kw == "var")
-                input = kwProbe
-                try Spaces().parse(&input)
-                let fieldPos = input
-                let fieldName = try Name(role: "field name").parse(&input)
-                guard !seenMembers.contains(fieldName) else {
-                    throw LilaSyntaxError("duplicate member name '\(fieldName)' in object '\(name)'", at: fieldPos)
-                }
-                seenMembers.insert(fieldName)
-                try Spaces().parse(&input)
-                try Symbol(":").parse(&input)
-                try Spaces().parse(&input)
-                let fieldType = try TypeAnnotation().parse(&input)
-
-                var defaultValue: LilaExpr? = nil
-                var defaultProbe = input
-                try Spaces(includesLineBreaks: false).parse(&defaultProbe)
-                if defaultProbe.hasPrefix(":=") {
-                    defaultProbe = defaultProbe.dropFirst(2)
-                    input = defaultProbe
-                    defaultValue = try ExpressionParser().parse(&input)
-                }
-
-                fields.append(LilaObjectField(
-                    visibility: explicitVisibility ?? .isolated,
-                    isMutable: isMutable,
-                    name: fieldName,
-                    type: fieldType,
-                    defaultValue: defaultValue,
-                    docComment: pendingDoc
+                fields.append(try parseObjectFieldMember(
+                    isMutable: kw == "var",
+                    keywordProbe: kwProbe,
+                    ownerName: name,
+                    annotations: memberAnnotations,
+                    explicitVisibility: explicitVisibility,
+                    seenMembers: &seenMembers,
+                    docComment: pendingDoc,
+                    input: &input
                 ))
 
             case "mutating", "fn":
-                var isMutating = false
-                if kw == "mutating" {
-                    isMutating = true
-                    input = kwProbe
-                    try Spaces().parse(&input)
-                    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
-                        throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
-                    }
-                    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
-                        throw LilaSyntaxError("'deinit' cannot be marked 'mutating'", at: input)
-                    }
-                    try Keyword("fn").parse(&input)
-                } else {
-                    input = kwProbe
-                }
-                try Spaces().parse(&input)
-                let memberPos = input
-                if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
-                    throw LilaSyntaxError("'deinit' cannot be declared with 'fn'; write 'deinit { ... }'", at: memberPos)
-                }
-                if let (nextWord, restAfterInit) = LilaLexicon.peekWord(input), nextWord == "init" {
-                    if explicitVisibility == .isolated {
-                        throw LilaSyntaxError("'isolated' cannot be used on 'init'", at: visPos)
-                    }
-                    if isMutating {
-                        throw LilaSyntaxError("'init' cannot be marked 'mutating'", at: memberPos)
-                    }
-                    guard initializer == nil else {
-                        throw LilaSyntaxError("duplicate 'init' in object '\(name)'", at: memberPos)
-                    }
-                    input = restAfterInit
-                    let params = try ParamListParser().parse(&input)
-                    var retProbe = input
-                    try Spaces().parse(&retProbe)
-                    if retProbe.hasPrefix("->") {
-                        throw LilaSyntaxError("'init' cannot specify a return type", at: retProbe)
-                    }
-                    let body = try BlockParser().parse(&input)
-                    let whereDecls = try parseOptionalWhereClause(&input)
-                    initializer = LilaObjectInit(
-                        annotations: memberAnnotations,
-                        visibility: explicitVisibility ?? .public,
-                        params: params,
-                        body: body,
-                        whereDecls: whereDecls,
-                        docComment: pendingDoc
-                    )
-                } else {
-                    let methodName = try Name(role: "method name").parse(&input)
-                    guard !seenMembers.contains(methodName) else {
-                        throw LilaSyntaxError("duplicate member name '\(methodName)' in object '\(name)'", at: memberPos)
-                    }
-                    seenMembers.insert(methodName)
-                    let methodVis = explicitVisibility ?? ((isIsolated || isSynchronized) ? .isolated : .private)
-                    let params = try ParamListParser().parse(&input)
-                    let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
-                    let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
-                    let whereDecls = try parseOptionalWhereClause(&input)
-                    methods.append(LilaObjectMethod(
-                        annotations: memberAnnotations,
-                        visibility: methodVis,
-                        isMutating: isMutating,
-                        name: methodName,
-                        params: params,
-                        returnType: returnType,
-                        isSingleExprBody: isSingleExprBody,
-                        body: body,
-                        whereDecls: whereDecls,
-                        docComment: pendingDoc
-                    ))
+                switch try parseObjectCallableMember(
+                    keyword: kw,
+                    keywordProbe: kwProbe,
+                    ownerName: name,
+                    annotations: memberAnnotations,
+                    explicitVisibility: explicitVisibility,
+                    visibilityPosition: visPos,
+                    isIsolated: isIsolated,
+                    isSynchronized: isSynchronized,
+                    hasExistingInitializer: initializer != nil,
+                    seenMembers: &seenMembers,
+                    docComment: pendingDoc,
+                    input: &input
+                ) {
+                case .initializer(let initDecl):
+                    initializer = initDecl
+                case .method(let method):
+                    methods.append(method)
                 }
 
             case "deinit":
-                if explicitVisibility != nil {
-                    throw LilaSyntaxError("'deinit' cannot have a visibility modifier ('public', 'private', or 'isolated')", at: visPos)
-                }
-                if memberAnnotations.isPure {
-                    throw LilaSyntaxError("'deinit' cannot be marked '@pure'", at: input)
-                }
-                guard deinitDecl == nil else {
-                    throw LilaSyntaxError("duplicate 'deinit' block in object '\(name)'", at: input)
-                }
-                input = kwProbe
-                try Spaces().parse(&input)
-                if input.first == "(" {
-                    throw LilaSyntaxError("'deinit' takes no parameters", at: input)
-                }
-                if input.hasPrefix("->") {
-                    throw LilaSyntaxError("'deinit' cannot specify a return type", at: input)
-                }
-                let body = try BlockParser().parse(&input)
-                let whereDecls = try parseOptionalWhereClause(&input)
-                deinitDecl = LilaObjectDeinit(annotations: memberAnnotations, body: body, whereDecls: whereDecls)
+                deinitDecl = try parseObjectDeinitMember(
+                    keywordProbe: kwProbe,
+                    ownerName: name,
+                    annotations: memberAnnotations,
+                    explicitVisibility: explicitVisibility,
+                    visibilityPosition: visPos,
+                    hasExistingDeinit: deinitDecl != nil,
+                    input: &input
+                )
 
             case "operator":
                 if explicitVisibility == .isolated {
                     throw LilaSyntaxError("'isolated' cannot be used on 'operator' declarations", at: visPos)
                 }
-                input = kwProbe
-                let opPos = input
-                let op = try OperatorSymbolParser().parse(&input)
-                let params = try ParamListParser().parse(&input)
-                try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
-                let key = ParserOperatorKey(op: op, arity: params.count)
-                guard !seenOperators.contains(key) else {
-                    throw LilaSyntaxError("duplicate operator '\(op.rawValue)' in object '\(name)'", at: opPos)
-                }
-                seenOperators.insert(key)
-
-                let returnType = try parseRequiredOperatorReturnType(
-                    &input,
-                    missingArrowMessage: "expected '->' and return type in operator declaration"
-                )
-                let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: true)
-                let whereDecls = try parseOptionalWhereClause(&input)
-                operators.append(LilaOperatorDecl(
+                operators.append(try parseOperatorDeclarationMember(
+                    ownerKind: "object",
+                    ownerName: name,
+                    keywordProbe: kwProbe,
                     annotations: memberAnnotations,
-                    visibility: explicitVisibility ?? .private,
-                    op: op,
-                    params: params,
-                    returnType: returnType,
-                    isSingleExprBody: isSingleExprBody,
-                    body: body,
-                    whereDecls: whereDecls,
-                    docComment: pendingDoc
+                    explicitVisibility: explicitVisibility,
+                    seenOperators: &seenOperators,
+                    docComment: pendingDoc,
+                    input: &input
                 ))
 
             default:
@@ -1106,7 +1256,7 @@ struct ObjectDeclarationParser: Parser {
 }
 
 /// `[public|private] newtype NewTypeName = ExistingType [implements ...]`
-struct NewtypeDeclarationParser: Parser {
+private struct NewtypeDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -1128,7 +1278,7 @@ struct NewtypeDeclarationParser: Parser {
 }
 
 /// `[public|private] alias AliasName = ExistingName | GenericType<...>`
-struct AliasDeclarationParser: Parser {
+private struct AliasDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -1193,7 +1343,7 @@ struct AliasDeclarationParser: Parser {
 }
 
 /// `[public|private] [sealed] typespec Name [<T, ...>] [for TypeA, TypeB] [= TypespecExpr]`
-struct TypespecDeclarationParser: Parser {
+private struct TypespecDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var isSealed = false
 
@@ -1261,8 +1411,59 @@ struct TypespecDeclarationParser: Parser {
     }
 }
 
+private struct UnionMemberDeclarations {
+    var associatedTypes: [LilaAssociatedTypeBinding] = []
+    var methods: [LilaObjectMethod] = []
+    var operators: [LilaOperatorDecl] = []
+}
+
+private func parseUnionMethodMember(
+    keywordProbe kwProbe: Substring,
+    unionName: String,
+    variantNames: Set<String>,
+    annotations: LilaAnnotations,
+    explicitVisibility: LilaVisibility?,
+    seenMembers: inout Set<String>,
+    docComment: String?,
+    input: inout Substring
+) throws -> LilaObjectMethod {
+    input = kwProbe
+    try Spaces().parse(&input)
+    let memberPos = input
+    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
+        throw LilaSyntaxError("'init' is not supported on unions; construct variants directly", at: memberPos)
+    }
+    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
+        throw LilaSyntaxError("'deinit' is not supported on unions", at: memberPos)
+    }
+    let methodName = try Name(role: "method name").parse(&input)
+    guard !variantNames.contains(methodName) else {
+        throw LilaSyntaxError("method '\(methodName)' in union '\(unionName)' conflicts with variant '\(methodName)'", at: memberPos)
+    }
+    guard !seenMembers.contains(methodName) else {
+        throw LilaSyntaxError("duplicate member name '\(methodName)' in union '\(unionName)'", at: memberPos)
+    }
+    seenMembers.insert(methodName)
+    let params = try ParamListParser().parse(&input)
+    let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
+    let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
+    let whereDecls = try parseOptionalWhereClause(&input)
+    return LilaObjectMethod(
+        annotations: annotations,
+        visibility: explicitVisibility ?? .private,
+        isMutating: false,
+        name: methodName,
+        params: params,
+        returnType: returnType,
+        isSingleExprBody: isSingleExprBody,
+        body: body,
+        whereDecls: whereDecls,
+        docComment: docComment
+    )
+}
+
 /// `[public|private] union Name [<T, ...>] [implements ...] = [|] Variant1(...) | Variant2 [{ ... }]`
-struct UnionDeclarationParser: Parser {
+private struct UnionDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
     var annotations: LilaAnnotations = .empty
     func parse(_ input: inout Substring) throws -> LilaStmt {
@@ -1324,14 +1525,12 @@ struct UnionDeclarationParser: Parser {
             break
         }
 
-        var associatedTypes: [LilaAssociatedTypeBinding] = []
-        var methods: [LilaObjectMethod] = []
-        var operators: [LilaOperatorDecl] = []
+        var members = UnionMemberDeclarations()
         var blockProbe = input
         try Spaces(includesLineBreaks: true).parse(&blockProbe)
         if blockProbe.first == LilaLexicon.blockOpen {
             input = blockProbe
-            (associatedTypes, methods, operators) = try parseUnionMembers(
+            members = try parseUnionMembers(
                 unionName: name,
                 variantNames: seenVariants,
                 input: &input
@@ -1345,9 +1544,9 @@ struct UnionDeclarationParser: Parser {
             typeParams: typeParams,
             conformances: conformances,
             variants: variants,
-            associatedTypes: associatedTypes,
-            methods: methods,
-            operators: operators
+            associatedTypes: members.associatedTypes,
+            methods: members.methods,
+            operators: members.operators
         )
     }
 
@@ -1355,7 +1554,7 @@ struct UnionDeclarationParser: Parser {
         unionName: String,
         variantNames: Set<String>,
         input: inout Substring
-    ) throws -> ([LilaAssociatedTypeBinding], [LilaObjectMethod], [LilaOperatorDecl]) {
+    ) throws -> UnionMemberDeclarations {
         try BlockOpen().parse(&input)
 
         var associatedTypes: [LilaAssociatedTypeBinding] = []
@@ -1413,28 +1612,15 @@ struct UnionDeclarationParser: Parser {
                 )
 
             case "type":
-                if !memberAnnotations.isEmpty {
-                    throw LilaSyntaxError("annotations cannot be applied to associated type binding", at: input)
-                }
-                if explicitVisibility != nil {
-                    throw LilaSyntaxError("visibility modifier cannot be used on associated type binding", at: input)
-                }
-                input = kwProbe
-                try Spaces().parse(&input)
-                let assocPos = input
-                let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
-                guard !seenAssocTypes.contains(assocName) else {
-                    throw LilaSyntaxError("duplicate associated type '\(assocName)' in union '\(unionName)'", at: assocPos)
-                }
-                seenAssocTypes.insert(assocName)
-                try Spaces().parse(&input)
-                guard input.first == "=" && !input.hasPrefix("==") else {
-                    throw LilaSyntaxError("expected '=' in associated type binding", at: input)
-                }
-                input = input.dropFirst()
-                try Spaces().parse(&input)
-                let boundType = try TypeAnnotation().parse(&input)
-                associatedTypes.append(LilaAssociatedTypeBinding(name: assocName, type: boundType))
+                associatedTypes.append(try parseAssociatedTypeBindingMember(
+                    ownerKind: "union",
+                    ownerName: unionName,
+                    keywordProbe: kwProbe,
+                    annotations: memberAnnotations,
+                    explicitVisibility: explicitVisibility,
+                    seenAssocTypes: &seenAssocTypes,
+                    input: &input
+                ))
 
             case "let", "var":
                 throw LilaSyntaxError("stored fields are not supported on unions; attach fields to variants instead", at: visPos)
@@ -1446,68 +1632,27 @@ struct UnionDeclarationParser: Parser {
                 throw LilaSyntaxError("'deinit' is not supported on unions", at: input)
 
             case "fn":
-                input = kwProbe
-                try Spaces().parse(&input)
-                let memberPos = input
-                if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
-                    throw LilaSyntaxError("'init' is not supported on unions; construct variants directly", at: memberPos)
-                }
-                if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "deinit" {
-                    throw LilaSyntaxError("'deinit' is not supported on unions", at: memberPos)
-                }
-                let methodName = try Name(role: "method name").parse(&input)
-                guard !variantNames.contains(methodName) else {
-                    throw LilaSyntaxError("method '\(methodName)' in union '\(unionName)' conflicts with variant '\(methodName)'", at: memberPos)
-                }
-                guard !seenMembers.contains(methodName) else {
-                    throw LilaSyntaxError("duplicate member name '\(methodName)' in union '\(unionName)'", at: memberPos)
-                }
-                seenMembers.insert(methodName)
-                let params = try ParamListParser().parse(&input)
-                let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
-                let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
-                let whereDecls = try parseOptionalWhereClause(&input)
-                methods.append(LilaObjectMethod(
+                methods.append(try parseUnionMethodMember(
+                    keywordProbe: kwProbe,
+                    unionName: unionName,
+                    variantNames: variantNames,
                     annotations: memberAnnotations,
-                    visibility: explicitVisibility ?? .private,
-                    isMutating: false,
-                    name: methodName,
-                    params: params,
-                    returnType: returnType,
-                    isSingleExprBody: isSingleExprBody,
-                    body: body,
-                    whereDecls: whereDecls,
-                    docComment: pendingDoc
+                    explicitVisibility: explicitVisibility,
+                    seenMembers: &seenMembers,
+                    docComment: pendingDoc,
+                    input: &input
                 ))
 
             case "operator":
-                input = kwProbe
-                let opPos = input
-                let op = try OperatorSymbolParser().parse(&input)
-                let params = try ParamListParser().parse(&input)
-                try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
-                let key = ParserOperatorKey(op: op, arity: params.count)
-                guard !seenOperators.contains(key) else {
-                    throw LilaSyntaxError("duplicate operator '\(op.rawValue)' in union '\(unionName)'", at: opPos)
-                }
-                seenOperators.insert(key)
-
-                let returnType = try parseRequiredOperatorReturnType(
-                    &input,
-                    missingArrowMessage: "expected '->' and return type in operator declaration"
-                )
-                let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: true)
-                let whereDecls = try parseOptionalWhereClause(&input)
-                operators.append(LilaOperatorDecl(
+                operators.append(try parseOperatorDeclarationMember(
+                    ownerKind: "union",
+                    ownerName: unionName,
+                    keywordProbe: kwProbe,
                     annotations: memberAnnotations,
-                    visibility: explicitVisibility ?? .private,
-                    op: op,
-                    params: params,
-                    returnType: returnType,
-                    isSingleExprBody: isSingleExprBody,
-                    body: body,
-                    whereDecls: whereDecls,
-                    docComment: pendingDoc
+                    explicitVisibility: explicitVisibility,
+                    seenOperators: &seenOperators,
+                    docComment: pendingDoc,
+                    input: &input
                 ))
 
             default:
@@ -1529,7 +1674,11 @@ struct UnionDeclarationParser: Parser {
         }
 
         try BlockClose().parse(&input)
-        return (associatedTypes, methods, operators)
+        return UnionMemberDeclarations(
+            associatedTypes: associatedTypes,
+            methods: methods,
+            operators: operators
+        )
     }
 
     private func parseVariantFields(_ input: inout Substring) throws -> [LilaStructField] {
@@ -1558,7 +1707,7 @@ struct UnionDeclarationParser: Parser {
 }
 
 /// Parses a match arm pattern: `_`, `true`, `false`, int/string literals, `Name`, `Variant(p1, p2)`, or `[Mod.]Union.Variant(p1, p2)`.
-struct PatternParser: Parser {
+private struct PatternParser: Parser {
     var multiline = false
     var allowVarBinding = false
 
@@ -1689,7 +1838,7 @@ private func consumeMatchArmSeparator(_ input: inout Substring) throws -> Bool {
 }
 
 /// `match expr { Pattern [if guard] => { stmt* } | stmt ... }`
-struct MatchStatementParser: Parser {
+private struct MatchStatementParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaStmt {
         try Spaces().parse(&input)
         try Keyword("match").parse(&input)
@@ -1765,7 +1914,7 @@ private func parseObjectModifierKeyword(
     }
 }
 
-func parseAfterSynchronizedKeyword(
+private func parseAfterSynchronizedKeyword(
     visibility: LilaVisibility,
     annotations: LilaAnnotations,
     input: inout Substring
@@ -1784,7 +1933,7 @@ func parseAfterSynchronizedKeyword(
     )
 }
 
-func parseAfterIsolatedKeyword(
+private func parseAfterIsolatedKeyword(
     visibility: LilaVisibility,
     annotations: LilaAnnotations,
     input: inout Substring
@@ -1803,7 +1952,7 @@ func parseAfterIsolatedKeyword(
     )
 }
 
-func parseAfterLocalKeyword(
+private func parseAfterLocalKeyword(
     visibility: LilaVisibility,
     annotations: LilaAnnotations,
     input: inout Substring
@@ -1823,21 +1972,66 @@ func parseAfterLocalKeyword(
     )
 }
 
-func isAnonymousClosureStart(afterFn: Substring) -> Bool {
+private func isAnonymousClosureStart(afterFn: Substring) -> Bool {
     var probe = afterFn
     _ = LilaLexicon.skipSpacesNonThrowing(&probe, includesLineBreaks: true)
     return probe.first == "(" || probe.first == "["
 }
 
-func isStatementWhereEligible(_ stmt: LilaStmt) -> Bool {
+private func isStatementWhereEligible(_ stmt: LilaStmt) -> Bool {
     switch stmt {
     case .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .expr:
         return true
     case .returnStmt(let expr):
         return expr != nil
-    default:
+    case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+         .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+         .breakStmt, .continueStmt, .funcDecl, .block, .structDecl, .unionDecl,
+         .matchStmt, .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
+         .genericAliasDecl, .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere:
         return false
     }
+}
+
+private func visibilityModifierValue(_ word: String) -> LilaVisibility? {
+    switch word {
+    case "public": return .public
+    case "private": return .private
+    case "fileprivate": return .fileprivate
+    case "isolated": return .isolated
+    default: return nil
+    }
+}
+
+/// Consumes an optional `public`/`private`/`fileprivate` modifier (never `isolated`) plus trailing spaces.
+private func parseOptionalDeclarationVisibility(_ input: inout Substring) throws -> LilaVisibility? {
+    guard let (word, afterVis) = LilaLexicon.peekWord(input),
+          let visibility = visibilityModifierValue(String(word)),
+          visibility != .isolated else {
+        return nil
+    }
+    input = afterVis
+    try Spaces().parse(&input)
+    return visibility
+}
+
+private func parseSealedTypespecDeclaration(
+    visibility: LilaVisibility?,
+    afterSealed probe: Substring,
+    input: inout Substring
+) throws -> LilaStmt {
+    var targetProbe = probe
+    try Spaces().parse(&targetProbe)
+    guard let first = targetProbe.first, LilaLexicon.isIdentifierStart(first) else {
+        throw LilaSyntaxError("'sealed' must precede 'typespec'", at: targetProbe)
+    }
+    var nextProbe = targetProbe
+    let target = try Word().parse(&nextProbe)
+    guard target == "typespec" else {
+        throw LilaSyntaxError("'sealed' can only modify 'typespec'", at: targetProbe)
+    }
+    input = targetProbe
+    return try TypespecDeclarationParser(visibility: visibility ?? .private, isSealed: true).parse(&input)
 }
 
 /// Statement dispatcher.
@@ -1868,283 +2062,299 @@ struct StatementParser: Parser {
         }
 
         if first == "@" {
-            if LilaLexicon.peekWord(probe.dropFirst())?.word == "strictness" {
-                let level = try parseStrictnessAnnotation(&probe)
-                var sameLineProbe = probe
-                try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
-                if sameLineProbe.first == "@" {
-                    if LilaLexicon.peekWord(sameLineProbe.dropFirst())?.word == "strictness" {
-                        throw LilaSyntaxError("duplicate '@strictness' annotation", at: sameLineProbe)
-                    }
-                    throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be combined with declaration annotations")
-                }
-
-                var nextProbe = probe
-                try Spaces(includesLineBreaks: true).parse(&nextProbe)
-                if nextProbe.first == "@", LilaLexicon.peekWord(nextProbe.dropFirst())?.word == "strictness" {
-                    throw LilaSyntaxError("duplicate '@strictness' annotation", at: nextProbe)
-                }
-
-                if isInlineBracedModuleHeader(nextProbe) {
-                    input = nextProbe
-                    var visibility: LilaVisibility? = nil
-                    if let (visWord, afterVis) = LilaLexicon.peekWord(input),
-                       visWord == "public" || visWord == "private" || visWord == "fileprivate" {
-                        switch visWord {
-                        case "public": visibility = .public
-                        case "private": visibility = .private
-                        case "fileprivate": visibility = .fileprivate
-                        default: break
-                        }
-                        input = afterVis
-                        try Spaces().parse(&input)
-                    }
-                    return try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
-                }
-
-                if let slFirst = sameLineProbe.first, !slFirst.isNewline, slFirst != ";", slFirst != LilaLexicon.blockClose {
-                    throw LilaCompileError.strictnessNotAllowed(
-                        "'@strictness' can only be applied at the top of a file or on an inline 'module' declaration"
-                    )
-                }
-
-                input = probe
-                return .strictnessDirective(level)
+            if let stmt = try parseAtPrefixedStatement(&input, afterSpaces: probe) {
+                return stmt
             }
-            let savedInput = input
-            let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&probe)
-            var checkTarget = probe
-            var hasExplicitVis = false
-            if let (visWord, afterVis) = LilaLexicon.peekWord(checkTarget),
-               visWord == "public" || visWord == "private" || visWord == "fileprivate" {
-                hasExplicitVis = true
-                checkTarget = afterVis
-                try Spaces().parse(&checkTarget)
-            }
-            if !hasExplicitVis,
-               let (tw, afterFn) = LilaLexicon.peekWord(checkTarget), tw == "fn",
-               isAnonymousClosureStart(afterFn: afterFn) {
-                input = savedInput
-            } else {
-                input = probe
-                var visibility: LilaVisibility = .private
-                if let (visWord, afterVis) = LilaLexicon.peekWord(input),
-                   visWord == "public" || visWord == "private" || visWord == "fileprivate" {
-                    switch visWord {
-                    case "public": visibility = .public
-                    case "private": visibility = .private
-                    case "fileprivate": visibility = .fileprivate
-                    default: break
-                    }
-                    input = afterVis
-                    try Spaces().parse(&input)
-                }
-                guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
-                      let (targetWord, rest) = LilaLexicon.peekWord(input) else {
-                    throw LilaSyntaxError("expected 'fn', 'comptime fn', 'object', or 'union' after annotation", at: input)
-                }
-                switch targetWord {
-                case "fn":
-                    return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: false, allowClosure: !hasExplicitVis).parse(&input)
-                case "comptime":
-                    var afterComptime = rest
-                    try Spaces().parse(&afterComptime)
-                    guard LilaLexicon.peekWord(afterComptime)?.word == "fn" else {
-                        throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations", at: input)
-                    }
-                    return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
-                case "object":
-                    return try ObjectDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
-                case "union":
-                    return try UnionDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
-                case "synchronized":
-                    return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
-                case "isolated":
-                    return try parseAfterIsolatedKeyword(visibility: visibility, annotations: annotations, input: &input)
-                case "local":
-                    return try parseAfterLocalKeyword(visibility: visibility, annotations: annotations, input: &input)
-                default:
-                    throw LilaSyntaxError("annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations", at: input)
-                }
+        } else if LilaLexicon.isIdentifierStart(first) {
+            if let stmt = try parseIdentifierStatement(&input, afterSpaces: probe) {
+                return stmt
             }
         }
 
-        if LilaLexicon.isIdentifierStart(first) {
-            var wordProbe = probe
-            let word = try Word().parse(&wordProbe)
+        return try parseExpressionOrAssignment(&input, statementStart: probe)
+    }
 
-            if word == "public" || word == "private" || word == "fileprivate" {
-                let visibility: LilaVisibility
-                switch word {
-                case "public": visibility = .public
-                case "fileprivate": visibility = .fileprivate
-                default: visibility = .private
-                }
-                input = wordProbe
-                try Spaces().parse(&input)
-                if input.first == "@" {
-                    throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@pure \(word) fn ...')", at: input)
-                }
-                guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) else {
-                    throw LilaSyntaxError("expected declaration after '\(word)'", at: input)
-                }
-                var targetProbe = input
-                let targetWord = try Word().parse(&targetProbe)
-                switch targetWord {
-                case "public", "private", "fileprivate":
-                    throw LilaSyntaxError("duplicate or conflicting visibility modifier '\(targetWord)'", at: input)
-                case "isolated":
-                    var afterIso = targetProbe
-                    try Spaces().parse(&afterIso)
-                    let nextAfterIso = LilaLexicon.peekWord(afterIso)?.word
-                    if nextAfterIso == "object" || nextAfterIso == "synchronized" {
-                        return try parseAfterIsolatedKeyword(visibility: visibility, annotations: .empty, input: &input)
-                    }
-                    throw LilaSyntaxError("duplicate or conflicting visibility modifier '\(targetWord)'", at: input)
-                case "open":
-                    guard visibility == .public else {
-                        throw LilaSyntaxError("'open' cannot be marked '\(word)'", at: input)
-                    }
-                    return try OpenDeclarationParser(isPublic: true).parse(&input)
-                case "let":
-                    return try LetDeclaration(visibility: visibility).parse(&input)
-                case "fn":
-                    return try FuncDeclarationParser(visibility: visibility, allowClosure: false).parse(&input)
-                case "comptime":
-                    var afterComptime = targetProbe
-                    try Spaces().parse(&afterComptime)
-                    if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
-                        return try FuncDeclarationParser(visibility: visibility, annotations: .empty, isComptime: true).parse(&input)
-                    }
-                    throw LilaSyntaxError("'\(word)' cannot modify 'comptime' block; only 'comptime fn' may have a visibility modifier", at: input)
-                case "struct":
-                    return try StructDeclarationParser(visibility: visibility).parse(&input)
-                case "union":
-                    return try UnionDeclarationParser(visibility: visibility).parse(&input)
-                case "object":
-                    return try ObjectDeclarationParser(visibility: visibility).parse(&input)
-                case "local":
-                    return try parseAfterLocalKeyword(visibility: visibility, annotations: .empty, input: &input)
-                case "synchronized":
-                    return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: .empty, input: &input)
-                case "newtype":
-                    return try NewtypeDeclarationParser(visibility: visibility).parse(&input)
-                case "alias":
-                    return try AliasDeclarationParser(visibility: visibility).parse(&input)
-                case "typespec":
-                    return try TypespecDeclarationParser(visibility: visibility, isSealed: false).parse(&input)
-                case "sealed":
-                    try Spaces().parse(&targetProbe)
-                    guard let sealedNext = targetProbe.first, LilaLexicon.isIdentifierStart(sealedNext) else {
-                        throw LilaSyntaxError("'sealed' must precede 'typespec'", at: targetProbe)
-                    }
-                    var nextProbe = targetProbe
-                    let sealedTarget = try Word().parse(&nextProbe)
-                    guard sealedTarget == "typespec" else {
-                        throw LilaSyntaxError("'sealed' can only modify 'typespec'", at: targetProbe)
-                    }
-                    input = targetProbe
-                    return try TypespecDeclarationParser(visibility: visibility, isSealed: true).parse(&input)
-                case "module":
-                    return try ModuleDeclarationParser(visibility: visibility).parse(&input)
-                default:
-                    throw LilaSyntaxError("'\(word)' cannot modify '\(targetWord)'", at: input)
-                }
-            }
+    private func parseAtPrefixedStatement(_ input: inout Substring, afterSpaces probe: Substring) throws -> LilaStmt? {
+        if LilaLexicon.peekWord(probe.dropFirst())?.word == "strictness" {
+            return try parseStrictnessDirectiveStatement(&input, afterSpaces: probe)
+        }
+        return try parseAnnotatedDeclarationStatement(&input, afterSpaces: probe)
+    }
 
-            switch word {
-            case "let": return try LetDeclaration().parse(&input)
-            case "var": return try VarDeclaration().parse(&input)
-            case "if": return try IfStatementParser().parse(&input)
-            case "while": return try WhileStatementParser().parse(&input)
-            case "for": return try ForStatementParser().parse(&input)
-            case "break": return try BreakStatementParser().parse(&input)
-            case "continue": return try ContinueStatementParser().parse(&input)
-            case "fn":
-                if isAnonymousClosureStart(afterFn: wordProbe) {
-                    break
-                }
-                return try FuncDeclarationParser().parse(&input)
-            case "comptime":
-                var afterComptime = wordProbe
-                try Spaces().parse(&afterComptime)
-                if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
-                    return try FuncDeclarationParser(annotations: .empty, isComptime: true).parse(&input)
-                }
-                if afterComptime.first == LilaLexicon.blockOpen {
-                    input = afterComptime
-                    return .comptimeBlock(try BlockParser().parse(&input))
-                }
-                break
-            case "compileError":
-                break
-            case "return": return try ReturnStatementParser().parse(&input)
-            case "struct": return try StructDeclarationParser().parse(&input)
-            case "union": return try UnionDeclarationParser().parse(&input)
-            case "match":
-                return try MatchStatementParser().parse(&input)
-            case "object": return try ObjectDeclarationParser().parse(&input)
-            case "local":
-                var afterLocal = wordProbe
-                try Spaces().parse(&afterLocal)
-                if let nextAfterLocal = LilaLexicon.peekWord(afterLocal)?.word,
-                   nextAfterLocal == "object" || nextAfterLocal == "struct"
-                    || nextAfterLocal == "synchronized" || nextAfterLocal == "isolated"
-                    || nextAfterLocal == "public" || nextAfterLocal == "private" || nextAfterLocal == "fileprivate" {
-                    return try parseAfterLocalKeyword(visibility: .private, annotations: .empty, input: &input)
-                }
-                break
-            case "synchronized": return try parseAfterSynchronizedKeyword(visibility: .private, annotations: .empty, input: &input)
-            case "isolated":
-                var afterIso = wordProbe
-                try Spaces().parse(&afterIso)
-                let nextAfterIso = LilaLexicon.peekWord(afterIso)?.word
-                if nextAfterIso == "object" || nextAfterIso == "synchronized" {
-                    return try parseAfterIsolatedKeyword(visibility: .private, annotations: .empty, input: &input)
-                }
-                throw LilaSyntaxError("'isolated' can only be used on object fields/methods or on 'isolated object'", at: probe)
-            case "newtype": return try NewtypeDeclarationParser().parse(&input)
-            case "alias": return try AliasDeclarationParser().parse(&input)
-            case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)
-            case "module": return try ModuleDeclarationParser(visibility: nil).parse(&input)
-            case "open": return try OpenDeclarationParser().parse(&input)
-            case "sealed":
-                try Spaces().parse(&wordProbe)
-                guard let nextFirst = wordProbe.first, LilaLexicon.isIdentifierStart(nextFirst) else {
-                    throw LilaSyntaxError("'sealed' must precede 'typespec'", at: wordProbe)
-                }
-                var nextProbe = wordProbe
-                let targetKw = try Word().parse(&nextProbe)
-                switch targetKw {
-                case "typespec":
-                    input = wordProbe
-                    return try TypespecDeclarationParser(isSealed: true).parse(&input)
-                default:
-                    throw LilaSyntaxError("'sealed' can only modify 'typespec'", at: wordProbe)
-                }
-            case "mutating":
-                throw LilaSyntaxError("'mutating' can only be used inside a type or 'typespec' declaration", at: probe)
-            case "implements":
-                throw LilaSyntaxError("'implements' can only be used in type declarations", at: probe)
-            case "deinit":
-                throw LilaSyntaxError("'deinit' can only be used inside a 'struct' or 'object' declaration", at: probe)
-            case "operator":
-                throw LilaSyntaxError("'operator' can only be used inside 'typespec' or 'object'", at: probe)
-            case "else":
-                throw LilaSyntaxError(
-                    "'else' must follow the closing '\(LilaLexicon.blockClose)' of an 'if' block on the same line",
-                    at: probe
-                )
-            case "where":
-                throw LilaSyntaxError(
-                    "'where' must immediately follow a callable or object declaration",
-                    at: probe
-                )
-            default:
-                break
+    private func parseStrictnessDirectiveStatement(_ input: inout Substring, afterSpaces probe: Substring) throws -> LilaStmt {
+        var strictnessCursor = probe
+        let level = try parseStrictnessAnnotation(&strictnessCursor)
+        var sameLineProbe = strictnessCursor
+        try Spaces(includesLineBreaks: false).parse(&sameLineProbe)
+        if sameLineProbe.first == "@" {
+            if LilaLexicon.peekWord(sameLineProbe.dropFirst())?.word == "strictness" {
+                throw LilaSyntaxError("duplicate '@strictness' annotation", at: sameLineProbe)
             }
+            throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be combined with declaration annotations")
         }
 
+        var nextProbe = strictnessCursor
+        try Spaces(includesLineBreaks: true).parse(&nextProbe)
+        if nextProbe.first == "@", LilaLexicon.peekWord(nextProbe.dropFirst())?.word == "strictness" {
+            throw LilaSyntaxError("duplicate '@strictness' annotation", at: nextProbe)
+        }
+
+        if isInlineBracedModuleHeader(nextProbe) {
+            input = nextProbe
+            let visibility = try parseOptionalDeclarationVisibility(&input)
+            return try ModuleDeclarationParser(visibility: visibility, strictness: level).parse(&input)
+        }
+
+        if let slFirst = sameLineProbe.first, !slFirst.isNewline, slFirst != ";", slFirst != LilaLexicon.blockClose {
+            throw LilaCompileError.strictnessNotAllowed(
+                "'@strictness' can only be applied at the top of a file or on an inline 'module' declaration"
+            )
+        }
+
+        input = strictnessCursor
+        return .strictnessDirective(level)
+    }
+
+    private func parseAnnotatedDeclarationStatement(_ input: inout Substring, afterSpaces probe: Substring) throws -> LilaStmt? {
+        let savedInput = input
+        var annotationCursor = probe
+        let annotations = try AnnotationListParser(allowNewlinesBetween: true).parse(&annotationCursor)
+        var checkTarget = annotationCursor
+        var hasExplicitVis = false
+        if let (visWord, afterVis) = LilaLexicon.peekWord(checkTarget),
+           visWord == "public" || visWord == "private" || visWord == "fileprivate" {
+            hasExplicitVis = true
+            checkTarget = afterVis
+            try Spaces().parse(&checkTarget)
+        }
+        if !hasExplicitVis,
+           let (tw, afterFn) = LilaLexicon.peekWord(checkTarget), tw == "fn",
+           isAnonymousClosureStart(afterFn: afterFn) {
+            input = savedInput
+            return nil
+        }
+
+        input = annotationCursor
+        var visibility: LilaVisibility = .private
+        if let parsedVisibility = try parseOptionalDeclarationVisibility(&input) {
+            visibility = parsedVisibility
+        }
+        guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst),
+              let (targetWord, rest) = LilaLexicon.peekWord(input) else {
+            throw LilaSyntaxError("expected 'fn', 'comptime fn', 'object', or 'union' after annotation", at: input)
+        }
+        switch targetWord {
+        case "fn":
+            return try FuncDeclarationParser(
+                visibility: visibility,
+                annotations: annotations,
+                isComptime: false,
+                allowClosure: !hasExplicitVis
+            ).parse(&input)
+        case "comptime":
+            var afterComptime = rest
+            try Spaces().parse(&afterComptime)
+            guard LilaLexicon.peekWord(afterComptime)?.word == "fn" else {
+                throw LilaSyntaxError(
+                    "annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations",
+                    at: input
+                )
+            }
+            return try FuncDeclarationParser(visibility: visibility, annotations: annotations, isComptime: true).parse(&input)
+        case "object":
+            return try ObjectDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
+        case "union":
+            return try UnionDeclarationParser(visibility: visibility, annotations: annotations).parse(&input)
+        case "synchronized":
+            return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: annotations, input: &input)
+        case "isolated":
+            return try parseAfterIsolatedKeyword(visibility: visibility, annotations: annotations, input: &input)
+        case "local":
+            return try parseAfterLocalKeyword(visibility: visibility, annotations: annotations, input: &input)
+        default:
+            throw LilaSyntaxError(
+                "annotations can only be applied to 'fn', 'comptime fn', 'object', or 'union' declarations",
+                at: input
+            )
+        }
+    }
+
+    private func parseIdentifierStatement(_ input: inout Substring, afterSpaces probe: Substring) throws -> LilaStmt? {
+        var wordProbe = probe
+        let word = try Word().parse(&wordProbe)
+        if let visibility = visibilityModifierValue(word), visibility != .isolated {
+            return try parseVisibilityPrefixedDeclaration(
+                visibility: visibility,
+                word: word,
+                wordProbe: wordProbe,
+                input: &input
+            )
+        }
+        return try parseBareKeywordStatement(
+            word: word,
+            wordProbe: wordProbe,
+            statementStart: probe,
+            input: &input
+        )
+    }
+
+    private func parseVisibilityPrefixedDeclaration(
+        visibility: LilaVisibility,
+        word: String,
+        wordProbe: Substring,
+        input: inout Substring
+    ) throws -> LilaStmt {
+        input = wordProbe
+        try Spaces().parse(&input)
+        if input.first == "@" {
+            throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@pure \(word) fn ...')", at: input)
+        }
+        guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) else {
+            throw LilaSyntaxError("expected declaration after '\(word)'", at: input)
+        }
+        var targetProbe = input
+        let targetWord = try Word().parse(&targetProbe)
+        switch targetWord {
+        case "public", "private", "fileprivate":
+            throw LilaSyntaxError("duplicate or conflicting visibility modifier '\(targetWord)'", at: input)
+        case "isolated":
+            var afterIso = targetProbe
+            try Spaces().parse(&afterIso)
+            let nextAfterIso = LilaLexicon.peekWord(afterIso)?.word
+            if nextAfterIso == "object" || nextAfterIso == "synchronized" {
+                return try parseAfterIsolatedKeyword(visibility: visibility, annotations: .empty, input: &input)
+            }
+            throw LilaSyntaxError("duplicate or conflicting visibility modifier '\(targetWord)'", at: input)
+        case "open":
+            guard visibility == .public else {
+                throw LilaSyntaxError("'open' cannot be marked '\(word)'", at: input)
+            }
+            return try OpenDeclarationParser(isPublic: true).parse(&input)
+        case "let":
+            return try LetDeclaration(visibility: visibility).parse(&input)
+        case "fn":
+            return try FuncDeclarationParser(visibility: visibility, allowClosure: false).parse(&input)
+        case "comptime":
+            var afterComptime = targetProbe
+            try Spaces().parse(&afterComptime)
+            if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
+                return try FuncDeclarationParser(visibility: visibility, annotations: .empty, isComptime: true).parse(&input)
+            }
+            throw LilaSyntaxError("'\(word)' cannot modify 'comptime' block; only 'comptime fn' may have a visibility modifier", at: input)
+        case "struct":
+            return try StructDeclarationParser(visibility: visibility).parse(&input)
+        case "union":
+            return try UnionDeclarationParser(visibility: visibility).parse(&input)
+        case "object":
+            return try ObjectDeclarationParser(visibility: visibility).parse(&input)
+        case "local":
+            return try parseAfterLocalKeyword(visibility: visibility, annotations: .empty, input: &input)
+        case "synchronized":
+            return try parseAfterSynchronizedKeyword(visibility: visibility, annotations: .empty, input: &input)
+        case "newtype":
+            return try NewtypeDeclarationParser(visibility: visibility).parse(&input)
+        case "alias":
+            return try AliasDeclarationParser(visibility: visibility).parse(&input)
+        case "typespec":
+            return try TypespecDeclarationParser(visibility: visibility, isSealed: false).parse(&input)
+        case "sealed":
+            return try parseSealedTypespecDeclaration(visibility: visibility, afterSealed: targetProbe, input: &input)
+        case "module":
+            return try ModuleDeclarationParser(visibility: visibility).parse(&input)
+        default:
+            throw LilaSyntaxError("'\(word)' cannot modify '\(targetWord)'", at: input)
+        }
+    }
+
+    private func parseBareKeywordStatement(
+        word: String,
+        wordProbe: Substring,
+        statementStart: Substring,
+        input: inout Substring
+    ) throws -> LilaStmt? {
+        switch word {
+        case "let": return try LetDeclaration().parse(&input)
+        case "var": return try VarDeclaration().parse(&input)
+        case "if": return try IfStatementParser().parse(&input)
+        case "while": return try WhileStatementParser().parse(&input)
+        case "for": return try ForStatementParser().parse(&input)
+        case "break": return try BreakStatementParser().parse(&input)
+        case "continue": return try ContinueStatementParser().parse(&input)
+        case "fn":
+            if isAnonymousClosureStart(afterFn: wordProbe) {
+                return nil
+            }
+            return try FuncDeclarationParser().parse(&input)
+        case "comptime":
+            var afterComptime = wordProbe
+            try Spaces().parse(&afterComptime)
+            if LilaLexicon.peekWord(afterComptime)?.word == "fn" {
+                return try FuncDeclarationParser(annotations: .empty, isComptime: true).parse(&input)
+            }
+            if afterComptime.first == LilaLexicon.blockOpen {
+                input = afterComptime
+                return .comptimeBlock(try BlockParser().parse(&input))
+            }
+            return nil
+        case "compileError":
+            return nil
+        case "return": return try ReturnStatementParser().parse(&input)
+        case "struct": return try StructDeclarationParser().parse(&input)
+        case "union": return try UnionDeclarationParser().parse(&input)
+        case "match":
+            return try MatchStatementParser().parse(&input)
+        case "object": return try ObjectDeclarationParser().parse(&input)
+        case "local":
+            var afterLocal = wordProbe
+            try Spaces().parse(&afterLocal)
+            if let nextAfterLocal = LilaLexicon.peekWord(afterLocal)?.word,
+               nextAfterLocal == "object" || nextAfterLocal == "struct"
+                || nextAfterLocal == "synchronized" || nextAfterLocal == "isolated"
+                || nextAfterLocal == "public" || nextAfterLocal == "private" || nextAfterLocal == "fileprivate" {
+                return try parseAfterLocalKeyword(visibility: .private, annotations: .empty, input: &input)
+            }
+            return nil
+        case "synchronized":
+            return try parseAfterSynchronizedKeyword(visibility: .private, annotations: .empty, input: &input)
+        case "isolated":
+            var afterIso = wordProbe
+            try Spaces().parse(&afterIso)
+            let nextAfterIso = LilaLexicon.peekWord(afterIso)?.word
+            if nextAfterIso == "object" || nextAfterIso == "synchronized" {
+                return try parseAfterIsolatedKeyword(visibility: .private, annotations: .empty, input: &input)
+            }
+            throw LilaSyntaxError("'isolated' can only be used on object fields/methods or on 'isolated object'", at: statementStart)
+        case "newtype": return try NewtypeDeclarationParser().parse(&input)
+        case "alias": return try AliasDeclarationParser().parse(&input)
+        case "typespec": return try TypespecDeclarationParser(isSealed: false).parse(&input)
+        case "module": return try ModuleDeclarationParser(visibility: nil).parse(&input)
+        case "open": return try OpenDeclarationParser().parse(&input)
+        case "sealed":
+            return try parseSealedTypespecDeclaration(visibility: nil, afterSealed: wordProbe, input: &input)
+        case "mutating":
+            throw LilaSyntaxError("'mutating' can only be used inside a type or 'typespec' declaration", at: statementStart)
+        case "implements":
+            throw LilaSyntaxError("'implements' can only be used in type declarations", at: statementStart)
+        case "deinit":
+            throw LilaSyntaxError("'deinit' can only be used inside a 'struct' or 'object' declaration", at: statementStart)
+        case "operator":
+            throw LilaSyntaxError("'operator' can only be used inside 'typespec' or 'object'", at: statementStart)
+        case "else":
+            throw LilaSyntaxError(
+                "'else' must follow the closing '\(LilaLexicon.blockClose)' of an 'if' block on the same line",
+                at: statementStart
+            )
+        case "where":
+            throw LilaSyntaxError(
+                "'where' must immediately follow a callable or object declaration",
+                at: statementStart
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func parseExpressionOrAssignment(_ input: inout Substring, statementStart: Substring) throws -> LilaStmt {
         let expr = try ExpressionParser().parse(&input)
         var afterExpr = input
         try Spaces().parse(&afterExpr)
@@ -2152,21 +2362,34 @@ struct StatementParser: Parser {
             afterExpr = afterExpr.dropFirst(2)
             input = afterExpr
             let val = try ExpressionParser().parse(&input)
-            if case .variable(let name) = expr {
-                return .assignment(name: name, value: val)
-            } else if case .memberAccess(let target, let member) = expr {
-                return .memberAssignment(target: target, member: member, value: val)
-            } else if case .subscriptAccess(let target, let index) = expr {
-                return .subscriptAssignment(target: target, index: index, value: val)
-            } else if case .rangeSlice = expr {
-                throw LilaSyntaxError("cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views", at: probe)
-            } else if case .selfRef = expr {
-                throw LilaSyntaxError("cannot assign directly to 'self'", at: probe)
-            } else {
-                throw LilaSyntaxError("invalid assignment target", at: probe)
-            }
+            return try makeAssignmentStatement(target: expr, value: val, statementStart: statementStart)
         }
         return .expr(expr)
     }
-}
 
+    private func makeAssignmentStatement(
+        target: LilaExpr,
+        value: LilaExpr,
+        statementStart: Substring
+    ) throws -> LilaStmt {
+        if case .variable(let name) = target {
+            return .assignment(name: name, value: value)
+        }
+        if case .memberAccess(let receiver, let member) = target {
+            return .memberAssignment(target: receiver, member: member, value: value)
+        }
+        if case .subscriptAccess(let receiver, let index) = target {
+            return .subscriptAssignment(target: receiver, index: index, value: value)
+        }
+        if case .rangeSlice = target {
+            throw LilaSyntaxError(
+                "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views",
+                at: statementStart
+            )
+        }
+        if case .selfRef = target {
+            throw LilaSyntaxError("cannot assign directly to 'self'", at: statementStart)
+        }
+        throw LilaSyntaxError("invalid assignment target", at: statementStart)
+    }
+}

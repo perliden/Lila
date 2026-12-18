@@ -5,6 +5,12 @@
 
 import Foundation
 
+/// Checked path metadata for a single variant/constructor argument.
+private struct VariantArgPath {
+    let path: LilaTypeChecker.AccessPath?
+    let isExclusive: Bool
+}
+
 extension LilaTypeChecker {
     // MARK: Unions & Pattern Matching
 
@@ -36,17 +42,14 @@ extension LilaTypeChecker {
                 return (u, nil)
             }
             if let aliasType = scope.typeAliases[typeName] {
-                switch aliasType {
-                case .custom(let base):
+                if case .custom(let base) = aliasType {
                     if let u = ctx.program.env.lookupUnion(base) {
                         return (u, nil)
                     }
-                case .generic(let base, let args):
+                } else if case .generic(let base, let args) = aliasType {
                     if let u = ctx.program.env.lookupUnion(base) {
                         return (u, args)
                     }
-                default:
-                    break
                 }
                 return nil
             }
@@ -57,6 +60,12 @@ extension LilaTypeChecker {
         return nil
     }
 
+    private static func nominalBaseName(of type: LilaType) -> String? {
+        if case .custom(let name) = type { return name }
+        if case .generic(let name, _) = type { return name }
+        return nil
+    }
+
     static func resolveUnqualifiedVariant(
         name: String,
         expectedType: LilaType?,
@@ -64,20 +73,13 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (CheckedUnionDef, LilaUnionVariant)? {
         if let exp = expectedType {
-            let unionNameFromType: (LilaType) -> String? = { t in
-                switch t {
-                case .custom(let uName): return uName
-                case .generic(let uName, _): return uName
-                default: return nil
-                }
-            }
-            let directName = unionNameFromType(exp)
+            let directName = nominalBaseName(of: exp)
             let baseUnionName: String? = {
                 if let dn = directName, ctx.program.env.lookupUnion(dn) != nil {
                     return dn
                 }
                 if let u = ctx.program.env.immediateNewtypeUnderlying(exp) {
-                    return unionNameFromType(u)
+                    return nominalBaseName(of: u)
                 }
                 return directName
             }()
@@ -101,40 +103,38 @@ extension LilaTypeChecker {
         return candidates[0]
     }
 
-    static func matchVariantArguments(
+    private static func matchVariantArguments(
         unionName: String,
         variant: LilaUnionVariant,
         args: [LilaCallArg]
     ) throws -> (argFieldTypes: [LilaType], canonicalIndices: [Int]) {
-        let hasLabels = args.contains { $0.label != nil }
-        if hasLabels {
-            var seenLabels = Set<String>()
-            var argFieldTypes: [LilaType] = []
-            var canonicalIndices: [Int] = []
-            for arg in args {
-                guard let label = arg.label else {
-                    throw LilaCompileError.unknownVariantField(union: unionName, variant: variant.name, field: "(positional)")
-                }
-                guard let idx = variant.fields.firstIndex(where: { $0.name == label }) else {
-                    throw LilaCompileError.unknownVariantField(union: unionName, variant: variant.name, field: label)
-                }
-                if seenLabels.contains(label) {
-                    throw LilaCompileError.duplicateArgumentLabel(type: "\(unionName).\(variant.name)", label: label)
-                }
-                seenLabels.insert(label)
-                argFieldTypes.append(variant.fields[idx].type)
-                canonicalIndices.append(idx)
-            }
-            for field in variant.fields where !seenLabels.contains(field.name) {
-                throw LilaCompileError.missingVariantField(union: unionName, variant: variant.name, field: field.name)
-            }
-            return (argFieldTypes, canonicalIndices)
-        } else {
+        guard args.contains(where: { $0.label != nil }) else {
             guard args.count == variant.fields.count else {
                 throw LilaCompileError.argumentCountMismatch(expected: variant.fields.count, actual: args.count)
             }
             return (variant.fields.map(\.type), Array(0..<variant.fields.count))
         }
+        var seenLabels = Set<String>()
+        var argFieldTypes: [LilaType] = []
+        var canonicalIndices: [Int] = []
+        for arg in args {
+            guard let label = arg.label else {
+                throw LilaCompileError.unknownVariantField(union: unionName, variant: variant.name, field: "(positional)")
+            }
+            guard let idx = variant.fields.firstIndex(where: { $0.name == label }) else {
+                throw LilaCompileError.unknownVariantField(union: unionName, variant: variant.name, field: label)
+            }
+            if seenLabels.contains(label) {
+                throw LilaCompileError.duplicateArgumentLabel(type: "\(unionName).\(variant.name)", label: label)
+            }
+            seenLabels.insert(label)
+            argFieldTypes.append(variant.fields[idx].type)
+            canonicalIndices.append(idx)
+        }
+        for field in variant.fields where !seenLabels.contains(field.name) {
+            throw LilaCompileError.missingVariantField(union: unionName, variant: variant.name, field: field.name)
+        }
+        return (argFieldTypes, canonicalIndices)
     }
 
     private static func checkUnionVariantArg(
@@ -145,7 +145,7 @@ extension LilaTypeChecker {
         unionName: String,
         variantName: String,
         ctx: inout CheckContext
-    ) throws -> (expr: LilaExpr, pathInfo: (path: AccessPath?, isExclusive: Bool), provenance: TwoComponentProvenance) {
+    ) throws -> (expr: LilaExpr, path: VariantArgPath, provenance: TwoComponentProvenance) {
         if arg.marker == .mut {
             throw DiagnosticBuilder.unexpectedMutInVariant(union: unionName, variant: variantName)
         }
@@ -219,7 +219,7 @@ extension LilaTypeChecker {
             recordVariableEscape(arg.expr, type: valType, context: "union variant '\(unionName).\(variantName)'", ctx: &ctx)
         }
         let isExclusive = (arg.marker == .take) || (isBorrowOnlyReborrow && containsMutableLocal(fieldType, ctx: ctx))
-        return (finalExpr, (argPath, isExclusive), argProv)
+        return (finalExpr, VariantArgPath(path: argPath, isExclusive: isExclusive), argProv)
     }
 
     static func checkUnionVariantConstruction(
@@ -231,73 +231,21 @@ extension LilaTypeChecker {
         tryErrorHint: LilaType? = nil,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        let effectiveExpected: LilaType? = {
-            guard let exp = expectedType else { return nil }
-            let matchesUnion: (LilaType) -> Bool = { t in
-                switch t {
-                case .custom(let name): return name == unionDef.name
-                case .generic(let name, _): return name == unionDef.name
-                default: return false
-                }
-            }
-            if matchesUnion(exp) { return exp }
-            if let u = ctx.program.env.immediateNewtypeUnderlying(exp), matchesUnion(u) {
-                return u
-            }
-            return exp
-        }()
-
-        if unionDef.name == "Result" && variant.name == "Ok" {
-            if args.isEmpty {
-                let inferredE: LilaType
-                if let explicit = explicitTypeArgs {
-                    guard explicit.count == unionDef.typeParams.count else {
-                        throw LilaCompileError.genericArgumentCountMismatch(
-                            name: unionDef.name,
-                            expected: unionDef.typeParams.count,
-                            actual: explicit.count
-                        )
-                    }
-                    guard explicit[0] == .void || ctx.program.env.eraseToRuntimeType(explicit[0]) == .void else {
-                        throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 0)
-                    }
-                    inferredE = explicit[1]
-                } else if case .generic(let b, let expArgs)? = effectiveExpected, b == "Result", expArgs.count == 2 {
-                    guard expArgs[0] == .void || ctx.program.env.eraseToRuntimeType(expArgs[0]) == .void else {
-                        throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 0)
-                    }
-                    inferredE = expArgs[1]
-                } else if let hintE = tryErrorHint {
-                    inferredE = hintE
-                } else {
-                    throw LilaCompileError.cannotInferTypeArgument(param: "E", target: "Result")
-                }
-                let typeArgs = [LilaType.void, inferredE]
-                try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
-                let instantiatedType = LilaType.generic(name: "Result", args: typeArgs)
-                try verifyTypeArgsAgainstParams(
-                    name: "Result",
-                    typeParams: unionDef.typeParams,
-                    args: typeArgs,
-                    selfType: instantiatedType,
-                    ctx: ctx
-                )
-                if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
-                    try ensureTypeReady(instantiatedType, ctx: &ctx)
-                }
-                return (.constructUnion(typeName: mangleType(instantiatedType), variant: "Ok", args: []), instantiatedType)
-            } else {
-                if let explicit = explicitTypeArgs, explicit.count == 2,
-                   (explicit[0] == .void || ctx.program.env.eraseToRuntimeType(explicit[0]) == .void) {
-                    throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
-                }
-                if explicitTypeArgs == nil,
-                   case .generic("Result", let expArgs)? = effectiveExpected,
-                   expArgs.count == 2,
-                   (expArgs[0] == .void || ctx.program.env.eraseToRuntimeType(expArgs[0]) == .void) {
-                    throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
-                }
-            }
+        let effectiveExpected = effectiveExpectedUnionType(
+            unionDef: unionDef,
+            expectedType: expectedType,
+            ctx: ctx
+        )
+        if let special = try constructVoidResultOkIfApplicable(
+            unionDef: unionDef,
+            variant: variant,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            effectiveExpected: effectiveExpected,
+            tryErrorHint: tryErrorHint,
+            ctx: &ctx
+        ) {
+            return special
         }
 
         let (argFieldTypes, canonicalIndices) = try matchVariantArguments(
@@ -305,63 +253,207 @@ extension LilaTypeChecker {
             variant: variant,
             args: args
         )
-
         if unionDef.typeParams.isEmpty {
+            return try constructMonomorphicUnionVariant(
+                unionDef: unionDef,
+                variant: variant,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                argFieldTypes: argFieldTypes,
+                canonicalIndices: canonicalIndices,
+                ctx: &ctx
+            )
+        }
+        return try constructGenericUnionVariant(
+            unionDef: unionDef,
+            variant: variant,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            argFieldTypes: argFieldTypes,
+            canonicalIndices: canonicalIndices,
+            effectiveExpected: effectiveExpected,
+            tryErrorHint: tryErrorHint,
+            ctx: &ctx
+        )
+    }
+
+    private static func effectiveExpectedUnionType(
+        unionDef: CheckedUnionDef,
+        expectedType: LilaType?,
+        ctx: CheckContext
+    ) -> LilaType? {
+        guard let exp = expectedType else { return nil }
+        if let base = nominalBaseName(of: exp), base == unionDef.name {
+            return exp
+        }
+        if let u = ctx.program.env.immediateNewtypeUnderlying(exp),
+           let base = nominalBaseName(of: u), base == unionDef.name {
+            return u
+        }
+        return exp
+    }
+
+    /// Handles the zero-payload, Void-`Ok` form of the built-in `Result` union.
+    /// Returns `nil` when construction should proceed through normal argument matching.
+    private static func constructVoidResultOkIfApplicable(
+        unionDef: CheckedUnionDef,
+        variant: LilaUnionVariant,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        effectiveExpected: LilaType?,
+        tryErrorHint: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType)? {
+        guard unionDef.name == "Result", variant.name == "Ok" else { return nil }
+        if args.isEmpty {
+            let inferredE: LilaType
             if let explicit = explicitTypeArgs {
-                throw LilaCompileError.genericArgumentCountMismatch(
-                    name: unionDef.name,
-                    expected: 0,
-                    actual: explicit.count
-                )
-            }
-            if !ctx.callable.isInsideIsolatedObject,
-               unionDef.isIsolatedWhereType || variant.fields.contains(where: { containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
-                throw LilaCompileError.isolationError(
-                    "cannot construct 'link'-bearing union '\(unionDef.name)' outside an 'isolated object'"
-                )
-            }
-            var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
-            var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
-            var argProvenances: [TwoComponentProvenance] = []
-            var fieldParams: [LilaParam] = []
-            for i in 0..<args.count {
-                let fieldType = argFieldTypes[i]
-                let (finalExpr, pathInfo, argProv) = try checkUnionVariantArg(
-                    arg: args[i],
-                    fieldType: fieldType,
-                    preChecked: nil,
-                    preCheckedProvenance: nil,
-                    unionName: unionDef.name,
-                    variantName: variant.name,
-                    ctx: &ctx
-                )
-                argPaths.append(pathInfo)
-                argProvenances.append(argProv)
-                fieldParams.append(LilaParam(name: "v\(i)", type: fieldType))
-                orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: finalExpr)
-            }
-            for i in 0..<argPaths.count {
-                guard let pathI = argPaths[i].path else { continue }
-                for j in (i + 1)..<argPaths.count {
-                    guard let pathJ = argPaths[j].path else { continue }
-                    if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
-                        throw DiagnosticBuilder.overlappingPathInVariant(
-                            rootName: pathI.rootName,
-                            union: unionDef.name,
-                            variant: variant.name
-                        )
-                    }
+                guard explicit.count == unionDef.typeParams.count else {
+                    throw LilaCompileError.genericArgumentCountMismatch(
+                        name: unionDef.name,
+                        expected: unionDef.typeParams.count,
+                        actual: explicit.count
+                    )
                 }
+                guard explicit[0] == .void || ctx.program.env.eraseToRuntimeType(explicit[0]) == .void else {
+                    throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 0)
+                }
+                inferredE = explicit[1]
+            } else if case .generic(let b, let expArgs)? = effectiveExpected, b == "Result", expArgs.count == 2 {
+                guard expArgs[0] == .void || ctx.program.env.eraseToRuntimeType(expArgs[0]) == .void else {
+                    throw LilaCompileError.argumentCountMismatch(expected: 1, actual: 0)
+                }
+                inferredE = expArgs[1]
+            } else if let hintE = tryErrorHint {
+                inferredE = hintE
+            } else {
+                throw LilaCompileError.cannotInferTypeArgument(param: "E", target: "Result")
             }
-            ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
-                params: fieldParams,
-                argExprs: args.map(\.expr),
-                argProvenances: argProvenances,
+            let typeArgs = [LilaType.void, inferredE]
+            try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
+            let instantiatedType = LilaType.generic(name: "Result", args: typeArgs)
+            try verifyTypeArgsAgainstParams(
+                name: "Result",
+                typeParams: unionDef.typeParams,
+                args: typeArgs,
+                selfType: instantiatedType,
                 ctx: ctx
             )
-            return (.constructUnion(typeName: unionDef.name, variant: variant.name, args: orderedArgs), .custom(unionDef.name))
+            if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+                try ensureTypeReady(instantiatedType, ctx: &ctx)
+            }
+            return (.constructUnion(typeName: mangleType(instantiatedType), variant: "Ok", args: []), instantiatedType)
         }
+        if let explicit = explicitTypeArgs, explicit.count == 2,
+           (explicit[0] == .void || ctx.program.env.eraseToRuntimeType(explicit[0]) == .void) {
+            throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+        }
+        if explicitTypeArgs == nil,
+           case .generic("Result", let expArgs)? = effectiveExpected,
+           expArgs.count == 2,
+           (expArgs[0] == .void || ctx.program.env.eraseToRuntimeType(expArgs[0]) == .void) {
+            throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
+        }
+        return nil
+    }
 
+    private static func checkUnionConstructionIsolation(
+        unionDef: CheckedUnionDef,
+        constructionContainsLink: Bool,
+        isInsideIsolatedObject: Bool
+    ) throws {
+        if !isInsideIsolatedObject && (unionDef.isIsolatedWhereType || constructionContainsLink) {
+            throw LilaCompileError.isolationError(
+                "cannot construct 'link'-bearing union '\(unionDef.name)' outside an 'isolated object'"
+            )
+        }
+    }
+
+    private static func validateVariantArgPaths(
+        _ argPaths: [VariantArgPath],
+        unionName: String,
+        variantName: String
+    ) throws {
+        for i in 0..<argPaths.count {
+            guard let pathI = argPaths[i].path else { continue }
+            for j in (i + 1)..<argPaths.count {
+                guard let pathJ = argPaths[j].path else { continue }
+                if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
+                    throw DiagnosticBuilder.overlappingPathInVariant(
+                        rootName: pathI.rootName,
+                        union: unionName,
+                        variant: variantName
+                    )
+                }
+            }
+        }
+    }
+
+    private static func constructMonomorphicUnionVariant(
+        unionDef: CheckedUnionDef,
+        variant: LilaUnionVariant,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        argFieldTypes: [LilaType],
+        canonicalIndices: [Int],
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        if let explicit = explicitTypeArgs {
+            throw LilaCompileError.genericArgumentCountMismatch(
+                name: unionDef.name,
+                expected: 0,
+                actual: explicit.count
+            )
+        }
+        let variantContainsLink = variant.fields.contains(where: {
+            containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+        })
+        try checkUnionConstructionIsolation(
+            unionDef: unionDef,
+            constructionContainsLink: variantContainsLink,
+            isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject
+        )
+        var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
+        var argPaths: [VariantArgPath] = []
+        var argProvenances: [TwoComponentProvenance] = []
+        var fieldParams: [LilaParam] = []
+        for i in 0..<args.count {
+            let fieldType = argFieldTypes[i]
+            let checked = try checkUnionVariantArg(
+                arg: args[i],
+                fieldType: fieldType,
+                preChecked: nil,
+                preCheckedProvenance: nil,
+                unionName: unionDef.name,
+                variantName: variant.name,
+                ctx: &ctx
+            )
+            argPaths.append(checked.path)
+            argProvenances.append(checked.provenance)
+            fieldParams.append(LilaParam(name: "v\(i)", type: fieldType))
+            orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: checked.expr)
+        }
+        try validateVariantArgPaths(argPaths, unionName: unionDef.name, variantName: variant.name)
+        ctx.lastExprProvenance = provenanceForLocalCompositeConstruction(
+            params: fieldParams,
+            argExprs: args.map(\.expr),
+            argProvenances: argProvenances,
+            ctx: ctx
+        )
+        return (.constructUnion(typeName: unionDef.name, variant: variant.name, args: orderedArgs), .custom(unionDef.name))
+    }
+
+    private static func constructGenericUnionVariant(
+        unionDef: CheckedUnionDef,
+        variant: LilaUnionVariant,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        argFieldTypes: [LilaType],
+        canonicalIndices: [Int],
+        effectiveExpected: LilaType?,
+        tryErrorHint: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
         let selfPattern = LilaType.generic(name: unionDef.name, args: unionDef.typeParams.map { .custom($0.name) })
         var initialBindings: [String: LilaType] = [:]
         if unionDef.name == "Result", explicitTypeArgs == nil, effectiveExpected == nil, let hintE = tryErrorHint {
@@ -379,15 +471,25 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
 
-        let typeArgs = unionDef.typeParams.map { bindings[$0.name]! }
+        var typeArgs: [LilaType] = []
+        for tp in unionDef.typeParams {
+            guard let bound = bindings[tp.name] else {
+                throw LilaCompileError.cannotInferTypeArgument(param: tp.name, target: unionDef.name)
+            }
+            typeArgs.append(bound)
+        }
         try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
         let instantiatedType = LilaType.generic(name: unionDef.name, args: typeArgs)
-        if !ctx.callable.isInsideIsolatedObject,
-           unionDef.isIsolatedWhereType || containsLinkPtr(instantiatedType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
-            throw LilaCompileError.isolationError(
-                "cannot construct 'link'-bearing union '\(unionDef.name)' outside an 'isolated object'"
-            )
-        }
+        let containsLink = containsLinkPtr(
+            instantiatedType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams
+        ) != nil
+        try checkUnionConstructionIsolation(
+            unionDef: unionDef,
+            constructionContainsLink: containsLink,
+            isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject
+        )
         try verifyTypeArgsAgainstParams(
             name: unionDef.name,
             typeParams: unionDef.typeParams,
@@ -397,12 +499,12 @@ extension LilaTypeChecker {
         )
 
         var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
-        var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
+        var argPaths: [VariantArgPath] = []
         var argProvenances: [TwoComponentProvenance] = []
         var fieldParams: [LilaParam] = []
         for i in 0..<args.count {
             let subFieldType = try substituteType(argFieldTypes[i], map: bindings, selfType: instantiatedType, ctx: ctx)
-            let (finalExpr, pathInfo, argProv) = try checkUnionVariantArg(
+            let checked = try checkUnionVariantArg(
                 arg: args[i],
                 fieldType: subFieldType,
                 preChecked: preChecked[i],
@@ -411,24 +513,12 @@ extension LilaTypeChecker {
                 variantName: variant.name,
                 ctx: &ctx
             )
-            argPaths.append(pathInfo)
-            argProvenances.append(argProv)
+            argPaths.append(checked.path)
+            argProvenances.append(checked.provenance)
             fieldParams.append(LilaParam(name: "v\(i)", type: subFieldType))
-            orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: finalExpr)
+            orderedArgs[canonicalIndices[i]] = LilaCallArg(label: nil, expr: checked.expr)
         }
-        for i in 0..<argPaths.count {
-            guard let pathI = argPaths[i].path else { continue }
-            for j in (i + 1)..<argPaths.count {
-                guard let pathJ = argPaths[j].path else { continue }
-                if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
-                    throw DiagnosticBuilder.overlappingPathInVariant(
-                        rootName: pathI.rootName,
-                        union: unionDef.name,
-                        variant: variant.name
-                    )
-                }
-            }
-        }
+        try validateVariantArgPaths(argPaths, unionName: unionDef.name, variantName: variant.name)
 
         if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
             try ensureTypeReady(instantiatedType, ctx: &ctx)
@@ -497,7 +587,7 @@ extension LilaTypeChecker {
         return nil
     }
 
-    static func prepareMatchArmBindings(
+    private static func prepareMatchArmBindings(
         bindings: [(name: String, type: LilaType, isMutable: Bool)],
         subjectExpr: LilaExpr,
         subjectType: LilaType,
@@ -575,24 +665,17 @@ extension LilaTypeChecker {
             )
         }
 
-        for (bName, bType, bIsMutable) in bindings where bIsMutable {
-            if isReadOnlyViewScrutinee || isReadOnlyLinkMatch {
-                throw LilaCompileError.pointerError(
-                    "cannot bind mutable 'var' pattern '\(bName)' when matching read-only '\(subjectType.descriptionName)'"
-                )
-            }
-            if anyOwnershipOrDeinit && !isConsumingMatch {
-                throw LilaCompileError.pointerError(
-                    "cannot use 'var' pattern '\(bName)' on addressable ownership/deinit union; match yields a read-only 'view' borrow"
-                )
-            }
-            if !isConsumingMatch && !subjectIsMutablePlace
-                && (isNonCopyable(bType, ctx: ctx) || containsLocalType(bType, ctx: ctx)) {
-                throw LilaCompileError.pointerError(
-                    "cannot use 'var' pattern '\(bName)' on immutable 'let' scrutinee '\(effectiveSubjectType.descriptionName)'"
-                )
-            }
-        }
+        try validateMutablePatternBindings(
+            bindings,
+            subjectType: subjectType,
+            effectiveSubjectType: effectiveSubjectType,
+            isReadOnlyViewScrutinee: isReadOnlyViewScrutinee,
+            isReadOnlyLinkMatch: isReadOnlyLinkMatch,
+            anyOwnershipOrDeinit: anyOwnershipOrDeinit,
+            isConsumingMatch: isConsumingMatch,
+            subjectIsMutablePlace: subjectIsMutablePlace,
+            ctx: ctx
+        )
 
         let armLockMode: BorrowLockMode = {
             if isReadOnlyBorrowMatch { return .read }
@@ -638,6 +721,59 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
 
+        return try installMatchArmBindings(
+            bindings: bindings,
+            isReadOnlyLinkMatch: isReadOnlyLinkMatch,
+            isReadOnlyBorrowMatch: isReadOnlyBorrowMatch,
+            subjectIso: subjectIso,
+            subjectDerivedThroughLink: subjectDerivedThroughLink,
+            armLockProv: armLockProv,
+            armScopeIdx: armScopeIdx,
+            ctx: &ctx
+        )
+    }
+
+    private static func validateMutablePatternBindings(
+        _ bindings: [(name: String, type: LilaType, isMutable: Bool)],
+        subjectType: LilaType,
+        effectiveSubjectType: LilaType,
+        isReadOnlyViewScrutinee: Bool,
+        isReadOnlyLinkMatch: Bool,
+        anyOwnershipOrDeinit: Bool,
+        isConsumingMatch: Bool,
+        subjectIsMutablePlace: Bool,
+        ctx: CheckContext
+    ) throws {
+        for (bName, bType, bIsMutable) in bindings where bIsMutable {
+            if isReadOnlyViewScrutinee || isReadOnlyLinkMatch {
+                throw LilaCompileError.pointerError(
+                    "cannot bind mutable 'var' pattern '\(bName)' when matching read-only '\(subjectType.descriptionName)'"
+                )
+            }
+            if anyOwnershipOrDeinit && !isConsumingMatch {
+                throw LilaCompileError.pointerError(
+                    "cannot use 'var' pattern '\(bName)' on addressable ownership/deinit union; match yields a read-only 'view' borrow"
+                )
+            }
+            if !isConsumingMatch && !subjectIsMutablePlace
+                && (isNonCopyable(bType, ctx: ctx) || containsLocalType(bType, ctx: ctx)) {
+                throw LilaCompileError.pointerError(
+                    "cannot use 'var' pattern '\(bName)' on immutable 'let' scrutinee '\(effectiveSubjectType.descriptionName)'"
+                )
+            }
+        }
+    }
+
+    private static func installMatchArmBindings(
+        bindings: [(name: String, type: LilaType, isMutable: Bool)],
+        isReadOnlyLinkMatch: Bool,
+        isReadOnlyBorrowMatch: Bool,
+        subjectIso: IsolationOrigin?,
+        subjectDerivedThroughLink: Bool,
+        armLockProv: TwoComponentProvenance,
+        armScopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws -> [String: LilaType] {
         var borrowedMap: [String: LilaType] = [:]
         for (bName, bType, bIsMutable) in bindings {
             let bindType: LilaType
@@ -744,7 +880,8 @@ extension LilaTypeChecker {
                 switch loweredPattern {
                 case .variant(_, let vName, _) where vName == "Ok" || vName == "Err":
                     break
-                default:
+                case .wildcard, .identifier, .binding, .mutableBinding,
+                     .intLiteral, .boolLiteral, .stringLiteral, .variant:
                     seenCatchAllResultArm = true
                 }
             }
@@ -763,8 +900,9 @@ extension LilaTypeChecker {
             do {
                 ctx.program.env.pushScope()
                 let armScopeIdx = ctx.program.env.scopes.count - 1
+                var didRunFirstArmSetup = false
                 defer {
-                    if armIdx == 0 {
+                    if armIdx == 0 && didRunFirstArmSetup {
                         extraFirstArmCleanup?(&ctx, armScopeIdx)
                     }
                     ctx.popScope()
@@ -783,23 +921,10 @@ extension LilaTypeChecker {
                 )
                 if armIdx == 0 {
                     extraFirstArmSetup?(&ctx, armScopeIdx)
+                    didRunFirstArmSetup = true
                 }
                 if let gExpr = arm.guardExpr {
-                    let savedCondCtx = ctx.readOnlyConditionContext
-                    if savedCondCtx == nil {
-                        ctx.readOnlyConditionContext = .matchGuard
-                    }
-                    let checkedG: LilaExpr
-                    let gType: LilaType
-                    do {
-                        (checkedG, gType) = try checkExpr(gExpr, expectedType: .bool, ctx: &ctx)
-                        ctx.readOnlyConditionContext = savedCondCtx
-                    } catch {
-                        ctx.readOnlyConditionContext = savedCondCtx
-                        throw error
-                    }
-                    try checkTypeAssignableOrImplicitNewtype(actual: gType, expected: .bool, ctx: &ctx)
-                    loweredGuard = checkedG
+                    loweredGuard = try checkMatchGuardExpr(gExpr, ctx: &ctx)
                 }
                 loweredBody = try checkStatementList(arm.body, ctx: &ctx)
             }
@@ -830,7 +955,21 @@ extension LilaTypeChecker {
         return .matchStmt(subject: loweredSubject, arms: loweredArms)
     }
 
-    static func verifyPatternQualifier(
+    private static func checkMatchGuardExpr(
+        _ guardExpr: LilaExpr,
+        ctx: inout CheckContext
+    ) throws -> LilaExpr {
+        let savedCondCtx = ctx.readOnlyConditionContext
+        if savedCondCtx == nil {
+            ctx.readOnlyConditionContext = .matchGuard
+        }
+        defer { ctx.readOnlyConditionContext = savedCondCtx }
+        let (checkedG, gType) = try checkExpr(guardExpr, expectedType: .bool, ctx: &ctx)
+        try checkTypeAssignableOrImplicitNewtype(actual: gType, expected: .bool, ctx: &ctx)
+        return checkedG
+    }
+
+    private static func verifyPatternQualifier(
         _ qualifier: String,
         expectedType: LilaType,
         baseName: String,
@@ -855,7 +994,7 @@ extension LilaTypeChecker {
         throw LilaCompileError.undefinedType(qualifier)
     }
 
-    static func checkPattern(
+    private static func checkPattern(
         _ pattern: LilaPattern,
         expectedType: LilaType,
         isTopLevel: Bool,
@@ -992,7 +1131,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func isIrrefutable(_ pattern: LilaPattern) -> Bool {
+    private static func isIrrefutable(_ pattern: LilaPattern) -> Bool {
         switch pattern {
         case .wildcard, .binding, .mutableBinding, .identifier:
             return true
@@ -1001,7 +1140,13 @@ extension LilaTypeChecker {
         }
     }
 
-    static func isPatternUseful(
+    private static func irrefutableDefaultMatrix(_ matrix: [[LilaPattern]]) -> [[LilaPattern]] {
+        matrix.compactMap { mRow -> [LilaPattern]? in
+            isIrrefutable(mRow[0]) ? Array(mRow.dropFirst()) : nil
+        }
+    }
+
+    private static func isPatternUseful(
         row: [LilaPattern],
         against matrix: [[LilaPattern]],
         types: [LilaType],
@@ -1035,24 +1180,25 @@ extension LilaTypeChecker {
                     presentVariants.insert(vName)
                 }
             }
-            if presentVariants.count == variants.count {
-                for variant in variants {
-                    let arity = variant.fields.count
-                    let wildSubs = Array(repeating: LilaPattern.wildcard, count: arity)
-                    let specMatrix = specializeMatrix(matrix, forVariant: variant.name, arity: arity)
-                    let specRow = wildSubs + pRest
-                    let specTypes = variant.fields.map(\.type) + tRest
-                    if try isPatternUseful(row: specRow, against: specMatrix, types: specTypes, ctx: &ctx) {
-                        return true
-                    }
-                }
-                return false
-            } else {
-                let defaultMatrix = matrix.compactMap { mRow -> [LilaPattern]? in
-                    isIrrefutable(mRow[0]) ? Array(mRow.dropFirst()) : nil
-                }
-                return try isPatternUseful(row: pRest, against: defaultMatrix, types: tRest, ctx: &ctx)
+            if presentVariants.count != variants.count {
+                return try isPatternUseful(
+                    row: pRest,
+                    against: irrefutableDefaultMatrix(matrix),
+                    types: tRest,
+                    ctx: &ctx
+                )
             }
+            for variant in variants {
+                let arity = variant.fields.count
+                let wildSubs = Array(repeating: LilaPattern.wildcard, count: arity)
+                let specMatrix = specializeMatrix(matrix, forVariant: variant.name, arity: arity)
+                let specRow = wildSubs + pRest
+                let specTypes = variant.fields.map(\.type) + tRest
+                if try isPatternUseful(row: specRow, against: specMatrix, types: specTypes, ctx: &ctx) {
+                    return true
+                }
+            }
+            return false
         }
 
         if t0 == .bool {
@@ -1070,22 +1216,24 @@ extension LilaTypeChecker {
                     if b { hasTrue = true } else { hasFalse = true }
                 }
             }
-            if hasTrue && hasFalse {
-                for b in [true, false] {
-                    let specMatrix = specializeMatrixForLiteral(matrix) { pat in
-                        if case .boolLiteral(let mb) = pat { return mb == b }
-                        return false
-                    }
-                    if try isPatternUseful(row: pRest, against: specMatrix, types: tRest, ctx: &ctx) {
-                        return true
-                    }
+            if !(hasTrue && hasFalse) {
+                return try isPatternUseful(
+                    row: pRest,
+                    against: irrefutableDefaultMatrix(matrix),
+                    types: tRest,
+                    ctx: &ctx
+                )
+            }
+            for b in [true, false] {
+                let specMatrix = specializeMatrixForLiteral(matrix) { pat in
+                    if case .boolLiteral(let mb) = pat { return mb == b }
+                    return false
                 }
-                return false
+                if try isPatternUseful(row: pRest, against: specMatrix, types: tRest, ctx: &ctx) {
+                    return true
+                }
             }
-            let defaultMatrix = matrix.compactMap { mRow -> [LilaPattern]? in
-                isIrrefutable(mRow[0]) ? Array(mRow.dropFirst()) : nil
-            }
-            return try isPatternUseful(row: pRest, against: defaultMatrix, types: tRest, ctx: &ctx)
+            return false
         }
 
         if case .intLiteral(let n) = p0 {
@@ -1105,13 +1253,15 @@ extension LilaTypeChecker {
         }
 
         // Non-union / infinite-domain column with wildcard/binding
-        let defaultMatrix = matrix.compactMap { mRow -> [LilaPattern]? in
-            isIrrefutable(mRow[0]) ? Array(mRow.dropFirst()) : nil
-        }
-        return try isPatternUseful(row: pRest, against: defaultMatrix, types: tRest, ctx: &ctx)
+        return try isPatternUseful(
+            row: pRest,
+            against: irrefutableDefaultMatrix(matrix),
+            types: tRest,
+            ctx: &ctx
+        )
     }
 
-    static func specializeMatrixForLiteral(
+    private static func specializeMatrixForLiteral(
         _ matrix: [[LilaPattern]],
         matches: (LilaPattern) -> Bool
     ) -> [[LilaPattern]] {
@@ -1124,7 +1274,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func specializeMatrix(
+    private static func specializeMatrix(
         _ matrix: [[LilaPattern]],
         forVariant vName: String,
         arity: Int
@@ -1142,7 +1292,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func missingMatchPatterns(
+    private static func missingMatchPatterns(
         against matrix: [[LilaPattern]],
         type: LilaType,
         ctx: inout CheckContext
@@ -1168,8 +1318,7 @@ extension LilaTypeChecker {
                 var fieldDisplays: [String] = []
                 for (idx, field) in variant.fields.enumerated() {
                     let colMatrix = specMatrix.map { [$0[idx]] }
-                    if (try? lookupCheckedUnionInfo(for: field.type, ctx: &ctx)) != nil,
-                       try isPatternUseful(row: [.wildcard], against: colMatrix, types: [field.type], ctx: &ctx) {
+                    if try isPatternUseful(row: [.wildcard], against: colMatrix, types: [field.type], ctx: &ctx) {
                         let subMissing = try missingMatchPatterns(against: colMatrix, type: field.type, ctx: &ctx)
                         fieldDisplays.append(subMissing.first ?? "_")
                     } else {
@@ -1188,7 +1337,7 @@ extension LilaTypeChecker {
         return containsFunctionType(type, env: env, visited: &visited)
     }
 
-    static func containsFunctionType(
+    private static func containsFunctionType(
         _ type: LilaType,
         env: LilaTypeEnv,
         visited: inout Set<LilaType>
@@ -1212,12 +1361,17 @@ extension LilaTypeChecker {
             case .activeTypeParam, .none:
                 return false
             }
-        default:
+        // Leaf/placeholder types; `.associated` resolution is context-dependent and
+        // intentionally not followed here (preserves existing behavior).
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .constant, .reflectDescriptor, .inferred:
             return false
         }
     }
 
-    static func containsSelfType(_ type: LilaType) -> Bool {
+    private static func containsSelfType(_ type: LilaType) -> Bool {
         if case .selfType = type { return true }
         return type.anyChild(containsSelfType)
     }
@@ -1230,7 +1384,7 @@ extension LilaTypeChecker {
         return substituteTypeRaw(type, map: [:], selfType: selfType)
     }
 
-    static func patternDescription(_ pattern: LilaPattern) -> String {
+    private static func patternDescription(_ pattern: LilaPattern) -> String {
         switch pattern {
         case .wildcard:
             return "_"

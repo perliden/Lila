@@ -56,3 +56,9 @@
   - A 1–2 sentence fix sketch
 - **No noise:** Skip generic style nitpicks. If you found no concrete medium/large issues in code you touched, leave `docs/CODE_HEALTH.md` untouched and omit the findings summary.
 - **Clean up when fixed:** Remove resolved entries from `docs/CODE_HEALTH.md` when completing a cleanup pass.
+
+## 5. Scratch Files (OpenCode Agents Only)
+
+- **Scope:** Only OpenCode agents should use `.opencode/tmp/`. Antigravity agents also operate on this project and use their own directory; OpenCode agents must not use or modify the Antigravity directory.
+- **OpenCode scratch directory:** Write temporary files, logs, and intermediate outputs under `.opencode/tmp/` in the project root. Create the directory if needed.
+- **Forbidden locations:** Do not write OpenCode scratch files to `/tmp` or anywhere outside the project.

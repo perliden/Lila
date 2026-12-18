@@ -610,6 +610,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         ),
     ]
 
+    /// Lexical scopes from outermost to innermost; index 0 (built-ins) is never popped.
     public var scopes: [LilaTypeScope]
     public var nextUniqueID: Int
     public var instantiatedStructs: [String: CheckedStructDef] = [:]
@@ -640,25 +641,28 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public init() {
         var rootScope = LilaTypeScope()
         let pureAnn = LilaAnnotations(sideEffects: nil, isPure: true)
-        let localPureVoidToT = LilaType.pointer(
-            .local(isMutable: false),
-            .function(params: [], returnType: .custom("T"), effects: .none, isPure: true)
-        )
+        rootScope.unions["Result"] = Self.makeBuiltInResultUnion(annotations: pureAnn)
+        rootScope.unions["Optional"] = Self.makeBuiltInOptionalUnion(annotations: pureAnn)
+        rootScope.unions["ReflectPointerAccess"] = Self.makeBuiltInReflectPointerAccessUnion(
+            annotations: pureAnn)
+        rootScope.unions["ReflectSideEffect"] = Self.makeBuiltInReflectSideEffectUnion(
+            annotations: pureAnn)
+        self.scopes = [rootScope]
+        self.nextUniqueID = 1
+    }
+
+    private static func makeBuiltInResultUnion(annotations: LilaAnnotations) -> CheckedUnionDef {
         let localPureEToT = LilaType.pointer(
             .local(isMutable: false),
             .function(
                 params: [.custom("E")], returnType: .custom("T"), effects: .none, isPure: true)
-        )
-        let localPureTToBool = LilaType.pointer(
-            .local(isMutable: false),
-            .function(params: [.custom("T")], returnType: .bool, effects: .none, isPure: true)
         )
         let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
         let optEType = LilaType.generic(name: "Optional", args: [.custom("E")])
 
         let resultMethodsList: [LilaObjectMethod] = [
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "isOk",
+                annotations: annotations, visibility: .public, isMutating: false, name: "isOk",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -676,7 +680,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "isErr",
+                annotations: annotations, visibility: .public, isMutating: false, name: "isErr",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -694,7 +698,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "unwrapOr",
+                annotations: annotations, visibility: .public, isMutating: false, name: "unwrapOr",
                 params: [LilaParam(name: "fallback", type: .custom("T"))], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -712,7 +716,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "unwrapOrElse",
+                annotations: annotations, visibility: .public, isMutating: false,
+                name: "unwrapOrElse",
                 params: [LilaParam(name: "f", type: localPureEToT)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -733,7 +738,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "expect",
+                annotations: annotations, visibility: .public, isMutating: false, name: "expect",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -756,7 +761,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "ok",
+                annotations: annotations, visibility: .public, isMutating: false, name: "ok",
                 params: [], returnType: optTType,
                 body: [
                     .matchStmt(
@@ -785,7 +790,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "err",
+                annotations: annotations, visibility: .public, isMutating: false, name: "err",
                 params: [], returnType: optEType,
                 body: [
                     .matchStmt(
@@ -814,8 +819,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
         ]
-        rootScope.unions["Result"] = CheckedUnionDef(
-            annotations: pureAnn,
+        return CheckedUnionDef(
+            annotations: annotations,
             name: "Result",
             typeParams: [
                 LilaTypeParam(name: "T", allowsLocal: true),
@@ -833,10 +838,22 @@ public struct LilaTypeEnv: Equatable, Sendable {
             definingScopeDepth: 0,
             isBuiltIn: true
         )
+    }
+
+    private static func makeBuiltInOptionalUnion(annotations: LilaAnnotations) -> CheckedUnionDef {
+        let localPureVoidToT = LilaType.pointer(
+            .local(isMutable: false),
+            .function(params: [], returnType: .custom("T"), effects: .none, isPure: true)
+        )
+        let localPureTToBool = LilaType.pointer(
+            .local(isMutable: false),
+            .function(params: [.custom("T")], returnType: .bool, effects: .none, isPure: true)
+        )
+        let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
 
         let optionalMethodsList: [LilaObjectMethod] = [
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "isSome",
+                annotations: annotations, visibility: .public, isMutating: false, name: "isSome",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -853,7 +870,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "isNone",
+                annotations: annotations, visibility: .public, isMutating: false, name: "isNone",
                 params: [], returnType: .bool,
                 body: [
                     .matchStmt(
@@ -870,7 +887,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "unwrapOr",
+                annotations: annotations, visibility: .public, isMutating: false, name: "unwrapOr",
                 params: [LilaParam(name: "fallback", type: .custom("T"))], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -887,7 +904,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "unwrapOrElse",
+                annotations: annotations, visibility: .public, isMutating: false,
+                name: "unwrapOrElse",
                 params: [LilaParam(name: "fallbackFn", type: localPureVoidToT)],
                 returnType: .custom("T"),
                 body: [
@@ -905,7 +923,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "expect",
+                annotations: annotations, visibility: .public, isMutating: false, name: "expect",
                 params: [LilaParam(name: "message", type: .string)], returnType: .custom("T"),
                 body: [
                     .matchStmt(
@@ -927,7 +945,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "orElse",
+                annotations: annotations, visibility: .public, isMutating: false, name: "orElse",
                 params: [LilaParam(name: "alt", type: optTType)], returnType: optTType,
                 body: [
                     .matchStmt(
@@ -944,7 +962,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
             LilaObjectMethod(
-                annotations: pureAnn, visibility: .public, isMutating: false, name: "filter",
+                annotations: annotations, visibility: .public, isMutating: false, name: "filter",
                 params: [LilaParam(name: "pred", type: localPureTToBool)], returnType: optTType,
                 body: [
                     .matchStmt(
@@ -978,8 +996,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 ]
             ),
         ]
-        rootScope.unions["Optional"] = CheckedUnionDef(
-            annotations: pureAnn,
+        return CheckedUnionDef(
+            annotations: annotations,
             name: "Optional",
             typeParams: [
                 LilaTypeParam(name: "T", allowsLocal: true)
@@ -995,8 +1013,13 @@ public struct LilaTypeEnv: Equatable, Sendable {
             definingScopeDepth: 0,
             isBuiltIn: true
         )
-        rootScope.unions["ReflectPointerAccess"] = CheckedUnionDef(
-            annotations: pureAnn,
+    }
+
+    private static func makeBuiltInReflectPointerAccessUnion(annotations: LilaAnnotations)
+        -> CheckedUnionDef
+    {
+        return CheckedUnionDef(
+            annotations: annotations,
             name: "ReflectPointerAccess",
             typeParams: [],
             conformances: [],
@@ -1012,8 +1035,13 @@ public struct LilaTypeEnv: Equatable, Sendable {
             definingScopeDepth: 0,
             isBuiltIn: true
         )
-        rootScope.unions["ReflectSideEffect"] = CheckedUnionDef(
-            annotations: pureAnn,
+    }
+
+    private static func makeBuiltInReflectSideEffectUnion(annotations: LilaAnnotations)
+        -> CheckedUnionDef
+    {
+        return CheckedUnionDef(
+            annotations: annotations,
             name: "ReflectSideEffect",
             typeParams: [],
             conformances: [],
@@ -1036,8 +1064,6 @@ public struct LilaTypeEnv: Equatable, Sendable {
             definingScopeDepth: 0,
             isBuiltIn: true
         )
-        self.scopes = [rootScope]
-        self.nextUniqueID = 1
     }
 
     mutating func pushScope() {
@@ -1110,8 +1136,10 @@ public struct LilaTypeEnv: Equatable, Sendable {
             if let f = scope.functionAliases[name] { return f }
         }
         for scope in scopes.reversed() {
-            if let f = scope.functions.values.first(where: { $0.canonicalName == name }) {
-                return f
+            for key in scope.functions.keys.sorted() {
+                if let f = scope.functions[key], f.canonicalName == name {
+                    return f
+                }
             }
         }
         return nil
@@ -1132,10 +1160,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
     func resolveGenericArg(
         _ type: LilaType,
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
-        allowImplicitArray: Bool = false,
         allowInternalBuffer: Bool = false
     ) throws -> LilaType {
-        _ = allowImplicitArray
         var provider = CommittedScopeLookup(env: self)
         let options = TypeResolutionOptions(
             typeParamNames: Set(activeTypeParams.keys),
@@ -1155,55 +1181,56 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 name: alias.name, expected: alias.typeParams.count, actual: args.count)
         }
         var map: [String: LilaType] = [:]
-        for (i, tp) in alias.typeParams.enumerated() {
-            switch tp.kind {
-            case .type:
-                if case .constant = args[i] {
-                    throw LilaCompileError.invalidComptimeArgument(
-                        param: tp.name, expected: "a type", actual: args[i].descriptionName)
-                }
-            case .comptimeValue(let declared):
-                switch args[i] {
-                case .constant(.int(let v)):
-                    guard LilaTypeChecker.integerConstant(v, fitsIn: declared) else {
-                        throw LilaCompileError.invalidComptimeArgument(
-                            param: tp.name,
-                            expected: "a compile-time \(declared.descriptionName) value",
-                            actual: args[i].descriptionName)
-                    }
-                case .constant(.bool):
-                    guard declared == .bool else {
-                        throw LilaCompileError.invalidComptimeArgument(
-                            param: tp.name,
-                            expected: "a compile-time \(declared.descriptionName) value",
-                            actual: args[i].descriptionName)
-                    }
-                case .constant(.string):
-                    guard declared == .string else {
-                        throw LilaCompileError.invalidComptimeArgument(
-                            param: tp.name,
-                            expected: "a compile-time \(declared.descriptionName) value",
-                            actual: args[i].descriptionName)
-                    }
-                case .custom: break
-                default:
-                    throw LilaCompileError.invalidComptimeArgument(
-                        param: tp.name,
-                        expected: "a compile-time \(declared.descriptionName) value",
-                        actual: args[i].descriptionName)
-                }
-            case .comptimeFunction(let declared):
-                switch args[i] {
-                case .constant(.function), .custom: break
-                default:
-                    throw LilaCompileError.invalidComptimeArgument(
-                        param: tp.name, expected: "a function of type \(declared.descriptionName)",
-                        actual: args[i].descriptionName)
-                }
-            }
-            map[tp.name] = args[i]
+        for (tp, arg) in zip(alias.typeParams, args) {
+            try validateGenericAliasArg(arg, for: tp)
+            map[tp.name] = arg
         }
         return LilaTypeChecker.substituteTypeRaw(alias.target, map: map, selfType: nil)
+    }
+
+    private static func validateGenericAliasArg(_ arg: LilaType, for tp: LilaTypeParam) throws {
+        switch tp.kind {
+        case .type:
+            if case .constant = arg {
+                throw LilaCompileError.invalidComptimeArgument(
+                    param: tp.name, expected: "a type", actual: arg.descriptionName)
+            }
+        case .comptimeValue(let declared):
+            try validateComptimeValueAliasArg(arg, param: tp.name, declared: declared)
+        case .comptimeFunction(let declared):
+            if case .constant(.function) = arg { return }
+            if case .custom = arg { return }
+            throw LilaCompileError.invalidComptimeArgument(
+                param: tp.name, expected: "a function of type \(declared.descriptionName)",
+                actual: arg.descriptionName)
+        }
+    }
+
+    private static func validateComptimeValueAliasArg(
+        _ arg: LilaType,
+        param: String,
+        declared: LilaType
+    ) throws {
+        func mismatch() -> LilaCompileError {
+            LilaCompileError.invalidComptimeArgument(
+                param: param,
+                expected: "a compile-time \(declared.descriptionName) value",
+                actual: arg.descriptionName)
+        }
+        if case .constant(.int(let v)) = arg {
+            guard LilaTypeChecker.integerConstant(v, fitsIn: declared) else { throw mismatch() }
+            return
+        }
+        if case .constant(.bool) = arg {
+            guard declared == .bool else { throw mismatch() }
+            return
+        }
+        if case .constant(.string) = arg {
+            guard declared == .string else { throw mismatch() }
+            return
+        }
+        if case .custom = arg { return }
+        throw mismatch()
     }
 
     private func objectWhereOwner(for canonicalName: String) -> String? {
@@ -1211,36 +1238,51 @@ public struct LilaTypeEnv: Equatable, Sendable {
         return String(canonicalName[..<r.lowerBound])
     }
 
-    func lookupStruct(_ name: String) -> CheckedStructDef? {
-        if let mono = instantiatedStructs[name] { return mono }
+    /// Innermost-first lexical lookup for `table`, stopping at any declaration that shadows `name`.
+    private func lookupInScopes<T>(
+        _ name: String,
+        _ table: KeyPath<LilaTypeScope, [String: T]>
+    ) -> T? {
         for scope in scopes.reversed() {
-            if let s = scope.structs[name] { return s }
+            if let value = scope[keyPath: table][name] { return value }
             if scope.hasDeclarationNamed(name) { return nil }
-        }
-        if let owner = objectWhereOwner(for: name),
-           let s = objectWhereScopes[owner]?.structs[name] {
-            return s
         }
         return nil
     }
 
-    func lookupUnion(_ name: String) -> CheckedUnionDef? {
-        if let mono = instantiatedUnions[name] { return mono }
+    /// Lexical lookup, then fall back to the owning object's `where` scope for `*.where.*` canonical names.
+    private func lookupInScopesOrObjectWhere<T>(
+        _ name: String,
+        _ table: KeyPath<LilaTypeScope, [String: T]>
+    ) -> T? {
         for scope in scopes.reversed() {
-            if let u = scope.unions[name] { return u }
+            if let value = scope[keyPath: table][name] { return value }
             if scope.hasDeclarationNamed(name) { return nil }
         }
         if let owner = objectWhereOwner(for: name),
-           let u = objectWhereScopes[owner]?.unions[name] {
-            return u
+           let whereScope = objectWhereScopes[owner],
+           let value = whereScope[keyPath: table][name] {
+            return value
         }
         return nil
+    }
+
+    func lookupStruct(_ name: String) -> CheckedStructDef? {
+        if let mono = instantiatedStructs[name] { return mono }
+        return lookupInScopesOrObjectWhere(name, \.structs)
+    }
+
+    func lookupUnion(_ name: String) -> CheckedUnionDef? {
+        if let mono = instantiatedUnions[name] { return mono }
+        return lookupInScopesOrObjectWhere(name, \.unions)
     }
 
     func lookupVariants(named variantName: String) -> [(
         union: CheckedUnionDef, variant: LilaUnionVariant
     )] {
         var results: [(union: CheckedUnionDef, variant: LilaUnionVariant)] = []
+        // Scopes are visited innermost-first; names declared in an inner scope shadow outer variants.
+        // Sorted union names keep candidate order deterministic.
         var shadowed = Set<String>()
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             let scope = scopes[idx]
@@ -1254,52 +1296,32 @@ public struct LilaTypeEnv: Equatable, Sendable {
                     results.append((uDef, v))
                 }
             }
-            for k in scope.unions.keys { shadowed.insert(k) }
-            for k in scope.structs.keys { shadowed.insert(k) }
-            for k in scope.objects.keys { shadowed.insert(k) }
-            for k in scope.newtypes.keys { shadowed.insert(k) }
-            for k in scope.typeAliases.keys { shadowed.insert(k) }
-            for k in scope.typespecs.keys { shadowed.insert(k) }
-            for k in scope.typespecAliases.keys { shadowed.insert(k) }
-            for k in scope.genericAliases.keys { shadowed.insert(k) }
-            for k in scope.functions.keys { shadowed.insert(k) }
-            for k in scope.functionAliases.keys { shadowed.insert(k) }
+            shadowed.formUnion(scope.unions.keys)
+            shadowed.formUnion(scope.structs.keys)
+            shadowed.formUnion(scope.objects.keys)
+            shadowed.formUnion(scope.newtypes.keys)
+            shadowed.formUnion(scope.typeAliases.keys)
+            shadowed.formUnion(scope.typespecs.keys)
+            shadowed.formUnion(scope.typespecAliases.keys)
+            shadowed.formUnion(scope.genericAliases.keys)
+            shadowed.formUnion(scope.functions.keys)
+            shadowed.formUnion(scope.functionAliases.keys)
         }
         return results
     }
 
     func lookupObject(_ name: String) -> CheckedObjectDef? {
         if let mono = instantiatedObjects[name] { return mono }
-        for scope in scopes.reversed() {
-            if let o = scope.objects[name] { return o }
-            if scope.hasDeclarationNamed(name) { return nil }
-        }
-        if let owner = objectWhereOwner(for: name),
-           let o = objectWhereScopes[owner]?.objects[name] {
-            return o
-        }
-        return nil
+        return lookupInScopesOrObjectWhere(name, \.objects)
     }
 
     func lookupNewtype(_ name: String) -> CheckedNewtypeDef? {
         if let persisted = persistedNewtypes[name] { return persisted }
-        for scope in scopes.reversed() {
-            if let n = scope.newtypes[name] { return n }
-            if scope.hasDeclarationNamed(name) { return nil }
-        }
-        return nil
+        return lookupInScopes(name, \.newtypes)
     }
 
     func lookupTypeAlias(_ name: String) -> LilaType? {
-        for scope in scopes.reversed() {
-            if let t = scope.typeAliases[name] { return t }
-            if scope.hasDeclarationNamed(name) { return nil }
-        }
-        if let owner = objectWhereOwner(for: name),
-           let t = objectWhereScopes[owner]?.typeAliases[name] {
-            return t
-        }
-        return nil
+        return lookupInScopesOrObjectWhere(name, \.typeAliases)
     }
 
     func lookupTypespec(_ name: String) -> CheckedTypespecDef? {
@@ -1343,10 +1365,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
     func resolveType(
         _ type: LilaType,
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
-        allowImplicitArray: Bool = false,
         allowInternalBuffer: Bool = false
     ) throws -> LilaType {
-        _ = allowImplicitArray
         var provider = CommittedScopeLookup(env: self)
         let options = TypeResolutionOptions(
             typeParamNames: Set(activeTypeParams.keys),
@@ -1376,7 +1396,9 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 returnType: eraseToRuntimeType(returnType), effects: effects, isPure: isPure)
         case .threadHandle(let returnType):
             return .threadHandle(returnType: eraseToRuntimeType(returnType))
-        default:
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+            .float32, .float64, .string, .bool, .void, .selfType,
+            .associated, .function, .constant, .reflectDescriptor, .localComposite, .inferred:
             return type
         }
     }

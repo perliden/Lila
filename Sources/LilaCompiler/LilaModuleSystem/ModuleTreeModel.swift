@@ -138,11 +138,13 @@ public struct LilaModuleNode: Equatable, Sendable {
     }
 
     public func canonicalMemberName(_ name: String, visibility: LilaVisibility, fileID: FileID?) -> String {
+        let prefix: String
         if visibility == .fileprivate, let fid = fileID {
-            let fpPrefix = canonicalPrefix.isEmpty ? "__fp\(fid)" : "\(canonicalPrefix).__fp\(fid)"
-            return "\(fpPrefix).\(name)"
+            prefix = canonicalPrefix.isEmpty ? "__fp\(fid)" : "\(canonicalPrefix).__fp\(fid)"
+        } else {
+            prefix = canonicalPrefix
         }
-        return canonicalPrefix.isEmpty ? name : "\(canonicalPrefix).\(name)"
+        return prefix.isEmpty ? name : "\(prefix).\(name)"
     }
 }
 
@@ -224,19 +226,22 @@ public struct LilaModuleTree: Equatable, Sendable {
             return isDescendant(viewerID, of: targetID)
         }
         guard let parentID = target.parent else { return false }
-        if target.visibility == .fileprivate {
+        switch target.visibility {
+        case .fileprivate:
             guard let ownerFile = target.ownerFileID, let viewerFile = viewerFileID, ownerFile == viewerFile else {
                 return false
             }
             return isDescendant(viewerID, of: parentID)
-        }
-        if target.visibility == .private {
+        case .private:
             return isDescendant(viewerID, of: parentID)
+        case .public, .isolated:
+            // Module visibility is inherited from the enclosing module (`.isolated` is not
+            // accepted on module declarations, but is grouped here for exhaustiveness).
+            if parentID == rootID {
+                return true
+            }
+            return isModuleVisible(parentID, from: viewerID, viewerFileID: viewerFileID)
         }
-        if parentID == rootID {
-            return true
-        }
-        return isModuleVisible(parentID, from: viewerID, viewerFileID: viewerFileID)
     }
 
     public func isDeclarationVisible(
@@ -264,13 +269,19 @@ public struct LilaModuleTree: Equatable, Sendable {
         let node = nodes[id]
         if node.isEntry { return .restrictedTo(id) }
         guard let parentID = node.parent else { return .restrictedTo(id) }
-        if node.visibility == .fileprivate, let fileID = node.ownerFileID {
-            return .restrictedToFile(fileID: fileID, moduleID: parentID)
-        }
-        if node.visibility == .private {
+        switch node.visibility {
+        case .fileprivate:
+            if let fileID = node.ownerFileID {
+                return .restrictedToFile(fileID: fileID, moduleID: parentID)
+            }
+            // A fileprivate module without an owning file cannot be file-scoped;
+            // preserve the existing fallback to the parent's effective visibility.
+            return effectiveVisibility(ofModule: parentID)
+        case .private:
             return .restrictedTo(parentID)
+        case .public, .isolated:
+            return effectiveVisibility(ofModule: parentID)
         }
-        return effectiveVisibility(ofModule: parentID)
     }
 
     public func effectiveVisibility(owner: ModuleID, visibility: LilaVisibility, fileID: FileID? = nil) -> EffectiveVisibility {
@@ -287,6 +298,8 @@ public struct LilaModuleTree: Equatable, Sendable {
         }
     }
 
+    /// Returns whether a declaration visible at `candidate` is also visible wherever `required`
+    /// is visible (i.e. `candidate`'s scope is at least as wide as `required`'s).
     public func isEffectiveVisibility(_ candidate: EffectiveVisibility, atLeastAsWideAs required: EffectiveVisibility) -> Bool {
         switch (candidate, required) {
         case (.programWide, _):

@@ -44,7 +44,7 @@ public enum LoweredASTBuilder {
             allowComptimeNodes: allowComptimeNodes,
             nextExprID: startingExprID
         )
-        builder.seedDecls(from: statements)
+        try builder.seedDecls(from: statements)
         let lowered = try builder.convertStmts(statements)
         return (lowered, builder.exprTypes, builder.nextExprID)
     }
@@ -79,7 +79,7 @@ public enum LoweredASTBuilder {
         var unionVariants: [String: [String: [LilaStructField]]] = [:]
         var unionMethods: [String: [String: LilaType]] = [:]
         var functions: [String: LilaType] = [:]
-        var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
+        /// Lexical scope stack; `scopes[0]` holds globals and is never popped.
         var scopes: [[String: LilaType]] = [[:]]
         var currentSelfType: LilaType? = nil
 
@@ -185,11 +185,12 @@ public enum LoweredASTBuilder {
                         scopes[0][name] = env.eraseToRuntimeType(binding.type)
                     }
                 }
-                comptimeInvocationLiterals = env.comptimeInvocationLiterals
             }
         }
 
-        mutating func seedDecls(from stmts: [LilaStmt]) {
+        /// Seeds forward-declaration tables from every declaration in `stmts` (including nested
+        /// ones) so calls can resolve declarations that appear later in the program.
+        mutating func seedDecls(from stmts: [LilaStmt]) throws {
             struct Scanner: LilaASTVisitor {
                 var structFields: [String: [String: LilaType]] = [:]
                 var objectFields: [String: [String: LilaType]] = [:]
@@ -229,20 +230,25 @@ public enum LoweredASTBuilder {
                             )
                         }
                         return true
-                    default:
+                    case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+                         .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+                         .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+                         .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+                         .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                         .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
                         return true
                     }
                 }
             }
             var scanner = Scanner()
-            try? scanner.walk(stmts)
-            for (k, v) in scanner.structFields { structFields[k] = v }
-            for (k, v) in scanner.objectFields { objectFields[k] = v }
-            for (k, v) in scanner.objectMethods { objectMethods[k] = v }
-            for (k, v) in scanner.objectIsSynchronized { objectIsSynchronized[k] = v }
-            for (k, v) in scanner.unionVariants { unionVariants[k] = v }
-            for (k, v) in scanner.unionMethods { unionMethods[k] = v }
-            for (k, v) in scanner.functions { functions[k] = v }
+            try scanner.walk(stmts)
+            structFields.merge(scanner.structFields) { _, new in new }
+            objectFields.merge(scanner.objectFields) { _, new in new }
+            objectMethods.merge(scanner.objectMethods) { _, new in new }
+            objectIsSynchronized.merge(scanner.objectIsSynchronized) { _, new in new }
+            unionVariants.merge(scanner.unionVariants) { _, new in new }
+            unionMethods.merge(scanner.unionMethods) { _, new in new }
+            functions.merge(scanner.functions) { _, new in new }
         }
 
         private mutating func allocExpr(_ kind: LoweredExprKind, type: LilaType) -> LoweredExpr {
@@ -274,29 +280,51 @@ public enum LoweredASTBuilder {
         }
 
         private mutating func bindPattern(_ pattern: LilaPattern, subjectType: LilaType, borrowed: [String: LilaType]) {
-            var base = subjectType
-            while let pt = base.pointeeType { base = pt }
-            if case .localComposite(let inner) = base { base = inner }
             switch pattern {
             case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
                 break
             case .identifier(let n), .binding(let n), .mutableBinding(let n):
                 bindVar(n, type: borrowed[n] ?? subjectType)
             case .variant(let typeName, let variantName, let subs):
-                let uName: String? = {
-                    if let typeName { return typeName }
-                    switch base {
-                    case .custom(let n): return n
-                    case .generic: return LilaTypeChecker.mangleType(base)
-                    default: return nil
-                    }
-                }()
+                let uName = typeName ?? unwrappedNominalName(of: subjectType)
                 let fieldTypes = uName.flatMap { unionVariants[$0]?[variantName] } ?? []
                 for (idx, sub) in subs.enumerated() {
                     let subType = idx < fieldTypes.count ? fieldTypes[idx].type : .void
                     bindPattern(sub, subjectType: subType, borrowed: borrowed)
                 }
             }
+        }
+
+        private struct ScopeBinding {
+            let name: String
+            let type: LilaType
+        }
+
+        /// Converts `stmts` inside a fresh lexical scope after binding `bindings`.
+        /// Always pops the scope, even when conversion throws, so sibling branches
+        /// never observe a leaked scope frame.
+        private mutating func convertScopedStmts(
+            _ stmts: [LilaStmt],
+            bindings: [ScopeBinding] = []
+        ) throws -> [LoweredStmt] {
+            pushScope()
+            defer { popScope() }
+            for binding in bindings {
+                bindVar(binding.name, type: binding.type)
+            }
+            return try convertStmts(stmts)
+        }
+
+        /// Converts a function-like body with `currentSelfType` temporarily replaced.
+        private mutating func convertFunctionBody(
+            _ body: [LilaStmt],
+            bindings: [ScopeBinding],
+            selfType: LilaType?
+        ) throws -> [LoweredStmt] {
+            let savedSelf = currentSelfType
+            currentSelfType = selfType
+            defer { currentSelfType = savedSelf }
+            return try convertScopedStmts(body, bindings: bindings)
         }
 
         private func unwrappedNominalName(of type: LilaType) -> String? {
@@ -345,56 +373,31 @@ public enum LoweredASTBuilder {
 
             case .ifElse(let cond, let thenBranch, let elseBranch, _):
                 let loweredCond = try convertExpr(cond)
-                pushScope()
-                let loweredThen = try convertStmts(thenBranch)
-                popScope()
-                let loweredElse: [LoweredStmt]?
-                if let elseBranch {
-                    pushScope()
-                    loweredElse = try convertStmts(elseBranch)
-                    popScope()
-                } else {
-                    loweredElse = nil
-                }
+                let loweredThen = try convertScopedStmts(thenBranch)
+                let loweredElse = try elseBranch.map { try convertScopedStmts($0) }
                 return .ifElse(cond: loweredCond, thenBranch: loweredThen, elseBranch: loweredElse)
 
             case .whileLoop(let cond, let body):
                 let loweredCond = try convertExpr(cond)
-                pushScope()
-                let loweredBody = try convertStmts(body)
-                popScope()
+                let loweredBody = try convertScopedStmts(body)
                 return .whileLoop(cond: loweredCond, body: loweredBody)
 
             case .forLoop(let varName, let start, let end, let body):
-                let loweredStart = try convertExpr(start)
-                let loweredEnd = try convertExpr(end)
-                let loopType = exprTypes[loweredStart.id] ?? .int64
-                pushScope()
-                bindVar(varName, type: loopType)
-                let loweredBody = try convertStmts(body)
-                popScope()
-                return .forRangeLoop(
+                return try convertForRangeLoop(
                     varName: varName,
-                    start: loweredStart,
-                    end: loweredEnd,
+                    start: start,
+                    end: end,
                     isInclusive: true,
-                    body: loweredBody
+                    body: body
                 )
 
             case .forRangeLoop(let varName, let start, let end, let isInclusive, let body):
-                let loweredStart = try convertExpr(start)
-                let loweredEnd = try convertExpr(end)
-                let loopType = exprTypes[loweredStart.id] ?? .int64
-                pushScope()
-                bindVar(varName, type: loopType)
-                let loweredBody = try convertStmts(body)
-                popScope()
-                return .forRangeLoop(
+                return try convertForRangeLoop(
                     varName: varName,
-                    start: loweredStart,
-                    end: loweredEnd,
+                    start: start,
+                    end: end,
                     isInclusive: isInclusive,
-                    body: loweredBody
+                    body: body
                 )
 
             case .breakStmt:
@@ -404,202 +407,73 @@ public enum LoweredASTBuilder {
                 return .continueStmt
 
             case .funcDecl(let vis, let ann, let isComptime, let name, let typeParams, let params, let returnType, _, let body, let whereDecls):
-                guard typeParams.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered generic function '\(name)'")
-                }
-                guard whereDecls.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on function '\(name)'")
-                }
-                let fnType = LilaType.function(
-                    params: params.map(\.type),
-                    returnType: returnType,
-                    effects: ann.effectiveEffects(default: name == "main" ? .all : .outside),
-                    isPure: ann.isPure
-                )
-                bindVar(name, type: fnType)
-                functions[name] = fnType
-                let savedSelf = currentSelfType
-                currentSelfType = nil
-                pushScope()
-                for p in params {
-                    bindVar(p.name, type: p.type)
-                }
-                let loweredBody = try convertStmts(body)
-                popScope()
-                currentSelfType = savedSelf
-                return .funcDecl(
+                return try convertFuncDecl(
                     visibility: vis,
                     annotations: ann,
                     isComptime: isComptime,
                     name: name,
+                    typeParams: typeParams,
                     params: params,
                     returnType: returnType,
-                    body: loweredBody
+                    body: body,
+                    whereDecls: whereDecls
                 )
 
             case .returnStmt(let expr):
                 return .returnStmt(try expr.map { try convertExpr($0) })
 
             case .block(let body):
-                pushScope()
-                let loweredBody = try convertStmts(body)
-                popScope()
-                return .block(loweredBody)
+                return .block(try convertScopedStmts(body))
 
             case .comptimeBlock(let body):
                 guard allowComptimeNodes else {
                     throw LilaIRLowererError.unsupportedConstruct("unlowered statement '\(stmt)'")
                 }
-                pushScope()
-                let loweredBody = try convertStmts(body)
-                popScope()
-                return .comptimeBlock(loweredBody)
+                return .comptimeBlock(try convertScopedStmts(body))
 
             case .structDecl(let vis, let isLocal, let name, let typeParams, _, let fields, let deinitBody):
-                guard typeParams.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered generic struct '\(name)'")
-                }
-                structFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
-                let loweredDeinit: [LoweredStmt]?
-                if let deinitBody {
-                    let savedSelf = currentSelfType
-                    currentSelfType = .custom(name)
-                    pushScope()
-                    for f in fields {
-                        bindVar(f.name, type: f.type)
-                    }
-                    loweredDeinit = try convertStmts(deinitBody)
-                    popScope()
-                    currentSelfType = savedSelf
-                } else {
-                    loweredDeinit = nil
-                }
-                return .structDecl(
+                return try convertStructDecl(
                     visibility: vis,
                     isLocal: isLocal,
                     name: name,
+                    typeParams: typeParams,
                     fields: fields,
-                    deinitBody: loweredDeinit
+                    deinitBody: deinitBody
                 )
 
             case .unionDecl(let vis, let ann, let name, let typeParams, _, let variants, _, let methods, let operators):
-                guard typeParams.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered generic union '\(name)'")
-                }
-                guard operators.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered operators on union '\(name)'")
-                }
-                unionVariants[name] = Dictionary(uniqueKeysWithValues: variants.map { ($0.name, $0.fields) })
-                unionMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
-                let savedSelf = currentSelfType
-                currentSelfType = .custom(name)
-                let loweredMethods = try methods.map { try convertObjectMethod($0) }
-                currentSelfType = savedSelf
-                return .unionDecl(
+                return try convertUnionDecl(
                     visibility: vis,
                     annotations: ann,
                     name: name,
+                    typeParams: typeParams,
                     variants: variants,
-                    methods: loweredMethods
+                    methods: methods,
+                    operators: operators
                 )
 
             case .objectDecl(
                 let vis, let ann, let isSync, let isIso, let isLocal, let name, let typeParams, _, _,
                 let fields, let initializer, let deinitDecl, let methods, let operators, let whereDecls
             ):
-                guard typeParams.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered generic object '\(name)'")
-                }
-                guard operators.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered operators on object '\(name)'")
-                }
-                guard whereDecls.isEmpty else {
-                    throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on object '\(name)'")
-                }
-                objectFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
-                objectMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
-                objectIsSynchronized[name] = isSync
-
-                let savedSelf = currentSelfType
-                currentSelfType = isSync ? .pointer(.sync(isMutable: true), .custom(name)) : .custom(name)
-                let loweredFields = try fields.map { f -> LoweredObjectField in
-                    let loweredDef = try f.defaultValue.map { try convertExpr($0) }
-                    return LoweredObjectField(
-                        visibility: f.visibility,
-                        isMutable: f.isMutable,
-                        name: f.name,
-                        type: f.type,
-                        defaultValue: loweredDef,
-                        docComment: f.docComment
-                    )
-                }
-                let loweredInit: LoweredObjectInit?
-                if let initializer {
-                    guard initializer.whereDecls.isEmpty else {
-                        throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on '\(name).init'")
-                    }
-                    pushScope()
-                    for p in initializer.params {
-                        bindVar(p.name, type: p.type)
-                    }
-                    let initBody = try convertStmts(initializer.body)
-                    popScope()
-                    loweredInit = LoweredObjectInit(
-                        annotations: initializer.annotations,
-                        visibility: initializer.visibility,
-                        params: initializer.params,
-                        body: initBody,
-                        docComment: initializer.docComment
-                    )
-                } else {
-                    loweredInit = nil
-                }
-                let loweredDeinit: LoweredObjectDeinit?
-                if let deinitDecl {
-                    guard deinitDecl.whereDecls.isEmpty else {
-                        throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on '\(name).deinit'")
-                    }
-                    pushScope()
-                    let deinitBody = try convertStmts(deinitDecl.body)
-                    popScope()
-                    loweredDeinit = LoweredObjectDeinit(annotations: deinitDecl.annotations, body: deinitBody)
-                } else {
-                    loweredDeinit = nil
-                }
-                let loweredMethods = try methods.map { try convertObjectMethod($0) }
-                currentSelfType = savedSelf
-                return .objectDecl(
+                return try convertObjectDecl(
                     visibility: vis,
                     annotations: ann,
                     isSynchronized: isSync,
                     isIsolated: isIso,
                     isLocal: isLocal,
                     name: name,
-                    fields: loweredFields,
-                    initializer: loweredInit,
-                    deinitDecl: loweredDeinit,
-                    methods: loweredMethods
+                    typeParams: typeParams,
+                    fields: fields,
+                    initializer: initializer,
+                    deinitDecl: deinitDecl,
+                    methods: methods,
+                    operators: operators,
+                    whereDecls: whereDecls
                 )
 
             case .matchStmt(let subject, let arms):
-                let loweredSubject = try convertExpr(subject)
-                let subjectType = exprTypes[loweredSubject.id] ?? .void
-                var loweredArms: [LoweredMatchArm] = []
-                loweredArms.reserveCapacity(arms.count)
-                for arm in arms {
-                    pushScope()
-                    bindPattern(arm.pattern, subjectType: subjectType, borrowed: arm.borrowedBindings)
-                    let loweredGuard = try arm.guardExpr.map { try convertExpr($0) }
-                    let loweredBody = try convertStmts(arm.body)
-                    popScope()
-                    loweredArms.append(LoweredMatchArm(
-                        pattern: arm.pattern,
-                        guardExpr: loweredGuard,
-                        body: loweredBody,
-                        borrowedBindings: arm.borrowedBindings
-                    ))
-                }
-                return .matchStmt(subject: loweredSubject, arms: loweredArms)
+                return try convertMatchStmt(subject: subject, arms: arms)
 
             case .expr(let expr):
                 return .expr(try convertExpr(expr))
@@ -611,16 +485,246 @@ public enum LoweredASTBuilder {
             }
         }
 
+        private mutating func convertForRangeLoop(
+            varName: String,
+            start: LilaExpr,
+            end: LilaExpr,
+            isInclusive: Bool,
+            body: [LilaStmt]
+        ) throws -> LoweredStmt {
+            let loweredStart = try convertExpr(start)
+            let loweredEnd = try convertExpr(end)
+            let loopType = exprTypes[loweredStart.id] ?? .int64
+            let loweredBody = try convertScopedStmts(
+                body,
+                bindings: [ScopeBinding(name: varName, type: loopType)]
+            )
+            return .forRangeLoop(
+                varName: varName,
+                start: loweredStart,
+                end: loweredEnd,
+                isInclusive: isInclusive,
+                body: loweredBody
+            )
+        }
+
+        private mutating func convertFuncDecl(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            isComptime: Bool,
+            name: String,
+            typeParams: [LilaTypeParam],
+            params: [LilaParam],
+            returnType: LilaType,
+            body: [LilaStmt],
+            whereDecls: [LilaStmt]
+        ) throws -> LoweredStmt {
+            guard typeParams.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered generic function '\(name)'")
+            }
+            guard whereDecls.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on function '\(name)'")
+            }
+            let fnType = LilaType.function(
+                params: params.map(\.type),
+                returnType: returnType,
+                effects: annotations.effectiveEffects(default: name == "main" ? .all : .outside),
+                isPure: annotations.isPure
+            )
+            bindVar(name, type: fnType)
+            functions[name] = fnType
+            let loweredBody = try convertFunctionBody(
+                body,
+                bindings: params.map { ScopeBinding(name: $0.name, type: $0.type) },
+                selfType: nil
+            )
+            return .funcDecl(
+                visibility: visibility,
+                annotations: annotations,
+                isComptime: isComptime,
+                name: name,
+                params: params,
+                returnType: returnType,
+                body: loweredBody
+            )
+        }
+
+        private mutating func convertStructDecl(
+            visibility: LilaVisibility,
+            isLocal: Bool,
+            name: String,
+            typeParams: [LilaTypeParam],
+            fields: [LilaStructField],
+            deinitBody: [LilaStmt]?
+        ) throws -> LoweredStmt {
+            guard typeParams.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered generic struct '\(name)'")
+            }
+            structFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
+            let loweredDeinit = try deinitBody.map { body in
+                let fieldBindings = fields.map { ScopeBinding(name: $0.name, type: $0.type) }
+                return try convertFunctionBody(body, bindings: fieldBindings, selfType: .custom(name))
+            }
+            return .structDecl(
+                visibility: visibility,
+                isLocal: isLocal,
+                name: name,
+                fields: fields,
+                deinitBody: loweredDeinit
+            )
+        }
+
+        private mutating func convertUnionDecl(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            name: String,
+            typeParams: [LilaTypeParam],
+            variants: [LilaUnionVariant],
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl]
+        ) throws -> LoweredStmt {
+            guard typeParams.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered generic union '\(name)'")
+            }
+            guard operators.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered operators on union '\(name)'")
+            }
+            unionVariants[name] = Dictionary(uniqueKeysWithValues: variants.map { ($0.name, $0.fields) })
+            unionMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
+            let loweredMethods = try convertMethodsWithSelf(methods, selfType: .custom(name))
+            return .unionDecl(
+                visibility: visibility,
+                annotations: annotations,
+                name: name,
+                variants: variants,
+                methods: loweredMethods
+            )
+        }
+
+        private mutating func convertObjectDecl(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            isSynchronized: Bool,
+            isIsolated: Bool,
+            isLocal: Bool,
+            name: String,
+            typeParams: [LilaTypeParam],
+            fields: [LilaObjectField],
+            initializer: LilaObjectInit?,
+            deinitDecl: LilaObjectDeinit?,
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl],
+            whereDecls: [LilaStmt]
+        ) throws -> LoweredStmt {
+            guard typeParams.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered generic object '\(name)'")
+            }
+            guard operators.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered operators on object '\(name)'")
+            }
+            guard whereDecls.isEmpty else {
+                throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on object '\(name)'")
+            }
+            objectFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
+            objectMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
+            objectIsSynchronized[name] = isSynchronized
+
+            let savedSelf = currentSelfType
+            currentSelfType = isSynchronized ? .pointer(.sync(isMutable: true), .custom(name)) : .custom(name)
+            defer { currentSelfType = savedSelf }
+
+            let loweredFields = try fields.map { f -> LoweredObjectField in
+                let loweredDef = try f.defaultValue.map { try convertExpr($0) }
+                return LoweredObjectField(
+                    visibility: f.visibility,
+                    isMutable: f.isMutable,
+                    name: f.name,
+                    type: f.type,
+                    defaultValue: loweredDef,
+                    docComment: f.docComment
+                )
+            }
+            let loweredInit = try initializer.map { initializer -> LoweredObjectInit in
+                guard initializer.whereDecls.isEmpty else {
+                    throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on '\(name).init'")
+                }
+                let initBody = try convertScopedStmts(
+                    initializer.body,
+                    bindings: initializer.params.map { ScopeBinding(name: $0.name, type: $0.type) }
+                )
+                return LoweredObjectInit(
+                    annotations: initializer.annotations,
+                    visibility: initializer.visibility,
+                    params: initializer.params,
+                    body: initBody,
+                    docComment: initializer.docComment
+                )
+            }
+            let loweredDeinit = try deinitDecl.map { deinitDecl -> LoweredObjectDeinit in
+                guard deinitDecl.whereDecls.isEmpty else {
+                    throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on '\(name).deinit'")
+                }
+                let deinitBody = try convertScopedStmts(deinitDecl.body)
+                return LoweredObjectDeinit(annotations: deinitDecl.annotations, body: deinitBody)
+            }
+            let loweredMethods = try methods.map { try convertObjectMethod($0) }
+            return .objectDecl(
+                visibility: visibility,
+                annotations: annotations,
+                isSynchronized: isSynchronized,
+                isIsolated: isIsolated,
+                isLocal: isLocal,
+                name: name,
+                fields: loweredFields,
+                initializer: loweredInit,
+                deinitDecl: loweredDeinit,
+                methods: loweredMethods
+            )
+        }
+
+        private mutating func convertMatchStmt(subject: LilaExpr, arms: [LilaMatchArm]) throws -> LoweredStmt {
+            let loweredSubject = try convertExpr(subject)
+            let subjectType = exprTypes[loweredSubject.id] ?? .void
+            var loweredArms: [LoweredMatchArm] = []
+            loweredArms.reserveCapacity(arms.count)
+            for arm in arms {
+                loweredArms.append(try convertMatchArm(arm, subjectType: subjectType))
+            }
+            return .matchStmt(subject: loweredSubject, arms: loweredArms)
+        }
+
+        private mutating func convertMatchArm(_ arm: LilaMatchArm, subjectType: LilaType) throws -> LoweredMatchArm {
+            pushScope()
+            defer { popScope() }
+            bindPattern(arm.pattern, subjectType: subjectType, borrowed: arm.borrowedBindings)
+            let loweredGuard = try arm.guardExpr.map { try convertExpr($0) }
+            let loweredBody = try convertStmts(arm.body)
+            return LoweredMatchArm(
+                pattern: arm.pattern,
+                guardExpr: loweredGuard,
+                body: loweredBody,
+                borrowedBindings: arm.borrowedBindings
+            )
+        }
+
+        private mutating func convertMethodsWithSelf(
+            _ methods: [LilaObjectMethod],
+            selfType: LilaType?
+        ) throws -> [LoweredObjectMethod] {
+            let savedSelf = currentSelfType
+            currentSelfType = selfType
+            defer { currentSelfType = savedSelf }
+            return try methods.map { try convertObjectMethod($0) }
+        }
+
         private mutating func convertObjectMethod(_ method: LilaObjectMethod) throws -> LoweredObjectMethod {
             guard method.whereDecls.isEmpty else {
                 throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on method '\(method.name)'")
             }
-            pushScope()
-            for p in method.params {
-                bindVar(p.name, type: p.type)
-            }
-            let body = try convertStmts(method.body)
-            popScope()
+            let body = try convertScopedStmts(
+                method.body,
+                bindings: method.params.map { ScopeBinding(name: $0.name, type: $0.type) }
+            )
             return LoweredObjectMethod(
                 annotations: method.annotations,
                 visibility: method.visibility,
@@ -693,28 +797,15 @@ public enum LoweredASTBuilder {
                     resType = .bool
                 case .concat:
                     resType = .string
-                default:
+                case .add, .subtract, .multiply, .divide, .intDivide, .intModulo,
+                     .bitAnd, .bitOr, .bitXor, .shl, .shr:
                     resType = exprTypes[loweredLhs.id] ?? .void
                 }
                 return allocExpr(.binary(op: op, lhs: loweredLhs, rhs: loweredRhs), type: resType)
 
             case .call(let name, let args):
-                let loweredArgs = try args.map {
-                    LoweredCallArg(label: $0.label, marker: $0.marker, expr: try convertExpr($0.expr))
-                }
-                let resType: LilaType
-                if structFields[name] != nil {
-                    resType = .custom(name)
-                } else if objectFields[name] != nil {
-                    resType = (objectIsSynchronized[name] == true)
-                        ? .pointer(.sync(isMutable: true), .custom(name))
-                        : .custom(name)
-                } else if case .function(_, let ret, _, _) = (lookupVar(name) ?? functions[name]) {
-                    resType = ret
-                } else {
-                    resType = .void
-                }
-                return allocExpr(.call(name: name, args: loweredArgs), type: resType)
+                let loweredArgs = try convertCallArgs(args)
+                return allocExpr(.call(name: name, args: loweredArgs), type: callResultType(forCallee: name))
 
             case .memberAccess(let target, let member):
                 let loweredTarget = try convertExpr(target)
@@ -729,33 +820,16 @@ public enum LoweredASTBuilder {
 
             case .methodCall(let target, let method, let args):
                 let loweredTarget = try convertExpr(target)
-                let loweredArgs = try args.map {
-                    LoweredCallArg(label: $0.label, marker: $0.marker, expr: try convertExpr($0.expr))
-                }
+                let loweredArgs = try convertCallArgs(args)
                 let targetType = exprTypes[loweredTarget.id] ?? .void
-                let resType: LilaType
-                if case .reflectDescriptor = targetType {
-                    resType = reflectMethodType(method)
-                } else if let typeName = unwrappedNominalName(of: targetType) {
-                    if let mRet = objectMethods[typeName]?[method] ?? unionMethods[typeName]?[method] {
-                        resType = mRet
-                    } else if (method == "isSome" || method == "isNone"),
-                              let variants = unionVariants[typeName],
-                              variants["Some"] != nil && variants["None"] != nil {
-                        resType = .bool
-                    } else {
-                        resType = .void
-                    }
-                } else {
-                    resType = .void
-                }
-                return allocExpr(.methodCall(target: loweredTarget, method: method, args: loweredArgs), type: resType)
+                return allocExpr(
+                    .methodCall(target: loweredTarget, method: method, args: loweredArgs),
+                    type: methodCallResultType(targetType: targetType, method: method)
+                )
 
             case .callValue(let callee, let args):
                 let loweredCallee = try convertExpr(callee)
-                let loweredArgs = try args.map {
-                    LoweredCallArg(label: $0.label, marker: $0.marker, expr: try convertExpr($0.expr))
-                }
+                let loweredArgs = try convertCallArgs(args)
                 let rawCalleeType = exprTypes[loweredCallee.id] ?? .void
                 let fnType = rawCalleeType.pointeeType ?? rawCalleeType
                 let resType: LilaType
@@ -767,9 +841,7 @@ public enum LoweredASTBuilder {
                 return allocExpr(.callValue(callee: loweredCallee, args: loweredArgs), type: resType)
 
             case .constructUnion(let typeName, let variant, let args):
-                let loweredArgs = try args.map {
-                    LoweredCallArg(label: $0.label, marker: $0.marker, expr: try convertExpr($0.expr))
-                }
+                let loweredArgs = try convertCallArgs(args)
                 return allocExpr(
                     .constructUnion(typeName: typeName, variant: variant, args: loweredArgs),
                     type: .custom(typeName)
@@ -862,44 +934,13 @@ public enum LoweredASTBuilder {
                 return allocExpr(.tryExpr(loweredInner, targetResultType: targetResultType), type: okType)
 
             case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
-                var loweredCaps: [LoweredClosureCapture] = []
-                loweredCaps.reserveCapacity(captures.count)
-                for cap in captures {
-                    loweredCaps.append(LoweredClosureCapture(
-                        name: cap.name,
-                        type: cap.type,
-                        initExpr: try convertExpr(cap.initExpr),
-                        isOwnedMove: cap.isOwnedMove
-                    ))
-                }
-                let savedSelf = currentSelfType
-                currentSelfType = nil
-                pushScope()
-                for cap in captures {
-                    bindVar(cap.name, type: cap.type)
-                }
-                for p in params {
-                    bindVar(p.name, type: p.type)
-                }
-                let loweredBody = try convertStmts(body)
-                popScope()
-                currentSelfType = savedSelf
-                let fnType = LilaType.function(
-                    params: params.map(\.type),
+                return try convertLoweredClosure(
+                    name: name,
+                    annotations: ann,
+                    captures: captures,
+                    params: params,
                     returnType: ret,
-                    effects: ann.effectiveEffects(default: .outside),
-                    isPure: ann.isPure
-                )
-                return allocExpr(
-                    .loweredClosure(
-                        name: name,
-                        annotations: ann,
-                        captures: loweredCaps,
-                        params: params,
-                        returnType: ret,
-                        body: loweredBody
-                    ),
-                    type: fnType
+                    body: body
                 )
 
             case .optionalTake(let target, let unionType):
@@ -913,6 +954,89 @@ public enum LoweredASTBuilder {
                  .genericCall, .qualifiedVariant, .variantCandidates, .invocation:
                 throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
             }
+        }
+
+        /// Lowers call arguments left-to-right; `map` preserves source evaluation order
+        /// so allocated `LoweredExprID`s stay deterministic.
+        private mutating func convertCallArgs(_ args: [LilaCallArg]) throws -> [LoweredCallArg] {
+            try args.map {
+                LoweredCallArg(label: $0.label, marker: $0.marker, expr: try convertExpr($0.expr))
+            }
+        }
+
+        private mutating func convertLoweredClosure(
+            name: String,
+            annotations: LilaAnnotations,
+            captures: [LilaLoweredCapture],
+            params: [LilaParam],
+            returnType: LilaType,
+            body: [LilaStmt]
+        ) throws -> LoweredExpr {
+            var loweredCaps: [LoweredClosureCapture] = []
+            loweredCaps.reserveCapacity(captures.count)
+            for cap in captures {
+                loweredCaps.append(LoweredClosureCapture(
+                    name: cap.name,
+                    type: cap.type,
+                    initExpr: try convertExpr(cap.initExpr),
+                    isOwnedMove: cap.isOwnedMove
+                ))
+            }
+            var bindings = captures.map { ScopeBinding(name: $0.name, type: $0.type) }
+            bindings.append(contentsOf: params.map { ScopeBinding(name: $0.name, type: $0.type) })
+            let loweredBody = try convertFunctionBody(body, bindings: bindings, selfType: nil)
+            let fnType = LilaType.function(
+                params: params.map(\.type),
+                returnType: returnType,
+                effects: annotations.effectiveEffects(default: .outside),
+                isPure: annotations.isPure
+            )
+            return allocExpr(
+                .loweredClosure(
+                    name: name,
+                    annotations: annotations,
+                    captures: loweredCaps,
+                    params: params,
+                    returnType: returnType,
+                    body: loweredBody
+                ),
+                type: fnType
+            )
+        }
+
+        private func callResultType(forCallee name: String) -> LilaType {
+            if structFields[name] != nil {
+                return .custom(name)
+            }
+            if objectFields[name] != nil {
+                return objectIsSynchronized[name] == true
+                    ? .pointer(.sync(isMutable: true), .custom(name))
+                    : .custom(name)
+            }
+            if case .function(_, let ret, _, _) = (lookupVar(name) ?? functions[name]) {
+                return ret
+            }
+            return .void
+        }
+
+        private func methodCallResultType(targetType: LilaType, method: String) -> LilaType {
+            if case .reflectDescriptor = targetType {
+                return reflectMethodType(method)
+            }
+            guard let typeName = unwrappedNominalName(of: targetType) else {
+                return .void
+            }
+            if let mRet = objectMethods[typeName]?[method] ?? unionMethods[typeName]?[method] {
+                return mRet
+            }
+            // Tag-only Optional probes bypass the union method table for non-copyable payloads
+            // (see docs/CODE_HEALTH.md #3).
+            if method == "isSome" || method == "isNone",
+               let variants = unionVariants[typeName],
+               variants["Some"] != nil, variants["None"] != nil {
+                return .bool
+            }
+            return .void
         }
 
         private func intrinsicReturnType(name: String, typeArgs: [LilaType]) -> LilaType {

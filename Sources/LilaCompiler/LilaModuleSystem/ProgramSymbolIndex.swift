@@ -29,6 +29,8 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
                 modByPrefix[node.canonicalPrefix] = node.id
             }
             pathsByID[node.id] = node.path
+            // `reexportedDecls` only re-aliases entries already owned by their source modules,
+            // so primary and fileprivate tables are the complete set of canonical declarations.
             for (_, entry) in node.declarations {
                 decls[entry.canonicalName] = entry
             }
@@ -81,8 +83,15 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
     }
 
     public func allPublicOrPrivateVisibilityEntries() -> [(canonicalName: String, info: DeclVisibilityInfo)] {
-        visibilityByCanonical.compactMap { key, info in
-            (info.visibility == .public || info.visibility == .private) ? (key, info) : nil
+        var entries: [(canonicalName: String, info: DeclVisibilityInfo)] = []
+        entries.reserveCapacity(visibilityByCanonical.count)
+        for (canonicalName, info) in visibilityByCanonical {
+            guard info.visibility == .public || info.visibility == .private else { continue }
+            entries.append((canonicalName: canonicalName, info: info))
         }
+        // Callers validate signatures in order and throw on the first violation, so sort to keep
+        // diagnostics deterministic instead of dictionary-hash-order dependent.
+        entries.sort { $0.canonicalName < $1.canonicalName }
+        return entries
     }
 }

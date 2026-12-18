@@ -21,17 +21,17 @@ struct SelfContext {
 final class FunctionLowerer {
     unowned let lowerer: LilaIRLowerer
     let funcID: IRFuncID
-    let params: [LilaParam]
+    private let params: [LilaParam]
     let returnType: LilaType
     let selfContext: SelfContext?
-    let captures: [CaptureDescriptor]
-    let comptimeInvParams: [String: InvocationDescriptor]
-    let selfClosureName: String?
+    private let captures: [CaptureDescriptor]
+    private let comptimeInvParams: [String: InvocationDescriptor]
+    private let selfClosureName: String?
 
-    var blocks: [IRBasicBlock] = []
-    var currentBlockID: IRBlockID = 0
-    var locals: [IRLocal] = []
-    var paramRegs: [IRReg] = []
+    private var blocks: [IRBasicBlock] = []
+    private var currentBlockID: IRBlockID = 0
+    private var locals: [IRLocal] = []
+    private var paramRegs: [IRReg] = []
     var selfReg: IRReg? = nil
     var captureRegByKey: [CaptureKey: IRReg] = [:]
 
@@ -64,7 +64,7 @@ final class FunctionLowerer {
 
     var scopeStack: [ScopeFrame] = []
     var loopStack: [LoopContext] = []
-    var stmtTempStack: [[IRReg]] = []
+    private var stmtTempStack: [[IRReg]] = []
     var activePartialTemps: [IRReg] = []
     var heldMonitors: [IRReg] = []
     var capturedKeys: Set<CaptureKey> = []
@@ -98,7 +98,9 @@ final class FunctionLowerer {
     }
 
     // Fresh `IRBasicBlock` instances initialize with `.unreachable`, which serves as
-    // the "not yet terminated" sentinel during lowering.
+    // the "not yet terminated" sentinel during lowering. Explicit `.unreachable` merge
+    // blocks (all branches/arms exited) are indistinguishable from fresh blocks here and
+    // are therefore treated as open as well; see docs/CODE_HEALTH.md #9.
     var isCurrentBlockTerminated: Bool {
         if case .unreachable = blocks[currentBlockID].terminator {
             return false
@@ -156,11 +158,11 @@ final class FunctionLowerer {
     func lowerInteractiveBody(_ stmts: [LoweredStmt], initGlobalIDs: [IRGlobalID] = []) throws {
         try setupPrologue(body: stmts)
         for gid in initGlobalIDs {
-            if let initFn = lowerer.module.globals[gid].initFunc {
-                let valReg = allocReg(type: lowerer.module.globals[gid].irType)
-                emit(.callDirect(dst: valReg, funcID: initFn, args: []))
-                emit(.storeGlobal(globalID: gid, src: valReg))
-            }
+            let global = lowerer.module.globals[gid]
+            guard let initFn = global.initFunc else { continue }
+            let valReg = allocReg(type: global.irType)
+            emit(.callDirect(dst: valReg, funcID: initFn, args: []))
+            emit(.storeGlobal(globalID: gid, src: valReg))
         }
         var lastExprReg: IRReg? = nil
         for (idx, stmt) in stmts.enumerated() {
@@ -186,13 +188,13 @@ final class FunctionLowerer {
         finish()
     }
 
-    func finish() {
+    private func finish() {
         lowerer.module.functions[funcID].paramRegs = (selfReg.map { [$0] } ?? []) + paramRegs
         lowerer.module.functions[funcID].locals = locals
         lowerer.module.functions[funcID].blocks = blocks
     }
 
-    func setupPrologue(body: [LoweredStmt]) throws {
+    private func setupPrologue(body: [LoweredStmt]) throws {
         let analysis = try CaptureAnalyzer.analyze(params: params, body: body)
         self.capturedKeys = analysis.capturedKeys
         self.capturesByNestedFuncIndex = analysis.capturesByNestedFuncIndex
@@ -258,6 +260,7 @@ final class FunctionLowerer {
             paramRegs.append(pReg)
 
             // If this param is captured by a nested function, box it into a capture cell.
+            // Params live in the depth-1 parameter scope frame, matching `CaptureVisitor`.
             let capKey = CaptureKey(scopeDepth: 1, name: p.name)
             let isCap = capturedKeys.contains(capKey)
             let storageReg: IRReg
@@ -271,14 +274,7 @@ final class FunctionLowerer {
 
             let passMode = lowerer.module.paramPassMode(for: p)
             let needsDrop = !isCap && passMode.calleeOwnsParameter && lowerer.module.typeNeedsDrop(p.type)
-            let flagReg: IRReg?
-            if needsDrop {
-                let f = allocReg(name: "\(p.name)_moved", type: .bool, isMoveFlag: true)
-                emit(.initMoveFlag(flag: f, isMoved: false))
-                flagReg = f
-            } else {
-                flagReg = nil
-            }
+            let flagReg: IRReg? = needsDrop ? emitMoveFlag(name: p.name) : nil
             paramScope.vars.append(VarSlot(
                 name: p.name,
                 lilaType: p.type,
@@ -291,8 +287,18 @@ final class FunctionLowerer {
         }
     }
 
+    /// Allocates a move flag initialized live (not moved). Scope cleanup uses `dropIfLive`
+    /// against this flag so a value transferred by `take` is not dropped twice.
+    private func emitMoveFlag(name: String) -> IRReg {
+        let flag = allocReg(name: "\(name)_moved", type: .bool, isMoveFlag: true)
+        emit(.initMoveFlag(flag: flag, isMoved: false))
+        return flag
+    }
+
     private func setupComptimeInvParams(into paramScope: inout ScopeFrame) {
-        for (pName, desc) in comptimeInvParams {
+        // Sort keys so register allocation and emitted `load_const` instructions are
+        // deterministic regardless of Dictionary hashing order.
+        for (pName, desc) in comptimeInvParams.sorted(by: { $0.key < $1.key }) {
             let infoReg = allocReg(name: pName, type: .invocationInfo)
             emit(.loadConst(dst: infoReg, value: .invocationInfo(desc)))
             let existingIdx = paramScope.vars.firstIndex(where: { $0.name == pName })
@@ -449,13 +455,7 @@ final class FunctionLowerer {
                 emit(.copy(dst: slot, src: valueReg))
                 storageReg = slot
             }
-            if effectiveNeedsDrop {
-                let f = allocReg(name: "\(name)_moved", type: .bool, isMoveFlag: true)
-                emit(.initMoveFlag(flag: f, isMoved: false))
-                flagReg = f
-            } else {
-                flagReg = nil
-            }
+            flagReg = effectiveNeedsDrop ? emitMoveFlag(name: name) : nil
         }
         scopeStack[scopeStack.count - 1].vars.append(VarSlot(
             name: name,

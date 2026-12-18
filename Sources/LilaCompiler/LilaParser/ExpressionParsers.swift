@@ -7,7 +7,7 @@ import Parsing
 
 // MARK: - Expressions
 
-func parseCapturePath(_ input: inout Substring) throws -> [String] {
+private func parseCapturePath(_ input: inout Substring) throws -> [String] {
     var segments: [String] = []
     if let (w, afterW) = LilaLexicon.peekWord(input), w == "self" {
         segments.append("self")
@@ -69,7 +69,7 @@ struct CaptureListParser: Parser {
     }
 }
 
-func parseClosureExpr(
+private func parseClosureExpr(
     annotations: LilaAnnotations,
     multiline: Bool,
     input: inout Substring
@@ -81,6 +81,7 @@ func parseClosureExpr(
     }
     let params = try ParamListParser(allowInferredTypes: true).parse(&input)
     let (retType, hasExplicitRet) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: true)
+    let returnType: LilaType? = hasExplicitRet ? retType : nil
     var bodyProbe = input
     try Spaces(includesLineBreaks: multiline).parse(&bodyProbe)
     if bodyProbe.first == "=" && !bodyProbe.hasPrefix("==") {
@@ -91,7 +92,7 @@ func parseClosureExpr(
             annotations: annotations,
             captures: captures,
             params: params,
-            returnType: hasExplicitRet ? retType : nil,
+            returnType: returnType,
             isSingleExprBody: true,
             body: [.returnStmt(bodyExpr)]
         )
@@ -102,14 +103,14 @@ func parseClosureExpr(
         annotations: annotations,
         captures: captures,
         params: params,
-        returnType: hasExplicitRet ? retType : nil,
+        returnType: returnType,
         isSingleExprBody: false,
         body: body
     )
 }
 
 /// Primary atomic expressions: literals, variables, and parenthesized expressions.
-struct AtomicParser: Parser {
+private struct AtomicParser: Parser {
     var multiline = false
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
@@ -192,7 +193,7 @@ struct AtomicParser: Parser {
 }
 
 /// Call arguments inside `( ... )`. Supports both labeled `name: expr` and positional `expr`.
-struct CallArgsParser: Parser {
+private struct CallArgsParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaCallArg] {
         try parseDelimitedList(
             &input,
@@ -232,7 +233,7 @@ struct CallArgsParser: Parser {
 }
 
 /// Postfix operators: member access `.field`, generic calls `<T>(...)`, and calls `(...)`.
-struct PostfixParser: Parser {
+private struct PostfixParser: Parser {
     var multiline = false
 
     private static func looksLikePostfixGenericArgs(_ input: Substring) -> Bool {
@@ -320,6 +321,7 @@ struct PostfixParser: Parser {
     ]
 
     private static func parseReflectCallArgs(_ input: inout Substring, method: String) throws -> (targetType: LilaType?, args: [LilaExpr]) {
+        let callStart = input
         if reflectTypeArgMethods.contains(method) {
             var typeProbe = input
             try Symbol("(").parse(&typeProbe)
@@ -354,21 +356,97 @@ struct PostfixParser: Parser {
         }
         let regularArgs = try CallArgsParser().parse(&input)
         for arg in regularArgs where arg.label != nil {
-            throw LilaSyntaxError("reflect.\(method) does not take labeled arguments", at: input)
+            throw LilaSyntaxError("reflect.\(method) does not take labeled arguments", at: callStart)
         }
         return (nil, regularArgs.map(\.expr))
     }
 
     private static func extractDottedPath(_ expr: LilaExpr) -> [String]? {
-        switch expr {
-        case .variable(let name):
-            return [name]
-        case .memberAccess(let target, let member):
-            guard let prefix = extractDottedPath(target) else { return nil }
-            return prefix + [member]
-        default:
+        var segments: [String] = []
+        var current = expr
+        while true {
+            switch current {
+            case .variable(let name):
+                segments.append(name)
+                return Array(segments.reversed())
+            case .memberAccess(let target, let member):
+                segments.append(member)
+                current = target
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// Parses `[...]` postfix indexing/slicing with `input` positioned at `[`.
+    /// On return `input` is positioned just after the closing `]`.
+    private static func parseBracketPostfix(target: LilaExpr, input: inout Substring) throws -> LilaExpr {
+        input = input.dropFirst()
+        try Spaces(includesLineBreaks: true).parse(&input)
+        if input.hasPrefix("..<") {
+            input = input.dropFirst(3)
+            let endExpr = try ExpressionParser(multiline: true).parse(&input)
+            try Spaces(includesLineBreaks: true).parse(&input)
+            try Symbol("]").parse(&input)
+            return .rangeSlice(target: target, start: nil, end: endExpr, isInclusive: false)
+        }
+        if input.hasPrefix("..") {
+            input = input.dropFirst(2)
+            try Spaces(includesLineBreaks: true).parse(&input)
+            if input.first == "]" {
+                input = input.dropFirst()
+                return .rangeSlice(target: target, start: nil, end: nil, isInclusive: true)
+            }
+            let endExpr = try ExpressionParser(multiline: true).parse(&input)
+            try Spaces(includesLineBreaks: true).parse(&input)
+            try Symbol("]").parse(&input)
+            return .rangeSlice(target: target, start: nil, end: endExpr, isInclusive: true)
+        }
+        let indexExpr = try ExpressionParser(
+            multiline: true,
+            allowOpenClosedRangeBeforeBracket: true
+        ).parse(&input)
+        try Spaces(includesLineBreaks: true).parse(&input)
+        try Symbol("]").parse(&input)
+        if case .rangeSlice(_, let openStart, nil, true) = indexExpr {
+            return .rangeSlice(target: target, start: openStart, end: nil, isInclusive: true)
+        }
+        return .subscriptAccess(target: target, index: indexExpr)
+    }
+
+    /// Parses `<TypeArgs>(...)` or `<TypeArgs>.Variant(...)` postfix forms. Returns `nil`
+    /// without consuming `input` when the `<` is a comparison operator instead.
+    private static func parseGenericPostfix(target: LilaExpr, input: inout Substring) throws -> LilaExpr? {
+        guard let pathSegments = extractDottedPath(target),
+              looksLikePostfixGenericArgs(input) else {
             return nil
         }
+        let name = pathSegments.joined(separator: ".")
+        var genericProbe = input
+        guard let typeArgs = try? TypeArgListParser().parse(&genericProbe),
+              LilaLexicon.skipSpacesNonThrowing(&genericProbe) else {
+            return nil
+        }
+        if genericProbe.first == "(" {
+            input = genericProbe
+            let args = try CallArgsParser().parse(&input)
+            return .genericCall(name: name, typeArgs: typeArgs, args: args)
+        }
+        if genericProbe.first == "." && !genericProbe.hasPrefix("..") {
+            genericProbe = genericProbe.dropFirst()
+            try Spaces(includesLineBreaks: false).parse(&genericProbe)
+            let variant = try Name(role: "variant name").parse(&genericProbe)
+            var callProbe = genericProbe
+            try Spaces(includesLineBreaks: false).parse(&callProbe)
+            var args: [LilaCallArg]? = nil
+            if callProbe.first == "(" {
+                args = try CallArgsParser().parse(&callProbe)
+                genericProbe = callProbe
+            }
+            input = genericProbe
+            return .qualifiedVariant(typeName: name, typeArgs: typeArgs, variant: variant, args: args)
+        }
+        return nil
     }
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
@@ -402,73 +480,17 @@ struct PostfixParser: Parser {
                     break
                 }
             } else if lookahead.first == "[" {
-                lookahead = lookahead.dropFirst()
-                try Spaces(includesLineBreaks: true).parse(&lookahead)
-                if lookahead.hasPrefix("..<") {
-                    lookahead = lookahead.dropFirst(3)
-                    let endExpr = try ExpressionParser(multiline: true).parse(&lookahead)
-                    try Spaces(includesLineBreaks: true).parse(&lookahead)
-                    try Symbol("]").parse(&lookahead)
-                    input = lookahead
-                    expr = .rangeSlice(target: expr, start: nil, end: endExpr, isInclusive: false)
-                    continue
-                } else if lookahead.hasPrefix("..") {
-                    lookahead = lookahead.dropFirst(2)
-                    try Spaces(includesLineBreaks: true).parse(&lookahead)
-                    if lookahead.first == "]" {
-                        lookahead = lookahead.dropFirst()
-                        input = lookahead
-                        expr = .rangeSlice(target: expr, start: nil, end: nil, isInclusive: true)
-                        continue
-                    } else {
-                        let endExpr = try ExpressionParser(multiline: true).parse(&lookahead)
-                        try Spaces(includesLineBreaks: true).parse(&lookahead)
-                        try Symbol("]").parse(&lookahead)
-                        input = lookahead
-                        expr = .rangeSlice(target: expr, start: nil, end: endExpr, isInclusive: true)
-                        continue
-                    }
-                } else {
-                    let indexExpr = try ExpressionParser(multiline: true, allowOpenClosedRangeBeforeBracket: true).parse(&lookahead)
-                    try Spaces(includesLineBreaks: true).parse(&lookahead)
-                    try Symbol("]").parse(&lookahead)
-                    input = lookahead
-                    if case .rangeSlice(_, let openStart, nil, true) = indexExpr {
-                        expr = .rangeSlice(target: expr, start: openStart, end: nil, isInclusive: true)
-                    } else {
-                        expr = .subscriptAccess(target: expr, index: indexExpr)
-                    }
-                    continue
-                }
+                let newExpr = try Self.parseBracketPostfix(target: expr, input: &lookahead)
+                input = lookahead
+                expr = newExpr
+                continue
             } else if lookahead.first == "<" && !lookahead.hasPrefix("<=") {
-                if let pathSegments = Self.extractDottedPath(expr), Self.looksLikePostfixGenericArgs(lookahead) {
-                    let name = pathSegments.joined(separator: ".")
-                    var genericProbe = lookahead
-                    if let typeArgs = try? TypeArgListParser().parse(&genericProbe),
-                       LilaLexicon.skipSpacesNonThrowing(&genericProbe) {
-                        if genericProbe.first == "(" {
-                            input = genericProbe
-                            let args = try CallArgsParser().parse(&input)
-                            expr = .genericCall(name: name, typeArgs: typeArgs, args: args)
-                            continue
-                        } else if genericProbe.first == "." && !genericProbe.hasPrefix("..") {
-                            genericProbe = genericProbe.dropFirst()
-                            try Spaces(includesLineBreaks: false).parse(&genericProbe)
-                            let variant = try Name(role: "variant name").parse(&genericProbe)
-                            var callProbe = genericProbe
-                            try Spaces(includesLineBreaks: false).parse(&callProbe)
-                            var args: [LilaCallArg]? = nil
-                            if callProbe.first == "(" {
-                                args = try CallArgsParser().parse(&callProbe)
-                                genericProbe = callProbe
-                            }
-                            input = genericProbe
-                            expr = .qualifiedVariant(typeName: name, typeArgs: typeArgs, variant: variant, args: args)
-                            continue
-                        }
-                    }
+                guard let genericExpr = try Self.parseGenericPostfix(target: expr, input: &lookahead) else {
+                    break
                 }
-                break
+                input = lookahead
+                expr = genericExpr
+                continue
             } else if lookahead.first == "." && !lookahead.hasPrefix("..") {
                 lookahead = lookahead.dropFirst()
                 try Spaces(includesLineBreaks: false).parse(&lookahead)
@@ -485,8 +507,21 @@ struct PostfixParser: Parser {
 }
 
 /// Unary operators: `not`, `bitNot`, `-`, `comptime`, `try`, `invocation`, `take`, and `mut`.
-struct UnaryParser: Parser {
+private struct UnaryParser: Parser {
     var multiline = false
+
+    /// Parses the operand of a prefix operator starting at `start`, committing `input`
+    /// only after the operand parse succeeds.
+    private static func parseOperand(
+        multiline: Bool,
+        from start: Substring,
+        input: inout Substring
+    ) throws -> LilaExpr {
+        var cursor = start
+        let operand = try UnaryParser(multiline: multiline).parse(&cursor)
+        input = cursor
+        return operand
+    }
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
         var probe = input
@@ -502,60 +537,55 @@ struct UnaryParser: Parser {
             if let next = afterMinus.first, LilaLexicon.isDigit(next) {
                 return try PostfixParser(multiline: multiline).parse(&input)
             }
-            probe = afterMinus
-            let operand = try UnaryParser(multiline: multiline).parse(&probe)
-            input = probe
+            let operand = try Self.parseOperand(multiline: multiline, from: afterMinus, input: &input)
             return .unary(op: .negate, expr: operand)
         }
         if let (word, afterWord) = LilaLexicon.peekWord(probe) {
-            if word == "not" {
-                var notCursor = afterWord
-                let operand = try UnaryParser(multiline: multiline).parse(&notCursor)
-                input = notCursor
-                return .unary(op: .not, expr: operand)
-            }
-            if word == "bitNot" {
-                var bitNotCursor = afterWord
-                let operand = try UnaryParser(multiline: multiline).parse(&bitNotCursor)
-                input = bitNotCursor
-                return .unary(op: .bitNot, expr: operand)
-            }
-            if word == "comptime" {
-                var comptimeCursor = afterWord
-                let operand = try UnaryParser(multiline: multiline).parse(&comptimeCursor)
-                input = comptimeCursor
-                return .comptimeExpr(operand)
-            }
-            if word == "try" {
-                var tryCursor = afterWord
-                let operand = try UnaryParser(multiline: multiline).parse(&tryCursor)
-                input = tryCursor
-                return .tryExpr(operand, targetResultType: nil)
-            }
-            if word == "invocation" {
+            switch word {
+            case "not":
+                return .unary(
+                    op: .not,
+                    expr: try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                )
+            case "bitNot":
+                return .unary(
+                    op: .bitNot,
+                    expr: try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                )
+            case "comptime":
+                return .comptimeExpr(
+                    try Self.parseOperand(multiline: multiline, from: afterWord, input: &input)
+                )
+            case "try":
+                return .tryExpr(
+                    try Self.parseOperand(multiline: multiline, from: afterWord, input: &input),
+                    targetResultType: nil
+                )
+            case "invocation":
                 var invCursor = afterWord
                 let beforeSpace = invCursor.startIndex
                 guard LilaLexicon.skipSpacesNonThrowing(&invCursor),
                       invCursor.startIndex > beforeSpace else {
                     throw LilaSyntaxError("expected function call after 'invocation'", at: probe)
                 }
-                let operand = try UnaryParser(multiline: multiline).parse(&invCursor)
-                input = invCursor
+                let operand = try Self.parseOperand(multiline: multiline, from: invCursor, input: &input)
                 return .invocation(operand)
-            }
-            if word == "take", LilaLexicon.matchContextualKeyword("take", in: &probe) {
-                let operand = try UnaryParser(multiline: multiline).parse(&probe)
-                input = probe
-                return .take(operand)
-            }
-            if word == "mut", LilaLexicon.matchContextualKeyword(
-                "mut",
-                in: &probe,
-                followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }
-            ) {
-                let operand = try UnaryParser(multiline: multiline).parse(&probe)
-                input = probe
-                return .mutBorrow(operand)
+            case "take":
+                if LilaLexicon.matchContextualKeyword("take", in: &probe) {
+                    let operand = try Self.parseOperand(multiline: multiline, from: probe, input: &input)
+                    return .take(operand)
+                }
+            case "mut":
+                if LilaLexicon.matchContextualKeyword(
+                    "mut",
+                    in: &probe,
+                    followedBy: { LilaLexicon.isIdentifierStart($0) || $0 == "(" }
+                ) {
+                    let operand = try Self.parseOperand(multiline: multiline, from: probe, input: &input)
+                    return .mutBorrow(operand)
+                }
+            default:
+                break
             }
         }
         return try PostfixParser(multiline: multiline).parse(&input)
@@ -563,7 +593,7 @@ struct UnaryParser: Parser {
 }
 
 /// `operand (op operand)*`, folded to the left.
-struct LeftAssociative<Operand: Parser>: Parser
+private struct LeftAssociative<Operand: Parser>: Parser
 where Operand.Input == Substring, Operand.Output == LilaExpr {
     let operand: Operand
     let operators: [OperatorEntry]
@@ -598,7 +628,7 @@ where Operand.Input == Substring, Operand.Output == LilaExpr {
 }
 
 /// Range expressions (`start..end`, `start..<end`), non-associative, below `bitOr` and above comparison.
-struct RangeParser: Parser {
+private struct RangeParser: Parser {
     var multiline = false
     var allowOpenClosedRangeBeforeBracket = false
 
@@ -671,7 +701,7 @@ struct RangeParser: Parser {
 }
 
 /// Non-associative comparison expressions.
-struct ComparisonParser: Parser {
+private struct ComparisonParser: Parser {
     var multiline = false
     var allowOpenClosedRangeBeforeBracket = false
 

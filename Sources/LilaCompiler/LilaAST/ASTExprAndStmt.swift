@@ -213,6 +213,9 @@ extension LilaStmt {
         .moduleDecl(visibility: visibility, path: path, body: body, strictness: nil)
     }
 
+    /// Peels exactly one `.documented` wrapper. The parser never nests doc
+    /// wrappers (a documented statement is not itself documentable), so callers
+    /// only need the outer layer; nested wrappers would be left intact.
     public var unwrappingDoc: (doc: String?, stmt: LilaStmt) {
         if case .documented(let doc, let inner) = self {
             return (doc, inner)
@@ -282,8 +285,7 @@ extension LilaStmt {
         body: [LilaStmt],
         whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
-        .funcDecl(
-            visibility: .private,
+        funcDecl(
             annotations: .empty,
             isComptime: false,
             name: name,
@@ -302,18 +304,7 @@ extension LilaStmt {
         returnType: LilaType,
         body: [LilaStmt]
     ) -> LilaStmt {
-        .funcDecl(
-            visibility: .private,
-            annotations: .empty,
-            isComptime: false,
-            name: name,
-            typeParams: [],
-            params: params,
-            returnType: returnType,
-            isSingleExprBody: false,
-            body: body,
-            whereDecls: []
-        )
+        funcDecl(name: name, typeParams: [], params: params, returnType: returnType, body: body)
     }
 
     public static func structDecl(
@@ -334,7 +325,7 @@ extension LilaStmt {
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(visibility: .private, isLocal: false, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
+        structDecl(visibility: .private, name: name, typeParams: typeParams, conformances: conformances, fields: fields, deinitBody: deinitBody)
     }
 
     public static func structDecl(
@@ -342,7 +333,7 @@ extension LilaStmt {
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil
     ) -> LilaStmt {
-        .structDecl(visibility: .private, isLocal: false, name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
+        structDecl(name: name, typeParams: [], conformances: [], fields: fields, deinitBody: deinitBody)
     }
 
     public static func objectDecl(
@@ -395,12 +386,11 @@ extension LilaStmt {
         operators: [LilaOperatorDecl],
         whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
-        .objectDecl(
+        objectDecl(
             visibility: .private,
             annotations: annotations,
             isSynchronized: isSynchronized,
             isIsolated: isIsolated,
-            isLocal: false,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -426,12 +416,8 @@ extension LilaStmt {
         operators: [LilaOperatorDecl],
         whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
-        .objectDecl(
-            visibility: .private,
+        objectDecl(
             annotations: .empty,
-            isSynchronized: false,
-            isIsolated: false,
-            isLocal: false,
             name: name,
             typeParams: typeParams,
             conformances: conformances,
@@ -452,12 +438,7 @@ extension LilaStmt {
         deinitDecl: LilaObjectDeinit? = nil,
         methods: [LilaObjectMethod]
     ) -> LilaStmt {
-        .objectDecl(
-            visibility: .private,
-            annotations: .empty,
-            isSynchronized: false,
-            isIsolated: false,
-            isLocal: false,
+        objectDecl(
             name: name,
             typeParams: [],
             conformances: [],
@@ -466,8 +447,7 @@ extension LilaStmt {
             initializer: initializer,
             deinitDecl: deinitDecl,
             methods: methods,
-            operators: [],
-            whereDecls: []
+            operators: []
         )
     }
 
@@ -483,7 +463,7 @@ extension LilaStmt {
         name: String,
         underlyingType: LilaType
     ) -> LilaStmt {
-        .newtypeDecl(visibility: .private, name: name, underlyingType: underlyingType, conformances: [])
+        newtypeDecl(name: name, underlyingType: underlyingType, conformances: [])
     }
 
     public static func unionDecl(
@@ -512,14 +492,14 @@ extension LilaStmt {
         conformances: [LilaTypespecRef],
         variants: [LilaUnionVariant]
     ) -> LilaStmt {
-        .unionDecl(visibility: .private, name: name, typeParams: typeParams, conformances: conformances, variants: variants)
+        unionDecl(visibility: .private, name: name, typeParams: typeParams, conformances: conformances, variants: variants)
     }
 
     public static func unionDecl(
         name: String,
         variants: [LilaUnionVariant]
     ) -> LilaStmt {
-        .unionDecl(visibility: .private, name: name, typeParams: [], conformances: [], variants: variants)
+        unionDecl(name: name, typeParams: [], conformances: [], variants: variants)
     }
 
     public static func aliasDecl(name: String, target: String) -> LilaStmt {

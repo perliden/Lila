@@ -8,6 +8,56 @@ import Foundation
 extension LilaTypeChecker {
     // MARK: - Bindings, Assignments, and Returns
 
+    /// Resolves a local variable reference eligible for move tracking at the
+    /// current callable's scope depth or deeper, returning its move key.
+    private static func localVariableMoveKey(for expr: LilaExpr, ctx: CheckContext) -> VarKey? {
+        guard case .variable(let name) = expr,
+              let (_, depth) = ctx.program.env.lookupVariableWithDepth(name),
+              depth >= (ctx.callable.scopeDepth ?? 1) else {
+            return nil
+        }
+        return VarKey(scopeDepth: depth, name: name)
+    }
+
+    private static func requireAddressableViewBorrowSource(
+        _ rawValueExpr: LilaExpr,
+        contextDesc: String,
+        ctx: CheckContext
+    ) throws {
+        guard isAddressablePath(rawValueExpr, ctx: ctx) else {
+            throw LilaCompileError.pointerError(
+                "cannot form 'view' borrow from temporary expression in \(contextDesc)"
+            )
+        }
+    }
+
+    private static func validateLinkPointerContext(
+        pointerType: LilaType,
+        pointee: LilaType,
+        ctx: CheckContext
+    ) throws {
+        guard ctx.callable.isInsideIsolatedObject else {
+            throw LilaCompileError.pointerError(
+                "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') is only permitted inside an 'isolated object'"
+            )
+        }
+    }
+
+    private static func validatePointerTarget(
+        target: LilaType,
+        targetKind: LilaPointerKind,
+        targetPointee: LilaType,
+        ctx: CheckContext
+    ) throws {
+        if case .multiple(isMutable: true) = targetKind {
+            try validateLinkPointerContext(pointerType: target, pointee: targetPointee, ctx: ctx)
+            try validateLinkPtrPointee(pointee: targetPointee, pointerType: target, ctx: ctx)
+        }
+        if case .sync(isMutable: false) = targetKind {
+            throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
+        }
+    }
+
     static func checkAndLowerPointerValueTransfer(
         rawValueExpr: LilaExpr,
         loweredValue: LilaExpr,
@@ -27,309 +77,432 @@ extension LilaTypeChecker {
             )
         }
 
+        guard let target = targetType else {
+            return try checkAndLowerUnannotatedPointerTransfer(
+                rawValueExpr: rawValueExpr,
+                loweredValue: loweredValue,
+                inferredType: inferredType,
+                ctx: ctx
+            )
+        }
+
         // Explicit target type given (annotated var/let, reassignment, or function return)
-        if let target = targetType {
-            if case .pointer(let targetKind, let targetPointee) = target {
-                if case .multiple(isMutable: true) = targetKind {
-                    guard ctx.callable.isInsideIsolatedObject else {
-                        throw LilaCompileError.pointerError(
-                            "'\(target.descriptionName)' ('multiple mut ptr \(targetPointee.descriptionName)') is only permitted inside an 'isolated object'"
-                        )
-                    }
-                    try validateLinkPtrPointee(pointee: targetPointee, pointerType: target, ctx: ctx)
-                }
-                if case .sync(isMutable: false) = targetKind {
-                    throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
-                }
-                if targetKind.isLocal {
-                    if contextDesc.hasPrefix("assignment to "),
-                       targetKind == .local(isMutable: false),
-                       inferredType == target {
-                        let origin = resolveAccessPath(for: rawValueExpr, ctx: ctx)
-                        return (loweredValue, target, origin)
-                    }
-                    let isLocalVarInit = contextDesc.hasPrefix("variable ")
-                    let isLocalVarStore = isLocalVarInit || contextDesc.hasPrefix("assignment to ")
-                    if allowLocalFieldStore || allowLocalReturn || isLocalVarStore {
-                        // Case A & B: Initializing `let v: view T := place` or returning `-> view T` under `@lifetime(...)`
-                        if targetKind == .local(isMutable: false) && (isLocalVarInit || allowLocalReturn) {
-                            if targetPointee.isPointer, isTypeAssignable(inferredType, to: targetPointee) {
-                                guard isAddressablePath(rawValueExpr, ctx: ctx) else {
-                                    throw LilaCompileError.pointerError(
-                                        "cannot form 'view' borrow from temporary expression in \(contextDesc)"
-                                    )
-                                }
-                                if let syncHit = containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                                    throw LilaCompileError.pointerError(
-                                        "cannot form 'view' borrow from type containing '\(syncHit)'"
-                                    )
-                                }
-                                return (loweredValue, target, resolveAccessPath(for: rawValueExpr, ctx: ctx))
-                            }
-                            if !inferredType.isPointer {
-                                guard isAddressablePath(rawValueExpr, ctx: ctx) else {
-                                    throw LilaCompileError.pointerError(
-                                        "cannot form 'view' borrow from temporary expression in \(contextDesc)"
-                                    )
-                                }
-                                if isSynchronizedObjectType(inferredType, env: ctx.program.env) ||
-                                   containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
-                                    throw LilaCompileError.pointerError(
-                                        "cannot form 'view' borrow from '\(inferredType.descriptionName)'"
-                                    )
-                                }
-                                guard isTypeAssignable(inferredType, to: targetPointee) else {
-                                    throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
-                                }
-                                return (loweredValue, target, resolveAccessPath(for: rawValueExpr, ctx: ctx))
-                            }
-                        }
-                        guard case .pointer(let srcKind, let srcPointee) = inferredType else {
-                            throw LilaCompileError.pointerError(
-                                "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)' in \(contextDesc)"
-                            )
-                        }
-                        if srcKind.isSync || containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
-                            throw LilaCompileError.pointerError(
-                                "cannot form '\(targetKind.modifierDescription)' borrow from '\(inferredType.descriptionName)'"
-                            )
-                        }
-                        guard isTypeAssignable(srcPointee, to: targetPointee) else {
-                            throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
-                        }
-                        if targetKind.isMutable && !srcKind.isMutable {
-                            throw LilaCompileError.pointerError(
-                                "cannot obtain '\(target.descriptionName)' from read-only '\(inferredType.descriptionName)'"
-                            )
-                        }
-                        if !targetKind.isMutable, isAddressablePath(rawValueExpr, ctx: ctx) && srcKind == .local(isMutable: true) && (allowLocalFieldStore || allowLocalReturn) {
-                            if case .variable(let vName) = rawValueExpr,
-                               let (_, depth) = ctx.program.env.lookupVariableWithDepth(vName),
-                               depth >= (ctx.callable.scopeDepth ?? 1) {
-                                ctx.flow.movedVariables.insert(VarKey(scopeDepth: depth, name: vName))
-                            }
-                        }
-                        if targetKind.isMutable && isAddressablePath(rawValueExpr, ctx: ctx) && (isNonCopyable(inferredType, ctx: ctx) || srcKind.isMutable) {
-                            if allowLocalFieldStore || allowLocalReturn,
-                               case .variable(let vName) = rawValueExpr,
-                               let (_, depth) = ctx.program.env.lookupVariableWithDepth(vName),
-                               depth >= (ctx.callable.scopeDepth ?? 1) {
-                                ctx.flow.movedVariables.insert(VarKey(scopeDepth: depth, name: vName))
-                            } else if !isLocalVarStore {
-                                throw LilaCompileError.pointerError(
-                                    "cannot copy mutable borrow '\(inferredType.descriptionName)' into \(contextDesc)"
-                                )
-                            }
-                        }
-                        let origin = resolveAccessPath(for: rawValueExpr, ctx: ctx)
-                        if srcKind == targetKind {
-                            return (loweredValue, target, origin)
-                        }
-                        return (.convertPointer(kind: targetKind, expr: loweredValue), target, origin)
-                    }
-                    throw LilaCompileError.pointerError(
-                        "borrow type '\(target.descriptionName)' is not allowed in \(contextDesc)"
-                    )
-                }
-
-                // Case 1: RHS is already a pointer
-                if case .pointer(let srcKind, let srcPointee) = inferredType {
-                    guard isTypeAssignable(srcPointee, to: targetPointee) else {
-                        throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
-                    }
-                    if srcKind.isLocal {
-                        throw LilaCompileError.pointerError(
-                            "borrow '\(inferredType.descriptionName)' cannot escape into \(contextDesc)"
-                        )
-                    }
-
-                    func resolveSingleTransfer(forMultiple: Bool = false) throws -> LilaExpr {
-                        if case .take = loweredValue {
-                            return loweredValue
-                        }
-                        if case .variable(let vName) = rawValueExpr {
-                            if let (_, depth) = ctx.program.env.lookupVariableWithDepth(vName),
-                               depth >= (ctx.callable.scopeDepth ?? 1),
-                               (contextDesc == "__bufSet" || ctx.flow.bufTakeVariables.contains(VarKey(scopeDepth: depth, name: vName))) {
-                                ctx.flow.movedVariables.insert(VarKey(scopeDepth: depth, name: vName))
-                                return .take(.variable(vName))
-                            }
-                            let msg = forMultiple
-                                ? "cannot share single pointer '\(vName)' without 'take'; use 'take \(vName)' to promote to '\(target.descriptionName)'"
-                                : "cannot copy single pointer '\(vName)'; use 'take \(vName)' to transfer ownership"
-                            throw LilaCompileError.pointerError(msg)
-                        }
-                        if isAddressablePath(rawValueExpr, ctx: ctx) {
-                            throw LilaCompileError.pointerError(
-                                "cannot move out of non-Optional field without 'take' or wrapping in 'Optional<...>'"
-                            )
-                        }
-                        return loweredValue
-                    }
-
-                    switch (srcKind, targetKind) {
-                    case (.single(let srcMut), .single(let dstMut)):
-                        if dstMut && !srcMut {
-                            throw LilaCompileError.pointerError(
-                                "cannot obtain '\(target.descriptionName)' from read-only '\(inferredType.descriptionName)'"
-                            )
-                        }
-                        if !dstMut,
-                           let offending = containsSyncPtr(targetPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                            throw LilaCompileError.pointerError(
-                                "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
-                            )
-                        }
-                        let transferred = try resolveSingleTransfer()
-                        if srcMut && !dstMut {
-                            return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
-                        }
-                        return (transferred, target, nil)
-
-                    case (.single, .multiple(isMutable: false)):
-                        let transferred = try resolveSingleTransfer(forMultiple: true)
-                        try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
-                        return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
-
-                    case (.single(isMutable: true), .multiple(isMutable: true)):
-                        guard ctx.callable.selfMode != .readOnly else {
-                            throw LilaCompileError.pointerError(
-                                "cannot absorb '\(inferredType.descriptionName)' into '\(target.descriptionName)' in a non-mutating method"
-                            )
-                        }
-                        let transferred = try resolveSingleTransfer(forMultiple: true)
-                        return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
-
-                    case (.single(isMutable: false), .multiple(isMutable: true)):
-                        throw LilaCompileError.pointerError(
-                            "cannot absorb read-only '\(inferredType.descriptionName)' into '\(target.descriptionName)' ('multiple mut ptr \(targetPointee.descriptionName)')"
-                        )
-
-                    case (.multiple(isMutable: true), .multiple(isMutable: true)):
-                        return (loweredValue, target, nil)
-
-                    case (.multiple, .single):
-                        throw LilaCompileError.pointerError(
-                            "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
-                        )
-
-                    case (.multiple(isMutable: false), .multiple(isMutable: false)):
-                        return (loweredValue, target, nil)
-
-                    case (.sync(isMutable: true), .sync(isMutable: true)):
-                        return (loweredValue, target, nil)
-
-                    default:
-                        throw LilaCompileError.pointerError(
-                            "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
-                        )
-                    }
-                }
-
-                if ctx.program.env.isImmediateNewtypeConversion(from: inferredType, to: target) {
-                    try checkImplicitNewtypeConversion(from: inferredType, to: target, ctx: &ctx)
-                    let (finalExpr, _, localOrigin) = try checkAndLowerPointerValueTransfer(
-                        rawValueExpr: rawValueExpr,
-                        loweredValue: loweredValue,
-                        inferredType: ctx.program.env.eraseToRuntimeType(inferredType),
-                        targetType: target,
-                        isMutableBinding: isMutableBinding,
-                        contextDesc: contextDesc,
-                        ctx: &ctx
-                    )
-                    return (finalExpr, target, localOrigin)
-                }
-
-                // Case 2: RHS is an ordinary value — allowed ONLY if fresh
-                if !isTypeAssignable(inferredType, to: targetPointee) {
-                    if ctx.program.env.isImmediateNewtypeConversion(from: inferredType, to: targetPointee) {
-                        try checkImplicitNewtypeConversion(from: inferredType, to: targetPointee, ctx: &ctx)
-                    } else {
-                        throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
-                    }
-                }
-                if targetKind.isSync {
-                    throw LilaCompileError.pointerError(
-                        "cannot implicitly create '\(target.descriptionName)' from '\(inferredType.descriptionName)'; instantiate the synchronized object directly"
-                    )
-                }
-                if isAddressablePath(rawValueExpr, ctx: ctx) {
-                    throw LilaCompileError.pointerError(
-                        "cannot implicitly create persistent pointer '\(target.descriptionName)' from existing ordinary value"
-                    )
-                }
-                if case .single(isMutable: false) = targetKind,
-                   let offending = containsSyncPtr(targetPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw LilaCompileError.pointerError(
-                        "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
-                    )
-                }
-                if case .multiple(isMutable: false) = targetKind {
-                    try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
-                }
-                if case .multiple(isMutable: true) = targetKind {
-                    guard ctx.callable.selfMode != .readOnly else {
-                        throw LilaCompileError.pointerError(
-                            "cannot allocate '\(target.descriptionName)' in a non-mutating method"
-                        )
-                    }
-                }
-                return (.allocPointer(kind: targetKind, value: loweredValue), target, nil)
+        if case .pointer(let targetKind, let targetPointee) = target {
+            try validatePointerTarget(
+                target: target,
+                targetKind: targetKind,
+                targetPointee: targetPointee,
+                ctx: ctx
+            )
+            if targetKind.isLocal {
+                return try checkLocalPointerTransfer(
+                    target: target,
+                    targetKind: targetKind,
+                    targetPointee: targetPointee,
+                    rawValueExpr: rawValueExpr,
+                    loweredValue: loweredValue,
+                    inferredType: inferredType,
+                    contextDesc: contextDesc,
+                    allowLocalFieldStore: allowLocalFieldStore,
+                    allowLocalReturn: allowLocalReturn,
+                    ctx: &ctx
+                )
             }
-
-            // Target is non-pointer type
+            // Case 1: RHS is already a pointer
+            if case .pointer(let srcKind, let srcPointee) = inferredType {
+                return try checkExistingPointerTransfer(
+                    target: target,
+                    targetKind: targetKind,
+                    targetPointee: targetPointee,
+                    srcKind: srcKind,
+                    srcPointee: srcPointee,
+                    inferredType: inferredType,
+                    rawValueExpr: rawValueExpr,
+                    loweredValue: loweredValue,
+                    contextDesc: contextDesc,
+                    ctx: &ctx
+                )
+            }
             if ctx.program.env.isImmediateNewtypeConversion(from: inferredType, to: target) {
                 try checkImplicitNewtypeConversion(from: inferredType, to: target, ctx: &ctx)
                 let (finalExpr, _, localOrigin) = try checkAndLowerPointerValueTransfer(
                     rawValueExpr: rawValueExpr,
                     loweredValue: loweredValue,
                     inferredType: ctx.program.env.eraseToRuntimeType(inferredType),
-                    targetType: ctx.program.env.eraseToRuntimeType(target),
+                    targetType: target,
                     isMutableBinding: isMutableBinding,
                     contextDesc: contextDesc,
                     ctx: &ctx
                 )
                 return (finalExpr, target, localOrigin)
             }
-
-            if case .pointer(let srcKind, let srcPointee) = inferredType {
-                if srcKind.isLocal {
-                    throw LilaCompileError.pointerError(
-                        "borrow '\(inferredType.descriptionName)' cannot escape into \(contextDesc)"
-                    )
-                }
-                if isTypeAssignable(srcPointee, to: target) {
-                    throw LilaCompileError.pointerError(
-                        "cannot convert pointer '\(inferredType.descriptionName)' to value type '\(target.descriptionName)'"
-                    )
-                }
-                throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
-            }
-
-            guard isTypeAssignable(inferredType, to: target) else {
-                throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
-            }
-            if isAddressablePath(rawValueExpr, ctx: ctx) && isNonCopyable(inferredType, ctx: ctx) {
-                let isPermittedMove = (contextDesc == "__bufSet")
-                    || (allowLocalFieldStore && ctx.callable.selfMode == .initializing && isBorrowOnlyMutableLocal(inferredType, ctx: ctx))
-                    || (allowLocalReturn && contextDesc == "return statement"
-                        && (ctx.callable.isInsideStdlib || containsLocalType(target, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)))
-                if isPermittedMove,
-                   case .variable(let vName) = rawValueExpr,
-                   let (_, depth) = ctx.program.env.lookupVariableWithDepth(vName),
-                   depth >= (ctx.callable.scopeDepth ?? 1) {
-                    ctx.flow.movedVariables.insert(VarKey(scopeDepth: depth, name: vName))
-                    return (contextDesc == "__bufSet" ? .take(.variable(vName)) : loweredValue, target, nil)
-                }
-                throw LilaCompileError.pointerError(
-                    "cannot move or copy non-copyable value of type '\(inferredType.descriptionName)'; wrap it in 'single const ptr' or 'single mut ptr' and move with 'take'"
-                )
-            }
-            return (loweredValue, target, nil)
+            return try checkFreshPointerAllocation(
+                target: target,
+                targetKind: targetKind,
+                targetPointee: targetPointee,
+                rawValueExpr: rawValueExpr,
+                loweredValue: loweredValue,
+                inferredType: inferredType,
+                ctx: &ctx
+            )
         }
 
+        // Target is non-pointer type
+        if ctx.program.env.isImmediateNewtypeConversion(from: inferredType, to: target) {
+            try checkImplicitNewtypeConversion(from: inferredType, to: target, ctx: &ctx)
+            let (finalExpr, _, localOrigin) = try checkAndLowerPointerValueTransfer(
+                rawValueExpr: rawValueExpr,
+                loweredValue: loweredValue,
+                inferredType: ctx.program.env.eraseToRuntimeType(inferredType),
+                targetType: ctx.program.env.eraseToRuntimeType(target),
+                isMutableBinding: isMutableBinding,
+                contextDesc: contextDesc,
+                ctx: &ctx
+            )
+            return (finalExpr, target, localOrigin)
+        }
+        return try checkNonPointerTargetValueTransfer(
+            rawValueExpr: rawValueExpr,
+            loweredValue: loweredValue,
+            inferredType: inferredType,
+            target: target,
+            contextDesc: contextDesc,
+            allowLocalFieldStore: allowLocalFieldStore,
+            allowLocalReturn: allowLocalReturn,
+            ctx: &ctx
+        )
+    }
+
+    private static func checkLocalPointerTransfer(
+        target: LilaType,
+        targetKind: LilaPointerKind,
+        targetPointee: LilaType,
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        inferredType: LilaType,
+        contextDesc: String,
+        allowLocalFieldStore: Bool,
+        allowLocalReturn: Bool,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
+        if contextDesc.hasPrefix("assignment to "),
+           targetKind == .local(isMutable: false),
+           inferredType == target {
+            let origin = resolveAccessPath(for: rawValueExpr, ctx: ctx)
+            return (loweredValue, target, origin)
+        }
+        let isLocalVarInit = contextDesc.hasPrefix("variable ")
+        let isLocalVarStore = isLocalVarInit || contextDesc.hasPrefix("assignment to ")
+        guard allowLocalFieldStore || allowLocalReturn || isLocalVarStore else {
+            throw LilaCompileError.pointerError(
+                "borrow type '\(target.descriptionName)' is not allowed in \(contextDesc)"
+            )
+        }
+        // Case A & B: Initializing `let v: view T := place` or returning `-> view T` under `@lifetime(...)`
+        if targetKind == .local(isMutable: false) && (isLocalVarInit || allowLocalReturn) {
+            if targetPointee.isPointer, isTypeAssignable(inferredType, to: targetPointee) {
+                try requireAddressableViewBorrowSource(rawValueExpr, contextDesc: contextDesc, ctx: ctx)
+                if let syncHit = containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw LilaCompileError.pointerError(
+                        "cannot form 'view' borrow from type containing '\(syncHit)'"
+                    )
+                }
+                return (loweredValue, target, resolveAccessPath(for: rawValueExpr, ctx: ctx))
+            }
+            if !inferredType.isPointer {
+                try requireAddressableViewBorrowSource(rawValueExpr, contextDesc: contextDesc, ctx: ctx)
+                if isSynchronizedObjectType(inferredType, env: ctx.program.env) ||
+                   containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+                    throw LilaCompileError.pointerError(
+                        "cannot form 'view' borrow from '\(inferredType.descriptionName)'"
+                    )
+                }
+                guard isTypeAssignable(inferredType, to: targetPointee) else {
+                    throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+                }
+                return (loweredValue, target, resolveAccessPath(for: rawValueExpr, ctx: ctx))
+            }
+        }
+        guard case .pointer(let srcKind, let srcPointee) = inferredType else {
+            throw LilaCompileError.pointerError(
+                "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)' in \(contextDesc)"
+            )
+        }
+        if srcKind.isSync || containsSyncPtr(inferredType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+            throw LilaCompileError.pointerError(
+                "cannot form '\(targetKind.modifierDescription)' borrow from '\(inferredType.descriptionName)'"
+            )
+        }
+        guard isTypeAssignable(srcPointee, to: targetPointee) else {
+            throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+        }
+        if targetKind.isMutable && !srcKind.isMutable {
+            throw LilaCompileError.pointerError(
+                "cannot obtain '\(target.descriptionName)' from read-only '\(inferredType.descriptionName)'"
+            )
+        }
+        if !targetKind.isMutable, isAddressablePath(rawValueExpr, ctx: ctx), srcKind == .local(isMutable: true), (allowLocalFieldStore || allowLocalReturn),
+           let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
+            ctx.flow.movedVariables.insert(moveKey)
+        }
+        if targetKind.isMutable && isAddressablePath(rawValueExpr, ctx: ctx) && (isNonCopyable(inferredType, ctx: ctx) || srcKind.isMutable) {
+            if allowLocalFieldStore || allowLocalReturn,
+               let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
+                ctx.flow.movedVariables.insert(moveKey)
+            } else if !isLocalVarStore {
+                throw LilaCompileError.pointerError(
+                    "cannot copy mutable borrow '\(inferredType.descriptionName)' into \(contextDesc)"
+                )
+            }
+        }
+        let origin = resolveAccessPath(for: rawValueExpr, ctx: ctx)
+        if srcKind == targetKind {
+            return (loweredValue, target, origin)
+        }
+        return (.convertPointer(kind: targetKind, expr: loweredValue), target, origin)
+    }
+
+    private static func resolveSinglePointerTransfer(
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        target: LilaType,
+        contextDesc: String,
+        forMultiple: Bool,
+        ctx: inout CheckContext
+    ) throws -> LilaExpr {
+        if case .take = loweredValue {
+            return loweredValue
+        }
+        if case .variable(let vName) = rawValueExpr {
+            if let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx),
+               (contextDesc == "__bufSet" || ctx.flow.bufTakeVariables.contains(moveKey)) {
+                ctx.flow.movedVariables.insert(moveKey)
+                return .take(.variable(vName))
+            }
+            let msg = forMultiple
+                ? "cannot share single pointer '\(vName)' without 'take'; use 'take \(vName)' to promote to '\(target.descriptionName)'"
+                : "cannot copy single pointer '\(vName)'; use 'take \(vName)' to transfer ownership"
+            throw LilaCompileError.pointerError(msg)
+        }
+        if isAddressablePath(rawValueExpr, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "cannot move out of non-Optional field without 'take' or wrapping in 'Optional<...>'"
+            )
+        }
+        return loweredValue
+    }
+
+    private static func checkExistingPointerTransfer(
+        target: LilaType,
+        targetKind: LilaPointerKind,
+        targetPointee: LilaType,
+        srcKind: LilaPointerKind,
+        srcPointee: LilaType,
+        inferredType: LilaType,
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        contextDesc: String,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
+        guard isTypeAssignable(srcPointee, to: targetPointee) else {
+            throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+        }
+        if srcKind.isLocal {
+            throw LilaCompileError.pointerError(
+                "borrow '\(inferredType.descriptionName)' cannot escape into \(contextDesc)"
+            )
+        }
+        switch (srcKind, targetKind) {
+        case (.single(let srcMut), .single(let dstMut)):
+            if dstMut && !srcMut {
+                throw LilaCompileError.pointerError(
+                    "cannot obtain '\(target.descriptionName)' from read-only '\(inferredType.descriptionName)'"
+                )
+            }
+            if !dstMut,
+               let offending = containsSyncPtr(targetPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw LilaCompileError.pointerError(
+                    "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
+                )
+            }
+            let transferred = try resolveSinglePointerTransfer(
+                rawValueExpr: rawValueExpr,
+                loweredValue: loweredValue,
+                target: target,
+                contextDesc: contextDesc,
+                forMultiple: false,
+                ctx: &ctx
+            )
+            if srcMut && !dstMut {
+                return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
+            }
+            return (transferred, target, nil)
+
+        case (.single, .multiple(isMutable: false)):
+            let transferred = try resolveSinglePointerTransfer(
+                rawValueExpr: rawValueExpr,
+                loweredValue: loweredValue,
+                target: target,
+                contextDesc: contextDesc,
+                forMultiple: true,
+                ctx: &ctx
+            )
+            try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
+            return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
+
+        case (.single(isMutable: true), .multiple(isMutable: true)):
+            guard ctx.callable.selfMode != .readOnly else {
+                throw LilaCompileError.pointerError(
+                    "cannot absorb '\(inferredType.descriptionName)' into '\(target.descriptionName)' in a non-mutating method"
+                )
+            }
+            let transferred = try resolveSinglePointerTransfer(
+                rawValueExpr: rawValueExpr,
+                loweredValue: loweredValue,
+                target: target,
+                contextDesc: contextDesc,
+                forMultiple: true,
+                ctx: &ctx
+            )
+            return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
+
+        case (.single(isMutable: false), .multiple(isMutable: true)):
+            throw LilaCompileError.pointerError(
+                "cannot absorb read-only '\(inferredType.descriptionName)' into '\(target.descriptionName)' ('multiple mut ptr \(targetPointee.descriptionName)')"
+            )
+
+        case (.multiple(isMutable: true), .multiple(isMutable: true)):
+            return (loweredValue, target, nil)
+
+        case (.multiple, .single):
+            throw LilaCompileError.pointerError(
+                "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
+            )
+
+        case (.multiple(isMutable: false), .multiple(isMutable: false)):
+            return (loweredValue, target, nil)
+
+        case (.sync(isMutable: true), .sync(isMutable: true)):
+            return (loweredValue, target, nil)
+
+        case (.local, _),
+             (.single, .local), (.multiple, .local),
+             (.sync(isMutable: false), .local), (.sync(isMutable: true), .local),
+             (.sync(isMutable: false), .sync(isMutable: false)),
+             (.sync(isMutable: false), .sync(isMutable: true)),
+             (.sync(isMutable: true), .sync(isMutable: false)),
+             (.sync(isMutable: false), .multiple(isMutable: false)),
+             (.sync(isMutable: false), .multiple(isMutable: true)),
+             (.sync(isMutable: true), .multiple(isMutable: false)),
+             (.sync(isMutable: true), .multiple(isMutable: true)),
+             (.sync(isMutable: false), .single), (.sync(isMutable: true), .single),
+             (.single, .sync(isMutable: false)), (.single, .sync(isMutable: true)),
+             (.multiple, .sync(isMutable: false)), (.multiple, .sync(isMutable: true)),
+             (.multiple(isMutable: false), .multiple(isMutable: true)),
+             (.multiple(isMutable: true), .multiple(isMutable: false)):
+            throw LilaCompileError.pointerError(
+                "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
+            )
+        }
+    }
+
+    private static func checkFreshPointerAllocation(
+        target: LilaType,
+        targetKind: LilaPointerKind,
+        targetPointee: LilaType,
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        inferredType: LilaType,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
+        // Case 2: RHS is an ordinary value — allowed ONLY if fresh
+        if !isTypeAssignable(inferredType, to: targetPointee) {
+            if ctx.program.env.isImmediateNewtypeConversion(from: inferredType, to: targetPointee) {
+                try checkImplicitNewtypeConversion(from: inferredType, to: targetPointee, ctx: &ctx)
+            } else {
+                throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+            }
+        }
+        if targetKind.isSync {
+            throw LilaCompileError.pointerError(
+                "cannot implicitly create '\(target.descriptionName)' from '\(inferredType.descriptionName)'; instantiate the synchronized object directly"
+            )
+        }
+        if isAddressablePath(rawValueExpr, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "cannot implicitly create persistent pointer '\(target.descriptionName)' from existing ordinary value"
+            )
+        }
+        if case .single(isMutable: false) = targetKind,
+           let offending = containsSyncPtr(targetPointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.pointerError(
+                "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
+            )
+        }
+        if case .multiple(isMutable: false) = targetKind {
+            try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
+        }
+        if case .multiple(isMutable: true) = targetKind {
+            guard ctx.callable.selfMode != .readOnly else {
+                throw LilaCompileError.pointerError(
+                    "cannot allocate '\(target.descriptionName)' in a non-mutating method"
+                )
+            }
+        }
+        return (.allocPointer(kind: targetKind, value: loweredValue), target, nil)
+    }
+
+    private static func checkNonPointerTargetValueTransfer(
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        inferredType: LilaType,
+        target: LilaType,
+        contextDesc: String,
+        allowLocalFieldStore: Bool,
+        allowLocalReturn: Bool,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
+        if case .pointer(let srcKind, let srcPointee) = inferredType {
+            if srcKind.isLocal {
+                throw LilaCompileError.pointerError(
+                    "borrow '\(inferredType.descriptionName)' cannot escape into \(contextDesc)"
+                )
+            }
+            if isTypeAssignable(srcPointee, to: target) {
+                throw LilaCompileError.pointerError(
+                    "cannot convert pointer '\(inferredType.descriptionName)' to value type '\(target.descriptionName)'"
+                )
+            }
+            throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+        }
+
+        guard isTypeAssignable(inferredType, to: target) else {
+            throw LilaCompileError.typeMismatch(expected: target.descriptionName, actual: inferredType.descriptionName)
+        }
+        if isAddressablePath(rawValueExpr, ctx: ctx) && isNonCopyable(inferredType, ctx: ctx) {
+            let isPermittedMove = (contextDesc == "__bufSet")
+                || (allowLocalFieldStore && ctx.callable.selfMode == .initializing && isBorrowOnlyMutableLocal(inferredType, ctx: ctx))
+                || (allowLocalReturn && contextDesc == "return statement"
+                    && (ctx.callable.isInsideStdlib || containsLocalType(target, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)))
+            if isPermittedMove, let moveKey = localVariableMoveKey(for: rawValueExpr, ctx: ctx) {
+                ctx.flow.movedVariables.insert(moveKey)
+                return (contextDesc == "__bufSet" ? .take(.variable(moveKey.name)) : loweredValue, target, nil)
+            }
+            throw LilaCompileError.pointerError(
+                "cannot move or copy non-copyable value of type '\(inferredType.descriptionName)'; wrap it in 'single const ptr' or 'single mut ptr' and move with 'take'"
+            )
+        }
+        return (loweredValue, target, nil)
+    }
+
+    private static func checkAndLowerUnannotatedPointerTransfer(
+        rawValueExpr: LilaExpr,
+        loweredValue: LilaExpr,
+        inferredType: LilaType,
+        ctx: CheckContext
+    ) throws -> (expr: LilaExpr, finalType: LilaType, localOrigin: AccessPath?) {
         // Unannotated `let` / `var` declaration
-        if case .pointer(let srcKind, _) = inferredType {
+        if case .pointer(let srcKind, let srcPointee) = inferredType {
             switch srcKind {
             case .local(isMutable: false):
                 let origin = resolveAccessPath(for: rawValueExpr, ctx: ctx)
@@ -358,11 +531,7 @@ extension LilaTypeChecker {
                 return (loweredValue, inferredType, nil)
 
             case .multiple(isMutable: true):
-                guard ctx.callable.isInsideIsolatedObject else {
-                    throw LilaCompileError.pointerError(
-                        "'\(inferredType.descriptionName)' ('multiple mut ptr \(inferredType.pointeeType?.descriptionName ?? "")') is only permitted inside an 'isolated object'"
-                    )
-                }
+                try validateLinkPointerContext(pointerType: inferredType, pointee: srcPointee, ctx: ctx)
                 return (loweredValue, inferredType, nil)
 
             case .sync(isMutable: false):
@@ -402,7 +571,7 @@ extension LilaTypeChecker {
         return nil
     }
 
-    static func containsMutOrMultiplePtr(
+    private static func containsMutOrMultiplePtr(
         _ type: LilaType,
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
@@ -411,7 +580,7 @@ extension LilaTypeChecker {
         return containsMutOrMultiplePtr(type, env: env, activeTypeParams: activeTypeParams, visited: &visited)
     }
 
-    static func containsMutOrMultiplePtr(
+    private static func containsMutOrMultiplePtr(
         _ type: LilaType,
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?],
@@ -459,7 +628,11 @@ extension LilaTypeChecker {
                 }
             }
             return args.contains { containsMutOrMultiplePtr($0, env: env, activeTypeParams: activeTypeParams, visited: &visited) }
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .function, .invocation, .threadHandle,
+             .constant, .reflectDescriptor, .inferred:
             return false
         }
     }
@@ -488,7 +661,13 @@ extension LilaTypeChecker {
                 return isImmortalAccessPath(p, ctx: ctx)
             }
             return false
-        default:
+        case .selfRef, .unary, .binary, .call, .genericCall, .methodCall, .callValue,
+             .functionRef, .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return false
         }
     }
@@ -497,12 +676,12 @@ extension LilaTypeChecker {
         on type: LilaType,
         fieldName: String,
         ctx: CheckContext
-    ) -> LilaType? {
+    ) throws -> LilaType? {
         let base = unwrapPointerPointee(type)
-        if let st = try? lookupCheckedStructReadOnly(for: base, ctx: ctx) {
+        if let st = try lookupCheckedStructReadOnly(for: base, ctx: ctx) {
             return st.fields.first(where: { $0.name == fieldName })?.type
         }
-        if let obj = try? lookupCheckedObjectReadOnly(for: base, ctx: ctx) {
+        if let obj = try lookupCheckedObjectReadOnly(for: base, ctx: ctx) {
             return obj.fields.first(where: { $0.name == fieldName })?.type
         }
         return nil
@@ -517,7 +696,7 @@ extension LilaTypeChecker {
     ) throws {
         guard src.isCopy else { return }
         if let firstField = root.path.fields.first, let st = sourceType,
-           let fieldType = lookupMemberFieldTypeReadOnly(on: st, fieldName: firstField, ctx: ctx) {
+           let fieldType = try lookupMemberFieldTypeReadOnly(on: st, fieldName: firstField, ctx: ctx) {
             if !containsLocalType(fieldType, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "'@lifetime(copy \(src.paramName))' in '\(callableName)' cannot return a borrow of owned field '\(src.paramName).\(firstField)'"
@@ -642,6 +821,12 @@ extension LilaTypeChecker {
         return result
     }
 
+    private static func isSelfOrParamAccessPath(_ path: AccessPath, ctx: CheckContext?) -> Bool {
+        if path.rootName == "self" && path.rootScopeDepth < 0 { return true }
+        guard let ctx, let paramDepth = ctx.callable.paramScopeDepth else { return false }
+        return path.rootScopeDepth == paramDepth && ctx.callable.paramNames.contains(path.rootName)
+    }
+
     static func computeCallProvenance(
         lifetimeSources: [LilaLifetimeSource]?,
         params: [LilaParam],
@@ -690,15 +875,7 @@ extension LilaTypeChecker {
                     ))
                 }
                 if let p = path, !(ctx.map { isImmortalAccessPath(p, ctx: $0) } ?? false) {
-                    let isSelfOrParam: Bool = {
-                        if p.rootName == "self" && p.rootScopeDepth < 0 { return true }
-                        if let paramDepth = ctx?.callable.paramScopeDepth,
-                           p.rootScopeDepth == paramDepth,
-                           (ctx?.callable.paramNames.contains(p.rootName) ?? false) {
-                            return true
-                        }
-                        return false
-                    }()
+                    let isSelfOrParam = isSelfOrParamAccessPath(p, ctx: ctx)
                     if provenance.inherited.isEmpty && isSelfOrParam {
                         inheritedOut.append(ProvenanceRoot(path: p, mode: resultMode))
                     }
@@ -789,11 +966,10 @@ extension LilaTypeChecker {
         for (i, param) in params.enumerated() where i < argExprs.count {
             let isLocalPtrParam: Bool
             let isMutParam: Bool
-            switch param.type {
-            case .pointer(let kind, _) where kind.isLocal:
+            if case .pointer(let kind, _) = param.type, kind.isLocal {
                 isLocalPtrParam = true
                 isMutParam = kind.isMutable
-            default:
+            } else {
                 isLocalPtrParam = containsLocalType(param.type, ctx: ctx)
                 isMutParam = param.isMutable || containsMutableLocal(param.type, ctx: ctx)
             }
@@ -821,8 +997,7 @@ extension LilaTypeChecker {
             if let p = argPath, !isImmortalAccessPath(p, ctx: ctx) {
                 if isBorrowOnlyMut {
                     cursorLocksOut.append(ProvenanceRoot(path: p, mode: .exclusive))
-                    let isSelfOrParam = (p.rootName == "self" && p.rootScopeDepth < 0)
-                        || (ctx.callable.paramScopeDepth.map { p.rootScopeDepth == $0 && ctx.callable.paramNames.contains(p.rootName) } ?? false)
+                    let isSelfOrParam = isSelfOrParamAccessPath(p, ctx: ctx)
                     if prov.inherited.isEmpty && isSelfOrParam {
                         inheritedOut.append(ProvenanceRoot(path: p, mode: .exclusive))
                     }
@@ -857,24 +1032,32 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func isMultipleMutOrSyncPointerType(_ type: LilaType) -> Bool {
+        guard case .pointer(let kind, _) = type else { return false }
+        return kind == .multiple(isMutable: true) || kind.isSync
+    }
+
     static func pathTraversesMultipleMutOrLocalMultiple(_ expr: LilaExpr, ctx: CheckContext) -> Bool {
         switch expr {
         case .variable(let name):
-            if let t = ctx.program.env.lookupVariable(name)?.type,
-               case .pointer(let k, _) = t {
-                return k == .multiple(isMutable: true) || k.isSync
-            }
-            return false
+            guard let type = ctx.program.env.lookupVariable(name)?.type else { return false }
+            return isMultipleMutOrSyncPointerType(type)
         case .selfRef:
             return false
         case .memberAccess(let inner, _):
             if pathTraversesMultipleMutOrLocalMultiple(inner, ctx: ctx) { return true }
-            if let t = inferredPathType(expr, ctx: ctx),
-               case .pointer(let k, _) = t {
-                return k == .multiple(isMutable: true) || k.isSync
-            }
-            return false
-        default:
+            guard let type = inferredPathType(expr, ctx: ctx) else { return false }
+            return isMultipleMutOrSyncPointerType(type)
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .take, .mutBorrow,
+             .allocPointer, .convertPointer, .invocation, .createInvocation,
+             .tryExpr, .closureExpr, .loweredClosure, .optionalTake:
             return false
         }
     }
@@ -912,7 +1095,16 @@ extension LilaTypeChecker {
             return VarKey(scopeDepth: depth, name: name)
         case .memberAccess(let inner, _), .mutBorrow(let inner), .take(let inner):
             return syntacticRootVarKey(inner, env: env)
-        default:
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .allocPointer,
+             .convertPointer, .invocation, .createInvocation, .tryExpr,
+             .closureExpr, .loweredClosure, .optionalTake:
             return nil
         }
     }
@@ -939,7 +1131,7 @@ extension LilaTypeChecker {
         stmts.contains { stmtAlwaysExits($0) }
     }
 
-    static func stmtAlwaysExits(_ stmt: LilaStmt) -> Bool {
+    private static func stmtAlwaysExits(_ stmt: LilaStmt) -> Bool {
         switch stmt {
         case .returnStmt, .breakStmt, .continueStmt:
             return true
@@ -962,10 +1154,26 @@ extension LilaTypeChecker {
                 return true
             case .call(let name, _) where name == LilaStdlibNames.assertPanic:
                 return true
-            default:
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+                 .numericConvert, .string, .boolean, .variable, .selfRef,
+                 .unary, .binary, .call, .genericCall, .memberAccess,
+                 .methodCall, .callValue, .functionRef, .qualifiedVariant,
+                 .variantCandidates, .constructUnion, .arrayLiteral,
+                 .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+                 .rangeSlice, .intrinsicCall, .constructBuffer,
+                 .constructObjectDirect, .comptimeExpr, .reflectCall,
+                 .take, .mutBorrow, .allocPointer, .convertPointer,
+                 .invocation, .createInvocation, .tryExpr, .closureExpr,
+                 .loweredClosure, .optionalTake:
                 return false
             }
-        default:
+        case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+             .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+             .subscriptAssignment, .whileLoop, .forLoop, .forRangeLoop,
+             .forEachLoop, .funcDecl, .structDecl, .unionDecl, .objectDecl,
+             .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+             .typespecDecl, .closureDecl:
             return false
         }
     }

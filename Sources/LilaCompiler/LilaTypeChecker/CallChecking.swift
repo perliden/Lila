@@ -124,31 +124,7 @@ extension LilaTypeChecker {
         guard typeArgs.count == sig.typeParams.count else {
             throw LilaCompileError.genericArgumentCountMismatch(name: callName, expected: sig.typeParams.count, actual: typeArgs.count)
         }
-        try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
-        let allowVoidParams = Set(sig.typeParams.filter { typeParamAllowsVoid($0.name, in: sig) }.map(\.name))
-        try verifyTypeArgsAgainstParams(
-            name: sig.canonicalName,
-            typeParams: sig.typeParams,
-            args: typeArgs,
-            selfType: nil,
-            allowVoidForParams: allowVoidParams,
-            ctx: ctx
-        )
-        let syncBorrowHelpers: Set<String> = [
-            "std.collections.tryAt", "std.collections.tryAtMut",
-            LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
-        ]
-        if syncBorrowHelpers.contains(sig.canonicalName) {
-            for tArg in typeArgs {
-                if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
-                        type: tArg,
-                        syncHit: syncHit,
-                        context: "via '\(sig.canonicalName)'"
-                    )
-                }
-            }
-        }
+        try validateGenericTypeArguments(sig: sig, typeArgs: typeArgs, ctx: &ctx)
         let bindings = Dictionary(uniqueKeysWithValues: zip(sig.typeParams.map(\.name), typeArgs))
         let subParams = try sig.params.map {
             LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime)
@@ -165,10 +141,9 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
         let monoName: String
-        switch callExpr {
-        case .call(let n, _):
+        if case .call(let n, _) = callExpr {
             monoName = n
-        default:
+        } else {
             monoName = sig.canonicalName
         }
         let fnEff = effectiveEffects(for: sig)
@@ -179,6 +154,38 @@ extension LilaTypeChecker {
             isPure: sig.annotations.isPure
         )
         return (monoName, fnType)
+    }
+
+    private static let syncBorrowHelperNames: Set<String> = [
+        "std.collections.tryAt", "std.collections.tryAtMut",
+        LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
+    ]
+
+    private static func validateGenericTypeArguments(
+        sig: CheckedFunctionSig,
+        typeArgs: [LilaType],
+        ctx: inout CheckContext
+    ) throws {
+        try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
+        let allowVoidParams = Set(sig.typeParams.filter { typeParamAllowsVoid($0.name, in: sig) }.map(\.name))
+        try verifyTypeArgsAgainstParams(
+            name: sig.canonicalName,
+            typeParams: sig.typeParams,
+            args: typeArgs,
+            selfType: nil,
+            allowVoidForParams: allowVoidParams,
+            ctx: ctx
+        )
+        guard syncBorrowHelperNames.contains(sig.canonicalName) else { return }
+        for tArg in typeArgs {
+            if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
+                    type: tArg,
+                    syncHit: syncHit,
+                    context: "via '\(sig.canonicalName)'"
+                )
+            }
+        }
     }
 
     static func checkCall(
@@ -212,7 +219,7 @@ extension LilaTypeChecker {
         )
     }
 
-    static func checkCallWithResolvedTypeArgs(
+    private static func checkCallWithResolvedTypeArgs(
         name: String,
         explicitTypeArgs: [LilaType]?,
         args: [LilaCallArg],
@@ -229,116 +236,23 @@ extension LilaTypeChecker {
         }
 
         if name == "execute" || name == "__spawnUnchecked" {
-            if name == "__spawnUnchecked" {
-                guard ctx.callable.isInsideStdlib else {
-                    throw LilaCompileError.intrinsicRestrictedToStdlib(name)
-                }
-                if !ctx.callable.isInsideStdThreadsModule {
-                    throw LilaCompileError.undefinedFunction(name)
-                }
-            }
-            guard args.count == 1 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
-            }
-            if let label = args[0].label, label != "function" {
-                throw LilaCompileError.typeMismatch(expected: "function", actual: label)
-            }
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            let expectedInvHint: LilaType? = explicitTypeArgs.map {
-                .invocation(returnType: $0[0], effects: .all, isPure: false)
-            } ?? expectedType.map {
-                .invocation(returnType: $0, effects: .all, isPure: false)
-            }
-            let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: expectedInvHint, ctx: &ctx)
-            guard case .pointer(_, .invocation(let invRet, let invEff, let invPure)) = argType else {
-                throw LilaCompileError.typeMismatch(expected: "single ptr Invocation<R>", actual: argType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, ta[0] != invRet {
-                throw LilaCompileError.typeMismatch(expected: ta[0].descriptionName, actual: invRet.descriptionName)
-            }
-            if name == "execute" {
-                try requireEffects(invEff, operation: "executing invocation", ctx: &ctx)
-                try requirePureCall(calleeIsPure: invPure, operation: "invocation", ctx: &ctx)
-                if !invPure {
-                    ctx.program.env.syncCallGraph.recordDirectViolation(
-                        from: ctx.callable.key,
-                        reason: "executes non-@pure invocation of type '\(argType.descriptionName)'"
-                    )
-                }
-            } else {
-                ctx.program.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.callable.key,
-                    reason: "calls thread operation '\(name)'"
-                )
-            }
-            let expectedParam = LilaParam(
-                name: "function",
-                type: .pointer(.single(isMutable: false), .invocation(returnType: invRet, effects: invEff, isPure: invPure)),
-                isTake: true
-            )
-            let loweredArgs = try checkPointerAwareCallArguments(
-                args,
-                params: [expectedParam],
-                preChecked: [(checkedArg, argType, argIso)],
+            return try checkInvocationThreadIntrinsicCall(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedType: expectedType,
                 ctx: &ctx
             )
-            ctx.lastExprInvocationOrigin = nil
-            ctx.lastExprContainsLocalAccess = false
-            ctx.lastExprIsAbstractComptimeInvocation = false
-            if name == "execute" {
-                return (.intrinsicCall(name: "__executeInvocation", typeArgs: [invRet], args: [loweredArgs[0].expr]), invRet)
-            } else {
-                return (
-                    .intrinsicCall(name: "__spawnUnchecked", typeArgs: [invRet], args: [loweredArgs[0].expr]),
-                    .pointer(.single(isMutable: false), .threadHandle(returnType: invRet))
-                )
-            }
         }
 
         if name == "__joinThread" {
-            guard ctx.callable.isInsideStdlib else {
-                throw LilaCompileError.intrinsicRestrictedToStdlib(name)
-            }
-            if !ctx.callable.isInsideStdThreadsModule {
-                throw LilaCompileError.undefinedFunction(name)
-            }
-            try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: &ctx)
-            ctx.program.env.syncCallGraph.recordDirectViolation(
-                from: ctx.callable.key,
-                reason: "calls thread operation '\(name)'"
-            )
-            guard args.count == 1 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
-            }
-            if let label = args[0].label, label != "handle" {
-                throw LilaCompileError.typeMismatch(expected: "handle", actual: label)
-            }
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            let expectedHandleHint: LilaType? = explicitTypeArgs.map { .threadHandle(returnType: $0[0]) }
-                ?? expectedType.map { .threadHandle(returnType: $0) }
-            let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: expectedHandleHint, ctx: &ctx)
-            guard case .pointer(_, .threadHandle(let resType)) = argType else {
-                throw LilaCompileError.typeMismatch(expected: "single ptr LiThreadHandle<R>", actual: argType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, ta[0] != resType {
-                throw LilaCompileError.typeMismatch(expected: ta[0].descriptionName, actual: resType.descriptionName)
-            }
-            let expectedParam = LilaParam(
-                name: "handle",
-                type: .pointer(.single(isMutable: false), .threadHandle(returnType: resType)),
-                isTake: true
-            )
-            let loweredArgs = try checkPointerAwareCallArguments(
-                args,
-                params: [expectedParam],
-                preChecked: [(checkedArg, argType, argIso)],
+            return try checkJoinThreadIntrinsicCall(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedType: expectedType,
                 ctx: &ctx
             )
-            return (.intrinsicCall(name: "__joinThread", typeArgs: [resType], args: [loweredArgs[0].expr]), resType)
         }
 
         // Calling a statement-level `where` closure directly.
@@ -394,6 +308,165 @@ extension LilaTypeChecker {
             throw LilaCompileError.typespecUsedAsConcreteType(name)
         }
 
+        if let resolved = try resolveScopedCall(
+            name: name,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            expectedType: expectedType,
+            tryErrorHint: tryErrorHint,
+            ctx: &ctx
+        ) {
+            return resolved
+        }
+
+        if let (uDef, variant) = try resolveUnqualifiedVariant(name: name, expectedType: expectedType, tryErrorHint: tryErrorHint, ctx: &ctx) {
+            return try checkUnionVariantConstruction(
+                unionDef: uDef,
+                variant: variant,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedType: expectedType,
+                tryErrorHint: tryErrorHint,
+                ctx: &ctx
+            )
+        }
+
+        throw LilaCompileError.undefinedFunction(name)
+    }
+
+    private static func requireStdThreadsModuleIntrinsic(_ name: String, ctx: CheckContext) throws {
+        guard ctx.callable.isInsideStdlib else {
+            throw LilaCompileError.intrinsicRestrictedToStdlib(name)
+        }
+        if !ctx.callable.isInsideStdThreadsModule {
+            throw LilaCompileError.undefinedFunction(name)
+        }
+    }
+
+    private static func recordThreadOperationViolation(_ name: String, ctx: CheckContext) {
+        ctx.program.env.syncCallGraph.recordDirectViolation(
+            from: ctx.callable.key,
+            reason: "calls thread operation '\(name)'"
+        )
+    }
+
+    private static func checkInvocationThreadIntrinsicCall(
+        name: String,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        expectedType: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        if name == "__spawnUnchecked" {
+            try requireStdThreadsModuleIntrinsic(name, ctx: ctx)
+        }
+        guard args.count == 1 else {
+            throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+        }
+        if let label = args[0].label, label != "function" {
+            throw LilaCompileError.typeMismatch(expected: "function", actual: label)
+        }
+        if let ta = explicitTypeArgs, ta.count != 1 {
+            throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+        }
+        let expectedInvHint: LilaType? = explicitTypeArgs.map {
+            .invocation(returnType: $0[0], effects: .all, isPure: false)
+        } ?? expectedType.map {
+            .invocation(returnType: $0, effects: .all, isPure: false)
+        }
+        let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: expectedInvHint, ctx: &ctx)
+        guard case .pointer(_, .invocation(let invRet, let invEff, let invPure)) = argType else {
+            throw LilaCompileError.typeMismatch(expected: "single ptr Invocation<R>", actual: argType.descriptionName)
+        }
+        if let ta = explicitTypeArgs, ta[0] != invRet {
+            throw LilaCompileError.typeMismatch(expected: ta[0].descriptionName, actual: invRet.descriptionName)
+        }
+        if name == "execute" {
+            try requireEffects(invEff, operation: "executing invocation", ctx: &ctx)
+            try requirePureCall(calleeIsPure: invPure, operation: "invocation", ctx: &ctx)
+            if !invPure {
+                ctx.program.env.syncCallGraph.recordDirectViolation(
+                    from: ctx.callable.key,
+                    reason: "executes non-@pure invocation of type '\(argType.descriptionName)'"
+                )
+            }
+        } else {
+            recordThreadOperationViolation(name, ctx: ctx)
+        }
+        let expectedParam = LilaParam(
+            name: "function",
+            type: .pointer(.single(isMutable: false), .invocation(returnType: invRet, effects: invEff, isPure: invPure)),
+            isTake: true
+        )
+        let loweredArgs = try checkPointerAwareCallArguments(
+            args,
+            params: [expectedParam],
+            preChecked: [(checkedArg, argType, argIso)],
+            ctx: &ctx
+        )
+        ctx.lastExprInvocationOrigin = nil
+        ctx.lastExprContainsLocalAccess = false
+        ctx.lastExprIsAbstractComptimeInvocation = false
+        if name == "execute" {
+            return (.intrinsicCall(name: "__executeInvocation", typeArgs: [invRet], args: [loweredArgs[0].expr]), invRet)
+        } else {
+            return (
+                .intrinsicCall(name: "__spawnUnchecked", typeArgs: [invRet], args: [loweredArgs[0].expr]),
+                .pointer(.single(isMutable: false), .threadHandle(returnType: invRet))
+            )
+        }
+    }
+
+    private static func checkJoinThreadIntrinsicCall(
+        name: String,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        expectedType: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        try requireStdThreadsModuleIntrinsic(name, ctx: ctx)
+        try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: &ctx)
+        recordThreadOperationViolation(name, ctx: ctx)
+        guard args.count == 1 else {
+            throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+        }
+        if let label = args[0].label, label != "handle" {
+            throw LilaCompileError.typeMismatch(expected: "handle", actual: label)
+        }
+        if let ta = explicitTypeArgs, ta.count != 1 {
+            throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+        }
+        let expectedHandleHint: LilaType? = explicitTypeArgs.map { .threadHandle(returnType: $0[0]) }
+            ?? expectedType.map { .threadHandle(returnType: $0) }
+        let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: expectedHandleHint, ctx: &ctx)
+        guard case .pointer(_, .threadHandle(let resType)) = argType else {
+            throw LilaCompileError.typeMismatch(expected: "single ptr LiThreadHandle<R>", actual: argType.descriptionName)
+        }
+        if let ta = explicitTypeArgs, ta[0] != resType {
+            throw LilaCompileError.typeMismatch(expected: ta[0].descriptionName, actual: resType.descriptionName)
+        }
+        let expectedParam = LilaParam(
+            name: "handle",
+            type: .pointer(.single(isMutable: false), .threadHandle(returnType: resType)),
+            isTake: true
+        )
+        let loweredArgs = try checkPointerAwareCallArguments(
+            args,
+            params: [expectedParam],
+            preChecked: [(checkedArg, argType, argIso)],
+            ctx: &ctx
+        )
+        return (.intrinsicCall(name: "__joinThread", typeArgs: [resType], args: [loweredArgs[0].expr]), resType)
+    }
+
+    private static func resolveScopedCall(
+        name: String,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        expectedType: LilaType?,
+        tryErrorHint: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType)? {
         for scope in ctx.program.env.scopes.reversed() {
             if scope.typespecs[name] != nil || scope.typespecAliases[name] != nil {
                 throw LilaCompileError.typespecUsedAsConcreteType(name)
@@ -486,27 +559,14 @@ extension LilaTypeChecker {
                 return (expr, retType)
             }
         }
-
-        if let (uDef, variant) = try resolveUnqualifiedVariant(name: name, expectedType: expectedType, tryErrorHint: tryErrorHint, ctx: &ctx) {
-            return try checkUnionVariantConstruction(
-                unionDef: uDef,
-                variant: variant,
-                explicitTypeArgs: explicitTypeArgs,
-                args: args,
-                expectedType: expectedType,
-                tryErrorHint: tryErrorHint,
-                ctx: &ctx
-            )
-        }
-
-        throw LilaCompileError.undefinedFunction(name)
+        return nil
     }
 
     static func validatePrintableType(_ argType: LilaType, operation: String, ctx: CheckContext) throws {
-        guard argType != .void && ctx.program.env.eraseToRuntimeType(argType) != .void else {
+        let erasedArg = ctx.program.env.eraseToRuntimeType(argType)
+        guard argType != .void && erasedArg != .void else {
             throw LilaCompileError.typeMismatch(expected: "non-Void value", actual: "Void")
         }
-        let erasedArg = ctx.program.env.eraseToRuntimeType(argType)
         var visited = Set<LilaType>()
         try validatePrintableTypeInner(erasedArg, rootType: argType, operation: operation, visited: &visited, ctx: ctx)
     }
@@ -554,7 +614,10 @@ extension LilaTypeChecker {
             case .activeTypeParam, .none:
                 break
             }
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .constant, .reflectDescriptor, .inferred:
             break
         }
     }
@@ -661,7 +724,7 @@ extension LilaTypeChecker {
         "__randUInt64": StdlibIntrinsicSig([], .uint64, .random),
     ]
 
-    static func isStdlibIntrinsicName(_ name: String) -> Bool {
+    private static func isStdlibIntrinsicName(_ name: String) -> Bool {
         if stdlibIntrinsicTable[name] != nil { return true }
         switch name {
         case "__bufAlloc", "__bufGet", "__bufSet", "__bufSetMut", "__bufClear", "__bufClearMut", "__bufLen",
@@ -674,7 +737,180 @@ extension LilaTypeChecker {
         }
     }
 
-    static func checkIntrinsicCall(
+    private enum BufferPointerAccess {
+        case allowReadOnly
+        case requireMutable(description: String)
+        case requireMutableTypeMismatch
+    }
+
+    private struct CheckedBufferIntrinsicArg {
+        let expr: LilaExpr
+        let elemType: LilaType
+        let isPointer: Bool
+    }
+
+    private static func checkInt64IntrinsicArg(_ arg: LilaCallArg, ctx: inout CheckContext) throws -> LilaExpr {
+        let (expr, type) = try checkExpr(arg.expr, expectedType: .int64, ctx: &ctx)
+        guard type == .int64 else {
+            throw LilaCompileError.typeMismatch(expected: "Int64", actual: type.descriptionName)
+        }
+        return expr
+    }
+
+    private static func checkBufferIntrinsicArgument(
+        name: String,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        expectedArgCount: Int,
+        defaultExpectedDescription: String = "__Buffer<T>",
+        pointerAccess: BufferPointerAccess = .allowReadOnly,
+        usesFullCheck: Bool = false,
+        ctx: inout CheckContext
+    ) throws -> CheckedBufferIntrinsicArg {
+        if let ta = explicitTypeArgs, ta.count != 1 {
+            throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
+        }
+        guard args.count == expectedArgCount else {
+            throw LilaCompileError.argumentCountMismatch(expected: expectedArgCount, actual: args.count)
+        }
+        let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+        let bufExpr: LilaExpr
+        let bufType: LilaType
+        if usesFullCheck {
+            let checked = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            bufExpr = checked.expr
+            bufType = checked.type
+        } else {
+            let checked = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
+            bufExpr = checked.0
+            bufType = checked.1
+        }
+        var isPointer = false
+        let elemType: LilaType
+        if case .buffer(let el) = bufType {
+            elemType = el
+        } else if case .pointer(let pk, .buffer(let el)) = bufType, pk.isLocal {
+            isPointer = true
+            switch pointerAccess {
+            case .allowReadOnly:
+                break
+            case .requireMutable(let description):
+                guard pk.isMutable else {
+                    throw LilaCompileError.pointerError(
+                        "cannot \(description) through read-only '\(bufType.descriptionName)'"
+                    )
+                }
+            case .requireMutableTypeMismatch:
+                guard pk.isMutable else {
+                    throw LilaCompileError.typeMismatch(
+                        expected: expectedHint?.descriptionName ?? defaultExpectedDescription,
+                        actual: bufType.descriptionName
+                    )
+                }
+            }
+            elemType = el
+        } else {
+            throw LilaCompileError.typeMismatch(
+                expected: expectedHint?.descriptionName ?? defaultExpectedDescription,
+                actual: bufType.descriptionName
+            )
+        }
+        if let ta = explicitTypeArgs, elemType != ta[0] {
+            throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
+        }
+        return CheckedBufferIntrinsicArg(expr: bufExpr, elemType: elemType, isPointer: isPointer)
+    }
+
+    private static func checkBufferSetIntrinsic(
+        name: String,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        let bufArg = try checkBufferIntrinsicArgument(
+            name: name,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            expectedArgCount: 3,
+            pointerAccess: .requireMutable(description: "mutate buffer"),
+            ctx: &ctx
+        )
+        let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+        let rawValExpr: LilaExpr = (args[2].marker == .take) ? .take(args[2].expr) : args[2].expr
+        let (valExpr, valType, valIso) = try checkExprFull(rawValExpr, expectedType: bufArg.elemType.pointeeType ?? bufArg.elemType, ctx: &ctx)
+        if case .selfRef = rawValExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+            throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
+        }
+        if let origin = valIso {
+            throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in buffer")
+        }
+        if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "buffer")
+        }
+        try checkNoLocalInvocationEscape(rawValExpr, context: "buffer", ctx: ctx)
+        let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
+            rawValueExpr: rawValExpr,
+            loweredValue: valExpr,
+            inferredType: valType,
+            targetType: bufArg.elemType,
+            isMutableBinding: true,
+            contextDesc: "__bufSet",
+            ctx: &ctx
+        )
+        recordVariableEscape(rawValExpr, type: valType, context: "__bufSet", ctx: &ctx)
+        let isPointerBuf = bufArg.isPointer || name == "__bufSetMut"
+        let resultType: LilaType = isPointerBuf ? .void : .buffer(bufArg.elemType)
+        return (.intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, idxExpr, finalVal]), resultType)
+    }
+
+    private static func checkBufferAtIntrinsic(
+        name: String,
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        let isMutBorrow = (name == "__bufAtMut")
+        let bufArg = try checkBufferIntrinsicArgument(
+            name: name,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            expectedArgCount: 2,
+            pointerAccess: isMutBorrow ? .requireMutable(description: "mutably borrow element") : .allowReadOnly,
+            usesFullCheck: true,
+            ctx: &ctx
+        )
+        let bufProv = ctx.lastExprProvenance
+        let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+        let outPtrKind: LilaPointerKind = .local(isMutable: isMutBorrow)
+        let resultMode: BorrowLockMode = isMutBorrow ? .exclusive : .read
+        var outInherited: [ProvenanceRoot] = bufProv.inherited.map {
+            ProvenanceRoot(
+                path: $0.path,
+                mode: ($0.mode == .exclusive || isMutBorrow) ? .exclusive : .read,
+                originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+            )
+        }
+        let outCursorLocks: [ProvenanceRoot] = bufProv.cursorLocks.map {
+            ProvenanceRoot(
+                path: $0.path,
+                mode: ($0.mode == .exclusive || isMutBorrow) ? .exclusive : .read,
+                originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+            )
+        }
+        if let bPath = resolveAccessPath(for: args[0].expr, ctx: ctx) {
+            outInherited.append(ProvenanceRoot(path: bPath, mode: resultMode))
+        }
+        ctx.lastExprProvenance = TwoComponentProvenance(
+            inherited: mergeProvenanceRoots(outInherited),
+            cursorLocks: mergeProvenanceRoots(outCursorLocks)
+        )
+        return (
+            .intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, idxExpr]),
+            .pointer(outPtrKind, bufArg.elemType)
+        )
+    }
+
+    private static func checkIntrinsicCall(
         name: String,
         explicitTypeArgs: [LilaType]?,
         args: [LilaCallArg],
@@ -771,10 +1007,7 @@ extension LilaTypeChecker {
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
-            let (capExpr, capType) = try checkExpr(args[0].expr, expectedType: .int64, ctx: &ctx)
-            guard capType == .int64 else {
-                throw LilaCompileError.typeMismatch(expected: "Int64", actual: capType.descriptionName)
-            }
+            let capExpr = try checkInt64IntrinsicArg(args[0], ctx: &ctx)
             return (.intrinsicCall(name: name, typeArgs: [elemType], args: [capExpr]), .buffer(elemType))
 
         case "__bufClear":
@@ -790,316 +1023,115 @@ extension LilaTypeChecker {
             guard bufType == expectedBuf else {
                 throw LilaCompileError.typeMismatch(expected: expectedBuf.descriptionName, actual: bufType.descriptionName)
             }
-            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard idxType == .int64 else {
-                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
-            }
+            let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
             return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), expectedBuf)
 
         case "__bufClearMut":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 2 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
-                guard pk.isMutable else {
-                    throw LilaCompileError.pointerError("cannot clear buffer through read-only '\(bufType.descriptionName)'")
-                }
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard idxType == .int64 else {
-                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
-            }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), .void)
-
-        case "__bufGet":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 2 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            if isNonCopyable(elemType, ctx: ctx) {
-                if case .pointer(.single, _) = elemType {
-                    throw LilaCompileError.pointerError("cannot copy single pointer element of type '\(elemType.descriptionName)' out of buffer"
-                    )
-                }
-                throw LilaCompileError.pointerError("cannot copy non-copyable element of type '\(elemType.descriptionName)' out of buffer"
-                )
-            }
-            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard idxType == .int64 else {
-                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
-            }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), elemType)
-
-        case "__bufSet", "__bufSetMut":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 3 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            let isPointerBuf: Bool
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-                isPointerBuf = (name == "__bufSetMut")
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
-                guard pk.isMutable else {
-                    throw LilaCompileError.pointerError("cannot mutate buffer through read-only '\(bufType.descriptionName)'"
-                    )
-                }
-                elemType = el
-                isPointerBuf = true
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let expectedBuf = LilaType.buffer(elemType)
-            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard idxType == .int64 else {
-                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
-            }
-            let rawValExpr: LilaExpr = (args[2].marker == .take) ? .take(args[2].expr) : args[2].expr
-            let (valExpr, valType, valIso) = try checkExprFull(rawValExpr, expectedType: elemType.pointeeType ?? elemType, ctx: &ctx)
-            if case .selfRef = rawValExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-            }
-            if let origin = valIso {
-                throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in buffer")
-            }
-            if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "buffer")
-            }
-            try checkNoLocalInvocationEscape(rawValExpr, context: "buffer", ctx: ctx)
-            let (finalVal, _, _) = try checkAndLowerPointerValueTransfer(
-                rawValueExpr: rawValExpr,
-                loweredValue: valExpr,
-                inferredType: valType,
-                targetType: elemType,
-                isMutableBinding: true,
-                contextDesc: "__bufSet",
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 2,
+                pointerAccess: .requireMutable(description: "clear buffer"),
                 ctx: &ctx
             )
-            recordVariableEscape(rawValExpr, type: valType, context: "__bufSet", ctx: &ctx)
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr, finalVal]), isPointerBuf ? .void : expectedBuf)
+            let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, idxExpr]), .void)
+
+        case "__bufGet":
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 2,
+                ctx: &ctx
+            )
+            let elemType = bufArg.elemType
+            if isNonCopyable(elemType, ctx: ctx) {
+                if case .pointer(.single, _) = elemType {
+                    throw LilaCompileError.pointerError("cannot copy single pointer element of type '\(elemType.descriptionName)' out of buffer")
+                }
+                throw LilaCompileError.pointerError("cannot copy non-copyable element of type '\(elemType.descriptionName)' out of buffer")
+            }
+            let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufArg.expr, idxExpr]), elemType)
+
+        case "__bufSet", "__bufSetMut":
+            return try checkBufferSetIntrinsic(name: name, explicitTypeArgs: explicitTypeArgs, args: args, ctx: &ctx)
 
         case "__bufAt", "__bufAtMut":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 2 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
-            }
-            let isMutBorrow = (name == "__bufAtMut")
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            ctx.lastExprProvenance = .empty
-            let (bufExpr, bufType, _) = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let bufProv = ctx.lastExprProvenance
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
-                if isMutBorrow && !pk.isMutable {
-                    throw LilaCompileError.pointerError("cannot mutably borrow element through read-only '\(bufType.descriptionName)'"
-                    )
-                }
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard idxType == .int64 else {
-                throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName)
-            }
-            let outPtrKind: LilaPointerKind = .local(isMutable: isMutBorrow)
-            let resultMode: BorrowLockMode = isMutBorrow ? .exclusive : .read
-            var outInherited: [ProvenanceRoot] = bufProv.inherited.map {
-                ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || isMutBorrow) ? .exclusive : .read, originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource)
-            }
-            let outCursorLocks: [ProvenanceRoot] = bufProv.cursorLocks.map {
-                ProvenanceRoot(path: $0.path, mode: ($0.mode == .exclusive || isMutBorrow) ? .exclusive : .read, originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource)
-            }
-            if let bPath = resolveAccessPath(for: args[0].expr, ctx: ctx) {
-                outInherited.append(ProvenanceRoot(path: bPath, mode: resultMode))
-            }
-            ctx.lastExprProvenance = TwoComponentProvenance(
-                inherited: mergeProvenanceRoots(outInherited),
-                cursorLocks: mergeProvenanceRoots(outCursorLocks)
-            )
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), .pointer(outPtrKind, elemType))
+            return try checkBufferAtIntrinsic(name: name, explicitTypeArgs: explicitTypeArgs, args: args, ctx: &ctx)
 
         case "__bufSwap":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 3 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal && pk.isMutable:
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let (iExpr, iType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard iType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: iType.descriptionName) }
-            let (jExpr, jType) = try checkExpr(args[2].expr, expectedType: .int64, ctx: &ctx)
-            guard jType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: jType.descriptionName) }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, iExpr, jExpr]), .void)
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 3,
+                defaultExpectedDescription: "local mut ptr __Buffer<T>",
+                pointerAccess: .requireMutableTypeMismatch,
+                ctx: &ctx
+            )
+            let iExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            let jExpr = try checkInt64IntrinsicArg(args[2], ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, iExpr, jExpr]), .void)
 
         case "__bufResize":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 3 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal:
-                guard pk.isMutable else {
-                    throw LilaCompileError.pointerError("cannot resize buffer through read-only '\(bufType.descriptionName)'")
-                }
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "__Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let (lenExpr, lenType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard lenType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: lenType.descriptionName) }
-            let (capExpr, capType) = try checkExpr(args[2].expr, expectedType: .int64, ctx: &ctx)
-            guard capType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: capType.descriptionName) }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, lenExpr, capExpr]), .void)
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 3,
+                pointerAccess: .requireMutable(description: "resize buffer"),
+                ctx: &ctx
+            )
+            let lenExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            let capExpr = try checkInt64IntrinsicArg(args[2], ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, lenExpr, capExpr]), .void)
 
         case "__bufTake":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 2 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 2, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal && pk.isMutable:
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let (idxExpr, idxType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard idxType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: idxType.descriptionName) }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, idxExpr]), elemType)
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 2,
+                defaultExpectedDescription: "local mut ptr __Buffer<T>",
+                pointerAccess: .requireMutableTypeMismatch,
+                ctx: &ctx
+            )
+            let idxExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, idxExpr]), bufArg.elemType)
 
         case "__bufShiftRight", "__bufShiftLeft":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 3 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 3, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
-            let (bufExpr, bufType) = try checkExpr(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let elemType: LilaType
-            switch bufType {
-            case .buffer(let el):
-                elemType = el
-            case .pointer(let pk, .buffer(let el)) where pk.isLocal && pk.isMutable:
-                elemType = el
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, elemType != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            let (fromExpr, fromType) = try checkExpr(args[1].expr, expectedType: .int64, ctx: &ctx)
-            guard fromType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: fromType.descriptionName) }
-            let (lenExpr, lenType) = try checkExpr(args[2].expr, expectedType: .int64, ctx: &ctx)
-            guard lenType == .int64 else { throw LilaCompileError.typeMismatch(expected: "Int64", actual: lenType.descriptionName) }
-            return (.intrinsicCall(name: name, typeArgs: [elemType], args: [bufExpr, fromExpr, lenExpr]), .void)
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 3,
+                defaultExpectedDescription: "local mut ptr __Buffer<T>",
+                pointerAccess: .requireMutableTypeMismatch,
+                ctx: &ctx
+            )
+            let fromExpr = try checkInt64IntrinsicArg(args[1], ctx: &ctx)
+            let lenExpr = try checkInt64IntrinsicArg(args[2], ctx: &ctx)
+            return (.intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr, fromExpr, lenExpr]), .void)
 
         case "__bufMutDup":
-            if let ta = explicitTypeArgs, ta.count != 1 {
-                throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
-            }
-            guard args.count == 1 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
-            }
-            let expectedHint = explicitTypeArgs.map { LilaType.buffer($0[0]) }
+            let bufArg = try checkBufferIntrinsicArgument(
+                name: name,
+                explicitTypeArgs: explicitTypeArgs,
+                args: args,
+                expectedArgCount: 1,
+                defaultExpectedDescription: "local mut ptr __Buffer<T>",
+                pointerAccess: .requireMutableTypeMismatch,
+                usesFullCheck: true,
+                ctx: &ctx
+            )
             ctx.lastExprProvenance = .empty
-            let (bufExpr, bufType, _) = try checkExprFull(args[0].expr, expectedType: expectedHint, ctx: &ctx)
-            let el: LilaType
-            switch bufType {
-            case .buffer(let elem):
-                el = elem
-            case .pointer(let pk, .buffer(let elem)) where pk.isLocal && pk.isMutable:
-                el = elem
-            default:
-                throw LilaCompileError.typeMismatch(expected: expectedHint?.descriptionName ?? "local mut ptr __Buffer<T>", actual: bufType.descriptionName)
-            }
-            if let ta = explicitTypeArgs, el != ta[0] {
-                throw LilaCompileError.typeMismatch(expected: LilaType.buffer(ta[0]).descriptionName, actual: bufType.descriptionName)
-            }
-            ctx.lastExprProvenance = .empty
-            return (.intrinsicCall(name: name, typeArgs: [el], args: [bufExpr]), .pointer(.local(isMutable: true), .buffer(el)))
+            return (
+                .intrinsicCall(name: name, typeArgs: [bufArg.elemType], args: [bufArg.expr]),
+                .pointer(.local(isMutable: true), .buffer(bufArg.elemType))
+            )
 
         case "__bufEmpty":
             guard let ta = explicitTypeArgs, ta.count == 1 else {
@@ -1116,7 +1148,72 @@ extension LilaTypeChecker {
         }
     }
 
-    static func checkResolvedFunctionSignatureCall(
+    private static func isThreadsOperation(_ canonicalName: String) -> Bool {
+        canonicalName == LilaStdlibNames.threadsLaunch || canonicalName == LilaStdlibNames.threadsJoin
+    }
+
+    private static func initialTypeBindingsFromTryHint(
+        typeParams: [LilaTypeParam],
+        returnType: LilaType,
+        expectedType: LilaType?,
+        tryErrorHint: LilaType?
+    ) -> [String: LilaType] {
+        var bindings: [String: LilaType] = [:]
+        if expectedType == nil, let hintE = tryErrorHint,
+           case .generic("Result", let retArgs) = returnType, retArgs.count == 2 {
+            let paramNames = Set(typeParams.map(\.name))
+            _ = unifyType(pattern: retArgs[1], concrete: hintE, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: false)
+        }
+        return bindings
+    }
+
+    private static func checkArgumentLabels(args: [LilaCallArg], params: [LilaParam]) throws {
+        for (arg, param) in zip(args, params) {
+            if let label = arg.label, label != param.name {
+                throw LilaCompileError.typeMismatch(expected: param.name, actual: label)
+            }
+        }
+    }
+
+    private static func nonMethodLifetimeSources(
+        sig: CheckedFunctionSig,
+        returnType: LilaType,
+        ctx: CheckContext
+    ) -> [LilaLifetimeSource]? {
+        effectiveLifetimeSources(
+            explicit: sig.annotations.lifetime,
+            isMethod: false,
+            isMutatingMethod: false,
+            returnType: returnType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        )
+    }
+
+    private static func applyNonMethodCallProvenance(
+        params: [LilaParam],
+        returnType: LilaType,
+        args: [LilaCallArg],
+        argProvenances: [TwoComponentProvenance],
+        lifetimeSources: [LilaLifetimeSource]?,
+        ctx: inout CheckContext
+    ) {
+        let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
+        ctx.lastExprProvenance = computeCallProvenance(
+            lifetimeSources: lifetimeSources,
+            params: params,
+            receiverPath: nil,
+            receiverProvenance: .empty,
+            returnIsMutable: containsMutableLocal(returnType, ctx: ctx),
+            argPaths: argPaths,
+            argProvenances: argProvenances,
+            argExprs: args.map(\.expr),
+            ctx: ctx
+        )
+    }
+
+    private static func checkResolvedFunctionSignatureCall(
         sig: CheckedFunctionSig,
         callName: String,
         explicitTypeArgs: [LilaType]?,
@@ -1138,11 +1235,8 @@ extension LilaTypeChecker {
         }
         let fnEff = effectiveEffects(for: sig)
         try checkDirectCallableEffects(sig: sig, operation: "calling '\(callName)'", pureOperation: "'\(callName)'", ctx: &ctx)
-        if sig.canonicalName == LilaStdlibNames.threadsLaunch || sig.canonicalName == LilaStdlibNames.threadsJoin {
-            ctx.program.env.syncCallGraph.recordDirectViolation(
-                from: ctx.callable.key,
-                reason: "calls thread operation '\(sig.canonicalName)'"
-            )
+        if isThreadsOperation(sig.canonicalName) {
+            recordThreadOperationViolation(sig.canonicalName, ctx: ctx)
         } else {
             let fnKey = "func:\(sig.callGraphID)"
             ctx.program.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
@@ -1150,16 +1244,7 @@ extension LilaTypeChecker {
         }
         if !sig.params.contains(where: \.isComptime) {
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(args, params: sig.params, calleeEffects: fnEff, ctx: &ctx)
-            let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
-            let lifetimeSources = effectiveLifetimeSources(
-                explicit: sig.annotations.lifetime,
-                isMethod: false,
-                isMutatingMethod: false,
-                returnType: sig.returnType,
-                env: ctx.program.env,
-                activeTypeParams: ctx.callable.activeTypeParams,
-                localTypeParams: ctx.callable.localTypeParams
-            )
+            let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: sig.returnType, ctx: ctx)
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
                 params: sig.params,
@@ -1167,16 +1252,13 @@ extension LilaTypeChecker {
                 args: args,
                 ctx: ctx
             )
-            ctx.lastExprProvenance = computeCallProvenance(
-                lifetimeSources: lifetimeSources,
+            applyNonMethodCallProvenance(
                 params: sig.params,
-                receiverPath: nil,
-                receiverProvenance: .empty,
-                returnIsMutable: containsMutableLocal(sig.returnType, ctx: ctx),
-                argPaths: argPaths,
+                returnType: sig.returnType,
+                args: args,
                 argProvenances: argProvenances,
-                argExprs: args.map(\.expr),
-                ctx: ctx
+                lifetimeSources: lifetimeSources,
+                ctx: &ctx
             )
             return (.call(name: sig.canonicalName, args: loweredArgs), sig.returnType)
         }
@@ -1218,31 +1300,19 @@ extension LilaTypeChecker {
             invMeta: invMeta,
             ctx: &ctx
         )
-        let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
-        let lifetimeSources = effectiveLifetimeSources(
-            explicit: sig.annotations.lifetime,
-            isMethod: false,
-            isMutatingMethod: false,
-            returnType: specializedRet,
-            env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams
-        )
-        ctx.lastExprProvenance = computeCallProvenance(
-            lifetimeSources: lifetimeSources,
+        let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: specializedRet, ctx: ctx)
+        applyNonMethodCallProvenance(
             params: sig.params,
-            receiverPath: nil,
-            receiverProvenance: .empty,
-            returnIsMutable: containsMutableLocal(specializedRet, ctx: ctx),
-            argPaths: argPaths,
+            returnType: specializedRet,
+            args: args,
             argProvenances: argProvenances,
-            argExprs: args.map(\.expr),
-            ctx: ctx
+            lifetimeSources: lifetimeSources,
+            ctx: &ctx
         )
         return (specializedExpr, specializedRet)
     }
 
-    static func checkGenericFunctionCall(
+    private static func checkGenericFunctionCall(
         sig: CheckedFunctionSig,
         explicitTypeArgs: [LilaType]?,
         args: [LilaCallArg],
@@ -1325,18 +1395,14 @@ extension LilaTypeChecker {
         guard args.count == synSig.params.count else {
             throw LilaCompileError.argumentCountMismatch(expected: synSig.params.count, actual: args.count)
         }
-        for (i, param) in synSig.params.enumerated() {
-            if let label = args[i].label, label != param.name {
-                throw LilaCompileError.typeMismatch(expected: param.name, actual: label)
-            }
-        }
+        try checkArgumentLabels(args: args, params: synSig.params)
         let paramTypes = synSig.params.map(\.type)
-        var initialBindings: [String: LilaType] = [:]
-        if expectedType == nil, let hintE = tryErrorHint,
-           case .generic("Result", let retArgs) = synSig.returnType, retArgs.count == 2 {
-            let paramNames = Set(synSig.typeParams.map(\.name))
-            _ = unifyType(pattern: retArgs[1], concrete: hintE, typeParamNames: paramNames, bindings: &initialBindings, allowTopLevelPointerCoercion: false)
-        }
+        let initialBindings = initialTypeBindingsFromTryHint(
+            typeParams: synSig.typeParams,
+            returnType: synSig.returnType,
+            expectedType: expectedType,
+            tryErrorHint: tryErrorHint
+        )
         let (aliasBindings, preChecked, invMeta) = try inferTypeArgumentsWithMeta(
             targetName: callName,
             typeParams: synSig.typeParams,
@@ -1386,20 +1452,13 @@ extension LilaTypeChecker {
         if checkEffectsAtCallSite {
             try checkDirectCallableEffects(sig: sig, operation: "calling '\(sig.canonicalName)'", pureOperation: "'\(sig.canonicalName)'", ctx: &ctx)
         }
-        if sig.canonicalName == LilaStdlibNames.threadsLaunch || sig.canonicalName == LilaStdlibNames.threadsJoin {
-            ctx.program.env.syncCallGraph.recordDirectViolation(
-                from: ctx.callable.key,
-                reason: "calls thread operation '\(sig.canonicalName)'"
-            )
+        if isThreadsOperation(sig.canonicalName) {
+            recordThreadOperationViolation(sig.canonicalName, ctx: ctx)
         }
         guard args.count == sig.params.count else {
             throw LilaCompileError.argumentCountMismatch(expected: sig.params.count, actual: args.count)
         }
-        for (i, param) in sig.params.enumerated() {
-            if let label = args[i].label, label != param.name {
-                throw LilaCompileError.typeMismatch(expected: param.name, actual: label)
-            }
-        }
+        try checkArgumentLabels(args: args, params: sig.params)
 
         let paramTypes = sig.params.map(\.type)
         let bindings: [String: LilaType]
@@ -1419,12 +1478,12 @@ extension LilaTypeChecker {
             preChecked = pre.preChecked
             invMeta = pre.invMeta
         } else {
-            var initialBindings: [String: LilaType] = [:]
-            if expectedType == nil, let hintE = tryErrorHint,
-               case .generic("Result", let retArgs) = sig.returnType, retArgs.count == 2 {
-                let paramNames = Set(sig.typeParams.map(\.name))
-                _ = unifyType(pattern: retArgs[1], concrete: hintE, typeParamNames: paramNames, bindings: &initialBindings, allowTopLevelPointerCoercion: false)
-            }
+            let initialBindings = initialTypeBindingsFromTryHint(
+                typeParams: sig.typeParams,
+                returnType: sig.returnType,
+                expectedType: expectedType,
+                tryErrorHint: tryErrorHint
+            )
             (bindings, preChecked, invMeta) = try inferTypeArgumentsWithMeta(
                 targetName: sig.canonicalName,
                 typeParams: sig.typeParams,
@@ -1448,32 +1507,18 @@ extension LilaTypeChecker {
             }
         }
 
-        let typeArgs = sig.typeParams.map { bindings[$0.name]! }
-        try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
-        let allowVoidParams = Set(sig.typeParams.filter { typeParamAllowsVoid($0.name, in: sig) }.map(\.name))
-        try verifyTypeArgsAgainstParams(
-            name: sig.canonicalName,
-            typeParams: sig.typeParams,
-            args: typeArgs,
-            selfType: nil,
-            allowVoidForParams: allowVoidParams,
-            ctx: ctx
-        )
-        let syncBorrowHelpers: Set<String> = [
-            "std.collections.tryAt", "std.collections.tryAtMut",
-            LilaStdlibNames.iterFn, LilaStdlibNames.iterMutFn
-        ]
-        if syncBorrowHelpers.contains(sig.canonicalName) {
-            for tArg in typeArgs {
-                if let syncHit = containsSyncPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw DiagnosticBuilder.cannotBorrowElementsContainingSyncPtr(
-                        type: tArg,
-                        syncHit: syncHit,
-                        context: "via '\(sig.canonicalName)'"
-                    )
+        var typeArgs: [LilaType] = []
+        typeArgs.reserveCapacity(sig.typeParams.count)
+        for tp in sig.typeParams {
+            guard let bound = bindings[tp.name] else {
+                if tp.isComptime {
+                    throw LilaCompileError.comptimeArgumentRequired(param: tp.name, target: sig.canonicalName)
                 }
+                throw LilaCompileError.cannotInferTypeArgument(param: tp.name, target: sig.canonicalName)
             }
+            typeArgs.append(bound)
         }
+        try validateGenericTypeArguments(sig: sig, typeArgs: typeArgs, ctx: &ctx)
 
         let subParams = try sig.params.map {
             LilaParam(name: $0.name, type: try substituteType($0.type, map: bindings, selfType: nil, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
@@ -1499,16 +1544,7 @@ extension LilaTypeChecker {
             invMeta: invMeta,
             ctx: &ctx
         )
-        let argPaths = args.map { resolveAccessPath(for: $0.expr, ctx: ctx) }
-        let lifetimeSources = effectiveLifetimeSources(
-            explicit: sig.annotations.lifetime,
-            isMethod: false,
-            isMutatingMethod: false,
-            returnType: finalRet,
-            env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams,
-            localTypeParams: ctx.callable.localTypeParams
-        )
+        let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: finalRet, ctx: ctx)
         try checkLifetimeArgsNotMultipleMut(
             lifetimeSources: lifetimeSources,
             params: subParams,
@@ -1516,21 +1552,76 @@ extension LilaTypeChecker {
             args: args,
             ctx: ctx
         )
-        ctx.lastExprProvenance = computeCallProvenance(
-            lifetimeSources: lifetimeSources,
+        applyNonMethodCallProvenance(
             params: subParams,
-            receiverPath: nil,
-            receiverProvenance: .empty,
-            returnIsMutable: containsMutableLocal(finalRet, ctx: ctx),
-            argPaths: argPaths,
+            returnType: finalRet,
+            args: args,
             argProvenances: argProvenances,
-            argExprs: args.map(\.expr),
-            ctx: ctx
+            lifetimeSources: lifetimeSources,
+            ctx: &ctx
         )
         return (callExpr, finalRet, subParams, invMeta)
     }
 
-    static func specializeAndEmitFunctionCall(
+    private static func invocationMeta(at index: Int, in invMeta: [ArgInvocationMeta]) -> ArgInvocationMeta {
+        index < invMeta.count
+            ? invMeta[index]
+            : ArgInvocationMeta(origin: nil, isAbstract: false, containsLocal: false)
+    }
+
+    private static func validateAbstractComptimeInvocations(
+        sig: CheckedFunctionSig,
+        subParams: [LilaParam],
+        invMeta: [ArgInvocationMeta]
+    ) throws {
+        for (i, param) in subParams.enumerated() where param.isComptime {
+            let meta = invocationMeta(at: i, in: invMeta)
+            if !meta.isAbstract {
+                if case .unknown(let reason)? = meta.origin {
+                    throw LilaCompileError.invocationNotStaticallyUnique(
+                        "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' is not statically unique: \(reason)"
+                    )
+                }
+                if case .unique = meta.origin {
+                    continue
+                }
+                throw LilaCompileError.invocationNotStaticallyUnique(
+                    "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' must be a statically unique invocation"
+                )
+            }
+        }
+    }
+
+    private static func collectComptimeParamDescriptors(
+        sig: CheckedFunctionSig,
+        subParams: [LilaParam],
+        invMeta: [ArgInvocationMeta]
+    ) throws -> [String: InvocationDescriptor] {
+        var descriptors: [String: InvocationDescriptor] = [:]
+        for (i, param) in subParams.enumerated() where param.isComptime {
+            let meta = invocationMeta(at: i, in: invMeta)
+            guard case .unique(let desc)? = meta.origin else {
+                let reason: String
+                if case .unknown(let r)? = meta.origin {
+                    reason = r
+                } else {
+                    reason = "expression is not a statically known invocation"
+                }
+                throw LilaCompileError.invocationNotStaticallyUnique(
+                    "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' is not statically unique: \(reason)"
+                )
+            }
+            if sig.canonicalName == LilaStdlibNames.threadsLaunch {
+                if (meta.containsLocal || desc.containsLocalAccess) && desc.args.allSatisfy({ $0.access != "local" }) {
+                    throw LilaCompileError.pointerError("invocation containing local access cannot cross threads")
+                }
+            }
+            descriptors[param.name] = desc
+        }
+        return descriptors
+    }
+
+    private static func specializeAndEmitFunctionCall(
         sig: CheckedFunctionSig,
         typeArgs: [LilaType],
         bindings: [String: LilaType],
@@ -1546,55 +1637,23 @@ extension LilaTypeChecker {
             || (hasComptimeParams && ctx.callable.isCheckingAbstractComptimeFunction)
 
         if isAbstractContext {
-            if hasComptimeParams {
-                for (i, param) in subParams.enumerated() where param.isComptime {
-                    let meta = (i < invMeta.count) ? invMeta[i] : ArgInvocationMeta(origin: nil, isAbstract: false, containsLocal: false)
-                    if !meta.isAbstract {
-                        if case .unknown(let reason)? = meta.origin {
-                            throw LilaCompileError.invocationNotStaticallyUnique(
-                                "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' is not statically unique: \(reason)"
-                            )
-                        }
-                        if case .unique = meta.origin {
-                            continue
-                        }
-                        throw LilaCompileError.invocationNotStaticallyUnique(
-                            "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' must be a statically unique invocation"
-                        )
-                    }
-                }
-            }
+            try validateAbstractComptimeInvocations(sig: sig, subParams: subParams, invMeta: invMeta)
             if typeArgs.isEmpty {
                 return (.call(name: sig.canonicalName, args: loweredArgs), subRet)
             }
             return (.genericCall(name: sig.canonicalName, typeArgs: typeArgs, args: loweredArgs), subRet)
         }
 
-        var comptimeParamDescriptors: [String: InvocationDescriptor] = [:]
+        let comptimeParamDescriptors: [String: InvocationDescriptor]
         if hasComptimeParams {
-            for (i, param) in subParams.enumerated() where param.isComptime {
-                let meta = (i < invMeta.count) ? invMeta[i] : ArgInvocationMeta(origin: nil, isAbstract: false, containsLocal: false)
-                guard case .unique(let desc)? = meta.origin else {
-                    let reason: String
-                    if case .unknown(let r)? = meta.origin {
-                        reason = r
-                    } else {
-                        reason = "expression is not a statically known invocation"
-                    }
-                    throw LilaCompileError.invocationNotStaticallyUnique(
-                        "argument for 'comptime' parameter '\(param.name)' of '\(sig.canonicalName)' is not statically unique: \(reason)"
-                    )
-                }
-                if sig.canonicalName == LilaStdlibNames.threadsLaunch {
-                    if (meta.containsLocal || desc.containsLocalAccess) && desc.args.allSatisfy({ $0.access != "local" }) {
-                        throw LilaCompileError.pointerError("invocation containing local access cannot cross threads"
-                        )
-                    }
-                }
-                comptimeParamDescriptors[param.name] = desc
-            }
+            comptimeParamDescriptors = try collectComptimeParamDescriptors(
+                sig: sig,
+                subParams: subParams,
+                invMeta: invMeta
+            )
+        } else {
+            comptimeParamDescriptors = [:]
         }
-
         let callerAllowedEffects = ctx.callable.allowedEffects
         let callerIsPure = ctx.callable.isPure
         var monoName = sig.canonicalName
@@ -1602,174 +1661,219 @@ extension LilaTypeChecker {
             monoName += "__mono<\(typeArgs.map(mangleType).joined(separator: ","))>"
         }
         if !comptimeParamDescriptors.isEmpty {
-            let invFp = subParams.filter(\.isComptime).map { comptimeParamDescriptors[$0.name]!.fingerprint }.joined(separator: ";")
+            var invFpParts: [String] = []
+            invFpParts.reserveCapacity(subParams.count)
+            for param in subParams where param.isComptime {
+                guard let desc = comptimeParamDescriptors[param.name] else {
+                    throw LilaCompileError.invalidComptimeParameter(
+                        name: param.name,
+                        reason: "missing invocation descriptor for compile-time parameter"
+                    )
+                }
+                invFpParts.append(desc.fingerprint)
+            }
+            let invFp = invFpParts.joined(separator: ";")
             let effFp = callerIsPure ? "pure" : callerAllowedEffects.names.joined(separator: ",")
             monoName += "__inv<\(invFp)>__eff<\(effFp)>"
         }
         let monoKey = "func:\(monoName)"
         ctx.program.env.syncCallGraph.setDisplayName(monoName, for: monoKey)
-        if sig.canonicalName != LilaStdlibNames.threadsLaunch && sig.canonicalName != LilaStdlibNames.threadsJoin {
+        if !isThreadsOperation(sig.canonicalName) {
             ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: monoKey)
         }
 
-        if ctx.program.env.instantiatedFunctions[monoName] == nil {
-            guard !ctx.program.activeMonoKeys.contains(monoName) else {
-                // Recursive call to currently monomorphizing function
-                return (.call(name: monoName, args: loweredArgs), subRet)
-            }
-            guard ctx.program.activeMonoKeys.count < 32 else {
-                throw LilaCompileError.genericRecursionLimitExceeded(monoName)
-            }
-            ctx.program.activeMonoKeys.append(monoName)
-            defer { ctx.program.activeMonoKeys.removeLast() }
+        try instantiateMonomorphizedFunctionIfNeeded(
+            sig: sig,
+            typeArgs: typeArgs,
+            bindings: bindings,
+            subParams: subParams,
+            subRet: subRet,
+            comptimeParamDescriptors: comptimeParamDescriptors,
+            monoName: monoName,
+            monoKey: monoKey,
+            callerAllowedEffects: callerAllowedEffects,
+            callerIsPure: callerIsPure,
+            ctx: &ctx
+        )
+        return (.call(name: monoName, args: loweredArgs), subRet)
+    }
 
-            for ta in typeArgs {
-                try ensureTypeReady(ta, ctx: &ctx)
+    private static func instantiateMonomorphizedFunctionIfNeeded(
+        sig: CheckedFunctionSig,
+        typeArgs: [LilaType],
+        bindings: [String: LilaType],
+        subParams: [LilaParam],
+        subRet: LilaType,
+        comptimeParamDescriptors: [String: InvocationDescriptor],
+        monoName: String,
+        monoKey: String,
+        callerAllowedEffects: LilaEffectSet,
+        callerIsPure: Bool,
+        ctx: inout CheckContext
+    ) throws {
+        guard ctx.program.env.instantiatedFunctions[monoName] == nil else { return }
+        // Recursive call to currently monomorphizing function (e.g. from type readiness).
+        guard !ctx.program.activeMonoKeys.contains(monoName) else { return }
+        guard ctx.program.activeMonoKeys.count < 32 else {
+            throw LilaCompileError.genericRecursionLimitExceeded(monoName)
+        }
+        ctx.program.activeMonoKeys.append(monoName)
+        defer { ctx.program.activeMonoKeys.removeLast() }
+        var instantiationCompleted = false
+        defer {
+            if !instantiationCompleted {
+                ctx.program.env.instantiatedFunctions[monoName] = nil
+                ctx.program.env.specializedInvocationParams[monoName] = nil
+                ctx.program.env.specializedCallerEffects[monoName] = nil
+                ctx.program.env.specializedCallerIsPure[monoName] = nil
             }
-            try ensureTypeReady(subRet, ctx: &ctx)
-            for p in subParams {
-                try ensureTypeReady(p.type, ctx: &ctx)
+        }
+
+        for ta in typeArgs {
+            try ensureTypeReady(ta, ctx: &ctx)
+        }
+        try ensureTypeReady(subRet, ctx: &ctx)
+        for p in subParams {
+            try ensureTypeReady(p.type, ctx: &ctx)
+        }
+
+        ctx.program.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
+            annotations: sig.annotations,
+            isComptime: sig.isComptime,
+            canonicalName: monoName,
+            typeParams: [],
+            params: subParams,
+            returnType: subRet,
+            rawBody: nil,
+            definingScopeDepth: sig.definingScopeDepth
+        )
+        if !comptimeParamDescriptors.isEmpty {
+            ctx.program.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
+            ctx.program.env.specializedCallerEffects[monoName] = callerAllowedEffects
+            ctx.program.env.specializedCallerIsPure[monoName] = callerIsPure
+        }
+
+        let depth = min(sig.definingScopeDepth, ctx.program.env.scopes.count - 1)
+        let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
+        ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
+        var whereOwners = Set(collectObjectWhereOwners(in: subParams.map(\.type) + [subRet] + typeArgs))
+        if let r = sig.canonicalName.range(of: ".where.") {
+            whereOwners.insert(String(sig.canonicalName[..<r.lowerBound]))
+        }
+        var pushedWhereScopes = 0
+        for owner in whereOwners.sorted() {
+            if let ws = ctx.program.env.objectWhereScopes[owner] {
+                ctx.program.env.scopes.append(ws)
+                pushedWhereScopes += 1
+            }
+        }
+        defer {
+            for _ in 0..<pushedWhereScopes {
+                ctx.program.env.popScope()
+            }
+            ctx.program.env.scopes.append(contentsOf: savedScopes)
+        }
+
+        let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
+            ctx.flow.resetForCallable()
+            ctx.callable.key = monoKey
+            ctx.callable.syncObjectName = nil
+            ctx.callable.isInsideSyncContext = false
+            ctx.bindTypeParams([], clearExisting: true)
+            ctx.callable.returnType = subRet
+            ctx.callable.objectType = nil
+            ctx.callable.selfType = nil
+            ctx.callable.selfMode = nil
+            ctx.lastExprProvenance = .empty
+            ctx.callable.lifetime = effectiveLifetimeSources(
+                explicit: sig.annotations.lifetime,
+                isMethod: false,
+                isMutatingMethod: false,
+                returnType: subRet,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams
+            )
+            ctx.callable.isInStructDeinit = false
+            ctx.callable.associatedTypes = [:]
+            ctx.callable.isInComptimeContext = sig.isComptime
+            ctx.callable.isPure = sig.annotations.isPure
+            ctx.callable.allowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .outside)
+            ctx.callable.isCheckingAbstractComptimeFunction = false
+            if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
+                ctx.callable.isInsideStdlib = true
+            }
+            if sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix) {
+                ctx.callable.isInsideStdThreadsModule = true
             }
 
-            ctx.program.env.instantiatedFunctions[monoName] = CheckedFunctionSig(
+            let rawBody = sig.rawBody ?? []
+            let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
+            let subBodyRaw = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
+            let rawWhere = sig.rawWhereDecls ?? []
+            let oldWherePrefix = "\(sig.canonicalName).where"
+            let newWherePrefix = "\(monoName).where"
+            let subWhere: [LilaStmt]
+            let subBody: [LilaStmt]
+            if !rawWhere.isEmpty {
+                let subWhereRaw = try rawWhere.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
+                subWhere = rewriteWherePrefix(in: subWhereRaw, from: oldWherePrefix, to: newWherePrefix)
+                subBody = rewriteWherePrefix(in: subBodyRaw, from: oldWherePrefix, to: newWherePrefix)
+            } else {
+                subWhere = []
+                subBody = subBodyRaw
+            }
+            let (checkedMonoBody, _) = try checkCallableBody(
+                body: subBody,
+                whereDecls: subWhere,
+                displayName: monoName,
+                params: subParams,
+                returnType: subRet,
+                comptimeParamDescriptors: comptimeParamDescriptors,
+                registerStrictnessParams: false,
+                enforceReturn: false,
+                ctx: &ctx
+            )
+            return checkedMonoBody
+        }
+        try enforceDefiniteReturn(body: loweredBody, returnType: subRet, callableName: sig.canonicalName)
+
+        if sig.isComptime {
+            let fullSig = CheckedFunctionSig(
                 annotations: sig.annotations,
-                isComptime: sig.isComptime,
+                isComptime: true,
                 canonicalName: monoName,
                 typeParams: [],
                 params: subParams,
                 returnType: subRet,
                 rawBody: nil,
+                comptimeBody: loweredBody,
                 definingScopeDepth: sig.definingScopeDepth
             )
-            if !comptimeParamDescriptors.isEmpty {
-                ctx.program.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
-                ctx.program.env.specializedCallerEffects[monoName] = callerAllowedEffects
-                ctx.program.env.specializedCallerIsPure[monoName] = callerIsPure
-            }
-
-            let depth = min(sig.definingScopeDepth, ctx.program.env.scopes.count - 1)
-            let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
-            ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
-            var whereOwners = Set(collectObjectWhereOwners(in: subParams.map(\.type) + [subRet] + typeArgs))
-            if let r = sig.canonicalName.range(of: ".where.") {
-                whereOwners.insert(String(sig.canonicalName[..<r.lowerBound]))
-            }
-            var pushedWhereScopes = 0
-            for owner in whereOwners.sorted() {
-                if let ws = ctx.program.env.objectWhereScopes[owner] {
-                    ctx.program.env.scopes.append(ws)
-                    pushedWhereScopes += 1
+            ctx.program.env.comptimeFunctions[monoName] = fullSig
+            ctx.program.env.instantiatedFunctions[monoName] = fullSig
+        } else {
+            let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
+            let erasedRet = ctx.program.env.eraseToRuntimeType(subRet)
+            // Emit where every function referenced by compile-time arguments is also visible.
+            var emitDepth = sig.canonicalName.contains(".where.") ? 0 : sig.definingScopeDepth
+            for ta in typeArgs {
+                if case .constant(.function(let fname)) = ta, let fsig = ctx.program.env.comptimeFunctions[fname] {
+                    emitDepth = max(emitDepth, fsig.definingScopeDepth)
                 }
             }
-            defer {
-                for _ in 0..<pushedWhereScopes {
-                    ctx.program.env.popScope()
-                }
-                ctx.program.env.scopes.append(contentsOf: savedScopes)
-            }
-
-            let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
-                ctx.flow.resetForCallable()
-                ctx.callable.key = monoKey
-                ctx.callable.syncObjectName = nil
-                ctx.callable.isInsideSyncContext = false
-                ctx.bindTypeParams([], clearExisting: true)
-                ctx.callable.returnType = subRet
-                ctx.callable.objectType = nil
-                ctx.callable.selfType = nil
-                ctx.callable.selfMode = nil
-                ctx.lastExprProvenance = .empty
-                ctx.callable.lifetime = effectiveLifetimeSources(
-                    explicit: sig.annotations.lifetime,
-                    isMethod: false,
-                    isMutatingMethod: false,
-                    returnType: subRet,
-                    env: ctx.program.env,
-                    activeTypeParams: ctx.callable.activeTypeParams
-                )
-                ctx.callable.isInStructDeinit = false
-                ctx.callable.associatedTypes = [:]
-                ctx.callable.isInComptimeContext = sig.isComptime
-                ctx.callable.isPure = sig.annotations.isPure
-                ctx.callable.allowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .outside)
-                ctx.callable.isCheckingAbstractComptimeFunction = false
-                if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
-                    ctx.callable.isInsideStdlib = true
-                }
-                if sig.canonicalName.hasPrefix(LilaStdlibNames.threadsPrefix) {
-                    ctx.callable.isInsideStdThreadsModule = true
-                }
-
-                let rawBody = sig.rawBody ?? []
-                let bodyMap = withComptimeValueTypes(bindings, typeParams: sig.typeParams)
-                let subBodyRaw = try rawBody.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
-                let rawWhere = sig.rawWhereDecls ?? []
-                let oldWherePrefix = "\(sig.canonicalName).where"
-                let newWherePrefix = "\(monoName).where"
-                let subWhere: [LilaStmt]
-                let subBody: [LilaStmt]
-                if !rawWhere.isEmpty {
-                    let subWhereRaw = try rawWhere.map { try substituteStmt($0, map: bodyMap, selfType: nil, ctx: ctx) }
-                    subWhere = rewriteWherePrefix(in: subWhereRaw, from: oldWherePrefix, to: newWherePrefix)
-                    subBody = rewriteWherePrefix(in: subBodyRaw, from: oldWherePrefix, to: newWherePrefix)
-                } else {
-                    subWhere = []
-                    subBody = subBodyRaw
-                }
-                let (checkedMonoBody, _) = try checkCallableBody(
-                    body: subBody,
-                    whereDecls: subWhere,
-                    displayName: monoName,
-                    params: subParams,
-                    returnType: subRet,
-                    comptimeParamDescriptors: comptimeParamDescriptors,
-                    registerStrictnessParams: false,
-                    enforceReturn: false,
-                    ctx: &ctx
-                )
-                return checkedMonoBody
-            }
-            try enforceDefiniteReturn(body: loweredBody, returnType: subRet, callableName: sig.canonicalName)
-
-            if sig.isComptime {
-                let fullSig = CheckedFunctionSig(
+            ctx.program.emittedMonoDeclsByDepth[emitDepth, default: []].append(
+                .funcDecl(
                     annotations: sig.annotations,
-                    isComptime: true,
-                    canonicalName: monoName,
+                    isComptime: false,
+                    name: monoName,
                     typeParams: [],
-                    params: subParams,
-                    returnType: subRet,
-                    rawBody: nil,
-                    comptimeBody: loweredBody,
-                    definingScopeDepth: sig.definingScopeDepth
+                    params: erasedParams,
+                    returnType: erasedRet,
+                    body: loweredBody
                 )
-                ctx.program.env.comptimeFunctions[monoName] = fullSig
-                ctx.program.env.instantiatedFunctions[monoName] = fullSig
-            } else {
-                let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
-                let erasedRet = ctx.program.env.eraseToRuntimeType(subRet)
-                // Emit where every function referenced by compile-time arguments is also visible.
-                var emitDepth = sig.canonicalName.contains(".where.") ? 0 : sig.definingScopeDepth
-                for ta in typeArgs {
-                    if case .constant(.function(let fname)) = ta, let fsig = ctx.program.env.comptimeFunctions[fname] {
-                        emitDepth = max(emitDepth, fsig.definingScopeDepth)
-                    }
-                }
-                ctx.program.emittedMonoDeclsByDepth[emitDepth, default: []].append(
-                    .funcDecl(
-                        annotations: sig.annotations,
-                        isComptime: false,
-                        name: monoName,
-                        typeParams: [],
-                        params: erasedParams,
-                        returnType: erasedRet,
-                        body: loweredBody
-                    )
-                )
-            }
+            )
         }
-
-        return (.call(name: monoName, args: loweredArgs), subRet)
+        instantiationCompleted = true
     }
 
 }

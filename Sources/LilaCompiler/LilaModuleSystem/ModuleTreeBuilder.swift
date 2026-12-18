@@ -5,11 +5,58 @@
 
 import Foundation
 
+/// A file-level module header that will be registered into the logical module tree.
+private struct FileModuleEntry {
+    let file: LilaParsedFile
+    let visibility: LilaVisibility?
+    let path: [String]
+    let body: [LilaStmt]
+    let stmtIndexOffset: Int
+    let isStdlib: Bool
+    let strictness: LilaStrictnessLevel
+}
+
+/// A user file without a module header: either the sole entry file or an error candidate.
+private struct EntryFileCandidate {
+    let file: LilaParsedFile
+    let strictness: LilaStrictnessLevel
+    let body: [LilaStmt]
+    let stmtIndexOffset: Int
+}
+
+/// A module body queued for statement collection after all headers are registered.
+private struct PendingModuleBody {
+    let moduleID: ModuleID
+    let openScopeID: OpenScopeID
+    let fileID: FileID
+    let statements: [LilaStmt]
+    let spans: SourceSpanTable
+    let stmtIndexOffset: Int
+}
+
+private struct InlineModuleTarget {
+    let moduleID: ModuleID
+    let openScopeID: OpenScopeID
+}
+
+private struct ResolvedOpenDirective {
+    let scopeIdx: Int
+    let directiveIndex: Int
+    let directive: RawOpenDirective
+    let targetID: ModuleID
+}
+
+private enum PublicOpenVisitState {
+    case unvisited
+    case visiting
+    case visited
+}
+
 extension LilaModuleSystem {
     // MARK: - Pass 1: Module Tree Construction
 
-    static func checkDirectoryModuleAlignment(
-        moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], isStdlib: Bool)],
+    private static func checkDirectoryModuleAlignment(
+        moduleFiles: [FileModuleEntry],
         entryFile: LilaParsedFile?,
         sourceRoot: String?,
         stdlibRootPath: String?,
@@ -67,8 +114,8 @@ extension LilaModuleSystem {
     ) throws -> LilaModuleTree {
         var tree = LilaModuleTree()
 
-        var entryCandidates: [(file: LilaParsedFile, strictness: LilaStrictnessLevel, body: [LilaStmt], stmtIndexOffset: Int)] = []
-        var moduleFiles: [(file: LilaParsedFile, visibility: LilaVisibility?, path: [String], body: [LilaStmt], stmtIndexOffset: Int, isStdlib: Bool, strictness: LilaStrictnessLevel)] = []
+        var entryCandidates: [EntryFileCandidate] = []
+        var moduleFiles: [FileModuleEntry] = []
         let stdlibRootComps = stdlibRootPath.map { URL(fileURLWithPath: $0).standardizedFileURL.pathComponents }
 
         func isFileUnderStdlib(_ file: LilaParsedFile) -> Bool {
@@ -99,7 +146,17 @@ extension LilaModuleSystem {
             let parsed = stripLeadingDirectives(file.statements)
             if let header = parsed.header {
                 let effectiveStrictness = parsed.strictness ?? .easy
-                moduleFiles.append((file, header.vis, header.path, parsed.remaining, parsed.strippedCount, true, effectiveStrictness))
+                moduleFiles.append(
+                    FileModuleEntry(
+                        file: file,
+                        visibility: header.vis,
+                        path: header.path,
+                        body: parsed.remaining,
+                        stmtIndexOffset: parsed.strippedCount,
+                        isStdlib: true,
+                        strictness: effectiveStrictness
+                    )
+                )
             }
         }
 
@@ -107,9 +164,26 @@ extension LilaModuleSystem {
             let parsed = stripLeadingDirectives(file.statements)
             let effectiveStrictness = parsed.strictness ?? defaultStrictness
             if let header = parsed.header {
-                moduleFiles.append((file, header.vis, header.path, parsed.remaining, parsed.strippedCount, isFileUnderStdlib(file), effectiveStrictness))
+                moduleFiles.append(
+                    FileModuleEntry(
+                        file: file,
+                        visibility: header.vis,
+                        path: header.path,
+                        body: parsed.remaining,
+                        stmtIndexOffset: parsed.strippedCount,
+                        isStdlib: isFileUnderStdlib(file),
+                        strictness: effectiveStrictness
+                    )
+                )
             } else {
-                entryCandidates.append((file, effectiveStrictness, parsed.remaining, parsed.strippedCount))
+                entryCandidates.append(
+                    EntryFileCandidate(
+                        file: file,
+                        strictness: effectiveStrictness,
+                        body: parsed.remaining,
+                        stmtIndexOffset: parsed.strippedCount
+                    )
+                )
             }
         }
 
@@ -121,7 +195,7 @@ extension LilaModuleSystem {
         }
 
         checkDirectoryModuleAlignment(
-            moduleFiles: moduleFiles.map { ($0.file, $0.visibility, $0.path, $0.body, $0.isStdlib) },
+            moduleFiles: moduleFiles,
             entryFile: entryCandidates.first?.file,
             sourceRoot: sourceRoot,
             stdlibRootPath: stdlibRootPath,
@@ -129,100 +203,14 @@ extension LilaModuleSystem {
         )
 
         // First, register all file-level module headers (merging shared paths & creating implicit parents).
-        var pendingModuleBodies: [(moduleID: ModuleID, openScopeID: OpenScopeID, fileID: FileID, statements: [LilaStmt], spans: SourceSpanTable, stmtIndexOffset: Int)] = []
+        var pendingModuleBodies: [PendingModuleBody] = []
         for mf in moduleFiles {
-            if mf.visibility == .fileprivate {
-                throw LilaCompileError.fileprivateNotAllowed("file-level module header '\(mf.path.joined(separator: "."))'")
-            }
-            if mf.visibility == .private && mf.path.count < 2 {
-                throw LilaCompileError.privateFileLevelModule(mf.path.joined(separator: "."))
-            }
-            if !mf.isStdlib, mf.path.first == LilaStdlibNames.root {
-                throw LilaCompileError.reservedModuleName(LilaStdlibNames.root)
-            }
-            for seg in mf.path {
-                try validateModuleSegmentName(seg)
-            }
-
-            var parentID = tree.rootID
-            var curPath: [String] = []
-            for (segIdx, seg) in mf.path.enumerated() {
-                let isLeaf = (segIdx == mf.path.count - 1)
-                let segVisibility: LilaVisibility = (isLeaf && mf.visibility == .private) ? .private : .public
-                if let ancestorCollision = findAncestorNamed(seg, from: parentID, in: tree) {
-                    throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
-                }
-                curPath.append(seg)
-                if let existingID = tree.nodes[parentID].childModules[seg] {
-                    if tree.nodes[existingID].visibility != segVisibility {
-                        throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
-                    }
-                    tree.nodes[existingID].hasFileLevelContribution = true
-                    if mf.isStdlib {
-                        tree.nodes[existingID].isStdlib = true
-                    }
-                    parentID = existingID
-                } else {
-                    let newID = tree.nodes.count
-                    let prefix = curPath.joined(separator: ".")
-                    let node = LilaModuleNode(
-                        id: newID,
-                        name: seg,
-                        path: curPath,
-                        canonicalPrefix: prefix,
-                        visibility: segVisibility,
-                        parent: parentID,
-                        isEntry: false,
-                        ownerFileID: nil,
-                        isStdlib: mf.isStdlib,
-                        hasInlineDeclaration: false,
-                        hasFileLevelContribution: true
-                    )
-                    tree.nodes.append(node)
-                    tree.nodes[parentID].childModules[seg] = newID
-                    tree.nodes[parentID].childDeclOrder.append(.submodule(newID))
-                    if prefix == LilaStdlibNames.prelude {
-                        tree.preludeModuleID = newID
-                    }
-                    parentID = newID
-                }
-            }
-            let fileID = tree.allocateFileID()
-            let fileOpenScopeID = tree.createOpenScope(
-                moduleID: parentID,
-                parent: nil,
-                fileID: fileID,
-                strictness: mf.strictness
-            )
-            pendingModuleBodies.append((parentID, fileOpenScopeID, fileID, mf.body, mf.file.spans, mf.stmtIndexOffset))
+            pendingModuleBodies.append(try registerFileLevelModule(mf, into: &tree))
         }
 
         // Create the entry module if present.
         if let entryCandidate = entryCandidates.first {
-            let entryID = tree.nodes.count
-            let entryFileID = tree.allocateFileID()
-            var entryNode = LilaModuleNode(
-                id: entryID,
-                name: "<entry>",
-                path: [],
-                canonicalPrefix: "",
-                visibility: .private,
-                parent: nil,
-                isEntry: true,
-                ownerFileID: entryFileID,
-                isStdlib: false
-            )
-            entryNode.strictness = entryCandidate.strictness
-            tree.nodes.append(entryNode)
-            tree.entryModuleID = entryID
-            let entryOpenScopeID = tree.createOpenScope(
-                moduleID: entryID,
-                parent: nil,
-                fileID: entryFileID,
-                strictness: entryCandidate.strictness
-            )
-            tree.entryOpenScopeID = entryOpenScopeID
-            pendingModuleBodies.append((entryID, entryOpenScopeID, entryFileID, entryCandidate.body, entryCandidate.file.spans, entryCandidate.stmtIndexOffset))
+            pendingModuleBodies.append(registerEntryModule(entryCandidate, into: &tree))
         }
 
         // Collect all declarations and nested modules within every file module and entry module.
@@ -248,7 +236,123 @@ extension LilaModuleSystem {
         return tree
     }
 
-    static func validateModuleSegmentName(_ name: String) throws {
+    /// Registers one file-level module header, creating implicit ancestor nodes as needed.
+    private static func registerFileLevelModule(
+        _ mf: FileModuleEntry,
+        into tree: inout LilaModuleTree
+    ) throws -> PendingModuleBody {
+        if mf.visibility == .fileprivate {
+            throw LilaCompileError.fileprivateNotAllowed("file-level module header '\(mf.path.joined(separator: "."))'")
+        }
+        if mf.visibility == .private && mf.path.count < 2 {
+            throw LilaCompileError.privateFileLevelModule(mf.path.joined(separator: "."))
+        }
+        if !mf.isStdlib, mf.path.first == LilaStdlibNames.root {
+            throw LilaCompileError.reservedModuleName(LilaStdlibNames.root)
+        }
+        for seg in mf.path {
+            try validateModuleSegmentName(seg)
+        }
+
+        var parentID = tree.rootID
+        var curPath: [String] = []
+        for (segIdx, seg) in mf.path.enumerated() {
+            let isLeaf = (segIdx == mf.path.count - 1)
+            let segVisibility: LilaVisibility = (isLeaf && mf.visibility == .private) ? .private : .public
+            if let ancestorCollision = findAncestorNamed(seg, from: parentID, in: tree) {
+                throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
+            }
+            curPath.append(seg)
+            if let existingID = tree.nodes[parentID].childModules[seg] {
+                if tree.nodes[existingID].visibility != segVisibility {
+                    throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
+                }
+                tree.nodes[existingID].hasFileLevelContribution = true
+                if mf.isStdlib {
+                    tree.nodes[existingID].isStdlib = true
+                }
+                parentID = existingID
+            } else {
+                let newID = tree.nodes.count
+                let prefix = curPath.joined(separator: ".")
+                let node = LilaModuleNode(
+                    id: newID,
+                    name: seg,
+                    path: curPath,
+                    canonicalPrefix: prefix,
+                    visibility: segVisibility,
+                    parent: parentID,
+                    isEntry: false,
+                    ownerFileID: nil,
+                    isStdlib: mf.isStdlib,
+                    hasInlineDeclaration: false,
+                    hasFileLevelContribution: true
+                )
+                tree.nodes.append(node)
+                tree.nodes[parentID].childModules[seg] = newID
+                tree.nodes[parentID].childDeclOrder.append(.submodule(newID))
+                if prefix == LilaStdlibNames.prelude {
+                    tree.preludeModuleID = newID
+                }
+                parentID = newID
+            }
+        }
+        let fileID = tree.allocateFileID()
+        let fileOpenScopeID = tree.createOpenScope(
+            moduleID: parentID,
+            parent: nil,
+            fileID: fileID,
+            strictness: mf.strictness
+        )
+        return PendingModuleBody(
+            moduleID: parentID,
+            openScopeID: fileOpenScopeID,
+            fileID: fileID,
+            statements: mf.body,
+            spans: mf.file.spans,
+            stmtIndexOffset: mf.stmtIndexOffset
+        )
+    }
+
+    /// Creates the synthetic `<entry>` module backing the single entry file.
+    private static func registerEntryModule(
+        _ candidate: EntryFileCandidate,
+        into tree: inout LilaModuleTree
+    ) -> PendingModuleBody {
+        let entryID = tree.nodes.count
+        let entryFileID = tree.allocateFileID()
+        var entryNode = LilaModuleNode(
+            id: entryID,
+            name: "<entry>",
+            path: [],
+            canonicalPrefix: "",
+            visibility: .private,
+            parent: nil,
+            isEntry: true,
+            ownerFileID: entryFileID,
+            isStdlib: false
+        )
+        entryNode.strictness = candidate.strictness
+        tree.nodes.append(entryNode)
+        tree.entryModuleID = entryID
+        let entryOpenScopeID = tree.createOpenScope(
+            moduleID: entryID,
+            parent: nil,
+            fileID: entryFileID,
+            strictness: candidate.strictness
+        )
+        tree.entryOpenScopeID = entryOpenScopeID
+        return PendingModuleBody(
+            moduleID: entryID,
+            openScopeID: entryOpenScopeID,
+            fileID: entryFileID,
+            statements: candidate.body,
+            spans: candidate.file.spans,
+            stmtIndexOffset: candidate.stmtIndexOffset
+        )
+    }
+
+    private static func validateModuleSegmentName(_ name: String) throws {
         if LilaType.builtInTypeNames.contains(name) {
             throw LilaCompileError.cannotRedefineBuiltInType(name)
         }
@@ -258,7 +362,7 @@ extension LilaModuleSystem {
     }
 
     /// Returns all module names lexically visible from `moduleID` before `open`s are resolved.
-    static func lexicallyVisibleModules(from moduleID: ModuleID, fileID: FileID? = nil, in tree: LilaModuleTree) -> [(name: String, id: ModuleID)] {
+    private static func lexicallyVisibleModules(from moduleID: ModuleID, fileID: FileID? = nil, in tree: LilaModuleTree) -> [(name: String, id: ModuleID)] {
         let viewerIsStdlib = tree.nodes[moduleID].isStdlib
         var result: [(String, ModuleID)] = []
         var cur: ModuleID? = moduleID
@@ -321,316 +425,335 @@ extension LilaModuleSystem {
                 tree.openScopes[openScopeID].rawOpens.append(RawOpenDirective(isPublic: isPublic, path: path, kind: kind))
 
             case .moduleDecl(let visibility, let path, let body, let explicitStrictness):
-                for seg in path {
-                    try validateModuleSegmentName(seg)
-                }
-                if tree.nodes[moduleID].isEntry && !tree.nodes[moduleID].isStdlib && path.first == LilaStdlibNames.root {
-                    throw LilaCompileError.reservedModuleName(LilaStdlibNames.root)
-                }
-                var curParent = moduleID
-                var curOpenScope = openScopeID
-                let parentStrictness = tree.openScopes[openScopeID].strictness
-                let resolvedInlineStrictness = explicitStrictness ?? parentStrictness
-                for (segIdx, seg) in path.enumerated() {
-                    let isLeafModule = (segIdx == path.count - 1)
-                    if tree.nodes[curParent].declarations[seg] != nil {
-                        throw LilaCompileError.duplicateDeclaration(seg)
-                    }
-                    if let fid = effectiveFileID, tree.nodes[curParent].fileprivateDeclarations[fid]?[seg] != nil {
-                        throw LilaCompileError.duplicateDeclaration(seg)
-                    }
-                    if visibility == .fileprivate {
-                        guard let fid = effectiveFileID else {
-                            throw LilaCompileError.fileprivateNotAllowed("inline module '\(seg)'")
-                        }
-                        if tree.nodes[curParent].childModules[seg] != nil ||
-                           tree.nodes[curParent].fileprivateChildModules[fid]?[seg] != nil {
-                            throw LilaCompileError.duplicateDeclaration(seg)
-                        }
-                        if tree.nodes[curParent].isEntry, tree.nodes[tree.rootID].childModules[seg] != nil {
-                            throw LilaCompileError.nameShadowsModule(name: seg, module: seg)
-                        }
-                        if let ancestorCollision = findAncestorNamed(seg, from: curParent, in: tree) {
-                            throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
-                        }
-                        for (visName, _) in lexicallyVisibleModules(from: curParent, fileID: fid, in: tree) where visName == seg {
-                            throw LilaCompileError.nameShadowsModule(name: seg, module: visName)
-                        }
-                        let newID = tree.nodes.count
-                        let prefix = tree.nodes[curParent].canonicalMemberName(seg, visibility: .fileprivate, fileID: fid)
-                        var node = LilaModuleNode(
-                            id: newID,
-                            name: seg,
-                            path: tree.nodes[curParent].path + [seg],
-                            canonicalPrefix: prefix,
-                            visibility: .fileprivate,
-                            parent: curParent,
-                            isEntry: false,
-                            ownerFileID: fid,
-                            isStdlib: tree.nodes[curParent].isStdlib,
-                            hasInlineDeclaration: true,
-                            hasFileLevelContribution: false
-                        )
-                        node.hasDocComment = hasDoc
-                        node.strictness = resolvedInlineStrictness
-                        let nextOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope, fileID: fid, strictness: resolvedInlineStrictness)
-                        tree.nodes.append(node)
-                        tree.nodes[curParent].fileprivateChildModules[fid, default: [:]][seg] = newID
-                        tree.nodes[curParent].childDeclOrder.append(.submodule(newID))
-                        tree.openScopes[curOpenScope].inlineChildModules[seg] = newID
-                        curOpenScope = nextOpenScope
-                        curParent = newID
-                        continue
-                    }
-
-                    if let existingID = tree.nodes[curParent].childModules[seg] {
-                        if tree.nodes[existingID].hasInlineDeclaration {
-                            throw LilaCompileError.duplicateDeclaration(seg)
-                        }
-                        if tree.nodes[existingID].visibility != visibility {
-                            throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
-                        }
-                        tree.nodes[existingID].hasInlineDeclaration = true
-                        if isLeafModule || hasDoc {
-                            tree.nodes[existingID].hasDocComment = tree.nodes[existingID].hasDocComment || hasDoc
-                        }
-                        tree.nodes[existingID].strictness = resolvedInlineStrictness
-                        tree.openScopes[curOpenScope].inlineChildModules[seg] = existingID
-                        let nextOpenScope = tree.createOpenScope(moduleID: existingID, parent: curOpenScope, fileID: effectiveFileID, strictness: resolvedInlineStrictness)
-                        curOpenScope = nextOpenScope
-                        curParent = existingID
-                    } else {
-                        if let fid = effectiveFileID, tree.nodes[curParent].fileprivateChildModules[fid]?[seg] != nil {
-                            throw LilaCompileError.duplicateDeclaration(seg)
-                        }
-                        if tree.nodes[curParent].isEntry, tree.nodes[tree.rootID].childModules[seg] != nil {
-                            throw LilaCompileError.nameShadowsModule(name: seg, module: seg)
-                        }
-                        if let ancestorCollision = findAncestorNamed(seg, from: curParent, in: tree) {
-                            throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
-                        }
-                        for (visName, _) in lexicallyVisibleModules(from: curParent, fileID: effectiveFileID, in: tree) where visName == seg {
-                            throw LilaCompileError.nameShadowsModule(name: seg, module: visName)
-                        }
-
-                        let newID = tree.nodes.count
-                        let prefix = tree.nodes[curParent].canonicalMemberName(seg, visibility: visibility, fileID: nil)
-                        var node = LilaModuleNode(
-                            id: newID,
-                            name: seg,
-                            path: tree.nodes[curParent].path + [seg],
-                            canonicalPrefix: prefix,
-                            visibility: visibility,
-                            parent: curParent,
-                            isEntry: false,
-                            ownerFileID: nil,
-                            isStdlib: tree.nodes[curParent].isStdlib,
-                            hasInlineDeclaration: true,
-                            hasFileLevelContribution: false
-                        )
-                        node.hasDocComment = hasDoc
-                        node.strictness = resolvedInlineStrictness
-                        let nextOpenScope = tree.createOpenScope(moduleID: newID, parent: curOpenScope, fileID: effectiveFileID, strictness: resolvedInlineStrictness)
-                        tree.nodes.append(node)
-                        tree.nodes[curParent].childModules[seg] = newID
-                        tree.nodes[curParent].childDeclOrder.append(.submodule(newID))
-                        tree.openScopes[curOpenScope].inlineChildModules[seg] = newID
-                        curOpenScope = nextOpenScope
-                        curParent = newID
-                    }
-                }
-                try collectStatements(body, into: curParent, openScopeID: curOpenScope, fileID: effectiveFileID, tree: &tree, isInteractiveRoot: false)
+                let target = try declareInlineModulePath(
+                    path,
+                    visibility: visibility,
+                    hasDoc: hasDoc,
+                    from: moduleID,
+                    openScopeID: openScopeID,
+                    explicitStrictness: explicitStrictness,
+                    effectiveFileID: effectiveFileID,
+                    tree: &tree
+                )
+                try collectStatements(
+                    body,
+                    into: target.moduleID,
+                    openScopeID: target.openScopeID,
+                    fileID: effectiveFileID,
+                    tree: &tree,
+                    isInteractiveRoot: false
+                )
 
             case .varDecl(let name, _, _):
                 guard tree.nodes[moduleID].isEntry else {
                     throw LilaCompileError.moduleLevelVarNotSupported(name)
                 }
-                try registerModuleDeclaration(
+                try recordDeclaredStatement(
+                    stmt,
                     name: name,
                     kind: .varDecl,
                     visibility: .private,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
+                    hasDoc: hasDoc,
+                    stmtSpan: stmtSpan,
                     into: moduleID,
                     openScopeID: openScopeID,
                     tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .letDecl(let vis, let name, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .letDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .letDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
-            case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .funcDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: isComptime,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+            case .funcDecl(let vis, _, _, let name, _, _, _, _, _, _):
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .funcDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .structDecl(let vis, _, let name, _, _, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .structDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .structDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .unionDecl(let vis, _, let name, _, _, let variants, _, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .unionDecl,
-                    visibility: vis,
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .unionDecl, visibility: vis,
                     unionVariants: variants.map(\.name),
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .objectDecl(let vis, _, _, _, _, let name, _, _, _, _, _, _, _, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .objectDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .objectDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .newtypeDecl(let vis, let name, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .newtypeDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .newtypeDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .aliasDecl(let vis, let name, _),
                  .aliasTypeDecl(let vis, let name, _),
                  .genericAliasDecl(let vis, let name, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .aliasDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .aliasDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .typespecDecl(let vis, let name, _, _, _, _):
-                try registerModuleDeclaration(
-                    name: name,
-                    kind: .typespecDecl,
-                    visibility: vis,
-                    unionVariants: [],
-                    isComptimeFunc: false,
-                    hasDocComment: hasDoc,
-                    span: stmtSpan,
-                    into: moduleID,
-                    openScopeID: openScopeID,
-                    tree: &tree
+                try recordDeclaredStatement(
+                    stmt, name: name, kind: .typespecDecl, visibility: vis,
+                    hasDoc: hasDoc, stmtSpan: stmtSpan,
+                    into: moduleID, openScopeID: openScopeID, tree: &tree
                 )
-                tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .comptimeBlock:
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
             case .ifElse:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("if") }
+                try recordInteractiveStatement(stmt, label: "if", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .matchStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("match") }
+                try recordInteractiveStatement(stmt, label: "match", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .whileLoop:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("while") }
+                try recordInteractiveStatement(stmt, label: "while", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .forLoop, .forRangeLoop, .forEachLoop:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("for") }
+                try recordInteractiveStatement(stmt, label: "for", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .breakStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("break") }
+                try recordInteractiveStatement(stmt, label: "break", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .continueStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("continue") }
+                try recordInteractiveStatement(stmt, label: "continue", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .closureDecl:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("closure") }
+                try recordInteractiveStatement(stmt, label: "closure", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .stmtWithWhere:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("where") }
+                try recordInteractiveStatement(stmt, label: "where", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .returnStmt:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("return") }
+                try recordInteractiveStatement(stmt, label: "return", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .block:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("block") }
+                try recordInteractiveStatement(stmt, label: "block", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .assignment(let name, _):
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("assignment to '\(name)'") }
+                try recordInteractiveStatement(stmt, label: "assignment to '\(name)'", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .memberAssignment:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("member assignment") }
+                try recordInteractiveStatement(stmt, label: "member assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .subscriptAssignment:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("subscript assignment") }
+                try recordInteractiveStatement(stmt, label: "subscript assignment", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             case .expr:
-                if isInteractiveRoot { tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID)) }
-                else { throw LilaCompileError.invalidTopLevelStatement("expression statement") }
+                try recordInteractiveStatement(stmt, label: "expression statement", isInteractiveRoot: isInteractiveRoot, into: moduleID, openScopeID: openScopeID, tree: &tree)
             }
         }
     }
 
-    static func findAncestorNamed(_ name: String, from moduleID: ModuleID, in tree: LilaModuleTree) -> String? {
+    /// Registers a declaration statement and appends it to the module body in source order.
+    private static func recordDeclaredStatement(
+        _ stmt: LilaStmt,
+        name: String,
+        kind: ModuleDeclKind,
+        visibility: LilaVisibility,
+        unionVariants: [String] = [],
+        hasDoc: Bool,
+        stmtSpan: SourceSpan?,
+        into moduleID: ModuleID,
+        openScopeID: OpenScopeID,
+        tree: inout LilaModuleTree
+    ) throws {
+        try registerModuleDeclaration(
+            name: name,
+            kind: kind,
+            visibility: visibility,
+            unionVariants: unionVariants,
+            hasDocComment: hasDoc,
+            span: stmtSpan,
+            into: moduleID,
+            openScopeID: openScopeID,
+            tree: &tree
+        )
+        tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
+    }
+
+    /// Accepts an executable top-level statement only for interactive roots.
+    private static func recordInteractiveStatement(
+        _ stmt: LilaStmt,
+        label: String,
+        isInteractiveRoot: Bool,
+        into moduleID: ModuleID,
+        openScopeID: OpenScopeID,
+        tree: inout LilaModuleTree
+    ) throws {
+        guard isInteractiveRoot else {
+            throw LilaCompileError.invalidTopLevelStatement(label)
+        }
+        tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
+    }
+
+    /// Resolves/creates the nested module path of an inline `module` declaration and returns its body target.
+    private static func declareInlineModulePath(
+        _ path: [String],
+        visibility: LilaVisibility,
+        hasDoc: Bool,
+        from moduleID: ModuleID,
+        openScopeID: OpenScopeID,
+        explicitStrictness: LilaStrictnessLevel?,
+        effectiveFileID: FileID?,
+        tree: inout LilaModuleTree
+    ) throws -> InlineModuleTarget {
+        for seg in path {
+            try validateModuleSegmentName(seg)
+        }
+        if tree.nodes[moduleID].isEntry && !tree.nodes[moduleID].isStdlib && path.first == LilaStdlibNames.root {
+            throw LilaCompileError.reservedModuleName(LilaStdlibNames.root)
+        }
+        var curParent = moduleID
+        var curOpenScope = openScopeID
+        let parentStrictness = tree.openScopes[openScopeID].strictness
+        let resolvedInlineStrictness = explicitStrictness ?? parentStrictness
+        for seg in path {
+            if tree.nodes[curParent].declarations[seg] != nil {
+                throw LilaCompileError.duplicateDeclaration(seg)
+            }
+            if let fid = effectiveFileID, tree.nodes[curParent].fileprivateDeclarations[fid]?[seg] != nil {
+                throw LilaCompileError.duplicateDeclaration(seg)
+            }
+            if visibility == .fileprivate {
+                guard let fid = effectiveFileID else {
+                    throw LilaCompileError.fileprivateNotAllowed("inline module '\(seg)'")
+                }
+                if tree.nodes[curParent].childModules[seg] != nil ||
+                   tree.nodes[curParent].fileprivateChildModules[fid]?[seg] != nil {
+                    throw LilaCompileError.duplicateDeclaration(seg)
+                }
+                try validateNewInlineModuleName(seg, under: curParent, viewerFileID: fid, in: tree)
+                let created = createInlineModule(
+                    name: seg,
+                    parentID: curParent,
+                    parentOpenScopeID: curOpenScope,
+                    visibility: .fileprivate,
+                    ownerFileID: fid,
+                    scopeFileID: fid,
+                    hasDoc: hasDoc,
+                    strictness: resolvedInlineStrictness,
+                    tree: &tree
+                )
+                curParent = created.moduleID
+                curOpenScope = created.openScopeID
+                continue
+            }
+            if let existingID = tree.nodes[curParent].childModules[seg] {
+                if tree.nodes[existingID].hasInlineDeclaration {
+                    throw LilaCompileError.duplicateDeclaration(seg)
+                }
+                if tree.nodes[existingID].visibility != visibility {
+                    throw LilaCompileError.moduleVisibilityConflict(module: tree.nodes[existingID].canonicalPrefix)
+                }
+                tree.nodes[existingID].hasInlineDeclaration = true
+                tree.nodes[existingID].hasDocComment = tree.nodes[existingID].hasDocComment || hasDoc
+                tree.nodes[existingID].strictness = resolvedInlineStrictness
+                tree.openScopes[curOpenScope].inlineChildModules[seg] = existingID
+                let nextOpenScope = tree.createOpenScope(
+                    moduleID: existingID,
+                    parent: curOpenScope,
+                    fileID: effectiveFileID,
+                    strictness: resolvedInlineStrictness
+                )
+                curOpenScope = nextOpenScope
+                curParent = existingID
+            } else {
+                if let fid = effectiveFileID, tree.nodes[curParent].fileprivateChildModules[fid]?[seg] != nil {
+                    throw LilaCompileError.duplicateDeclaration(seg)
+                }
+                try validateNewInlineModuleName(seg, under: curParent, viewerFileID: effectiveFileID, in: tree)
+                let created = createInlineModule(
+                    name: seg,
+                    parentID: curParent,
+                    parentOpenScopeID: curOpenScope,
+                    visibility: visibility,
+                    ownerFileID: nil,
+                    scopeFileID: effectiveFileID,
+                    hasDoc: hasDoc,
+                    strictness: resolvedInlineStrictness,
+                    tree: &tree
+                )
+                curParent = created.moduleID
+                curOpenScope = created.openScopeID
+            }
+        }
+        return InlineModuleTarget(moduleID: curParent, openScopeID: curOpenScope)
+    }
+
+    private static func validateNewInlineModuleName(
+        _ seg: String,
+        under parentID: ModuleID,
+        viewerFileID: FileID?,
+        in tree: LilaModuleTree
+    ) throws {
+        if tree.nodes[parentID].isEntry, tree.nodes[tree.rootID].childModules[seg] != nil {
+            throw LilaCompileError.nameShadowsModule(name: seg, module: seg)
+        }
+        if let ancestorCollision = findAncestorNamed(seg, from: parentID, in: tree) {
+            throw LilaCompileError.nameShadowsModule(name: seg, module: ancestorCollision)
+        }
+        for (visName, _) in lexicallyVisibleModules(from: parentID, fileID: viewerFileID, in: tree) where visName == seg {
+            throw LilaCompileError.nameShadowsModule(name: seg, module: visName)
+        }
+    }
+
+    private static func createInlineModule(
+        name: String,
+        parentID: ModuleID,
+        parentOpenScopeID: OpenScopeID,
+        visibility: LilaVisibility,
+        ownerFileID: FileID?,
+        scopeFileID: FileID?,
+        hasDoc: Bool,
+        strictness: LilaStrictnessLevel,
+        tree: inout LilaModuleTree
+    ) -> InlineModuleTarget {
+        let newID = tree.nodes.count
+        let parentNode = tree.nodes[parentID]
+        let prefix = parentNode.canonicalMemberName(name, visibility: visibility, fileID: ownerFileID)
+        var node = LilaModuleNode(
+            id: newID,
+            name: name,
+            path: parentNode.path + [name],
+            canonicalPrefix: prefix,
+            visibility: visibility,
+            parent: parentID,
+            isEntry: false,
+            ownerFileID: ownerFileID,
+            isStdlib: parentNode.isStdlib,
+            hasInlineDeclaration: true,
+            hasFileLevelContribution: false
+        )
+        node.hasDocComment = hasDoc
+        node.strictness = strictness
+        let nextOpenScope = tree.createOpenScope(
+            moduleID: newID,
+            parent: parentOpenScopeID,
+            fileID: scopeFileID,
+            strictness: strictness
+        )
+        tree.nodes.append(node)
+        if visibility == .fileprivate, let fid = ownerFileID {
+            tree.nodes[parentID].fileprivateChildModules[fid, default: [:]][name] = newID
+        } else {
+            tree.nodes[parentID].childModules[name] = newID
+        }
+        tree.nodes[parentID].childDeclOrder.append(.submodule(newID))
+        tree.openScopes[parentOpenScopeID].inlineChildModules[name] = newID
+        return InlineModuleTarget(moduleID: newID, openScopeID: nextOpenScope)
+    }
+
+    private static func findAncestorNamed(_ name: String, from moduleID: ModuleID, in tree: LilaModuleTree) -> String? {
         var cur: ModuleID? = moduleID
         while let id = cur {
             if !tree.nodes[id].isEntry && id != tree.rootID && tree.nodes[id].name == name {
@@ -641,24 +764,18 @@ extension LilaModuleSystem {
         return nil
     }
 
-    static func registerModuleDeclaration(
+    private static func registerModuleDeclaration(
         name: String,
         kind: ModuleDeclKind,
         visibility: LilaVisibility,
         unionVariants: [String],
-        isComptimeFunc: Bool,
         hasDocComment: Bool = false,
         span: SourceSpan? = nil,
         into moduleID: ModuleID,
         openScopeID: OpenScopeID,
         tree: inout LilaModuleTree
     ) throws {
-        if LilaType.builtInTypeNames.contains(name) {
-            throw LilaCompileError.cannotRedefineBuiltInType(name)
-        }
-        if LilaType.builtInTypespecNames.contains(name) {
-            throw LilaCompileError.cannotRedefineBuiltInTypespec(name)
-        }
+        try validateModuleSegmentName(name)
         let fileID = tree.openScopes[openScopeID].fileID
         if tree.nodes[moduleID].declarations[name] != nil || tree.nodes[moduleID].childModules[name] != nil {
             throw LilaCompileError.duplicateDeclaration(name)
@@ -722,17 +839,15 @@ extension LilaModuleSystem {
         var cur: ModuleID? = moduleID
         while let id = cur {
             if let childID = tree.nodes[id].childModules[first] {
-                guard tree.isModuleVisible(childID, from: moduleID, viewerFileID: viewerFileID) else {
-                    throw LilaCompileError.inaccessibleModule(fullPath)
-                }
-                firstMod = childID
+                firstMod = try requireVisibleOpenModule(
+                    childID, from: moduleID, viewerFileID: viewerFileID, fullPath: fullPath, in: tree
+                )
                 break
             }
             if let fid = viewerFileID, let fpChildID = tree.nodes[id].fileprivateChildModules[fid]?[first] {
-                guard tree.isModuleVisible(fpChildID, from: moduleID, viewerFileID: viewerFileID) else {
-                    throw LilaCompileError.inaccessibleModule(fullPath)
-                }
-                firstMod = fpChildID
+                firstMod = try requireVisibleOpenModule(
+                    fpChildID, from: moduleID, viewerFileID: viewerFileID, fullPath: fullPath, in: tree
+                )
                 break
             }
             if tree.nodes[id].declarations[first] != nil ||
@@ -752,20 +867,31 @@ extension LilaModuleSystem {
 
         for seg in path.dropFirst() {
             if let nextID = tree.nodes[currentID].childModules[seg] {
-                guard tree.isModuleVisible(nextID, from: moduleID, viewerFileID: viewerFileID) else {
-                    throw LilaCompileError.inaccessibleModule(fullPath)
-                }
-                currentID = nextID
+                currentID = try requireVisibleOpenModule(
+                    nextID, from: moduleID, viewerFileID: viewerFileID, fullPath: fullPath, in: tree
+                )
             } else if let fid = viewerFileID, let fpNextID = tree.nodes[currentID].fileprivateChildModules[fid]?[seg] {
-                guard tree.isModuleVisible(fpNextID, from: moduleID, viewerFileID: viewerFileID) else {
-                    throw LilaCompileError.inaccessibleModule(fullPath)
-                }
-                currentID = fpNextID
+                currentID = try requireVisibleOpenModule(
+                    fpNextID, from: moduleID, viewerFileID: viewerFileID, fullPath: fullPath, in: tree
+                )
             } else {
                 throw LilaCompileError.invalidOpenPath(fullPath)
             }
         }
         return currentID
+    }
+
+    private static func requireVisibleOpenModule(
+        _ targetID: ModuleID,
+        from viewerID: ModuleID,
+        viewerFileID: FileID?,
+        fullPath: String,
+        in tree: LilaModuleTree
+    ) throws -> ModuleID {
+        guard tree.isModuleVisible(targetID, from: viewerID, viewerFileID: viewerFileID) else {
+            throw LilaCompileError.inaccessibleModule(fullPath)
+        }
+        return targetID
     }
 
     static func applyResolvedOpen<Tag: Hashable & Sendable>(
@@ -799,10 +925,7 @@ extension LilaModuleSystem {
                     guard tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) else {
                         throw LilaCompileError.inaccessibleModule("\(targetNode.canonicalPrefix).\(item.name)")
                     }
-                    bindings.openedItems[localName, default: []].append(.module(childID))
-                    if let itemTag {
-                        bindings.openedItemTags[localName, default: []].append(itemTag)
-                    }
+                    appendOpenedItem(.module(childID), localName: localName, tag: itemTag, into: &bindings)
                 } else if let decl = targetNode.lookupDecl(item.name, viewerFileID: viewerFileID) {
                     guard tree.isDeclarationVisible(
                         owner: decl.ownerModule,
@@ -813,10 +936,7 @@ extension LilaModuleSystem {
                     ) else {
                         throw LilaCompileError.inaccessibleDeclaration(decl.canonicalName)
                     }
-                    bindings.openedItems[localName, default: []].append(.declaration(decl))
-                    if let itemTag {
-                        bindings.openedItemTags[localName, default: []].append(itemTag)
-                    }
+                    appendOpenedItem(.declaration(decl), localName: localName, tag: itemTag, into: &bindings)
                     if decl.kind == .unionDecl {
                         for variant in decl.unionVariantNames {
                             var list = bindings.openedUnionVariants[variant] ?? []
@@ -836,19 +956,20 @@ extension LilaModuleSystem {
         }
     }
 
-    static func resolveAllModuleOpens(in tree: inout LilaModuleTree) throws {
-        // 1. Resolve all `open` / `public open` target paths strictly through the lexical hierarchy.
-        var resolvedDirectives: [(scopeIdx: Int, directiveIndex: Int, directive: RawOpenDirective, targetID: ModuleID)] = []
-        for idx in 0..<tree.openScopes.count {
-            let modID = tree.openScopes[idx].moduleID
-            let fileID = tree.openScopes[idx].fileID
-            // Reset resolved tables in case of incremental REPL re-resolution.
-            tree.openScopes[idx].bindings = OpenBindings()
-            for (dirIdx, dir) in tree.openScopes[idx].rawOpens.enumerated() {
-                let targetID = try resolveOpenPath(dir.path, from: modID, viewerFileID: fileID, in: tree)
-                resolvedDirectives.append((idx, dirIdx, dir, targetID))
-            }
+    private static func appendOpenedItem<Tag: Hashable & Sendable>(
+        _ target: ResolvedOpenTarget,
+        localName: String,
+        tag: Tag?,
+        into bindings: inout OpenBindings<Tag>
+    ) {
+        bindings.openedItems[localName, default: []].append(target)
+        if let tag {
+            bindings.openedItemTags[localName, default: []].append(tag)
         }
+    }
+
+    static func resolveAllModuleOpens(in tree: inout LilaModuleTree) throws {
+        let resolvedDirectives = try resolveOpenDirectives(in: &tree)
 
         // Clear and rebuild re-export tables on all module nodes.
         for i in 0..<tree.nodes.count {
@@ -856,8 +977,37 @@ extension LilaModuleSystem {
             tree.nodes[i].reexportedModules = [:]
         }
 
-        // 2. Detect cycles in `public open` member re-export graph (`.all` / `.selective`).
         let publicEdges = resolvedDirectives.filter { $0.directive.isPublic }
+        try validatePublicOpenCycles(publicEdges, in: tree)
+        if !publicEdges.isEmpty {
+            try propagatePublicOpens(publicEdges, in: &tree)
+        }
+        try applyResolvedOpenDirectives(resolvedDirectives, in: &tree)
+    }
+
+    /// Resolves every raw `open` path against the lexical hierarchy and resets each scope's bindings.
+    private static func resolveOpenDirectives(in tree: inout LilaModuleTree) throws -> [ResolvedOpenDirective] {
+        var resolvedDirectives: [ResolvedOpenDirective] = []
+        for idx in 0..<tree.openScopes.count {
+            let modID = tree.openScopes[idx].moduleID
+            let fileID = tree.openScopes[idx].fileID
+            // Reset resolved tables in case of incremental REPL re-resolution.
+            tree.openScopes[idx].bindings = OpenBindings()
+            for (dirIdx, dir) in tree.openScopes[idx].rawOpens.enumerated() {
+                let targetID = try resolveOpenPath(dir.path, from: modID, viewerFileID: fileID, in: tree)
+                resolvedDirectives.append(
+                    ResolvedOpenDirective(scopeIdx: idx, directiveIndex: dirIdx, directive: dir, targetID: targetID)
+                )
+            }
+        }
+        return resolvedDirectives
+    }
+
+    /// Detects cycles in the `public open` member re-export graph (`.all` / `.selective`).
+    private static func validatePublicOpenCycles(
+        _ publicEdges: [ResolvedOpenDirective],
+        in tree: LilaModuleTree
+    ) throws {
         var adj: [ModuleID: [ModuleID]] = [:]
         for entry in publicEdges {
             switch entry.directive.kind {
@@ -868,158 +1018,191 @@ extension LilaModuleSystem {
                 break
             }
         }
-        var visitState: [ModuleID: Int] = [:] // 0 = unvisited, 1 = visiting, 2 = visited
+        var visitState: [ModuleID: PublicOpenVisitState] = [:]
         var stack: [ModuleID] = []
         func dfsPublicCycle(_ modID: ModuleID) throws {
-            switch visitState[modID] {
-            case 2: return
-            case 1:
+            switch visitState[modID] ?? .unvisited {
+            case .visited:
+                return
+            case .visiting:
                 if let idx = stack.firstIndex(of: modID) {
                     let cycleNames = (Array(stack[idx...]) + [modID]).map { tree.nodes[$0].canonicalPrefix }
                     throw LilaCompileError.circularReexport(cycleNames)
                 }
                 throw LilaCompileError.circularReexport([tree.nodes[modID].canonicalPrefix])
-            default:
-                visitState[modID] = 1
+            case .unvisited:
+                visitState[modID] = .visiting
                 stack.append(modID)
                 for next in adj[modID] ?? [] {
                     try dfsPublicCycle(next)
                 }
                 stack.removeLast()
-                visitState[modID] = 2
+                visitState[modID] = .visited
             }
         }
         for owner in adj.keys.sorted() {
             try dfsPublicCycle(owner)
         }
+    }
 
-        // 3. Fixed-point propagation of `public open` re-exports.
-        func exportDecl(_ decl: ModuleDeclEntry, as exportName: String, on ownerID: ModuleID, ownerEff: EffectiveVisibility) throws -> Bool {
-            let declEff = tree.effectiveVisibility(owner: decl.ownerModule, visibility: decl.visibility, fileID: decl.fileID)
-            guard tree.isEffectiveVisibility(declEff, atLeastAsWideAs: ownerEff) else {
-                throw LilaCompileError.publicSignatureExposesLessVisibleType(
-                    declaration: tree.nodes[ownerID].canonicalPrefix,
-                    type: decl.canonicalName
-                )
-            }
-            if tree.nodes[ownerID].declarations[exportName] != nil ||
-               tree.nodes[ownerID].childModules[exportName] != nil ||
-               tree.nodes[ownerID].reexportedModules[exportName] != nil {
+    private static func exportDecl(
+        _ decl: ModuleDeclEntry,
+        as exportName: String,
+        on ownerID: ModuleID,
+        ownerEff: EffectiveVisibility,
+        in tree: inout LilaModuleTree
+    ) throws -> Bool {
+        let declEff = tree.effectiveVisibility(owner: decl.ownerModule, visibility: decl.visibility, fileID: decl.fileID)
+        guard tree.isEffectiveVisibility(declEff, atLeastAsWideAs: ownerEff) else {
+            throw LilaCompileError.publicSignatureExposesLessVisibleType(
+                declaration: tree.nodes[ownerID].canonicalPrefix,
+                type: decl.canonicalName
+            )
+        }
+        if tree.nodes[ownerID].declarations[exportName] != nil ||
+           tree.nodes[ownerID].childModules[exportName] != nil ||
+           tree.nodes[ownerID].reexportedModules[exportName] != nil {
+            throw LilaCompileError.duplicateDeclaration(exportName)
+        }
+        if let existing = tree.nodes[ownerID].reexportedDecls[exportName] {
+            if existing.canonicalName != decl.canonicalName {
                 throw LilaCompileError.duplicateDeclaration(exportName)
             }
-            if let existing = tree.nodes[ownerID].reexportedDecls[exportName] {
-                if existing.canonicalName != decl.canonicalName {
-                    throw LilaCompileError.duplicateDeclaration(exportName)
-                }
-                return false
-            }
-            tree.nodes[ownerID].reexportedDecls[exportName] = decl
-            return true
+            return false
         }
+        tree.nodes[ownerID].reexportedDecls[exportName] = decl
+        return true
+    }
 
-        func exportModule(_ childID: ModuleID, as exportName: String, on ownerID: ModuleID, ownerEff: EffectiveVisibility) throws -> Bool {
-            let modEff = tree.effectiveVisibility(ofModule: childID)
-            guard tree.isEffectiveVisibility(modEff, atLeastAsWideAs: ownerEff) else {
-                throw LilaCompileError.publicSignatureExposesLessVisibleType(
-                    declaration: tree.nodes[ownerID].canonicalPrefix,
-                    type: tree.nodes[childID].canonicalPrefix
-                )
-            }
-            if tree.nodes[ownerID].declarations[exportName] != nil ||
-               tree.nodes[ownerID].childModules[exportName] != nil ||
-               tree.nodes[ownerID].reexportedDecls[exportName] != nil {
+    private static func exportModule(
+        _ childID: ModuleID,
+        as exportName: String,
+        on ownerID: ModuleID,
+        ownerEff: EffectiveVisibility,
+        in tree: inout LilaModuleTree
+    ) throws -> Bool {
+        let modEff = tree.effectiveVisibility(ofModule: childID)
+        guard tree.isEffectiveVisibility(modEff, atLeastAsWideAs: ownerEff) else {
+            throw LilaCompileError.publicSignatureExposesLessVisibleType(
+                declaration: tree.nodes[ownerID].canonicalPrefix,
+                type: tree.nodes[childID].canonicalPrefix
+            )
+        }
+        if tree.nodes[ownerID].declarations[exportName] != nil ||
+           tree.nodes[ownerID].childModules[exportName] != nil ||
+           tree.nodes[ownerID].reexportedDecls[exportName] != nil {
+            throw LilaCompileError.duplicateDeclaration(exportName)
+        }
+        if let existingID = tree.nodes[ownerID].reexportedModules[exportName] {
+            if existingID != childID {
                 throw LilaCompileError.duplicateDeclaration(exportName)
             }
-            if let existingID = tree.nodes[ownerID].reexportedModules[exportName] {
-                if existingID != childID {
-                    throw LilaCompileError.duplicateDeclaration(exportName)
-                }
-                return false
-            }
-            tree.nodes[ownerID].reexportedModules[exportName] = childID
-            return true
+            return false
         }
+        tree.nodes[ownerID].reexportedModules[exportName] = childID
+        return true
+    }
 
-        if !publicEdges.isEmpty {
-            let maxRounds = publicEdges.count + 2
-            var changed = true
-            var round = 0
-            while changed && round < maxRounds {
-                changed = false
-                round += 1
-                for entry in publicEdges {
-                    let ownerID = tree.openScopes[entry.scopeIdx].moduleID
-                    let fileID = tree.openScopes[entry.scopeIdx].fileID
-                    let ownerEff = tree.effectiveVisibility(ofModule: ownerID)
-                    let targetID = entry.targetID
-                    let targetNode = tree.nodes[targetID]
-
-                    switch entry.directive.kind {
-                    case .all:
-                        for (name, childID) in targetNode.childModules where tree.isModuleVisible(childID, from: ownerID, viewerFileID: fileID) {
-                            if try exportModule(childID, as: name, on: ownerID, ownerEff: ownerEff) {
-                                changed = true
-                            }
-                        }
-                        for (name, childID) in targetNode.reexportedModules where tree.isModuleVisible(childID, from: ownerID, viewerFileID: fileID) {
-                            if try exportModule(childID, as: name, on: ownerID, ownerEff: ownerEff) {
-                                changed = true
-                            }
-                        }
-                        for (name, decl) in targetNode.declarations where tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: ownerID, viewerFileID: fileID) {
-                            if try exportDecl(decl, as: name, on: ownerID, ownerEff: ownerEff) {
-                                changed = true
-                            }
-                        }
-                        for (name, decl) in targetNode.reexportedDecls where tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: ownerID, viewerFileID: fileID) {
-                            if try exportDecl(decl, as: name, on: ownerID, ownerEff: ownerEff) {
-                                changed = true
-                            }
-                        }
-
-                    case .moduleAlias(let alias):
-                        if try exportModule(targetID, as: alias, on: ownerID, ownerEff: ownerEff) {
-                            changed = true
-                        }
-
-                    case .selective(let items):
-                        for item in items {
-                            let exportName = item.alias ?? item.name
-                            if let childID = targetNode.lookupChildModule(item.name, viewerFileID: fileID) {
-                                guard tree.isModuleVisible(childID, from: ownerID, viewerFileID: fileID) else {
-                                    throw LilaCompileError.inaccessibleModule("\(targetNode.canonicalPrefix).\(item.name)")
-                                }
-                                if try exportModule(childID, as: exportName, on: ownerID, ownerEff: ownerEff) {
-                                    changed = true
-                                }
-                            } else if let decl = targetNode.lookupDecl(item.name, viewerFileID: fileID) {
-                                guard tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: ownerID, viewerFileID: fileID) else {
-                                    throw LilaCompileError.inaccessibleDeclaration(decl.canonicalName)
-                                }
-                                if try exportDecl(decl, as: exportName, on: ownerID, ownerEff: ownerEff) {
-                                    changed = true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // Validate all selective `public open` items resolved after stabilization.
+    /// Fixed-point propagation of `public open` re-exports.
+    private static func propagatePublicOpens(
+        _ publicEdges: [ResolvedOpenDirective],
+        in tree: inout LilaModuleTree
+    ) throws {
+        // Each round advances propagation by at most one edge along the acyclic public-open graph,
+        // so a chain with at most `publicEdges.count` owner modules stabilizes within that many rounds.
+        let maxRounds = publicEdges.count + 2
+        var changed = true
+        var round = 0
+        while changed && round < maxRounds {
+            changed = false
+            round += 1
             for entry in publicEdges {
-                if case .selective(let items) = entry.directive.kind {
-                    let targetNode = tree.nodes[entry.targetID]
-                    let fileID = tree.openScopes[entry.scopeIdx].fileID
-                    for item in items {
-                        if targetNode.lookupChildModule(item.name, viewerFileID: fileID) == nil &&
-                           targetNode.lookupDecl(item.name, viewerFileID: fileID) == nil {
-                            throw LilaCompileError.invalidOpenItem(module: targetNode.canonicalPrefix, item: item.name)
-                        }
+                if try propagatePublicOpenDirective(entry, in: &tree) {
+                    changed = true
+                }
+            }
+        }
+        // Validate all selective `public open` items resolved after stabilization.
+        for entry in publicEdges {
+            if case .selective(let items) = entry.directive.kind {
+                let targetNode = tree.nodes[entry.targetID]
+                let fileID = tree.openScopes[entry.scopeIdx].fileID
+                for item in items {
+                    if targetNode.lookupChildModule(item.name, viewerFileID: fileID) == nil &&
+                       targetNode.lookupDecl(item.name, viewerFileID: fileID) == nil {
+                        throw LilaCompileError.invalidOpenItem(module: targetNode.canonicalPrefix, item: item.name)
                     }
                 }
             }
         }
+    }
 
-        // 4. Populate file-scoped `open` resolution on every OpenScope (now that all re-exports are known).
+    private static func propagatePublicOpenDirective(
+        _ entry: ResolvedOpenDirective,
+        in tree: inout LilaModuleTree
+    ) throws -> Bool {
+        let ownerID = tree.openScopes[entry.scopeIdx].moduleID
+        let fileID = tree.openScopes[entry.scopeIdx].fileID
+        let ownerEff = tree.effectiveVisibility(ofModule: ownerID)
+        let targetNode = tree.nodes[entry.targetID]
+        var changed = false
+
+        switch entry.directive.kind {
+        case .all:
+            for (name, childID) in targetNode.childModules where tree.isModuleVisible(childID, from: ownerID, viewerFileID: fileID) {
+                if try exportModule(childID, as: name, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                    changed = true
+                }
+            }
+            for (name, childID) in targetNode.reexportedModules where tree.isModuleVisible(childID, from: ownerID, viewerFileID: fileID) {
+                if try exportModule(childID, as: name, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                    changed = true
+                }
+            }
+            for (name, decl) in targetNode.declarations where tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: ownerID, viewerFileID: fileID) {
+                if try exportDecl(decl, as: name, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                    changed = true
+                }
+            }
+            for (name, decl) in targetNode.reexportedDecls where tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: ownerID, viewerFileID: fileID) {
+                if try exportDecl(decl, as: name, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                    changed = true
+                }
+            }
+
+        case .moduleAlias(let alias):
+            if try exportModule(entry.targetID, as: alias, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                changed = true
+            }
+
+        case .selective(let items):
+            for item in items {
+                let exportName = item.alias ?? item.name
+                if let childID = targetNode.lookupChildModule(item.name, viewerFileID: fileID) {
+                    guard tree.isModuleVisible(childID, from: ownerID, viewerFileID: fileID) else {
+                        throw LilaCompileError.inaccessibleModule("\(targetNode.canonicalPrefix).\(item.name)")
+                    }
+                    if try exportModule(childID, as: exportName, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                        changed = true
+                    }
+                } else if let decl = targetNode.lookupDecl(item.name, viewerFileID: fileID) {
+                    guard tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: ownerID, viewerFileID: fileID) else {
+                        throw LilaCompileError.inaccessibleDeclaration(decl.canonicalName)
+                    }
+                    if try exportDecl(decl, as: exportName, on: ownerID, ownerEff: ownerEff, in: &tree) {
+                        changed = true
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
+    /// Populates file-scoped `open` resolution on every OpenScope (now that all re-exports are known).
+    private static func applyResolvedOpenDirectives(
+        _ resolvedDirectives: [ResolvedOpenDirective],
+        in tree: inout LilaModuleTree
+    ) throws {
         for entry in resolvedDirectives {
             let scopeID = tree.openScopes[entry.scopeIdx].id
             let modID = tree.openScopes[entry.scopeIdx].moduleID
@@ -1048,28 +1231,30 @@ extension LilaModuleSystem {
         for idx in 1..<tree.nodes.count {
             let visible = allVisibleModulesMap(in: idx, openScopeID: nil, localScopes: [], tree: tree)
             for (name, _) in tree.nodes[idx].declarations {
-                if let ids = visible[name], ids.contains(where: { $0 != idx }) {
-                    throw LilaCompileError.nameShadowsModule(name: name, module: name)
-                }
+                try validateNameDoesNotShadowModule(name, visibleModules: visible[name], allowedModuleID: idx)
             }
             for (childName, childID) in tree.nodes[idx].childModules {
-                if let collidingMods = visible[childName], collidingMods.contains(where: { $0 != childID }) {
-                    throw LilaCompileError.nameShadowsModule(name: childName, module: childName)
-                }
+                try validateNameDoesNotShadowModule(childName, visibleModules: visible[childName], allowedModuleID: childID)
             }
         }
         for scope in tree.openScopes {
             let visible = allVisibleModulesMap(in: scope.moduleID, openScopeID: scope.id, localScopes: [], tree: tree)
             for name in scope.declaredNames {
-                if let ids = visible[name], ids.contains(where: { $0 != scope.moduleID }) {
-                    throw LilaCompileError.nameShadowsModule(name: name, module: name)
-                }
+                try validateNameDoesNotShadowModule(name, visibleModules: visible[name], allowedModuleID: scope.moduleID)
             }
             for (childName, childID) in scope.inlineChildModules {
-                if let collidingMods = visible[childName], collidingMods.contains(where: { $0 != childID }) {
-                    throw LilaCompileError.nameShadowsModule(name: childName, module: childName)
-                }
+                try validateNameDoesNotShadowModule(childName, visibleModules: visible[childName], allowedModuleID: childID)
             }
+        }
+    }
+
+    private static func validateNameDoesNotShadowModule(
+        _ name: String,
+        visibleModules: Set<ModuleID>?,
+        allowedModuleID: ModuleID
+    ) throws {
+        if let ids = visibleModules, ids.contains(where: { $0 != allowedModuleID }) {
+            throw LilaCompileError.nameShadowsModule(name: name, module: name)
         }
     }
 
@@ -1124,7 +1309,7 @@ extension LilaModuleSystem {
             appendEntries(path: path, kind: kind, strictness: strictness).map(\.id)
         }
 
-        func markModuleTags(_ tags: [OpenOriginTag]) {
+        fileprivate func markModuleTags(_ tags: [OpenOriginTag]) {
             for tag in tags {
                 for id in moduleTagToEntryIDs[tag] ?? [] {
                     entries[id].isUsed = true
@@ -1132,7 +1317,7 @@ extension LilaModuleSystem {
             }
         }
 
-        func markIDs(_ ids: [Int]) {
+        fileprivate func markIDs(_ ids: [Int]) {
             for id in ids {
                 entries[id].isUsed = true
             }
@@ -1146,12 +1331,14 @@ extension LilaModuleSystem {
         var whereDecls: [String: ModuleDeclEntry] = [:]
     }
 
-    enum ResolvedEntity: Equatable {
+    private enum ResolvedEntity: Equatable {
         case localBinding(name: String)
         case module(ModuleID)
         case declaration(ModuleDeclEntry)
         case unionVariant(unionCanonicalName: String, ownerModule: ModuleID, visibility: LilaVisibility)
 
+        /// Dedup key for candidates collected from one scope; union variants are keyed by
+        /// union canonical name because a variant is resolved through its owning union.
         var identityKey: String {
             switch self {
             case .localBinding(let n): return "local:\(n)"
@@ -1171,7 +1358,7 @@ extension LilaModuleSystem {
         }
     }
 
-    static func addUnique(_ entity: ResolvedEntity, to list: inout [ResolvedEntity]) {
+    private static func addUnique(_ entity: ResolvedEntity, to list: inout [ResolvedEntity]) {
         let key = entity.identityKey
         if !list.contains(where: { $0.identityKey == key }) {
             list.append(entity)
@@ -1179,7 +1366,76 @@ extension LilaModuleSystem {
     }
 
     @discardableResult
-    static func collectFromOpenedModule(
+    private static func addVisibleModule(
+        _ childID: ModuleID,
+        from viewerModule: ModuleID,
+        viewerFileID: FileID?,
+        into candidates: inout [ResolvedEntity],
+        tree: LilaModuleTree
+    ) -> Bool {
+        guard tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) else {
+            return false
+        }
+        addUnique(.module(childID), to: &candidates)
+        return true
+    }
+
+    @discardableResult
+    private static func addVisibleDeclaration(
+        _ decl: ModuleDeclEntry,
+        owner: ModuleID,
+        from viewerModule: ModuleID,
+        viewerFileID: FileID?,
+        into candidates: inout [ResolvedEntity],
+        tree: LilaModuleTree
+    ) -> Bool {
+        guard tree.isDeclarationVisible(
+            owner: owner,
+            visibility: decl.visibility,
+            declFileID: decl.fileID,
+            from: viewerModule,
+            viewerFileID: viewerFileID
+        ) else {
+            return false
+        }
+        addUnique(.declaration(decl), to: &candidates)
+        return true
+    }
+
+    @discardableResult
+    private static func addVisibleUnionVariant(
+        _ decl: ModuleDeclEntry,
+        variantName: String,
+        owner: ModuleID,
+        from viewerModule: ModuleID,
+        viewerFileID: FileID?,
+        into candidates: inout [ResolvedEntity],
+        tree: LilaModuleTree
+    ) -> Bool {
+        guard decl.unionVariantNames.contains(variantName),
+              tree.isDeclarationVisible(
+                  owner: owner,
+                  visibility: decl.visibility,
+                  declFileID: decl.fileID,
+                  from: viewerModule,
+                  viewerFileID: viewerFileID
+              )
+        else {
+            return false
+        }
+        addUnique(
+            .unionVariant(
+                unionCanonicalName: decl.canonicalName,
+                ownerModule: owner,
+                visibility: decl.visibility
+            ),
+            to: &candidates
+        )
+        return true
+    }
+
+    @discardableResult
+    private static func collectFromOpenedModule(
         _ openedID: ModuleID,
         name: String,
         viewerModule: ModuleID,
@@ -1190,50 +1446,28 @@ extension LilaModuleSystem {
         var matched = false
         let openedNode = tree.nodes[openedID]
         if let childID = openedNode.childModules[name],
-           tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) {
-            addUnique(.module(childID), to: &candidates)
+           addVisibleModule(childID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
             matched = true
         }
         if let childID = openedNode.reexportedModules[name],
-           tree.isModuleVisible(childID, from: viewerModule, viewerFileID: viewerFileID) {
-            addUnique(.module(childID), to: &candidates)
+           addVisibleModule(childID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
             matched = true
         }
         if let decl = openedNode.declarations[name],
-           tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID) {
-            addUnique(.declaration(decl), to: &candidates)
+           addVisibleDeclaration(decl, owner: decl.ownerModule, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
             matched = true
         }
         if let decl = openedNode.reexportedDecls[name],
-           tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID) {
-            addUnique(.declaration(decl), to: &candidates)
+           addVisibleDeclaration(decl, owner: decl.ownerModule, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
             matched = true
         }
         for decl in openedNode.declarations.values where decl.kind == .unionDecl {
-            if tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID),
-               decl.unionVariantNames.contains(name) {
-                addUnique(
-                    .unionVariant(
-                        unionCanonicalName: decl.canonicalName,
-                        ownerModule: decl.ownerModule,
-                        visibility: decl.visibility
-                    ),
-                    to: &candidates
-                )
+            if addVisibleUnionVariant(decl, variantName: name, owner: decl.ownerModule, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
                 matched = true
             }
         }
         for decl in openedNode.reexportedDecls.values where decl.kind == .unionDecl {
-            if tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: viewerModule, viewerFileID: viewerFileID),
-               decl.unionVariantNames.contains(name) {
-                addUnique(
-                    .unionVariant(
-                        unionCanonicalName: decl.canonicalName,
-                        ownerModule: decl.ownerModule,
-                        visibility: decl.visibility
-                    ),
-                    to: &candidates
-                )
+            if addVisibleUnionVariant(decl, variantName: name, owner: decl.ownerModule, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree) {
                 matched = true
             }
         }
@@ -1248,7 +1482,7 @@ extension LilaModuleSystem {
         case unionVariants([String])
     }
 
-    static func resolveCandidates(
+    private static func resolveCandidates(
         _ candidates: [ResolvedEntity],
         name: String,
         in tree: LilaModuleTree
@@ -1274,7 +1508,7 @@ extension LilaModuleSystem {
         return .unionVariants(unionNames)
     }
 
-    static func collectFromOpenBindings<Tag: Hashable & Sendable>(
+    private static func collectFromOpenBindings<Tag: Hashable & Sendable>(
         _ bindings: OpenBindings<Tag>,
         name: String,
         viewerModule: ModuleID,
@@ -1322,7 +1556,7 @@ extension LilaModuleSystem {
         }
     }
 
-    static func collectFromOpenScope(
+    private static func collectFromOpenScope(
         _ scope: LilaOpenScope,
         name: String,
         viewerModule: ModuleID,
@@ -1343,7 +1577,7 @@ extension LilaModuleSystem {
         )
     }
 
-    static func collectFromOpenScope(
+    private static func collectFromOpenScope(
         _ scope: LilaOpenScope,
         name: String,
         viewerModule: ModuleID,
@@ -1353,6 +1587,82 @@ extension LilaModuleSystem {
     ) {
         var ignored: [OpenOriginTag] = []
         collectFromOpenScope(scope, name: name, viewerModule: viewerModule, viewerFileID: viewerFileID, into: &candidates, usedTags: &ignored, tree: tree)
+    }
+
+    private static func collectLocalScopeCandidates(
+        _ scope: LocalScope,
+        name: String,
+        moduleID: ModuleID,
+        viewerFileID: FileID?,
+        ignoreValueLocals: Bool,
+        into candidates: inout [ResolvedEntity],
+        usedTags: inout [Int],
+        tree: LilaModuleTree
+    ) {
+        if (!ignoreValueLocals && scope.valueLocals.contains(name)) || scope.typeLocals.contains(name) {
+            addUnique(.localBinding(name: name), to: &candidates)
+        }
+        if let whereEntry = scope.whereDecls[name] {
+            addUnique(.declaration(whereEntry), to: &candidates)
+        }
+        for entry in scope.whereDecls.values where entry.kind == .unionDecl {
+            if entry.unionVariantNames.contains(name) {
+                addUnique(
+                    .unionVariant(unionCanonicalName: entry.canonicalName, ownerModule: moduleID, visibility: .private),
+                    to: &candidates
+                )
+            }
+        }
+        collectFromOpenBindings(
+            scope.bindings,
+            name: name,
+            viewerModule: moduleID,
+            viewerFileID: viewerFileID,
+            variantVisibility: .private,
+            into: &candidates,
+            usedTags: &usedTags,
+            tree: tree
+        )
+    }
+
+    private static func collectModuleScopeCandidates(
+        _ node: LilaModuleNode,
+        nodeID: ModuleID,
+        name: String,
+        viewerModule: ModuleID,
+        viewerFileID: FileID?,
+        into candidates: inout [ResolvedEntity],
+        tree: LilaModuleTree
+    ) {
+        if let childID = node.childModules[name] {
+            addVisibleModule(childID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        if let fid = viewerFileID, let fpChildID = node.fileprivateChildModules[fid]?[name] {
+            addVisibleModule(fpChildID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        if let reModID = node.reexportedModules[name] {
+            addVisibleModule(reModID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        if let decl = node.declarations[name] {
+            addVisibleDeclaration(decl, owner: nodeID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        if let fid = viewerFileID, let fpDecl = node.fileprivateDeclarations[fid]?[name] {
+            addVisibleDeclaration(fpDecl, owner: nodeID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        if let reDecl = node.reexportedDecls[name] {
+            addVisibleDeclaration(reDecl, owner: reDecl.ownerModule, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        for decl in node.declarations.values where decl.kind == .unionDecl {
+            addVisibleUnionVariant(decl, variantName: name, owner: nodeID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
+        if let fid = viewerFileID, let fpDecls = node.fileprivateDeclarations[fid] {
+            for decl in fpDecls.values where decl.kind == .unionDecl {
+                addVisibleUnionVariant(decl, variantName: name, owner: nodeID, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+            }
+        }
+        for decl in node.reexportedDecls.values where decl.kind == .unionDecl {
+            addVisibleUnionVariant(decl, variantName: name, owner: decl.ownerModule, from: viewerModule, viewerFileID: viewerFileID, into: &candidates, tree: tree)
+        }
     }
 
     static func lookupUnqualified(
@@ -1370,26 +1680,12 @@ extension LilaModuleSystem {
         for scope in localScopes.reversed() {
             var candidates: [ResolvedEntity] = []
             var localTagIDs: [Int] = []
-            if (!ignoreValueLocals && scope.valueLocals.contains(name)) || scope.typeLocals.contains(name) {
-                addUnique(.localBinding(name: name), to: &candidates)
-            }
-            if let whereEntry = scope.whereDecls[name] {
-                addUnique(.declaration(whereEntry), to: &candidates)
-            }
-            for entry in scope.whereDecls.values where entry.kind == .unionDecl {
-                if entry.unionVariantNames.contains(name) {
-                    addUnique(
-                        .unionVariant(unionCanonicalName: entry.canonicalName, ownerModule: moduleID, visibility: .private),
-                        to: &candidates
-                    )
-                }
-            }
-            collectFromOpenBindings(
-                scope.bindings,
+            collectLocalScopeCandidates(
+                scope,
                 name: name,
-                viewerModule: moduleID,
+                moduleID: moduleID,
                 viewerFileID: viewerFileID,
-                variantVisibility: .private,
+                ignoreValueLocals: ignoreValueLocals,
                 into: &candidates,
                 usedTags: &localTagIDs,
                 tree: tree
@@ -1407,57 +1703,15 @@ extension LilaModuleSystem {
             let node = tree.nodes[id]
             var candidates: [ResolvedEntity] = []
             var scopeTags: [OpenOriginTag] = []
-
-            if let childID = node.childModules[name], tree.isModuleVisible(childID, from: moduleID, viewerFileID: viewerFileID) {
-                addUnique(.module(childID), to: &candidates)
-            }
-            if let fid = viewerFileID, let fpChildID = node.fileprivateChildModules[fid]?[name],
-               tree.isModuleVisible(fpChildID, from: moduleID, viewerFileID: viewerFileID) {
-                addUnique(.module(fpChildID), to: &candidates)
-            }
-            if let reModID = node.reexportedModules[name], tree.isModuleVisible(reModID, from: moduleID, viewerFileID: viewerFileID) {
-                addUnique(.module(reModID), to: &candidates)
-            }
-            if let decl = node.declarations[name],
-               tree.isDeclarationVisible(owner: id, visibility: decl.visibility, declFileID: decl.fileID, from: moduleID, viewerFileID: viewerFileID) {
-                addUnique(.declaration(decl), to: &candidates)
-            }
-            if let fid = viewerFileID, let fpDecl = node.fileprivateDeclarations[fid]?[name],
-               tree.isDeclarationVisible(owner: id, visibility: fpDecl.visibility, declFileID: fpDecl.fileID, from: moduleID, viewerFileID: viewerFileID) {
-                addUnique(.declaration(fpDecl), to: &candidates)
-            }
-            if let reDecl = node.reexportedDecls[name],
-               tree.isDeclarationVisible(owner: reDecl.ownerModule, visibility: reDecl.visibility, declFileID: reDecl.fileID, from: moduleID, viewerFileID: viewerFileID) {
-                addUnique(.declaration(reDecl), to: &candidates)
-            }
-            for decl in node.declarations.values where decl.kind == .unionDecl {
-                if tree.isDeclarationVisible(owner: id, visibility: decl.visibility, declFileID: decl.fileID, from: moduleID, viewerFileID: viewerFileID),
-                   decl.unionVariantNames.contains(name) {
-                    addUnique(
-                        .unionVariant(unionCanonicalName: decl.canonicalName, ownerModule: id, visibility: decl.visibility),
-                        to: &candidates
-                    )
-                }
-            }
-            if let fid = viewerFileID, let fpDecls = node.fileprivateDeclarations[fid] {
-                for decl in fpDecls.values where decl.kind == .unionDecl {
-                    if decl.unionVariantNames.contains(name) {
-                        addUnique(
-                            .unionVariant(unionCanonicalName: decl.canonicalName, ownerModule: id, visibility: decl.visibility),
-                            to: &candidates
-                        )
-                    }
-                }
-            }
-            for decl in node.reexportedDecls.values where decl.kind == .unionDecl {
-                if tree.isDeclarationVisible(owner: decl.ownerModule, visibility: decl.visibility, declFileID: decl.fileID, from: moduleID, viewerFileID: viewerFileID),
-                   decl.unionVariantNames.contains(name) {
-                    addUnique(
-                        .unionVariant(unionCanonicalName: decl.canonicalName, ownerModule: decl.ownerModule, visibility: decl.visibility),
-                        to: &candidates
-                    )
-                }
-            }
+            collectModuleScopeCandidates(
+                node,
+                nodeID: id,
+                name: name,
+                viewerModule: moduleID,
+                viewerFileID: viewerFileID,
+                into: &candidates,
+                tree: tree
+            )
             while let sID = curOpenScope, tree.openScopes[sID].moduleID == id {
                 collectFromOpenScope(tree.openScopes[sID], name: name, viewerModule: moduleID, viewerFileID: viewerFileID, into: &candidates, usedTags: &scopeTags, tree: tree)
                 curOpenScope = tree.openScopes[sID].parent
@@ -1487,15 +1741,13 @@ extension LilaModuleSystem {
             var preludeCandidates: [ResolvedEntity] = []
             collectFromOpenedModule(preludeID, name: name, viewerModule: moduleID, viewerFileID: viewerFileID, into: &preludeCandidates, tree: tree)
             let preludeRes = try resolveCandidates(preludeCandidates, name: name, in: tree)
-            if case .none = preludeRes {} else {
-                return preludeRes
-            }
+            guard case .none = preludeRes else { return preludeRes }
         }
 
         return .none
     }
 
-    static func allVisibleModulesMap(
+    private static func allVisibleModulesMap(
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],

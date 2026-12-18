@@ -8,6 +8,8 @@ import Foundation
 // MARK: - Concurrency Synchronization & Task Context
 
 /// Asynchronous FIFO reentrant monitor keyed by `LiThread` identity (`LilaTaskContext.threadName`).
+/// Safe as `@unchecked Sendable`: `stateLock` guards all mutable state, and waiter continuations are
+/// resumed only after `stateLock` has been released.
 public final class LilaReentrantMonitor: @unchecked Sendable {
     private let stateLock = NSLock()
     private var ownerThread: String? = nil
@@ -16,24 +18,26 @@ public final class LilaReentrantMonitor: @unchecked Sendable {
 
     public init() {}
 
+    /// Acquires the monitor for `thread` if it is unowned or already owned by `thread` (reentrant).
+    /// Caller must hold `stateLock`.
+    private func tryAcquireLocked(for thread: String) -> Bool {
+        guard ownerThread == nil || ownerThread == thread else { return false }
+        ownerThread = thread
+        recursionDepth += 1
+        return true
+    }
+
     public func lock(for thread: String) async {
         let acquiredImmediately: Bool = {
             stateLock.lock()
             defer { stateLock.unlock() }
-            if ownerThread == nil || ownerThread == thread {
-                ownerThread = thread
-                recursionDepth += 1
-                return true
-            }
-            return false
+            return tryAcquireLocked(for: thread)
         }()
         if acquiredImmediately { return }
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             stateLock.lock()
-            if ownerThread == nil || ownerThread == thread {
-                ownerThread = thread
-                recursionDepth += 1
+            if tryAcquireLocked(for: thread) {
                 stateLock.unlock()
                 continuation.resume()
             } else {
@@ -68,11 +72,20 @@ public final class LilaReentrantMonitor: @unchecked Sendable {
 }
 
 /// Shared coordinator for a single top-level program run: assigns thread names, tracks active worker tasks, and propagates fatal thread errors.
+/// Safe as `@unchecked Sendable`: `lock` guards all mutable state, and cancel closures are invoked
+/// only after `lock` has been released.
 final class LilaThreadCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private var nextThreadId: Int = 0
     private var activeTaskCancels: [Int: @Sendable () -> Void] = [:]
     private var fatalError: Error? = nil
+
+    /// Removes and returns all registered cancellations. Caller must hold `lock`.
+    private func takeCancelsLocked() -> [@Sendable () -> Void] {
+        let cancels = Array(activeTaskCancels.values)
+        activeTaskCancels.removeAll()
+        return cancels
+    }
 
     func allocateThread() -> (id: Int, name: String) {
         lock.lock()
@@ -105,7 +118,7 @@ final class LilaThreadCoordinator: @unchecked Sendable {
         if fatalError == nil {
             fatalError = error
         }
-        let cancels = Array(activeTaskCancels.values)
+        let cancels = takeCancelsLocked()
         lock.unlock()
         for cancel in cancels {
             cancel()
@@ -123,8 +136,7 @@ final class LilaThreadCoordinator: @unchecked Sendable {
 
     func cancelAllRemaining() {
         lock.lock()
-        let cancels = Array(activeTaskCancels.values)
-        activeTaskCancels.removeAll()
+        let cancels = takeCancelsLocked()
         lock.unlock()
         for cancel in cancels {
             cancel()
@@ -195,6 +207,8 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
 // MARK: - REPL Session
 
 /// Persistent compile and VM state across interactive REPL turns.
+/// Caller-serialized (`@unchecked Sendable`): no internal lock protects `typeEnv` or `vmState`,
+/// so REPL turns using the same session must be awaited one at a time.
 public final class LilaREPLSession: @unchecked Sendable {
     public var typeEnv: LilaTypeEnv
     let vmState: LilaVMReplState
@@ -248,9 +262,7 @@ public final class LilaRunner: Sendable {
             statements,
             defaultStrictness: strictness
         )
-        for warning in checked.warnings {
-            warningHandler(warning)
-        }
+        emitWarnings(checked.warnings)
         return try await executeCheckedProgram(checked.lowered)
     }
 
@@ -269,9 +281,7 @@ public final class LilaRunner: Sendable {
             sourceRoot: sourceRoot,
             defaultStrictness: strictness
         )
-        for warning in checked.warnings {
-            warningHandler(warning)
-        }
+        emitWarnings(checked.warnings)
         guard checked.mainName != nil else {
             throw LilaCompileError.missingEntryPoint("main")
         }
@@ -283,6 +293,12 @@ public final class LilaRunner: Sendable {
     public func run(source: String) async throws -> Int32 {
         let statements = try parseLila(source: source)
         return try await run(statements: statements)
+    }
+
+    private func emitWarnings(_ warnings: [LilaCompileWarning]) {
+        for warning in warnings {
+            warningHandler(warning)
+        }
     }
 
     private func executeCheckedProgram(
@@ -314,50 +330,62 @@ public final class LilaRunner: Sendable {
             in: session.typeEnv,
             defaultStrictness: strictness ?? self.strictness
         )
-        for warning in checked.warnings {
-            warningHandler(warning)
-        }
+        emitWarnings(checked.warnings)
         let coordinator = LilaThreadCoordinator()
         return try await LilaTaskContext.$coordinator.withValue(coordinator) {
             try await LilaTaskContext.$threadName.withValue("main") {
                 defer { coordinator.cancelAllRemaining() }
-
-                let state = session.vmState
-                let snap = state.snapshot()
-                var lastValue: VMValue? = nil
-                do {
-                    let turn = try state.lowerer.lowerInteractiveTurn(
-                        statements: checked.lowered,
-                        exprTypes: checked.exprTypes
-                    )
-                    LilaBytecodeCompiler.sync(from: turn.module, into: &state.bytecode)
-                    state.globals.ensureCapacity(state.bytecode.globals.count)
-                    if let entryID = turn.entryFuncID {
-                        let vm = LilaVM(
-                            module: state.bytecode,
-                            mode: .runtime(output: outputHandler),
-                            globals: state.globals,
-                            runtimeHost: runtimeHost
-                        )
-                        let val = try await vm.runAsync(funcID: entryID)
-                        if turn.printsLastExpr {
-                            lastValue = val
-                            if val != .void {
-                                let str = val.format(in: state.bytecode) { ref in
-                                    (try? LilaVM.readRefStatic(ref)) ?? .void
-                                }
-                                outputHandler(str + "\n")
-                            }
-                        }
-                    }
-                    try coordinator.checkFatalError()
-                } catch {
-                    state.restore(snap)
-                    throw error
-                }
+                let lastValue = try await executeInteractiveTurn(
+                    lowered: checked.lowered,
+                    exprTypes: checked.exprTypes,
+                    state: session.vmState,
+                    coordinator: coordinator
+                )
                 session.typeEnv = checked.nextTypeEnv
                 return lastValue
             }
+        }
+    }
+
+    /// Executes one already type-checked interactive turn, rolling back the session VM state on failure.
+    private func executeInteractiveTurn(
+        lowered: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable,
+        state: LilaVMReplState,
+        coordinator: LilaThreadCoordinator
+    ) async throws -> VMValue? {
+        let snap = state.snapshot()
+        do {
+            let turn = try state.lowerer.lowerInteractiveTurn(
+                statements: lowered,
+                exprTypes: exprTypes
+            )
+            LilaBytecodeCompiler.sync(from: turn.module, into: &state.bytecode)
+            state.globals.ensureCapacity(state.bytecode.globals.count)
+            var lastValue: VMValue? = nil
+            if let entryID = turn.entryFuncID {
+                let vm = LilaVM(
+                    module: state.bytecode,
+                    mode: .runtime(output: outputHandler),
+                    globals: state.globals,
+                    runtimeHost: runtimeHost
+                )
+                let val = try await vm.runAsync(funcID: entryID)
+                if turn.printsLastExpr {
+                    lastValue = val
+                    if val != .void {
+                        let str = val.format(in: state.bytecode) { ref in
+                            (try? LilaVM.readRefStatic(ref)) ?? .void
+                        }
+                        outputHandler(str + "\n")
+                    }
+                }
+            }
+            try coordinator.checkFatalError()
+            return lastValue
+        } catch {
+            state.restore(snap)
+            throw error
         }
     }
 
@@ -433,6 +461,7 @@ public final class LilaRunner: Sendable {
         try dumpIR(files: [LilaSourceFile(name: "main.lila", source: source)], includeBytecode: includeBytecode, stdlibPath: stdlibPath, strictness: strictness)
     }
 
+    /// Safe as `@unchecked Sendable`: `lock` guards all reads and inout mutations of `value`.
     private final class LockedBox<Value>: @unchecked Sendable {
         private var value: Value
         private let lock = NSLock()
@@ -452,6 +481,7 @@ public final class LilaRunner: Sendable {
         }
     }
 
+    /// Safe as `@unchecked Sendable`: all mutable cursor state is confined to the lock-protected `state` box.
     private final class StdinLineFeed: @unchecked Sendable {
         private let state: LockedBox<(lines: [String], index: Int)>
 
@@ -460,10 +490,10 @@ public final class LilaRunner: Sendable {
         }
 
         func nextLine() -> String? {
-            state.withLock { s in
-                guard s.index < s.lines.count else { return nil }
-                let line = s.lines[s.index]
-                s.index += 1
+            state.withLock { cursor in
+                guard cursor.index < cursor.lines.count else { return nil }
+                let line = cursor.lines[cursor.index]
+                cursor.index += 1
                 return line
             }
         }
@@ -484,12 +514,10 @@ public final class LilaRunner: Sendable {
         ).output
     }
 
-    /// Convenience utility to run a multi-file program and capture both stdout output and compile warnings.
-    public static func runAndCaptureOutputWithWarnings(
-        files: [LilaSourceFile],
-        stdlibPath: String? = nil,
-        sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+    /// Builds a runner capturing stdout and warnings into lock-protected collectors, runs `body`, and returns both.
+    private static func captureOutputAndWarnings(
+        strictness: LilaStrictnessLevel,
+        run body: (LilaRunner) async throws -> Void
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = LockedBox("")
         let warningCollector = LockedBox<[LilaCompileWarning]>([])
@@ -502,12 +530,24 @@ public final class LilaRunner: Sendable {
                 warningCollector.withLock { $0.append(warning) }
             }
         )
-        _ = try await runner.run(
-            files: files,
-            stdlibPath: stdlibPath,
-            sourceRoot: sourceRoot
-        )
+        try await body(runner)
         return (collector.read(), warningCollector.read())
+    }
+
+    /// Convenience utility to run a multi-file program and capture both stdout output and compile warnings.
+    public static func runAndCaptureOutputWithWarnings(
+        files: [LilaSourceFile],
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
+        strictness: LilaStrictnessLevel = .easy
+    ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
+        try await captureOutputAndWarnings(strictness: strictness) { runner in
+            _ = try await runner.run(
+                files: files,
+                stdlibPath: stdlibPath,
+                sourceRoot: sourceRoot
+            )
+        }
     }
 
     /// Convenience utility to run a program and capture stdout, stderr, and mocked stdin/args.
@@ -566,19 +606,9 @@ public final class LilaRunner: Sendable {
         source: String,
         strictness: LilaStrictnessLevel = .easy
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        let collector = LockedBox("")
-        let warningCollector = LockedBox<[LilaCompileWarning]>([])
-        let runner = LilaRunner(
-            strictness: strictness,
-            output: { text in
-                collector.withLock { $0.append(text) }
-            },
-            warningHandler: { warning in
-                warningCollector.withLock { $0.append(warning) }
-            }
-        )
-        _ = try await runner.run(source: source)
-        return (collector.read(), warningCollector.read())
+        try await captureOutputAndWarnings(strictness: strictness) { runner in
+            _ = try await runner.run(source: source)
+        }
     }
 
     /// Convenience utility to run code in interactive mode and capture output and result.

@@ -140,6 +140,7 @@ extension LilaTypeChecker {
         bindComptimeTypeParams: [LilaTypeParam] = [],
         forbidComptimeParamIsolation: Bool = false,
         discardEmittedDecls: Bool = false,
+        registerStrictnessParams: Bool = true,
         comptimeParamDescriptors: [String: InvocationDescriptor] = [:],
         ctx: inout CheckContext
     ) throws -> (loweredBody: [LilaStmt], finalInitState: InitDefiniteState?) {
@@ -179,22 +180,29 @@ extension LilaTypeChecker {
             enclosingDisplayName: enclosingDisplayName
         )
 
-        let loweredWhereDecls = try checkStatementListWithDeclarations(
-            whereDecls,
-            isTopLevelProgram: false,
-            isInteractiveRoot: false,
-            afterPass3_7: { stmts, innerCtx in
-                try inferAndApplyWhereSignatures(
-                    whereDecls: &stmts,
-                    whereScopeIdx: whereScopeIdx,
-                    enclosingBody: enclosingBody,
-                    enclosingParams: enclosingParams,
-                    enclosingReturnType: enclosingReturnType,
-                    ctx: &innerCtx
-                )
-            },
-            ctx: &ctx
-        )
+        let loweredWhereDecls: [LilaStmt]
+        do {
+            loweredWhereDecls = try checkStatementListWithDeclarations(
+                whereDecls,
+                isTopLevelProgram: false,
+                isInteractiveRoot: false,
+                afterPass3_7: { stmts, innerCtx in
+                    try inferAndApplyWhereSignatures(
+                        whereDecls: &stmts,
+                        whereScopeIdx: whereScopeIdx,
+                        enclosingBody: enclosingBody,
+                        enclosingParams: enclosingParams,
+                        enclosingReturnType: enclosingReturnType,
+                        ctx: &innerCtx
+                    )
+                },
+                ctx: &ctx
+            )
+        } catch {
+            // Restore enclosing callable state even when `where` checking throws.
+            savedState.restore(into: &ctx, selfModeOverride: enclosingSelfMode, initState: enclosingInitState)
+            throw error
+        }
 
         // Drain any monomorphizations produced inside `whereScope` before running body.
         let whereInternalMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: whereScopeIdx) ?? []
@@ -226,6 +234,7 @@ extension LilaTypeChecker {
             forbidComptimeParamIsolation: forbidComptimeParamIsolation,
             comptimeParamDescriptors: comptimeParamDescriptors,
             ensureParamTypesReady: !discardEmittedDecls,
+            registerStrictnessParams: registerStrictnessParams,
             ctx: &ctx
         )
 
@@ -339,6 +348,7 @@ extension LilaTypeChecker {
                 bindComptimeTypeParams: bindComptimeTypeParams,
                 forbidComptimeParamIsolation: forbidComptimeParamIsolation,
                 discardEmittedDecls: discardEmittedWhereDecls,
+                registerStrictnessParams: registerStrictnessParams,
                 comptimeParamDescriptors: comptimeParamDescriptors,
                 ctx: &ctx
             )
@@ -552,6 +562,19 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func promoteLiteralSlot(_ slot: inout WhereSlotState) -> Bool {
+        switch slot {
+        case .untypedIntLiteral:
+            slot = .concrete(.int64)
+            return true
+        case .untypedFloatLiteral:
+            slot = .concrete(.float64)
+            return true
+        case .unknown, .concrete:
+            return false
+        }
+    }
+
     private static func promoteDefaultWhereSlots(
         inferredOrder: [String],
         inferredFuncs: inout [String: InferredWhereFunc]
@@ -560,19 +583,11 @@ extension LilaTypeChecker {
         for fnName in inferredOrder {
             guard var entry = inferredFuncs[fnName] else { continue }
             for i in entry.paramSlots.indices {
-                if case .untypedIntLiteral = entry.paramSlots[i] {
-                    entry.paramSlots[i] = .concrete(.int64)
-                    didDefault = true
-                } else if case .untypedFloatLiteral = entry.paramSlots[i] {
-                    entry.paramSlots[i] = .concrete(.float64)
+                if promoteLiteralSlot(&entry.paramSlots[i]) {
                     didDefault = true
                 }
             }
-            if case .untypedIntLiteral = entry.returnSlot {
-                entry.returnSlot = .concrete(.int64)
-                didDefault = true
-            } else if case .untypedFloatLiteral = entry.returnSlot {
-                entry.returnSlot = .concrete(.float64)
+            if promoteLiteralSlot(&entry.returnSlot) {
                 didDefault = true
             } else if entry.returnSlot == .unknown && !entry.sawValueReturn {
                 entry.returnSlot = .concrete(.void)
@@ -839,27 +854,44 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
 
-            case .ifElse(let cond, let thenB, let elseB, _):
-                _ = try inferWalkExpr(cond, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                var thenLocals = localVars
-                try inferWalkStatements(thenB, expectedReturn: expectedReturn, localVars: &thenLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                if let elseB {
-                    var elseLocals = localVars
-                    try inferWalkStatements(elseB, expectedReturn: expectedReturn, localVars: &elseLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                }
+            case .ifElse(let cond, let thenBody, let elseBody, _):
+                try inferWalkIfElse(
+                    cond: cond,
+                    thenBody: thenBody,
+                    elseBody: elseBody,
+                    expectedReturn: expectedReturn,
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
 
             case .whileLoop(let cond, let body):
-                _ = try inferWalkExpr(cond, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                var bodyLocals = localVars
-                try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkWhileLoop(
+                    cond: cond,
+                    body: body,
+                    expectedReturn: expectedReturn,
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
 
             case .forLoop(let varName, let start, let end, let body), .forRangeLoop(let varName, let start, let end, _, let body):
-                let sSlot = try inferWalkExpr(start, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                let eSlot = try inferWalkExpr(end, expected: sSlot, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                var bodyLocals = localVars
-                let loopT = sSlot.concreteType ?? eSlot.concreteType ?? .int64
-                bodyLocals[varName] = .concrete(loopT)
-                try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkForLoop(
+                    varName: varName,
+                    start: start,
+                    end: end,
+                    body: body,
+                    expectedReturn: expectedReturn,
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
 
             case .forEachLoop(let varName, let mode, let coll, let body):
                 try inferWalkForEachLoop(
@@ -887,24 +919,29 @@ extension LilaTypeChecker {
                 )
 
             case .matchStmt(let subject, let arms):
-                let subSlot = try inferWalkExpr(subject, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                for arm in arms {
-                    var armLocals = localVars
-                    if let subType = subSlot.concreteType {
-                        bindInferencePattern(arm.pattern, expectedUnion: subType, into: &armLocals, ctx: &ctx)
-                    }
-                    if let guardExpr = arm.guardExpr {
-                        _ = try inferWalkExpr(guardExpr, expected: .concrete(.bool), localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                    }
-                    try inferWalkStatements(arm.body, expectedReturn: expectedReturn, localVars: &armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                }
+                try inferWalkMatchStmt(
+                    subject: subject,
+                    arms: arms,
+                    expectedReturn: expectedReturn,
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
 
             case .expr(let e):
                 _ = try inferWalkExpr(e, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
             case .comptimeBlock(let body), .block(let body):
-                var ctLocals = localVars
-                try inferWalkStatements(body, expectedReturn: .unknown, localVars: &ctLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkBlock(
+                    body: body,
+                    localVars: localVars,
+                    currentFnName: currentFnName,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
 
             case .stmtWithWhere(let innerStmt, _):
                 try inferWalkStatements([innerStmt], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -916,6 +953,95 @@ extension LilaTypeChecker {
                 break
             }
         }
+    }
+
+    private static func inferWalkIfElse(
+        cond: LilaExpr,
+        thenBody: [LilaStmt],
+        elseBody: [LilaStmt]?,
+        expectedReturn: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        _ = try inferWalkExpr(cond, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        var thenLocals = localVars
+        try inferWalkStatements(thenBody, expectedReturn: expectedReturn, localVars: &thenLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        if let elseBody {
+            var elseLocals = localVars
+            try inferWalkStatements(elseBody, expectedReturn: expectedReturn, localVars: &elseLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        }
+    }
+
+    private static func inferWalkWhileLoop(
+        cond: LilaExpr,
+        body: [LilaStmt],
+        expectedReturn: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        _ = try inferWalkExpr(cond, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        var bodyLocals = localVars
+        try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+    }
+
+    private static func inferWalkForLoop(
+        varName: String,
+        start: LilaExpr,
+        end: LilaExpr,
+        body: [LilaStmt],
+        expectedReturn: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        let sSlot = try inferWalkExpr(start, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        let eSlot = try inferWalkExpr(end, expected: sSlot, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        var bodyLocals = localVars
+        bodyLocals[varName] = .concrete(sSlot.concreteType ?? eSlot.concreteType ?? .int64)
+        try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+    }
+
+    private static func inferWalkMatchStmt(
+        subject: LilaExpr,
+        arms: [LilaMatchArm],
+        expectedReturn: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        let subSlot = try inferWalkExpr(subject, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        for arm in arms {
+            var armLocals = localVars
+            if let subType = subSlot.concreteType {
+                bindInferencePattern(arm.pattern, expectedUnion: subType, into: &armLocals, ctx: &ctx)
+            }
+            if let guardExpr = arm.guardExpr {
+                _ = try inferWalkExpr(guardExpr, expected: .concrete(.bool), localVars: armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            }
+            try inferWalkStatements(arm.body, expectedReturn: expectedReturn, localVars: &armLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        }
+    }
+
+    private static func inferWalkBlock(
+        body: [LilaStmt],
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        var blockLocals = localVars
+        try inferWalkStatements(body, expectedReturn: .unknown, localVars: &blockLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
     }
 
     private static func inferWalkVarDecl(
@@ -1031,29 +1157,37 @@ extension LilaTypeChecker {
     ) throws {
         let cSlot = try inferWalkExpr(coll, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         var bodyLocals = localVars
-        if case .concrete(let collType) = cSlot {
-            switch mode {
-            case .mutableValue:
-                if let itemType = LilaTypeChecker.iteratorItemType(for: collType, ctx: ctx) {
-                    bodyLocals[varName] = .concrete(itemType)
-                }
-            case .value, .localBorrow, .localMutBorrow:
-                if case .generic(name: LilaStdlibNames.array, args: let args) = collType, let el = args.first {
-                    let elemSlotType: LilaType = {
-                        switch mode {
-                        case .value: return el
-                        case .mutableValue: return el
-                        case .localBorrow: return .pointer(.local(isMutable: false), el)
-                        case .localMutBorrow: return .pointer(.local(isMutable: true), el)
-                        }
-                    }()
-                    bodyLocals[varName] = .concrete(elemSlotType)
-                } else if mode == .value, let itemType = LilaTypeChecker.iteratorItemType(for: collType, ctx: ctx) {
-                    bodyLocals[varName] = .concrete(itemType)
-                }
-            }
+        if case .concrete(let collType) = cSlot,
+           let elemType = forEachElementType(collectionType: collType, mode: mode, ctx: ctx) {
+            bodyLocals[varName] = .concrete(elemType)
         }
         try inferWalkStatements(body, expectedReturn: expectedReturn, localVars: &bodyLocals, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+    }
+
+    private static func forEachElementType(
+        collectionType: LilaType,
+        mode: LilaForEachMode,
+        ctx: CheckContext
+    ) -> LilaType? {
+        if case .generic(name: LilaStdlibNames.array, args: let args) = collectionType,
+           let el = args.first {
+            switch mode {
+            case .value:
+                return el
+            case .localBorrow:
+                return .pointer(.local(isMutable: false), el)
+            case .localMutBorrow:
+                return .pointer(.local(isMutable: true), el)
+            case .mutableValue:
+                break
+            }
+        }
+        switch mode {
+        case .mutableValue, .value:
+            return LilaTypeChecker.iteratorItemType(for: collectionType, ctx: ctx)
+        case .localBorrow, .localMutBorrow:
+            return nil
+        }
     }
 
     private static func inferWalkReturnStmt(
@@ -1138,19 +1272,21 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func resolveDeclaredType(_ rawType: LilaType?, ctx: CheckContext) -> LilaType? {
-        guard let rt = rawType,
-              rt != .inferred,
-              let resolved = try? ctx.program.env.resolveType(rt, activeTypeParams: ctx.callable.activeTypeParams) else {
+    private static func resolveInferenceType(_ type: LilaType, ctx: CheckContext) -> LilaType? {
+        guard let resolved = try? ctx.program.env.resolveType(type, activeTypeParams: ctx.callable.activeTypeParams) else {
             return nil
         }
         return (try? resolveSelfTypeIfValid(resolved, ctx: ctx)) ?? resolved
     }
 
+    private static func resolveDeclaredType(_ rawType: LilaType?, ctx: CheckContext) -> LilaType? {
+        guard let rt = rawType, rt != .inferred else { return nil }
+        return resolveInferenceType(rt, ctx: ctx)
+    }
+
     private static func resolveKnownType(_ type: LilaType, ctx: CheckContext) -> LilaType {
         if type == .inferred { return type }
-        let resolved = (try? ctx.program.env.resolveType(type, activeTypeParams: ctx.callable.activeTypeParams)) ?? type
-        return (try? resolveSelfTypeIfValid(resolved, ctx: ctx)) ?? resolved
+        return resolveInferenceType(type, ctx: ctx) ?? type
     }
 
     private static func resolveCandidateParamTypes(
@@ -1182,32 +1318,18 @@ extension LilaTypeChecker {
         return nil
     }
 
-    private static func expectedFieldSlot(
+    private static func expectedFieldSlot<Field>(
         for arg: LilaCallArg,
         at index: Int,
-        in fields: [LilaStructField]
+        in fields: [Field],
+        name: KeyPath<Field, String>,
+        type: KeyPath<Field, LilaType>
     ) -> WhereSlotState {
         let fieldType: LilaType?
         if let label = arg.label {
-            fieldType = fields.first(where: { $0.name == label })?.type
+            fieldType = fields.first(where: { $0[keyPath: name] == label })?[keyPath: type]
         } else if index < fields.count {
-            fieldType = fields[index].type
-        } else {
-            fieldType = nil
-        }
-        return fieldType.map { .concrete($0.pointeeType ?? $0) } ?? .unknown
-    }
-
-    private static func expectedFieldSlot(
-        for arg: LilaCallArg,
-        at index: Int,
-        in fields: [LilaObjectField]
-    ) -> WhereSlotState {
-        let fieldType: LilaType?
-        if let label = arg.label {
-            fieldType = fields.first(where: { $0.name == label })?.type
-        } else if index < fields.count {
-            fieldType = fields[index].type
+            fieldType = fields[index][keyPath: type]
         } else {
             fieldType = nil
         }
@@ -1252,7 +1374,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws {
         for (i, arg) in args.enumerated() {
-            let exp = expectedFieldSlot(for: arg, at: i, in: fields)
+            let exp = expectedFieldSlot(for: arg, at: i, in: fields, name: \.name, type: \.type)
             _ = try inferWalkExpr(arg.expr, expected: exp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         }
     }
@@ -1359,13 +1481,7 @@ extension LilaTypeChecker {
             return try inferWalkVariantCandidates(unionNames: unionNames, variantName: variantName, args: args, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .unary(let op, let inner):
-            switch op {
-            case .not:
-                _ = try inferWalkExpr(inner, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                return .concrete(.bool)
-            case .negate, .bitNot:
-                return try inferWalkExpr(inner, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            }
+            return try inferWalkUnary(op: op, inner: inner, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .binary(let op, let lhs, let rhs):
             return try inferWalkBinary(op: op, lhs: lhs, rhs: rhs, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
@@ -1374,24 +1490,13 @@ extension LilaTypeChecker {
             return try inferWalkArrayLiteral(elems: elems, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .subscriptAccess(let target, let index):
-            let tSlot = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            _ = try inferWalkExpr(index, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = tSlot, let el = args.first {
-                return .concrete(el)
-            }
-            return .unknown
+            return try inferWalkSubscriptAccess(target: target, index: index, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .rangeExpr(let start, let end, let isInclusive):
-            let sSlot = try inferWalkExpr(start, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            let eSlot = try inferWalkExpr(end, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            let el = sSlot.concreteType ?? eSlot.concreteType ?? .int64
-            return .concrete(.generic(name: isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range, args: [el]))
+            return try inferWalkRangeExpr(start: start, end: end, isInclusive: isInclusive, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .rangeSlice(let target, let start, let end, _):
-            _ = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            if let start { _ = try inferWalkExpr(start, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx) }
-            if let end { _ = try inferWalkExpr(end, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx) }
-            return .unknown
+            return try inferWalkRangeSlice(target: target, start: start, end: end, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
         case .selfRef, .constructUnion, .intrinsicCall, .constructBuffer,
              .constructObjectDirect, .compileError, .reflectCall,
@@ -1399,6 +1504,78 @@ extension LilaTypeChecker {
              .closureExpr, .loweredClosure, .optionalTake:
             return .unknown
         }
+    }
+
+    private static func inferWalkUnary(
+        op: LilaUnaryOp,
+        inner: LilaExpr,
+        expected: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws -> WhereSlotState {
+        switch op {
+        case .not:
+            _ = try inferWalkExpr(inner, expected: .concrete(.bool), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            return .concrete(.bool)
+        case .negate, .bitNot:
+            return try inferWalkExpr(inner, expected: expected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        }
+    }
+
+    private static func inferWalkSubscriptAccess(
+        target: LilaExpr,
+        index: LilaExpr,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws -> WhereSlotState {
+        let tSlot = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        _ = try inferWalkExpr(index, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        if case .concrete(.generic(name: LilaStdlibNames.array, args: let args)) = tSlot, let el = args.first {
+            return .concrete(el)
+        }
+        return .unknown
+    }
+
+    private static func inferWalkRangeExpr(
+        start: LilaExpr,
+        end: LilaExpr,
+        isInclusive: Bool,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws -> WhereSlotState {
+        let sSlot = try inferWalkExpr(start, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        let eSlot = try inferWalkExpr(end, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        let el = sSlot.concreteType ?? eSlot.concreteType ?? .int64
+        return .concrete(.generic(name: isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range, args: [el]))
+    }
+
+    private static func inferWalkRangeSlice(
+        target: LilaExpr,
+        start: LilaExpr?,
+        end: LilaExpr?,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws -> WhereSlotState {
+        _ = try inferWalkExpr(target, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        if let start {
+            _ = try inferWalkExpr(start, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        }
+        if let end {
+            _ = try inferWalkExpr(end, expected: .concrete(.int64), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        }
+        return .unknown
     }
 
     private static func inferWalkInvocation(
@@ -1473,12 +1650,15 @@ extension LilaTypeChecker {
                 guard let updatedEntry = inferredFuncs[name] else { return .unknown }
                 targetEntry = updatedEntry
             }
-            let pTypes = targetEntry.paramSlots.compactMap(\.concreteType)
-            if pTypes.count == targetEntry.paramSlots.count, let rType = targetEntry.returnSlot.concreteType {
-                let eff = targetEntry.isComptime ? .none : targetEntry.annotations.effectiveEffects(default: .outside)
-                return .concrete(.function(params: pTypes, returnType: rType, effects: eff, isPure: targetEntry.annotations.isPure))
+            var pTypes: [LilaType] = []
+            pTypes.reserveCapacity(targetEntry.paramSlots.count)
+            for slot in targetEntry.paramSlots {
+                guard let concrete = slot.concreteType else { return .unknown }
+                pTypes.append(concrete)
             }
-            return .unknown
+            guard let rType = targetEntry.returnSlot.concreteType else { return .unknown }
+            let eff = targetEntry.isComptime ? .none : targetEntry.annotations.effectiveEffects(default: .outside)
+            return .concrete(.function(params: pTypes, returnType: rType, effects: eff, isPure: targetEntry.annotations.isPure))
         }
         if let fn = ctx.program.env.lookupFunctionOrAlias(name), fn.typeParams.isEmpty {
             let pTypes = resolveCandidateParamTypes(params: fn.params, ctx: ctx)
@@ -1539,32 +1719,22 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
         if let calleeEntry = inferredFuncs[calleeName], args.count == calleeEntry.paramSlots.count {
-            for i in args.indices {
-                let currentParamSlot = inferredFuncs[calleeName]?.paramSlots[i] ?? .unknown
-                let argExp: WhereSlotState = {
-                    if case .concrete(let pt) = currentParamSlot {
-                        return .concrete(pt.pointeeType ?? pt)
-                    }
-                    return currentParamSlot
-                }()
-                let argSlot = try inferWalkExpr(args[i].expr, expected: argExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                if argSlot != .unknown {
-                    try unifyFunctionParam(fnName: calleeName, paramIndex: i, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed)
-                }
-                if let updatedSlot = inferredFuncs[calleeName]?.paramSlots[i], updatedSlot.isKnownConcrete {
-                    _ = try inferWalkExpr(args[i].expr, expected: updatedSlot, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-                }
-            }
-            if expected != .unknown {
-                try unifyFunctionReturn(fnName: calleeName, with: expected, inferredFuncs: &inferredFuncs, changed: &changed)
-            }
-            return inferredFuncs[calleeName]?.returnSlot ?? .unknown
+            return try inferWalkWhereFunctionCall(
+                calleeName: calleeName,
+                args: args,
+                expected: expected,
+                localVars: localVars,
+                currentFnName: currentFnName,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
         }
-        if let fn = ctx.program.env.lookupFunctionOrAlias(calleeName), fn.typeParams.isEmpty {
-            try inferWalkPositionalArgs(args, paramTypes: fn.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-            return .concrete(resolveKnownType(fn.returnType, ctx: ctx))
-        }
-        if let fn = ctx.program.env.lookupFunctionOrAlias(calleeName), !fn.typeParams.isEmpty {
+        if let fn = ctx.program.env.lookupFunctionOrAlias(calleeName) {
+            if fn.typeParams.isEmpty {
+                try inferWalkPositionalArgs(args, paramTypes: fn.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                return .concrete(resolveKnownType(fn.returnType, ctx: ctx))
+            }
             let typeParamNames = Set(fn.typeParams.map(\.name))
             for (i, arg) in args.enumerated() {
                 let argExp: WhereSlotState
@@ -1606,7 +1776,7 @@ extension LilaTypeChecker {
                 try inferWalkPositionalArgs(args, paramTypes: initDef.params.map(\.type), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             } else {
                 for (i, arg) in args.enumerated() {
-                    let exp = expectedFieldSlot(for: arg, at: i, in: objDef.fields)
+                    let exp = expectedFieldSlot(for: arg, at: i, in: objDef.fields, name: \.name, type: \.type)
                     _ = try inferWalkExpr(arg.expr, expected: exp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
                 }
             }
@@ -1629,6 +1799,38 @@ extension LilaTypeChecker {
         }
         try inferWalkUnknownArgs(args, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         return .unknown
+    }
+
+    private static func inferWalkWhereFunctionCall(
+        calleeName: String,
+        args: [LilaCallArg],
+        expected: WhereSlotState,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws -> WhereSlotState {
+        for i in args.indices {
+            let currentParamSlot = inferredFuncs[calleeName]?.paramSlots[i] ?? .unknown
+            let argExp: WhereSlotState
+            if case .concrete(let pt) = currentParamSlot {
+                argExp = .concrete(pt.pointeeType ?? pt)
+            } else {
+                argExp = currentParamSlot
+            }
+            let argSlot = try inferWalkExpr(args[i].expr, expected: argExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            if argSlot != .unknown {
+                try unifyFunctionParam(fnName: calleeName, paramIndex: i, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed)
+            }
+            if let updatedSlot = inferredFuncs[calleeName]?.paramSlots[i], updatedSlot.isKnownConcrete {
+                _ = try inferWalkExpr(args[i].expr, expected: updatedSlot, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            }
+        }
+        if expected != .unknown {
+            try unifyFunctionReturn(fnName: calleeName, with: expected, inferredFuncs: &inferredFuncs, changed: &changed)
+        }
+        return inferredFuncs[calleeName]?.returnSlot ?? .unknown
     }
 
     private static func inferWalkGenericCall(

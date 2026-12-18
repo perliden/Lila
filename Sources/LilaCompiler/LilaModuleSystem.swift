@@ -8,7 +8,7 @@ import Foundation
 // MARK: - Module System Builder & Resolver
 
 public enum LilaModuleSystem {
-    static func loadStandardLibraryParsedFiles(
+    private static func loadStandardLibraryParsedFiles(
         stdlibPath: String?,
         existingFiles: [LilaParsedFile]
     ) throws -> (files: [LilaParsedFile], rootPath: String?) {

@@ -47,6 +47,9 @@ public enum LilaTypeChecker {
         }
     }
 
+    /// Compiler-internal memo table confined to one `CheckContext`/`ProgramCheckState`.
+    /// Only touched synchronously during type checking (never shared across tasks), so the
+    /// unchecked `Sendable` conformance is safe.
     final class CapabilitiesCache: @unchecked Sendable {
         struct Key: Hashable {
             let type: LilaType
@@ -84,14 +87,9 @@ public enum LilaTypeChecker {
         var isInsideIsolatedObject: Bool = false
     }
 
-    typealias SavedContextState = CheckContext
-
     struct PendingStmtWhereDecl {
         let mangledName: String
         let decl: LilaStmt
-        var isUsedAsDirectCallArg: Bool = false
-        var isUsedOutsideDirectCallArg: Bool = false
-        var expectedLocalType: LilaType? = nil
         var resolvedStmt: LilaStmt? = nil
         var resolvedType: LilaType? = nil
     }
@@ -246,14 +244,6 @@ public enum LilaTypeChecker {
             flow.popScope(remainingScopeCount: program.env.scopes.count)
         }
 
-        func saveState() -> SavedContextState {
-            self
-        }
-
-        mutating func restoreState(_ saved: SavedContextState) {
-            self = saved
-        }
-
         mutating func resetStatementWhereState() {
             pendingStatementWhereDecls = [:]
             emittedStatementWhereStmts = []
@@ -261,12 +251,14 @@ public enum LilaTypeChecker {
         }
 
         mutating func withSavedState<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
-            let saved = saveState()
-            defer { restoreState(saved) }
+            let saved = self
+            defer { self = saved }
             return try body(&self)
         }
 
         mutating func withMonomorphizedBody<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
+            // `program` is a reference shared with saved contexts, so isolate the strictness
+            // tracker while checking the generated body and restore it afterward.
             let savedStrictness = program.strictness
             program.strictness = LilaStrictnessTracker()
             defer { program.strictness = savedStrictness }
@@ -278,6 +270,7 @@ public enum LilaTypeChecker {
                 ctx.closureCapturedVarNames = []
                 ctx.closureCapturedPaths = [:]
                 ctx.isCheckingLocalClosureArg = false
+                ctx.isCheckingMemberAccessBase = false
                 ctx.readOnlyConditionContext = nil
                 return try body(&ctx)
             }
@@ -303,7 +296,7 @@ public enum LilaTypeChecker {
         for (nName, nDef) in scope.newtypes {
             ctx.program.env.persistedNewtypes[nName] = nDef
         }
-        for (_, fSig) in scope.functions where fSig.typeParams.isEmpty && !fSig.params.contains(where: \.isComptime) {
+        for fSig in scope.functions.values where fSig.typeParams.isEmpty && !fSig.params.contains(where: \.isComptime) {
             ctx.program.env.instantiatedFunctions[fSig.canonicalName] = fSig
             if fSig.isComptime, ctx.program.env.comptimeFunctions[fSig.canonicalName] == nil {
                 ctx.program.env.comptimeFunctions[fSig.canonicalName] = fSig
@@ -459,6 +452,7 @@ public enum LilaTypeChecker {
         ctx.program.declStrictness = resolved.declStrictness
         ctx.program.entryStrictness = resolved.entryStrictness
         ctx.callable.strictness = resolved.entryStrictness
+        // Map comptime-block strictness indices onto positions in the flattened declaration list.
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
         for (idx, level) in resolved.comptimeBlockStrictness {
             ctx.program.topLevelComptimeStrictness[comptimeOffset + idx] = level
@@ -557,6 +551,39 @@ public enum LilaTypeChecker {
         return (checked.statements, checked.nextTypeEnv, checked.warnings)
     }
 
+    private static func checkInteractiveResolvedProgram(
+        _ program: ResolvedProgram,
+        checkDeadlocksAndStrictness: Bool,
+        ctx: inout CheckContext,
+        warnings: inout [LilaCompileWarning]
+    ) throws -> [LilaStmt] {
+        warnings.append(contentsOf: program.warnings)
+        ctx.program.env.moduleTree = program.moduleTree
+        ctx.program.env.symbolIndex = program.symbolIndex
+        ctx.program.env.stdlibCanonicalNames.formUnion(program.stdlibCanonicalNames)
+        ctx.program.declStrictness.merge(program.declStrictness) { _, new in new }
+        ctx.program.entryStrictness = program.entryStrictness
+        ctx.callable.strictness = program.entryStrictness
+        let comptimeOffset = program.moduleConstStmts.count + program.entryGlobalStmts.count
+        ctx.program.topLevelComptimeStrictness = Dictionary(
+            uniqueKeysWithValues: program.comptimeBlockStrictness.map { (comptimeOffset + $0.key, $0.value) }
+        )
+        let allStmts = program.moduleConstStmts + program.entryGlobalStmts + program.otherDeclStmts
+        let lowered = try checkStatementList(
+            allStmts,
+            isInteractiveRoot: true,
+            ctx: &ctx
+        )
+        try PostCheckAudits.runInteractiveAudits(
+            tree: program.moduleTree,
+            env: ctx.program.env,
+            canonicalAliasTargets: program.canonicalAliasTargets,
+            strictness: ctx.program.strictness,
+            checkDeadlocksAndStrictness: checkDeadlocksAndStrictness
+        )
+        return lowered
+    }
+
     public static func checkAndLowerInteractive(
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
@@ -580,59 +607,30 @@ public enum LilaTypeChecker {
         var warnings: [LilaCompileWarning] = []
         var preludeLowered: [LilaStmt] = []
         if let preludeProg {
-            warnings.append(contentsOf: preludeProg.warnings)
-            ctx.program.env.moduleTree = preludeProg.moduleTree
-            ctx.program.env.symbolIndex = preludeProg.symbolIndex
-            ctx.program.env.stdlibCanonicalNames.formUnion(preludeProg.stdlibCanonicalNames)
-            ctx.program.declStrictness.merge(preludeProg.declStrictness) { _, new in new }
-            ctx.program.entryStrictness = preludeProg.entryStrictness
-            ctx.callable.strictness = preludeProg.entryStrictness
-            let preludeOffset = preludeProg.moduleConstStmts.count + preludeProg.entryGlobalStmts.count
-            ctx.program.topLevelComptimeStrictness = Dictionary(
-                uniqueKeysWithValues: preludeProg.comptimeBlockStrictness.map { (preludeOffset + $0.key, $0.value) }
-            )
-            let preludeAll = preludeProg.moduleConstStmts + preludeProg.entryGlobalStmts + preludeProg.otherDeclStmts
-            preludeLowered = try checkStatementList(
-                preludeAll,
-                isInteractiveRoot: true,
-                ctx: &ctx
-            )
-            try PostCheckAudits.runInteractiveAudits(
-                tree: preludeProg.moduleTree,
-                env: ctx.program.env,
-                canonicalAliasTargets: preludeProg.canonicalAliasTargets,
-                strictness: ctx.program.strictness,
-                checkDeadlocksAndStrictness: false
+            preludeLowered = try checkInteractiveResolvedProgram(
+                preludeProg,
+                checkDeadlocksAndStrictness: false,
+                ctx: &ctx,
+                warnings: &warnings
             )
         }
 
-        warnings.append(contentsOf: turnProg.warnings)
-        ctx.program.env.moduleTree = turnProg.moduleTree
-        ctx.program.env.symbolIndex = turnProg.symbolIndex
-        ctx.program.env.stdlibCanonicalNames.formUnion(turnProg.stdlibCanonicalNames)
-        ctx.program.declStrictness.merge(turnProg.declStrictness) { _, new in new }
-        ctx.program.entryStrictness = turnProg.entryStrictness
-        ctx.callable.strictness = turnProg.entryStrictness
-        let turnOffset = turnProg.moduleConstStmts.count + turnProg.entryGlobalStmts.count
-        ctx.program.topLevelComptimeStrictness = Dictionary(
-            uniqueKeysWithValues: turnProg.comptimeBlockStrictness.map { (turnOffset + $0.key, $0.value) }
-        )
-        let turnAll = turnProg.moduleConstStmts + turnProg.entryGlobalStmts + turnProg.otherDeclStmts
-        var lowered = try checkStatementList(turnAll, isInteractiveRoot: true, ctx: &ctx)
-        try PostCheckAudits.runInteractiveAudits(
-            tree: turnProg.moduleTree,
-            env: ctx.program.env,
-            canonicalAliasTargets: turnProg.canonicalAliasTargets,
-            strictness: ctx.program.strictness,
-            checkDeadlocksAndStrictness: true
+        var lowered = try checkInteractiveResolvedProgram(
+            turnProg,
+            checkDeadlocksAndStrictness: true,
+            ctx: &ctx,
+            warnings: &warnings
         )
         lowered = preludeLowered + lowered
+        // Capture comptime function declarations before `evaluatePass` removes them from
+        // `lowered`, so later REPL turns' compile-time VM can still resolve them.
         for stmt in lowered {
             if case .funcDecl(_, _, isComptime: true, _, _, _, _, _, _, _) = stmt {
                 ctx.program.env.cachedComptimeDecls.append(stmt)
             }
         }
         lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.program.env)
+        // Cache remaining declarations after comptime evaluation for later turns' comptime VM.
         for stmt in lowered {
             switch stmt {
             case .letDecl, .funcDecl, .structDecl, .unionDecl, .objectDecl:

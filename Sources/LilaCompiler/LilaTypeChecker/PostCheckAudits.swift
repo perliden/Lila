@@ -23,13 +23,18 @@ extension LilaTypeChecker {
                 return !arms.isEmpty && arms.allSatisfy { definitelyReturns($0.body) }
             case .whileLoop(let cond, let body):
                 return cond == .boolean(true) && !containsTopLevelLoopBreak(body)
-            case .comptimeBlock(let body):
+            case .block(let body), .comptimeBlock(let body):
                 return definitelyReturns(body)
             case .stmtWithWhere(let inner, _):
                 return stmtDefinitelyReturns(inner)
             case .expr(let expr):
                 return exprDefinitelyDiverges(expr)
-            default:
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+                 .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .forLoop, .forRangeLoop, .forEachLoop,
+                 .breakStmt, .continueStmt, .funcDecl, .structDecl, .unionDecl,
+                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
+                 .genericAliasDecl, .typespecDecl, .closureDecl:
                 return false
             }
         }
@@ -42,31 +47,50 @@ extension LilaTypeChecker {
                 return true
             case .call(let name, _) where name == LilaStdlibNames.assertPanic:
                 return true
-            default:
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+                 .numericConvert, .string, .boolean, .variable, .selfRef,
+                 .unary, .binary, .call, .genericCall, .memberAccess,
+                 .methodCall, .callValue, .functionRef, .qualifiedVariant,
+                 .variantCandidates, .constructUnion, .arrayLiteral,
+                 .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+                 .rangeSlice, .intrinsicCall, .constructBuffer,
+                 .constructObjectDirect, .comptimeExpr, .reflectCall,
+                 .take, .mutBorrow, .allocPointer, .convertPointer,
+                 .invocation, .createInvocation, .tryExpr, .closureExpr,
+                 .loweredClosure, .optionalTake:
                 return false
             }
         }
 
         static func containsTopLevelLoopBreak(_ stmts: [LilaStmt]) -> Bool {
-            for stmt in stmts {
-                switch stmt {
-                case .breakStmt:
-                    return true
-                case .ifElse(_, let thenB, let elseB, _):
-                    if containsTopLevelLoopBreak(thenB) { return true }
-                    if let elseB, containsTopLevelLoopBreak(elseB) { return true }
-                case .matchStmt(_, let arms):
-                    if arms.contains(where: { containsTopLevelLoopBreak($0.body) }) { return true }
-                case .comptimeBlock(let body):
-                    if containsTopLevelLoopBreak(body) { return true }
-                case .stmtWithWhere(let inner, _):
-                    if containsTopLevelLoopBreak([inner]) { return true }
-                default:
-                    // Do not descend into nested loops or nested declarations.
-                    break
-                }
+            stmts.contains { stmtContainsTopLevelLoopBreak($0) }
+        }
+
+        private static func stmtContainsTopLevelLoopBreak(_ stmt: LilaStmt) -> Bool {
+            switch stmt {
+            case .breakStmt:
+                return true
+            case .ifElse(_, let thenB, let elseB, _):
+                if containsTopLevelLoopBreak(thenB) { return true }
+                if let elseB, containsTopLevelLoopBreak(elseB) { return true }
+                return false
+            case .matchStmt(_, let arms):
+                return arms.contains { containsTopLevelLoopBreak($0.body) }
+            case .block(let body), .comptimeBlock(let body):
+                return containsTopLevelLoopBreak(body)
+            case .stmtWithWhere(let inner, _):
+                return stmtContainsTopLevelLoopBreak(inner)
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+                 .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+                 .subscriptAssignment, .whileLoop, .forLoop, .forRangeLoop,
+                 .forEachLoop, .continueStmt, .funcDecl, .returnStmt,
+                 .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
+                 .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .closureDecl, .expr:
+                // Do not descend into nested loops, declarations, or closures.
+                return false
             }
-            return false
         }
 
         static func enforceDefiniteReturn(

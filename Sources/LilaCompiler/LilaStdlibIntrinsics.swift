@@ -12,6 +12,9 @@ import Darwin
 #endif
 
 /// Host environment callbacks and arguments injected into runtime execution.
+///
+/// Thread-safe (`@unchecked Sendable`): all stored properties are immutable
+/// `let` bindings initialized in `init`, and every callback is `@Sendable`.
 public final class LilaRuntimeHost: @unchecked Sendable {
     public typealias OutputHandler = @Sendable (String) -> Void
     public typealias ReadLineHandler = @Sendable () -> String?
@@ -70,7 +73,7 @@ public enum LilaStdlibIntrinsics {
 
     public static func strValidateUtf8Range(_ s: String, start: Int64, end: Int64) throws {
         let utf8Count = s.utf8.count
-        guard start >= 0 && end >= start && Int(end) <= utf8Count else {
+        guard start >= 0 && end >= start && end <= Int64(utf8Count) else {
             throw LilaIntrinsicTrap.trapped(
                 "StringSlice range \(start)..<\(end) out of bounds for string of byte length \(utf8Count)"
             )
@@ -101,7 +104,7 @@ public enum LilaStdlibIntrinsics {
 
     public static func strCharAt(_ s: String, index: Int64) throws -> String {
         let scalars = Array(s.unicodeScalars)
-        guard index >= 0 && Int(index) < scalars.count else {
+        guard index >= 0 && index < Int64(scalars.count) else {
             throw LilaIntrinsicTrap.trapped(
                 "__strCharAt index \(index) out of bounds for string of length \(scalars.count)"
             )
@@ -111,7 +114,7 @@ public enum LilaStdlibIntrinsics {
 
     public static func strSlice(_ s: String, start: Int64, end: Int64) throws -> String {
         let scalars = Array(s.unicodeScalars)
-        guard start >= 0 && end >= start && Int(end) <= scalars.count else {
+        guard start >= 0 && end >= start && end <= Int64(scalars.count) else {
             throw LilaIntrinsicTrap.trapped(
                 "__strSlice range \(start)..<\(end) out of bounds for string of length \(scalars.count)"
             )
@@ -123,7 +126,7 @@ public enum LilaStdlibIntrinsics {
 
     public static func strCodePointAt(_ s: String, index: Int64) throws -> Int64 {
         let scalars = Array(s.unicodeScalars)
-        guard index >= 0 && Int(index) < scalars.count else {
+        guard index >= 0 && index < Int64(scalars.count) else {
             throw LilaIntrinsicTrap.trapped(
                 "__strCodePointAt index \(index) out of bounds for string of length \(scalars.count)"
             )
@@ -139,27 +142,33 @@ public enum LilaStdlibIntrinsics {
         return String(scalar)
     }
 
+    private static func scalarsMatch(
+        _ scalars: [Unicode.Scalar],
+        _ needle: [Unicode.Scalar],
+        at index: Int
+    ) -> Bool {
+        for offset in 0..<needle.count where scalars[index + offset] != needle[offset] {
+            return false
+        }
+        return true
+    }
+
     public static func strIndexOf(_ s: String, needle: String, start: Int64) -> Int64 {
         let scalars = Array(s.unicodeScalars)
-        let nScalars = Array(needle.unicodeScalars)
-        let clampedStart = max(0, Int(start))
+        let needleScalars = Array(needle.unicodeScalars)
+        let clampedStart = max(0, Int(clamping: start))
         if clampedStart > scalars.count {
             return -1
         }
-        if nScalars.isEmpty {
+        if needleScalars.isEmpty {
             return Int64(clampedStart)
         }
-        if clampedStart + nScalars.count > scalars.count {
+        if needleScalars.count > scalars.count - clampedStart {
             return -1
         }
-        let limit = scalars.count - nScalars.count
+        let limit = scalars.count - needleScalars.count
         for i in clampedStart...limit {
-            var matched = true
-            for j in 0..<nScalars.count where scalars[i + j] != nScalars[j] {
-                matched = false
-                break
-            }
-            if matched {
+            if scalarsMatch(scalars, needleScalars, at: i) {
                 return Int64(i)
             }
         }
@@ -168,20 +177,15 @@ public enum LilaStdlibIntrinsics {
 
     public static func strLastIndexOf(_ s: String, needle: String) -> Int64 {
         let scalars = Array(s.unicodeScalars)
-        let nScalars = Array(needle.unicodeScalars)
-        if nScalars.isEmpty {
+        let needleScalars = Array(needle.unicodeScalars)
+        if needleScalars.isEmpty {
             return Int64(scalars.count)
         }
-        if nScalars.count > scalars.count {
+        if needleScalars.count > scalars.count {
             return -1
         }
-        for i in stride(from: scalars.count - nScalars.count, through: 0, by: -1) {
-            var matched = true
-            for j in 0..<nScalars.count where scalars[i + j] != nScalars[j] {
-                matched = false
-                break
-            }
-            if matched {
+        for i in stride(from: scalars.count - needleScalars.count, through: 0, by: -1) {
+            if scalarsMatch(scalars, needleScalars, at: i) {
                 return Int64(i)
             }
         }
@@ -466,6 +470,10 @@ public enum LilaStdlibIntrinsics {
 
     // MARK: - Environment Intrinsics
 
+    private static func isValidEnvironmentName(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("=")
+    }
+
     public static func envGet(_ name: String) -> [String] {
         if let val = ProcessInfo.processInfo.environment[name] {
             return ["ok", val]
@@ -474,12 +482,12 @@ public enum LilaStdlibIntrinsics {
     }
 
     public static func envSet(_ name: String, _ value: String) -> Bool {
-        guard !name.isEmpty && !name.contains("=") else { return false }
+        guard isValidEnvironmentName(name) else { return false }
         return setenv(name, value, 1) == 0
     }
 
     public static func envUnset(_ name: String) -> Bool {
-        guard !name.isEmpty && !name.contains("=") else { return false }
+        guard isValidEnvironmentName(name) else { return false }
         return unsetenv(name) == 0
     }
 
@@ -562,6 +570,14 @@ public enum LilaStdlibIntrinsics {
 
     /// Evaluates pure scalar stdlib intrinsics; returns `nil` if `name` is not a pure scalar intrinsic.
     public static func executePureScalarIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        if let result = try executePureStringIntrinsic(name: name, args: args) { return result }
+        if let result = try executePureFloatConversionIntrinsic(name: name, args: args) { return result }
+        if let result = try executePureUnaryMathIntrinsic(name: name, args: args) { return result }
+        if let result = try executePureBinaryMathIntrinsic(name: name, args: args) { return result }
+        return try executePureRngIntrinsic(name: name, args: args)
+    }
+
+    private static func executePureStringIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
         switch name {
         case "__strLen":
             return .int64(strLen(try expectString(args, 0, name)))
@@ -594,20 +610,30 @@ public enum LilaStdlibIntrinsics {
             return .string(strTrimStart(try expectString(args, 0, name)))
         case "__strTrimEnd":
             return .string(strTrimEnd(try expectString(args, 0, name)))
+        default:
+            return nil
+        }
+    }
 
+    private static func executePureFloatConversionIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        switch name {
         case "__floatToString":
             return .string(floatToString(try expectFloat64(args, 0, name)))
         case "__parseFloatValid":
             return .bool(parseFloatValid(try expectString(args, 0, name)))
         case "__parseFloatValue":
             return .float64(try parseFloatValue(try expectString(args, 0, name)))
+        default:
+            return nil
+        }
+    }
 
+    private static func executePureUnaryMathIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        switch name {
         case "__mathSqrt":
             return .float64(mathSqrt(try expectFloat64(args, 0, name)))
         case "__mathCbrt":
             return .float64(mathCbrt(try expectFloat64(args, 0, name)))
-        case "__mathPow":
-            return .float64(mathPow(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
         case "__mathSin":
             return .float64(mathSin(try expectFloat64(args, 0, name)))
         case "__mathCos":
@@ -620,10 +646,6 @@ public enum LilaStdlibIntrinsics {
             return .float64(mathAcos(try expectFloat64(args, 0, name)))
         case "__mathAtan":
             return .float64(mathAtan(try expectFloat64(args, 0, name)))
-        case "__mathAtan2":
-            return .float64(mathAtan2(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
-        case "__mathHypot":
-            return .float64(mathHypot(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
         case "__mathExp":
             return .float64(mathExp(try expectFloat64(args, 0, name)))
         case "__mathLn":
@@ -640,22 +662,40 @@ public enum LilaStdlibIntrinsics {
             return .float64(mathRound(try expectFloat64(args, 0, name)))
         case "__mathTrunc":
             return .float64(mathTrunc(try expectFloat64(args, 0, name)))
-        case "__mathFmod":
-            return .float64(mathFmod(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
         case "__mathIsNaN":
             return .bool(mathIsNaN(try expectFloat64(args, 0, name)))
         case "__mathIsInfinite":
             return .bool(mathIsInfinite(try expectFloat64(args, 0, name)))
         case "__mathIsFinite":
             return .bool(mathIsFinite(try expectFloat64(args, 0, name)))
+        default:
+            return nil
+        }
+    }
 
+    private static func executePureBinaryMathIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        switch name {
+        case "__mathPow":
+            return .float64(mathPow(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
+        case "__mathAtan2":
+            return .float64(mathAtan2(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
+        case "__mathHypot":
+            return .float64(mathHypot(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
+        case "__mathFmod":
+            return .float64(mathFmod(try expectFloat64(args, 0, name), try expectFloat64(args, 1, name)))
+        default:
+            return nil
+        }
+    }
+
+    private static func executePureRngIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        switch name {
         case "__rngNext":
             return .uint64(rngNext(try expectUInt64(args, 0, name)))
         case "__rngMix":
             return .uint64(rngMix(try expectUInt64(args, 0, name)))
         case "__rngToUnitFloat":
             return .float64(rngToUnitFloat(try expectUInt64(args, 0, name)))
-
         default:
             return nil
         }
@@ -663,6 +703,17 @@ public enum LilaStdlibIntrinsics {
 
     /// Evaluates effectful scalar stdlib intrinsics; returns `nil` if `name` is not recognized.
     public static func executeEffectfulScalarIntrinsic(
+        name: String,
+        args: [ScalarValue],
+        host: LilaRuntimeHost
+    ) throws -> ScalarValue? {
+        if let result = try executeEffectfulConsoleIntrinsic(name: name, args: args, host: host) { return result }
+        if let result = try executeEffectfulFileSystemIntrinsic(name: name, args: args) { return result }
+        if let result = try executeEffectfulEnvironmentIntrinsic(name: name, args: args, host: host) { return result }
+        return try executeEffectfulTimeAndRandomIntrinsic(name: name, args: args)
+    }
+
+    private static func executeEffectfulConsoleIntrinsic(
         name: String,
         args: [ScalarValue],
         host: LilaRuntimeHost
@@ -685,7 +736,13 @@ public enum LilaStdlibIntrinsics {
         case "__ioFlush":
             host.flushHandler()
             return .void
+        default:
+            return nil
+        }
+    }
 
+    private static func executeEffectfulFileSystemIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        switch name {
         case "__fsReadText":
             return .stringBuffer(fsReadText(try expectString(args, 0, name)))
         case "__fsWriteText":
@@ -706,7 +763,17 @@ public enum LilaStdlibIntrinsics {
             return .stringBuffer(fsCreateDirAll(try expectString(args, 0, name)))
         case "__fsListDir":
             return .stringBuffer(fsListDir(try expectString(args, 0, name)))
+        default:
+            return nil
+        }
+    }
 
+    private static func executeEffectfulEnvironmentIntrinsic(
+        name: String,
+        args: [ScalarValue],
+        host: LilaRuntimeHost
+    ) throws -> ScalarValue? {
+        switch name {
         case "__envGet":
             return .stringBuffer(envGet(try expectString(args, 0, name)))
         case "__envSet":
@@ -719,7 +786,13 @@ public enum LilaStdlibIntrinsics {
             return .stringBuffer(envCwd())
         case "__envSetCwd":
             return .stringBuffer(envSetCwd(try expectString(args, 0, name)))
+        default:
+            return nil
+        }
+    }
 
+    private static func executeEffectfulTimeAndRandomIntrinsic(name: String, args: [ScalarValue]) throws -> ScalarValue? {
+        switch name {
         case "__timeNowUnixNanos":
             return .int64(timeNowUnixNanos())
         case "__timeMonotonicNanos":
@@ -729,7 +802,6 @@ public enum LilaStdlibIntrinsics {
             return .void
         case "__randUInt64":
             return .uint64(randUInt64())
-
         default:
             return nil
         }

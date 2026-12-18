@@ -63,7 +63,7 @@ public struct LilaParseError: Error, Equatable, Sendable, CustomStringConvertibl
 
 // MARK: - Entry point
 
-func validateModuleHeaderPlacement(
+private func validateModuleHeaderPlacement(
     in statements: [LilaStmt],
     allowLeadingHeader: Bool,
     source: String,
@@ -97,10 +97,60 @@ func validateModuleHeaderPlacement(
             }
         case .moduleDecl(_, _, let body, _):
             try validateModuleHeaderPlacement(in: body, allowLeadingHeader: false, source: source, at: position, file: file)
-        default:
+        case .documented:
+            // `unwrappingDoc` above peels the single doc wrapper the parser produces;
+            // nested doc wrappers are never generated.
+            break
+        case .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+             .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
+             .forEachLoop, .breakStmt, .continueStmt, .funcDecl, .returnStmt,
+             .block, .structDecl, .unionDecl, .matchStmt, .objectDecl,
+             .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+             .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
             break
         }
     }
+}
+
+/// Parses top-level statements and validates module-header placement. Errors are
+/// translated by the callers so the fallback span can use the advanced `input`.
+private func parseStatements(
+    source: String,
+    fileName: String?,
+    input: inout Substring,
+    onStatementSpan: ((Int, String.Index, String.Index) -> Void)? = nil
+) throws -> [LilaStmt] {
+    let statements = try StatementList(
+        statement: StatementParser(),
+        closer: EndOfInput(),
+        captureDocComments: true,
+        onStatementSpan: onStatementSpan
+    ).parse(&input)
+    try validateModuleHeaderPlacement(
+        in: statements,
+        allowLeadingHeader: true,
+        source: source,
+        at: input.startIndex,
+        file: fileName
+    )
+    return statements
+}
+
+/// Normalizes parser errors into `LilaParseError` while preserving already
+/// public/typed errors and translating internal syntax errors with their span.
+private func translateParserError(
+    _ error: Error,
+    source: String,
+    fallbackIndex: String.Index,
+    fileName: String?
+) -> Error {
+    if error is LilaParseError || error is LilaCompileError {
+        return error
+    }
+    if let syntaxError = error as? LilaSyntaxError {
+        return LilaParseError(message: syntaxError.message, source: source, at: syntaxError.position, file: fileName)
+    }
+    return LilaParseError(message: String(describing: error), source: source, at: fallbackIndex, file: fileName)
 }
 
 /// Parses a LILA program into a list of top-level statements, also returning a
@@ -113,32 +163,19 @@ public func parseLilaWithSpans(
     var topLevelSpans: [Int: SourceSpan] = [:]
     var input = source[...]
     do {
-        let statements = try StatementList(
-            statement: StatementParser(),
-            closer: EndOfInput(),
-            captureDocComments: true,
+        let statements = try parseStatements(
+            source: source,
+            fileName: fileName,
+            input: &input,
             onStatementSpan: { idx, start, end in
                 topLevelSpans[idx] = lineIndex.span(from: start, to: end, in: source, file: fileName)
             }
-        ).parse(&input)
-        try validateModuleHeaderPlacement(
-            in: statements,
-            allowLeadingHeader: true,
-            source: source,
-            at: input.startIndex,
-            file: fileName
         )
         let tokens = try LilaLexer.tokenize(source: source, fileName: fileName)
         let spanTable = SourceSpanTable(file: fileName, topLevelSpans: topLevelSpans)
         return (statements, spanTable, tokens)
-    } catch let error as LilaParseError {
-        throw error
-    } catch let error as LilaCompileError {
-        throw error
-    } catch let error as LilaSyntaxError {
-        throw LilaParseError(message: error.message, source: source, at: error.position, file: fileName)
     } catch {
-        throw LilaParseError(message: String(describing: error), source: source, at: input.startIndex, file: fileName)
+        throw translateParserError(error, source: source, fallbackIndex: input.startIndex, fileName: fileName)
     }
 }
 
@@ -151,26 +188,8 @@ public func parseLila(source: String) throws -> [LilaStmt] {
 public func parseLila(source: String, fileName: String?) throws -> [LilaStmt] {
     var input = source[...]
     do {
-        let statements = try StatementList(
-            statement: StatementParser(),
-            closer: EndOfInput(),
-            captureDocComments: true
-        ).parse(&input)
-        try validateModuleHeaderPlacement(
-            in: statements,
-            allowLeadingHeader: true,
-            source: source,
-            at: input.startIndex,
-            file: fileName
-        )
-        return statements
-    } catch let error as LilaParseError {
-        throw error
-    } catch let error as LilaCompileError {
-        throw error
-    } catch let error as LilaSyntaxError {
-        throw LilaParseError(message: error.message, source: source, at: error.position, file: fileName)
+        return try parseStatements(source: source, fileName: fileName, input: &input)
     } catch {
-        throw LilaParseError(message: String(describing: error), source: source, at: input.startIndex, file: fileName)
+        throw translateParserError(error, source: source, fallbackIndex: input.startIndex, fileName: fileName)
     }
 }

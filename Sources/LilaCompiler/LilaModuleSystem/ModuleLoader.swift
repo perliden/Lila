@@ -25,9 +25,21 @@ public enum LilaSourceLoadError: Error, Equatable, Sendable, CustomStringConvert
 }
 
 public enum LilaModuleLoader {
+    private struct StdlibDiskEntry {
+        let path: String
+        let mtime: Date?
+    }
+
+    private struct StdlibCacheEntry {
+        let path: String
+        let mtime: Date?
+        let file: LilaParsedFile
+    }
+
+    // Thread-safe because every read and write of `entries` is performed while holding `lock`.
     private final class StdlibCacheBox: @unchecked Sendable {
         let lock = NSLock()
-        var entries: [String: [(path: String, mtime: Date?, file: LilaParsedFile)]] = [:]
+        var entries: [String: [StdlibCacheEntry]] = [:]
     }
     private static let stdlibCache = StdlibCacheBox()
 
@@ -157,28 +169,24 @@ public enum LilaModuleLoader {
         let urls = discoverLilaFiles(in: stdRoot)
         let fm = FileManager.default
 
-        var diskRecords: [(path: String, mtime: Date?)] = []
+        var diskRecords: [StdlibDiskEntry] = []
         diskRecords.reserveCapacity(urls.count)
         for url in urls {
             let path = url.standardizedFileURL.path
             let attrs = try? fm.attributesOfItem(atPath: path)
             let mtime = attrs?[.modificationDate] as? Date
-            diskRecords.append((path, mtime))
+            diskRecords.append(StdlibDiskEntry(path: path, mtime: mtime))
         }
 
         stdlibCache.lock.lock()
         let cached = stdlibCache.entries[stdRoot.path]
         stdlibCache.lock.unlock()
 
-        if let cached,
-           cached.count == diskRecords.count,
-           zip(cached, diskRecords).allSatisfy({ $0.0.path == $0.1.path && $0.0.mtime == $0.1.mtime }) {
-            return cached.compactMap { entry in
-                skippingPaths.contains(entry.path) ? nil : entry.file
-            }
+        if let cached, cacheMatchesDisk(cached, diskRecords) {
+            return visibleFiles(from: cached, skippingPaths: skippingPaths)
         }
 
-        var freshEntries: [(path: String, mtime: Date?, file: LilaParsedFile)] = []
+        var freshEntries: [StdlibCacheEntry] = []
         freshEntries.reserveCapacity(diskRecords.count)
         for rec in diskRecords {
             let url = URL(fileURLWithPath: rec.path)
@@ -188,14 +196,31 @@ public enum LilaModuleLoader {
             }
             let (stmts, spans, _) = try parseLilaWithSpans(source: source, fileName: rec.path)
             let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans)
-            freshEntries.append((rec.path, rec.mtime, parsed))
+            freshEntries.append(StdlibCacheEntry(path: rec.path, mtime: rec.mtime, file: parsed))
         }
 
         stdlibCache.lock.lock()
         stdlibCache.entries[stdRoot.path] = freshEntries
         stdlibCache.lock.unlock()
 
-        return freshEntries.compactMap { entry in
+        return visibleFiles(from: freshEntries, skippingPaths: skippingPaths)
+    }
+
+    private static func cacheMatchesDisk(
+        _ cached: [StdlibCacheEntry],
+        _ diskRecords: [StdlibDiskEntry]
+    ) -> Bool {
+        guard cached.count == diskRecords.count else { return false }
+        return zip(cached, diskRecords).allSatisfy { entry, rec in
+            entry.path == rec.path && entry.mtime == rec.mtime
+        }
+    }
+
+    private static func visibleFiles(
+        from entries: [StdlibCacheEntry],
+        skippingPaths: Set<String>
+    ) -> [LilaParsedFile] {
+        entries.compactMap { entry in
             skippingPaths.contains(entry.path) ? nil : entry.file
         }
     }

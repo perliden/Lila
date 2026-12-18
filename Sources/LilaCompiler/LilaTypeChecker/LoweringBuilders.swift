@@ -115,20 +115,21 @@ extension LilaTypeChecker {
 
             if isAbstractType(operandType, ctx: ctx) {
                 let caps = capabilities(for: operandType, ctx: ctx)
-                if let sigs = caps.operators[key] {
-                    for sig in sigs where sig.params == [operandType] {
-                        let reqEffects = sig.annotations.effectiveEffects(default: .outside)
-                        try EffectContractValidator.checkCallContract(
-                            effects: reqEffects,
-                            isPure: sig.annotations.isPure,
-                            operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
-                            pureOperation: "operator '\(op.rawValue)'",
-                            ctx: &ctx
-                        )
-                        return (.unary(op: op.unaryOp!, expr: operandExpr), sig.returnType)
-                    }
+                guard let sig = caps.operators[key]?.first(where: { $0.params == [operandType] }) else {
+                    return nil
                 }
-                return nil
+                let reqEffects = sig.annotations.effectiveEffects(default: .outside)
+                try EffectContractValidator.checkCallContract(
+                    effects: reqEffects,
+                    isPure: sig.annotations.isPure,
+                    operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
+                    pureOperation: "operator '\(op.rawValue)'",
+                    ctx: &ctx
+                )
+                guard let unaryOp = op.unaryOp else {
+                    throw LilaCompileError.invalidOperatorOperands("operator '\(op.rawValue)' has no unary form")
+                }
+                return (.unary(op: unaryOp, expr: operandExpr), sig.returnType)
             }
 
             if let owner = try lookupOwner(for: operandType, ctx: &ctx),
@@ -165,18 +166,20 @@ extension LilaTypeChecker {
             if isAbstractType(lhsType, ctx: ctx) || isAbstractType(rhsType, ctx: ctx) {
                 for absType in [lhsType, rhsType] where isAbstractType(absType, ctx: ctx) {
                     let caps = capabilities(for: absType, ctx: ctx)
-                    if let sigs = caps.operators[key] {
-                        for sig in sigs where sig.params == [lhsType, rhsType] {
-                            let reqEffects = sig.annotations.effectiveEffects(default: .outside)
-                            try EffectContractValidator.checkCallContract(
-                                effects: reqEffects,
-                                isPure: sig.annotations.isPure,
-                                operation: "operator '\(op.rawValue)'",
-                                ctx: &ctx
-                            )
-                            return (.binary(op: op.binaryOp!, lhs: lhs, rhs: rhs), sig.returnType)
-                        }
+                    guard let sig = caps.operators[key]?.first(where: { $0.params == [lhsType, rhsType] }) else {
+                        continue
                     }
+                    let reqEffects = sig.annotations.effectiveEffects(default: .outside)
+                    try EffectContractValidator.checkCallContract(
+                        effects: reqEffects,
+                        isPure: sig.annotations.isPure,
+                        operation: "operator '\(op.rawValue)'",
+                        ctx: &ctx
+                    )
+                    guard let binaryOp = op.binaryOp else {
+                        throw LilaCompileError.invalidOperatorOperands("operator '\(op.rawValue)' has no binary form")
+                    }
+                    return (.binary(op: binaryOp, lhs: lhs, rhs: rhs), sig.returnType)
                 }
                 return nil
             }
@@ -210,21 +213,23 @@ extension LilaTypeChecker {
     }
 
     enum RangeAndLoopDesugarer {
+        private static func isReadOnlyBracketSliceIndex(_ indexExpr: LilaExpr, ctx: CheckContext) -> Bool {
+            if case .rangeExpr = indexExpr { return true }
+            guard !isUntypedNumericExpr(indexExpr),
+                  let knownIdx = inferredPathType(indexExpr, ctx: ctx),
+                  case .generic(let idxBase, _) = knownIdx else {
+                return false
+            }
+            return idxBase == LilaStdlibNames.range || idxBase == LilaStdlibNames.closedRange
+        }
+
         static func desugarSubscriptAssignment(
             targetExpr: LilaExpr,
             indexExpr: LilaExpr,
             valueExpr: LilaExpr,
             ctx: inout CheckContext
         ) throws -> LilaStmt {
-            if case .rangeExpr = indexExpr {
-                throw LilaCompileError.pointerError(
-                    "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
-                )
-            }
-            if !isUntypedNumericExpr(indexExpr),
-               let knownIdx = inferredPathType(indexExpr, ctx: ctx),
-               case .generic(let idxBase, _) = knownIdx,
-               (idxBase == LilaStdlibNames.range || idxBase == LilaStdlibNames.closedRange) {
+            if isReadOnlyBracketSliceIndex(indexExpr, ctx: ctx) {
                 throw LilaCompileError.pointerError(
                     "cannot assign to a read-only bracket slice; use '.mutSlice(...)' for mutable sub-views"
                 )
@@ -270,8 +275,7 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             let (checkedTarget, rawTargetType, targetIso) = try checkExprFull(targetExpr, expectedType: nil, ctx: &ctx)
             let targetProv = ctx.lastExprProvenance
-            var baseTarget = unwrapPointerPointee(rawTargetType)
-            while case .localComposite(let inner) = baseTarget { baseTarget = inner }
+            let baseTarget = displayBaseType(rawTargetType)
             if baseTarget == .string || baseTarget == .custom(LilaStdlibNames.stringSlice) {
                 throw LilaCompileError.pointerError(
                     "bracket slicing is not supported on '\(baseTarget.descriptionName)'; use byte-named slicing methods"
@@ -329,6 +333,34 @@ extension LilaTypeChecker {
             return disp
         }
 
+        private static func checkGlobalWriteAccess(for expr: LilaExpr, ctx: inout CheckContext) throws {
+            if let gPath = resolveAccessPath(for: expr, ctx: ctx),
+               gPath.rootScopeDepth == 0,
+               let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
+                try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: &ctx)
+            }
+        }
+
+        private static func escalatingProvenanceRoots(
+            _ roots: [ProvenanceRoot],
+            to lockMode: BorrowLockMode
+        ) -> [ProvenanceRoot] {
+            roots.map {
+                ProvenanceRoot(
+                    path: $0.path,
+                    mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
+                    originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
+                )
+            }
+        }
+
+        private static func canBorrowInPlace(_ expr: LilaExpr) -> Bool {
+            if case .variable = expr { return true }
+            if case .selfRef = expr { return true }
+            if case .memberAccess(let inner, _) = expr { return canBorrowInPlace(inner) }
+            return false
+        }
+
         static func desugarForEachLoop(
             varName: String,
             mode: LilaForEachMode,
@@ -339,73 +371,120 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             let (checkedColl, collType, collIsolation) = try checkExprFull(collectionExpr, expectedType: nil, ctx: &ctx)
             let collProvenance = ctx.lastExprProvenance
+            let baseCollType = displayBaseType(collType)
 
-            var baseCollType = unwrapPointerPointee(collType)
-            while case .localComposite(let inner) = baseCollType { baseCollType = inner }
-            if case .generic(let rBaseName, let rArgs) = baseCollType,
-               (rBaseName == LilaStdlibNames.range || rBaseName == LilaStdlibNames.closedRange),
-               let rangeElemType = rArgs.first {
-                if mode != .value {
-                    throw LilaCompileError.pointerError(
-                        "cannot use '\(forModeDescription(mode))' over scalar range '\(baseCollType.descriptionName)'"
-                    )
-                }
-                let rangeVar = ctx.program.env.freshCanonicalName(for: "$__iter_range")
-                ctx.program.env.pushScope()
-                let outerScopeIdx = ctx.program.env.scopes.count - 1
-                ctx.program.env.scopes[outerScopeIdx].variables[rangeVar] = CheckedVarBinding(type: collType, isMutable: false)
-                let checkedStartAccess: LilaExpr
-                let checkedEndAccess: LilaExpr
-                do {
-                    (checkedStartAccess, _) = try checkExpr(
-                        .memberAccess(target: .variable(rangeVar), member: "start"),
-                        expectedType: rangeElemType,
-                        ctx: &ctx
-                    )
-                    (checkedEndAccess, _) = try checkExpr(
-                        .memberAccess(target: .variable(rangeVar), member: "end"),
-                        expectedType: rangeElemType,
-                        ctx: &ctx
-                    )
-                } catch {
-                    ctx.popScope()
-                    throw error
-                }
-                let loweredBody: [LilaStmt]
-                do {
-                    loweredBody = try checkLoopBody(body: body, ctx: &ctx) { ctx, bodyScopeIdx in
-                        ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: rangeElemType, isMutable: false)
-                        ctx.program.strictness.registerLocal(
-                            scopeDepth: bodyScopeIdx,
-                            name: varName,
-                            isMutable: false,
-                            isEntryGlobal: false,
-                            type: rangeElemType,
-                            level: ctx.callable.strictness,
-                            trackUnexaminedResult: false
-                        )
-                    }
-                } catch {
-                    ctx.popScope()
-                    throw error
-                }
-                ctx.popScope()
-                return .ifElse(
-                    cond: .boolean(true),
-                    thenBranch: [
-                        .letDecl(name: rangeVar, type: ctx.program.env.eraseToRuntimeType(collType), value: checkedColl),
-                        .forRangeLoop(
-                            varName: varName,
-                            start: checkedStartAccess,
-                            end: checkedEndAccess,
-                            isInclusive: (rBaseName == LilaStdlibNames.closedRange),
-                            body: loweredBody
-                        )
-                    ],
-                    elseBranch: nil
-                )
+            if let rangeLoop = try desugarRangeForEachLoop(
+                varName: varName,
+                mode: mode,
+                checkedColl: checkedColl,
+                collType: collType,
+                baseCollType: baseCollType,
+                body: body,
+                ctx: &ctx
+            ) {
+                return rangeLoop
             }
 
+            if let iteratorLoop = try desugarIteratorForEachLoopIfApplicable(
+                varName: varName,
+                mode: mode,
+                collectionExpr: collectionExpr,
+                checkedColl: checkedColl,
+                collType: collType,
+                collIsolation: collIsolation,
+                collProvenance: collProvenance,
+                body: body,
+                ctx: &ctx
+            ) {
+                return iteratorLoop
+            }
+
+            return try desugarStructuralCollectionForEachLoop(
+                varName: varName,
+                mode: mode,
+                collectionExpr: collectionExpr,
+                checkedColl: checkedColl,
+                collType: collType,
+                collIsolation: collIsolation,
+                collProvenance: collProvenance,
+                body: body,
+                ctx: &ctx
+            )
+        }
+
+        private static func desugarRangeForEachLoop(
+            varName: String,
+            mode: LilaForEachMode,
+            checkedColl: LilaExpr,
+            collType: LilaType,
+            baseCollType: LilaType,
+            body: [LilaStmt],
+            ctx: inout CheckContext
+        ) throws -> LilaStmt? {
+            guard case .generic(let rBaseName, let rArgs) = baseCollType,
+                  (rBaseName == LilaStdlibNames.range || rBaseName == LilaStdlibNames.closedRange),
+                  let rangeElemType = rArgs.first else {
+                return nil
+            }
+            if mode != .value {
+                throw LilaCompileError.pointerError(
+                    "cannot use '\(forModeDescription(mode))' over scalar range '\(baseCollType.descriptionName)'"
+                )
+            }
+            let rangeVar = ctx.program.env.freshCanonicalName(for: "$__iter_range")
+            ctx.program.env.pushScope()
+            defer { ctx.popScope() }
+            let outerScopeIdx = ctx.program.env.scopes.count - 1
+            ctx.program.env.scopes[outerScopeIdx].variables[rangeVar] = CheckedVarBinding(type: collType, isMutable: false)
+            let (checkedStartAccess, _) = try checkExpr(
+                .memberAccess(target: .variable(rangeVar), member: "start"),
+                expectedType: rangeElemType,
+                ctx: &ctx
+            )
+            let (checkedEndAccess, _) = try checkExpr(
+                .memberAccess(target: .variable(rangeVar), member: "end"),
+                expectedType: rangeElemType,
+                ctx: &ctx
+            )
+            let loweredBody = try checkLoopBody(body: body, ctx: &ctx) { ctx, bodyScopeIdx in
+                ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(type: rangeElemType, isMutable: false)
+                ctx.program.strictness.registerLocal(
+                    scopeDepth: bodyScopeIdx,
+                    name: varName,
+                    isMutable: false,
+                    isEntryGlobal: false,
+                    type: rangeElemType,
+                    level: ctx.callable.strictness,
+                    trackUnexaminedResult: false
+                )
+            }
+            return .ifElse(
+                cond: .boolean(true),
+                thenBranch: [
+                    .letDecl(name: rangeVar, type: ctx.program.env.eraseToRuntimeType(collType), value: checkedColl),
+                    .forRangeLoop(
+                        varName: varName,
+                        start: checkedStartAccess,
+                        end: checkedEndAccess,
+                        isInclusive: (rBaseName == LilaStdlibNames.closedRange),
+                        body: loweredBody
+                    )
+                ],
+                elseBranch: nil
+            )
+        }
+
+        private static func desugarIteratorForEachLoopIfApplicable(
+            varName: String,
+            mode: LilaForEachMode,
+            collectionExpr: LilaExpr,
+            checkedColl: LilaExpr,
+            collType: LilaType,
+            collIsolation: IsolationOrigin?,
+            collProvenance: TwoComponentProvenance,
+            body: [LilaStmt],
+            ctx: inout CheckContext
+        ) throws -> LilaStmt? {
             switch mode {
             case .localBorrow, .localMutBorrow:
                 if let syncHit = containsSyncPtr(collType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
@@ -426,6 +505,7 @@ extension LilaTypeChecker {
                         "'\(forModeDescription(mode))' requires explicit conformance to '\(reqName)', found '\(displayBaseType(collType).descriptionName)'"
                     )
                 }
+                return nil
             case .mutableValue:
                 guard let itemType = iteratorItemType(for: collType, ctx: ctx) else {
                     throw LilaCompileError.pointerError(
@@ -445,29 +525,42 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
             case .value:
-                if let itemType = iteratorItemType(for: collType, ctx: ctx) {
-                    let hasContiguous = conformsToContiguousIgnoringSync(collType, mutable: false, ctx: ctx)
-                    let hasStructural = hasStructuralCountAndGet(collType, ctx: &ctx)
-                    if hasContiguous || hasStructural {
-                        throw LilaCompileError.pointerError(
-                            "ambiguous 'for' loop over '\(displayBaseType(collType).descriptionName)': type conforms to both 'Iterator' and a collection interface; use '.asSlice()', '.iter()', or an explicit loop"
-                        )
-                    }
-                    return try desugarIteratorForEachLoop(
-                        varName: varName,
-                        isMutableBinding: false,
-                        collectionExpr: collectionExpr,
-                        checkedColl: checkedColl,
-                        collType: collType,
-                        collIsolation: collIsolation,
-                        collProvenance: collProvenance,
-                        itemType: itemType,
-                        body: body,
-                        ctx: &ctx
+                guard let itemType = iteratorItemType(for: collType, ctx: ctx) else {
+                    return nil
+                }
+                let hasContiguous = conformsToContiguousIgnoringSync(collType, mutable: false, ctx: ctx)
+                let hasStructural = hasStructuralCountAndGet(collType, ctx: &ctx)
+                if hasContiguous || hasStructural {
+                    throw LilaCompileError.pointerError(
+                        "ambiguous 'for' loop over '\(displayBaseType(collType).descriptionName)': type conforms to both 'Iterator' and a collection interface; use '.asSlice()', '.iter()', or an explicit loop"
                     )
                 }
+                return try desugarIteratorForEachLoop(
+                    varName: varName,
+                    isMutableBinding: false,
+                    collectionExpr: collectionExpr,
+                    checkedColl: checkedColl,
+                    collType: collType,
+                    collIsolation: collIsolation,
+                    collProvenance: collProvenance,
+                    itemType: itemType,
+                    body: body,
+                    ctx: &ctx
+                )
             }
+        }
 
+        private static func desugarStructuralCollectionForEachLoop(
+            varName: String,
+            mode: LilaForEachMode,
+            collectionExpr: LilaExpr,
+            checkedColl: LilaExpr,
+            collType: LilaType,
+            collIsolation: IsolationOrigin?,
+            collProvenance: TwoComponentProvenance,
+            body: [LilaStmt],
+            ctx: inout CheckContext
+        ) throws -> LilaStmt {
             if mode == .localMutBorrow {
                 guard isAddressablePath(collectionExpr, ctx: ctx) else {
                     throw LilaCompileError.pointerError("cannot mutably borrow elements of a temporary expression in 'for mut'")
@@ -477,11 +570,7 @@ extension LilaTypeChecker {
                         "cannot mutably borrow elements of read-only '\(collType.descriptionName)' in 'for mut'"
                     )
                 }
-                if let gPath = resolveAccessPath(for: collectionExpr, ctx: ctx),
-                   gPath.rootScopeDepth == 0,
-                   let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
-                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: &ctx)
-                }
+                try checkGlobalWriteAccess(for: collectionExpr, ctx: &ctx)
             }
 
             let iterPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
@@ -490,16 +579,6 @@ extension LilaTypeChecker {
             }
             try BorrowLockValidator.checkProvenancePaths(collProvenance, through: collectionExpr, isWrite: mode == .localMutBorrow, ctx: ctx)
 
-            func canBorrowInPlace(_ e: LilaExpr) -> Bool {
-                switch e {
-                case .variable, .selfRef:
-                    return true
-                case .memberAccess(let inner, _):
-                    return canBorrowInPlace(inner)
-                default:
-                    return false
-                }
-            }
             let borrowInPlace = canBorrowInPlace(collectionExpr)
                 && (collType.isPointer || isNonCopyable(collType, ctx: ctx) || collIsolation != nil || mode != .value)
             let finalColl: LilaExpr
@@ -525,6 +604,7 @@ extension LilaTypeChecker {
             let idxVar = ctx.program.env.freshCanonicalName(for: "$__iter_idx")
 
             ctx.program.env.pushScope()
+            defer { ctx.popScope() }
             let outerScopeIdx = ctx.program.env.scopes.count - 1
             if !borrowInPlace {
                 ctx.program.env.scopes[outerScopeIdx].variables[collVar] = CheckedVarBinding(
@@ -535,55 +615,37 @@ extension LilaTypeChecker {
             }
             let iterTargetExpr: LilaExpr = borrowInPlace ? collectionExpr : .variable(collVar)
 
-            let checkedCountCall: LilaExpr
-            let countType: LilaType
-            do {
-                (checkedCountCall, countType) = try checkExpr(
-                    .methodCall(target: iterTargetExpr, method: "count", args: []),
-                    expectedType: .int64,
-                    ctx: &ctx
-                )
-            } catch {
-                ctx.popScope()
-                throw error
-            }
+            let (checkedCountCall, countType) = try checkExpr(
+                .methodCall(target: iterTargetExpr, method: "count", args: []),
+                expectedType: .int64,
+                ctx: &ctx
+            )
             guard countType == .int64 else {
-                ctx.popScope()
                 throw LilaCompileError.typeMismatch(expected: "Int64", actual: countType.descriptionName)
             }
 
             ctx.program.env.scopes[outerScopeIdx].variables[lenVar] = CheckedVarBinding(type: .int64, isMutable: false)
             ctx.program.env.scopes[outerScopeIdx].variables[idxVar] = CheckedVarBinding(type: .int64, isMutable: false)
 
-            let elemMethodName: String = {
-                switch mode {
-                case .value, .mutableValue: return "get"
-                case .localBorrow: return "at"
-                case .localMutBorrow: return "atMut"
-                }
-            }()
-            let checkedElemCall: LilaExpr
-            let elemType: LilaType
-            do {
-                (checkedElemCall, elemType) = try checkExpr(
-                    .methodCall(target: iterTargetExpr, method: elemMethodName, args: [LilaCallArg(expr: .variable(idxVar))]),
-                    expectedType: nil,
-                    ctx: &ctx
-                )
-            } catch {
-                ctx.popScope()
-                throw error
+            let elemMethodName: String
+            switch mode {
+            case .value, .mutableValue: elemMethodName = "get"
+            case .localBorrow: elemMethodName = "at"
+            case .localMutBorrow: elemMethodName = "atMut"
             }
+            let (checkedElemCall, elemType) = try checkExpr(
+                .methodCall(target: iterTargetExpr, method: elemMethodName, args: [LilaCallArg(expr: .variable(idxVar))]),
+                expectedType: nil,
+                ctx: &ctx
+            )
             if mode == .value {
                 if let origin = collIsolation, !isCopyableAndPointerFree(elemType, ctx: ctx) {
-                    ctx.popScope()
                     throw DiagnosticBuilder.isolatedEscape(
                         origin: origin,
                         action: "cannot expose element of type '\(elemType.descriptionName)' in 'for..in'"
                     )
                 }
                 if isNonCopyable(elemType, ctx: ctx) {
-                    ctx.popScope()
                     throw LilaCompileError.pointerError(
                         "cannot copy non-copyable element of type '\(elemType.descriptionName)' in 'for..in' loop"
                     )
@@ -591,20 +653,8 @@ extension LilaTypeChecker {
             }
 
             let lockMode: BorrowLockMode = (mode == .localMutBorrow) ? .exclusive : .read
-            var rawInherited: [ProvenanceRoot] = collProvenance.inherited.map {
-                ProvenanceRoot(
-                    path: $0.path,
-                    mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
-                    originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
-                )
-            }
-            var rawCursorLocks: [ProvenanceRoot] = collProvenance.cursorLocks.map {
-                ProvenanceRoot(
-                    path: $0.path,
-                    mode: ($0.mode == .exclusive || lockMode == .exclusive) ? .exclusive : .read,
-                    originatesFromOwnedOrDirectSource: $0.originatesFromOwnedOrDirectSource
-                )
-            }
+            var rawInherited = escalatingProvenanceRoots(collProvenance.inherited, to: lockMode)
+            var rawCursorLocks = escalatingProvenanceRoots(collProvenance.cursorLocks, to: lockMode)
             if let iterPath {
                 if collProvenance.isEmpty {
                     rawInherited.append(ProvenanceRoot(path: iterPath, mode: lockMode))
@@ -616,63 +666,59 @@ extension LilaTypeChecker {
                 inherited: mergeProvenanceRoots(rawInherited),
                 cursorLocks: mergeProvenanceRoots(rawCursorLocks)
             )
-            let elemProvenance: TwoComponentProvenance = {
-                if mode == .value { return .empty }
-                if borrowInPlace || !collProvenance.isEmpty { return loopLockProv }
-                return TwoComponentProvenance(inherited: [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)])
-            }()
+            let elemProvenance: TwoComponentProvenance
+            if mode == .value {
+                elemProvenance = .empty
+            } else if borrowInPlace || !collProvenance.isEmpty {
+                elemProvenance = loopLockProv
+            } else {
+                elemProvenance = TwoComponentProvenance(inherited: [ProvenanceRoot(path: AccessPath(rootScopeDepth: tempRootDepth, rootName: "<temp>", fields: []), mode: .read)])
+            }
             let elemIsolation: IsolationOrigin? = (mode != .value && collIsolation != nil && !isCopyableAndPointerFree(elemType, ctx: ctx))
                 ? collIsolation
                 : nil
             let addedLoopLock = !loopLockProv.isEmpty
 
-            let loweredBody: [LilaStmt]
-            do {
-                loweredBody = try checkLoopBody(
-                    body: body,
-                    ctx: &ctx,
-                    setupScope: { ctx, bodyScopeIdx in
-                        ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(
-                            type: elemType,
-                            isMutable: false,
-                            localProvenance: elemProvenance,
-                            isolationOrigin: elemIsolation
-                        )
-                        ctx.program.strictness.registerLocal(
-                            scopeDepth: bodyScopeIdx,
-                            name: varName,
-                            isMutable: false,
-                            isEntryGlobal: false,
-                            type: elemType,
-                            level: ctx.callable.strictness,
-                            trackUnexaminedResult: false
-                        )
-                        if let iterPath {
-                            ctx.flow.iteratedPaths.append(iterPath)
-                        }
-                        if addedLoopLock {
-                            BorrowLockValidator.recordLock(
-                                ownerScopeDepth: bodyScopeIdx,
-                                ownerVarName: varName,
-                                provenance: loopLockProv,
-                                ctx: &ctx
-                            )
-                        }
-                    },
-                    cleanupScope: { ctx, bodyScopeIdx in
-                        if addedLoopLock {
-                            ctx.flow.activeBorrowLocks.removeAll { $0.ownerScopeDepth == bodyScopeIdx && $0.ownerVarName == varName }
-                        }
-                        if iterPath != nil {
-                            ctx.flow.iteratedPaths.removeLast()
-                        }
+            let loweredBody = try checkLoopBody(
+                body: body,
+                ctx: &ctx,
+                setupScope: { ctx, bodyScopeIdx in
+                    ctx.program.env.scopes[bodyScopeIdx].variables[varName] = CheckedVarBinding(
+                        type: elemType,
+                        isMutable: false,
+                        localProvenance: elemProvenance,
+                        isolationOrigin: elemIsolation
+                    )
+                    ctx.program.strictness.registerLocal(
+                        scopeDepth: bodyScopeIdx,
+                        name: varName,
+                        isMutable: false,
+                        isEntryGlobal: false,
+                        type: elemType,
+                        level: ctx.callable.strictness,
+                        trackUnexaminedResult: false
+                    )
+                    if let iterPath {
+                        ctx.flow.iteratedPaths.append(iterPath)
                     }
-                )
-            } catch {
-                ctx.popScope()
-                throw error
-            }
-            ctx.popScope()
+                    if addedLoopLock {
+                        BorrowLockValidator.recordLock(
+                            ownerScopeDepth: bodyScopeIdx,
+                            ownerVarName: varName,
+                            provenance: loopLockProv,
+                            ctx: &ctx
+                        )
+                    }
+                },
+                cleanupScope: { ctx, bodyScopeIdx in
+                    if addedLoopLock {
+                        ctx.flow.activeBorrowLocks.removeAll { $0.ownerScopeDepth == bodyScopeIdx && $0.ownerVarName == varName }
+                    }
+                    if iterPath != nil {
+                        ctx.flow.iteratedPaths.removeLast()
+                    }
+                }
+            )
 
             let erasedCollType = ctx.program.env.eraseToRuntimeType(collType)
             let erasedElemType = ctx.program.env.eraseToRuntimeType(elemType)
@@ -725,7 +771,12 @@ extension LilaTypeChecker {
             let isPlace = isAddressablePath(collectionExpr, ctx: ctx)
             let iterPath: AccessPath?
             let iterTargetExpr: LilaExpr
-            var outerScopeIdx: Int? = nil
+            var pushedIteratorScope = false
+            defer {
+                if pushedIteratorScope {
+                    ctx.popScope()
+                }
+            }
             var iterVar: String? = nil
 
             if isPlace {
@@ -734,11 +785,7 @@ extension LilaTypeChecker {
                         "cannot iterate over immutable iterator '\(collType.descriptionName)' in 'for..in'; iterator must be a mutable 'var' binding or 'mut' place"
                     )
                 }
-                if let gPath = resolveAccessPath(for: collectionExpr, ctx: ctx),
-                   gPath.rootScopeDepth == 0,
-                   let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
-                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: &ctx)
-                }
+                try checkGlobalWriteAccess(for: collectionExpr, ctx: &ctx)
                 let resolvedPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
                 if let resolvedPath {
                     try BorrowLockValidator.checkAccess(to: resolvedPath, through: collectionExpr, isWrite: true, ctx: ctx)
@@ -758,6 +805,7 @@ extension LilaTypeChecker {
                 )
                 let freshIterVar = ctx.program.env.freshCanonicalName(for: "$__iter")
                 ctx.program.env.pushScope()
+                pushedIteratorScope = true
                 let scopeIdx = ctx.program.env.scopes.count - 1
                 ctx.program.env.scopes[scopeIdx].variables[freshIterVar] = CheckedVarBinding(
                     type: collType,
@@ -772,7 +820,6 @@ extension LilaTypeChecker {
                     provenance: collProvenance,
                     ctx: &ctx
                 )
-                outerScopeIdx = scopeIdx
                 iterVar = freshIterVar
                 iterPath = AccessPath(rootScopeDepth: scopeIdx, rootName: freshIterVar, fields: [])
                 iterTargetExpr = .variable(freshIterVar)
@@ -790,53 +837,42 @@ extension LilaTypeChecker {
             let nextSubject: LilaExpr = .methodCall(target: iterTargetExpr, method: "next", args: [])
             let unloweredMatch: LilaStmt = .matchStmt(subject: nextSubject, arms: arms)
 
-            let loweredLoopBody: [LilaStmt]
-            do {
-                var pushedIterPath = false
-                loweredLoopBody = try checkLoopBody(
-                    body: [unloweredMatch],
-                    ctx: &ctx,
-                    bodyChecker: { ctx in
-                        let checkedMatch = try checkMatchStatement(
-                            subjectExpr: nextSubject,
-                            arms: arms,
-                            extraFirstArmSetup: { ctx, armScopeIdx in
-                                if let iterPath {
-                                    if isPlace {
-                                        BorrowLockValidator.recordLock(
-                                            ownerScopeDepth: armScopeIdx,
-                                            ownerVarName: "$__for_iter_lock",
-                                            provenance: TwoComponentProvenance(
-                                                inherited: [ProvenanceRoot(path: iterPath, mode: .exclusive)],
-                                                cursorLocks: []
-                                            ),
-                                            ctx: &ctx
-                                        )
-                                    }
-                                    ctx.flow.iteratedPaths.append(iterPath)
-                                    pushedIterPath = true
+            var pushedIterPath = false
+            let loweredLoopBody = try checkLoopBody(
+                body: [unloweredMatch],
+                ctx: &ctx,
+                bodyChecker: { ctx in
+                    let checkedMatch = try checkMatchStatement(
+                        subjectExpr: nextSubject,
+                        arms: arms,
+                        extraFirstArmSetup: { ctx, armScopeIdx in
+                            if let iterPath {
+                                if isPlace {
+                                    BorrowLockValidator.recordLock(
+                                        ownerScopeDepth: armScopeIdx,
+                                        ownerVarName: "$__for_iter_lock",
+                                        provenance: TwoComponentProvenance(
+                                            inherited: [ProvenanceRoot(path: iterPath, mode: .exclusive)],
+                                            cursorLocks: []
+                                        ),
+                                        ctx: &ctx
+                                    )
                                 }
-                            },
-                            extraFirstArmCleanup: { ctx, _ in
-                                if pushedIterPath {
-                                    ctx.flow.iteratedPaths.removeLast()
-                                    pushedIterPath = false
-                                }
-                            },
-                            ctx: &ctx
-                        )
-                        return [checkedMatch]
-                    }
-                )
-            } catch {
-                if outerScopeIdx != nil {
-                    ctx.popScope()
+                                ctx.flow.iteratedPaths.append(iterPath)
+                                pushedIterPath = true
+                            }
+                        },
+                        extraFirstArmCleanup: { ctx, _ in
+                            if pushedIterPath {
+                                ctx.flow.iteratedPaths.removeLast()
+                                pushedIterPath = false
+                            }
+                        },
+                        ctx: &ctx
+                    )
+                    return [checkedMatch]
                 }
-                throw error
-            }
-            if outerScopeIdx != nil {
-                ctx.popScope()
-            }
+            )
 
             let whileLoop: LilaStmt = .whileLoop(cond: .boolean(true), body: loweredLoopBody)
             if let iterVar {

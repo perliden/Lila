@@ -1,6 +1,7 @@
 // PolicyValidators.swift
 //
-// Isolated semantic policy validators for borrow-lock exclusivity (`BorrowLockValidator`),
+// Isolated semantic policy validators for pure-read condition restrictions
+// (`PureReadConditionValidator`), borrow-lock exclusivity (`BorrowLockValidator`),
 // isolation domain transfers (`IsolationTransferValidator`), and effect/purity contracts
 // (`EffectContractValidator`).
 
@@ -86,8 +87,9 @@ extension LilaTypeChecker {
                 return
             }
             let takesCallback = params.contains { param in
-                let pBase = LilaTypeChecker.unwrapPointerPointee(param.type)
-                if case .function = pBase { return true }
+                if case .function = LilaTypeChecker.unwrapPointerPointee(param.type) {
+                    return true
+                }
                 return false
             }
             if takesCallback {
@@ -110,33 +112,24 @@ extension LilaTypeChecker {
             ctx: CheckContext
         ) throws {
             let rootKey = explicitKey ?? expr.flatMap { syntacticRootVarKey($0, env: ctx.program.env) }
-            let startIdx: Int
-            if let k = rootKey,
-               let ownerIdx = ctx.flow.activeBorrowLocks.lastIndex(where: { $0.ownerScopeDepth == k.scopeDepth && $0.ownerVarName == k.name }) {
-                startIdx = ownerIdx + 1
+            let startIndex: Int
+            if let rootKey,
+               let ownerIndex = ctx.flow.activeBorrowLocks.lastIndex(where: {
+                   $0.ownerScopeDepth == rootKey.scopeDepth && $0.ownerVarName == rootKey.name
+               }) {
+                startIndex = ownerIndex + 1
             } else {
-                startIdx = 0
+                startIndex = 0
             }
-            for lock in ctx.flow.activeBorrowLocks.dropFirst(startIdx) {
-                for root in lock.roots {
-                    guard root.path.rootScopeDepth != tempRootDepth else { continue }
-                    if root.path.overlaps(path) {
-                        if root.mode == .exclusive {
-                            throw DiagnosticBuilder.borrowLockConflict(
-                                pathRootName: path.rootName,
-                                ownerVarName: lock.ownerVarName,
-                                isWrite: isWrite,
-                                isExclusive: true
-                            )
-                        } else if isWrite {
-                            throw DiagnosticBuilder.borrowLockConflict(
-                                pathRootName: path.rootName,
-                                ownerVarName: lock.ownerVarName,
-                                isWrite: true,
-                                isExclusive: false
-                            )
-                        }
-                    }
+            for lock in ctx.flow.activeBorrowLocks.dropFirst(startIndex) {
+                for root in lock.roots where root.path.rootScopeDepth != tempRootDepth {
+                    guard root.path.overlaps(path), (root.mode == .exclusive || isWrite) else { continue }
+                    throw DiagnosticBuilder.borrowLockConflict(
+                        pathRootName: path.rootName,
+                        ownerVarName: lock.ownerVarName,
+                        isWrite: isWrite,
+                        isExclusive: root.mode == .exclusive
+                    )
                 }
             }
         }
@@ -150,24 +143,6 @@ extension LilaTypeChecker {
             for root in provenance.allRoots where root.path.rootScopeDepth != tempRootDepth {
                 try checkAccess(to: root.path, through: expr, isWrite: isWrite, ctx: ctx)
             }
-        }
-
-        static func checkCallSiteExclusivity(
-            receiverPath: AccessPath?,
-            receiverProvenance: TwoComponentProvenance = .empty,
-            receiverCapability: BorrowCapability,
-            args: [CallAccessRecord],
-            calleeEffects: LilaEffectSet,
-            ctx: CheckContext
-        ) throws {
-            try checkCallSiteBorrowExclusivity(
-                receiverPath: receiverPath,
-                receiverProvenance: receiverProvenance,
-                receiverCapability: receiverCapability,
-                args: args,
-                calleeEffects: calleeEffects,
-                ctx: ctx
-            )
         }
 
         static func recordLock(
@@ -193,13 +168,13 @@ extension LilaTypeChecker {
             roots: [ProvenanceRoot],
             ctx: inout CheckContext
         ) {
-            guard !roots.isEmpty else { return }
-            ctx.flow.activeBorrowLocks.append(ActiveBorrowLock(
+            recordLock(
                 ownerScopeDepth: ownerScopeDepth,
                 ownerVarName: ownerVarName,
                 ownerPath: ownerPath,
-                roots: roots
-            ))
+                provenance: TwoComponentProvenance(inherited: roots),
+                ctx: &ctx
+            )
         }
 
         static func checkMutableGlobalCallConflict(
@@ -225,10 +200,58 @@ extension LilaTypeChecker {
     }
 
     enum IsolationTransferValidator {
+        private enum IsolatedMemberKind {
+            case field
+            case method
+
+            var noun: String {
+                switch self {
+                case .field: return "field"
+                case .method: return "method"
+                }
+            }
+
+            var accessVerb: String {
+                switch self {
+                case .field: return "accessed"
+                case .method: return "called"
+                }
+            }
+        }
+
         static func checkNoEscape(origin: IsolationOrigin?, action: String) throws {
             if let origin {
                 throw DiagnosticBuilder.isolatedEscape(origin: origin, action: action)
             }
+        }
+
+        private static func isolatedAccessError(
+            kind: IsolatedMemberKind,
+            memberName: String,
+            target: LilaExpr,
+            objName: String,
+            hint: String,
+            ctx: CheckContext
+        ) -> LilaCompileError {
+            let subject = "'isolated' \(kind.noun) '\(memberName)'"
+            if ctx.callable.objectType == objName {
+                if ctx.callable.selfMode == nil {
+                    if case .variable(let paramName) = target {
+                        return .isolationError(
+                            "\(subject) can only be \(kind.accessVerb) on 'self', not on parameter '\(paramName)'. \(hint)"
+                        )
+                    }
+                    return .isolationError(
+                        "\(subject) of '\(objName)' can only be \(kind.accessVerb) on 'self'. \(hint)"
+                    )
+                }
+                return .isolationError(
+                    "\(subject) of '\(objName)' can only be \(kind.accessVerb) on 'self', not on another instance. \(hint)"
+                )
+            }
+            return .isolationError(
+                "\(kind.noun) '\(memberName)' of object '\(objName)' is 'isolated' and can only be \(kind.accessVerb) on 'self' inside '\(objName)'"
+            )
         }
 
         static func isolatedFieldAccessError(
@@ -242,23 +265,13 @@ extension LilaTypeChecker {
             let hint = isRestricted
                 ? "Access it through a method or declare '\(fieldName)' as 'public let'."
                 : "Access it through a method or declare '\(fieldName)' as 'private'."
-            if ctx.callable.objectType == objName {
-                if ctx.callable.selfMode == nil {
-                    if case .variable(let paramName) = target {
-                        return .isolationError(
-                            "'isolated' field '\(fieldName)' can only be accessed on 'self', not on parameter '\(paramName)'. \(hint)"
-                        )
-                    }
-                    return .isolationError(
-                        "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self'. \(hint)"
-                    )
-                }
-                return .isolationError(
-                    "'isolated' field '\(fieldName)' of '\(objName)' can only be accessed on 'self', not on another instance. \(hint)"
-                )
-            }
-            return .isolationError(
-                "field '\(fieldName)' of object '\(objName)' is 'isolated' and can only be accessed on 'self' inside '\(objName)'"
+            return isolatedAccessError(
+                kind: .field,
+                memberName: fieldName,
+                target: target,
+                objName: objName,
+                hint: hint,
+                ctx: ctx
             )
         }
 
@@ -272,23 +285,13 @@ extension LilaTypeChecker {
             let hint = isRestrictedObject
                 ? "Declare '\(methodName)' as 'public' if external or cross-instance calls are intended."
                 : "Declare '\(methodName)' as 'private' or 'public' if cross-instance calls are intended."
-            if ctx.callable.objectType == objName {
-                if ctx.callable.selfMode == nil {
-                    if case .variable(let paramName) = target {
-                        return .isolationError(
-                            "'isolated' method '\(methodName)' can only be called on 'self', not on parameter '\(paramName)'. \(hint)"
-                        )
-                    }
-                    return .isolationError(
-                        "'isolated' method '\(methodName)' of '\(objName)' can only be called on 'self'. \(hint)"
-                    )
-                }
-                return .isolationError(
-                    "'isolated' method '\(methodName)' of '\(objName)' can only be called on 'self', not on another instance. \(hint)"
-                )
-            }
-            return .isolationError(
-                "method '\(methodName)' of object '\(objName)' is 'isolated' and can only be called on 'self' inside '\(objName)'"
+            return isolatedAccessError(
+                kind: .method,
+                memberName: methodName,
+                target: target,
+                objName: objName,
+                hint: hint,
+                ctx: ctx
             )
         }
     }
@@ -383,13 +386,13 @@ extension LilaTypeChecker {
         ) throws {
             let isWrite = (access != .read)
             let isMutableGlobal = (depth == 0 && binding.isMutable)
-            let isLetGlobalSingleMutPtr: Bool = {
-                guard depth == 0 && !binding.isMutable && isWrite else { return false }
-                if case .pointer(.single(isMutable: true), _) = binding.type {
-                    return true
-                }
-                return false
-            }()
+            let isLetGlobalSingleMutPtr: Bool
+            if depth == 0 && !binding.isMutable && isWrite,
+               case .pointer(.single(isMutable: true), _) = binding.type {
+                isLetGlobalSingleMutPtr = true
+            } else {
+                isLetGlobalSingleMutPtr = false
+            }
             if isMutableGlobal || isLetGlobalSingleMutPtr {
                 let verb = isWrite ? "modify" : "read"
                 if ctx.callable.isInComptimeContext {
@@ -443,6 +446,20 @@ extension LilaTypeChecker {
             }
         }
 
+        private static func memberExceedsObjectEffectsError(
+            objectName: String,
+            memberName: String,
+            memberEffects: LilaEffectSet,
+            objectDefault: LilaEffectSet
+        ) -> LilaCompileError {
+            LilaCompileError.methodExceedsObjectEffects(
+                object: objectName,
+                member: memberName,
+                memberEffects: memberEffects.description,
+                objectEffects: objectDefault.description
+            )
+        }
+
         static func validateMemberEffects(
             annotations: LilaAnnotations,
             objectName: String,
@@ -455,7 +472,7 @@ extension LilaTypeChecker {
             try validateAnnotations(
                 annotations,
                 context: "\(objectName).\(memberName)",
-                isMutating: isMutating || (objectIsPure && isMutating),
+                isMutating: isMutating,
                 allowLifetime: allowLifetime
             )
             if objectIsPure && isMutating {
@@ -465,22 +482,22 @@ extension LilaTypeChecker {
             }
             if annotations.isPure || objectIsPure {
                 if let explicit = annotations.sideEffects, explicit != .none {
-                    throw LilaCompileError.methodExceedsObjectEffects(
-                        object: objectName,
-                        member: memberName,
-                        memberEffects: explicit.description,
-                        objectEffects: objectDefault.description
+                    throw memberExceedsObjectEffectsError(
+                        objectName: objectName,
+                        memberName: memberName,
+                        memberEffects: explicit,
+                        objectDefault: objectDefault
                     )
                 }
                 return (.none, true)
             }
             if let explicit = annotations.sideEffects {
                 guard explicit.isSubset(of: objectDefault) else {
-                    throw LilaCompileError.methodExceedsObjectEffects(
-                        object: objectName,
-                        member: memberName,
-                        memberEffects: explicit.description,
-                        objectEffects: objectDefault.description
+                    throw memberExceedsObjectEffectsError(
+                        objectName: objectName,
+                        memberName: memberName,
+                        memberEffects: explicit,
+                        objectDefault: objectDefault
                     )
                 }
                 return (explicit, false)

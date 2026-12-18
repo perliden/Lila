@@ -89,7 +89,7 @@ public enum BytecodeOp: Equatable, Sendable {
     case reflect(dst: IRReg, method: String, targetType: LilaType?, args: [IRReg])
     case reflectMethod(dst: IRReg, target: IRReg, method: String, args: [IRReg])
 
-    // Control Flow (PC-relative/absolute targets in BytecodeFunction.instructions)
+    // Control Flow (absolute instruction PCs in BytecodeFunction.instructions)
     case jump(pc: Int)
     case jumpIfFalse(cond: IRReg, pc: Int)
     case switchTag(tag: IRReg, cases: [BytecodeSwitchCase], defaultPC: Int)
@@ -164,7 +164,17 @@ public struct BytecodeModule: Equatable, Sendable {
     public var constants: [IRConst] = []
     public var mainFuncID: IRFuncID? = nil
 
+    // Intern cache derived from `constants`; must be updated only through `internConstant`
+    // so it stays authoritative for subsequent incremental compilations.
     fileprivate var constantIndexMap: [IRConst: Int] = [:]
+
+    /// Excludes the derived `constantIndexMap` so equality reflects module contents only.
+    public static func == (lhs: BytecodeModule, rhs: BytecodeModule) -> Bool {
+        lhs.layouts == rhs.layouts
+            && lhs.functions == rhs.functions
+            && lhs.constants == rhs.constants
+            && lhs.mainFuncID == rhs.mainFuncID
+    }
 
     public var structs: [IRStructLayout] {
         get { layouts.structs }
@@ -259,22 +269,13 @@ public enum LilaBytecodeCompiler {
 
     public static func compileFunction(_ irFunc: IRFunction, into bc: inout BytecodeModule) -> BytecodeFunction {
         // 1. Compute block start PCs (first pass sizing)
+        // `terminatorOpCount` must stay in lockstep with `emitTerminator` below.
         var blockStartPC = Array(repeating: 0, count: irFunc.blocks.count)
         var totalOps = 0
         for (bIdx, block) in irFunc.blocks.enumerated() {
             blockStartPC[bIdx] = totalOps
             totalOps += block.instructions.count
-            let nextBlockID = bIdx + 1
-            switch block.terminator {
-            case .jump(let target) where target == nextBlockID:
-                // Fallthrough elided!
-                break
-            case .branch(_, let thenBlock, _):
-                // Emit jumpIfFalse + optional jump if thenBlock != nextBlockID
-                totalOps += (thenBlock == nextBlockID) ? 1 : 2
-            default:
-                totalOps += 1
-            }
+            totalOps += terminatorOpCount(block.terminator, nextBlockID: bIdx + 1)
         }
 
         // 2. Emit flat instructions with patched PCs
@@ -285,25 +286,12 @@ public enum LilaBytecodeCompiler {
             for inst in block.instructions {
                 ops.append(lowerInst(inst, into: &bc))
             }
-            let nextBlockID = bIdx + 1
-            switch block.terminator {
-            case .jump(let target):
-                if target != nextBlockID {
-                    ops.append(.jump(pc: blockStartPC[target]))
-                }
-            case .branch(let cond, let thenBlock, let elseBlock):
-                ops.append(.jumpIfFalse(cond: cond, pc: blockStartPC[elseBlock]))
-                if thenBlock != nextBlockID {
-                    ops.append(.jump(pc: blockStartPC[thenBlock]))
-                }
-            case .switchTag(let tag, let cases, let defaultBlock):
-                let patchedCases = cases.map { BytecodeSwitchCase(variantIndex: $0.variantIndex, pc: blockStartPC[$0.block]) }
-                ops.append(.switchTag(tag: tag, cases: patchedCases, defaultPC: blockStartPC[defaultBlock]))
-            case .returnValue(let reg):
-                ops.append(.ret(reg: reg))
-            case .unreachable:
-                ops.append(.unreachable)
-            }
+            emitTerminator(
+                block.terminator,
+                nextBlockID: bIdx + 1,
+                blockStartPC: blockStartPC,
+                into: &ops
+            )
         }
 
         let hasSelf = !irFunc.locals.isEmpty && irFunc.locals[0].name == "self"
@@ -329,6 +317,45 @@ public enum LilaBytecodeCompiler {
             isComptimeOnly: irFunc.isComptimeOnly,
             instructions: ops
         )
+    }
+
+    /// Fallthrough jumps to the immediately following block (and the matching branch
+    /// jump) are elided during emission.
+    private static func terminatorOpCount(_ terminator: IRTerminator, nextBlockID: IRBlockID) -> Int {
+        switch terminator {
+        case .jump(let target):
+            return target == nextBlockID ? 0 : 1
+        case .branch(_, let thenBlock, _):
+            return thenBlock == nextBlockID ? 1 : 2
+        case .switchTag(_, _, _), .returnValue(_), .unreachable:
+            return 1
+        }
+    }
+
+    private static func emitTerminator(
+        _ terminator: IRTerminator,
+        nextBlockID: IRBlockID,
+        blockStartPC: [Int],
+        into ops: inout [BytecodeOp]
+    ) {
+        switch terminator {
+        case .jump(let target):
+            if target != nextBlockID {
+                ops.append(.jump(pc: blockStartPC[target]))
+            }
+        case .branch(let cond, let thenBlock, let elseBlock):
+            ops.append(.jumpIfFalse(cond: cond, pc: blockStartPC[elseBlock]))
+            if thenBlock != nextBlockID {
+                ops.append(.jump(pc: blockStartPC[thenBlock]))
+            }
+        case .switchTag(let tag, let cases, let defaultBlock):
+            let patchedCases = cases.map { BytecodeSwitchCase(variantIndex: $0.variantIndex, pc: blockStartPC[$0.block]) }
+            ops.append(.switchTag(tag: tag, cases: patchedCases, defaultPC: blockStartPC[defaultBlock]))
+        case .returnValue(let reg):
+            ops.append(.ret(reg: reg))
+        case .unreachable:
+            ops.append(.unreachable)
+        }
     }
 
     private static func lowerInst(_ inst: IRInst, into bc: inout BytecodeModule) -> BytecodeOp {
@@ -474,12 +501,20 @@ extension BytecodeOp {
         func regs(_ rs: [IRReg]) -> String { rs.map { "r\($0)" }.joined(separator: ", ") }
         switch self {
         case .loadConst(let dst, let constIndex):
-            let val = constIndex < module.constants.count ? module.constants[constIndex].displayString : "#\(constIndex)"
+            let val = module.constants.indices.contains(constIndex)
+                ? module.constants[constIndex].displayString
+                : "#\(constIndex)"
             return "LOAD_CONST r\(dst), \(val)"
         case .copy(let dst, let src):
             return "COPY r\(dst), r\(src)"
         case .unary(let dst, let op, let src):
-            return "UNARY \(op == .negate ? "-" : "!") r\(dst), r\(src)"
+            let symbol: String
+            switch op {
+            case .negate: symbol = "-"
+            case .not: symbol = "!"
+            case .bitNot: symbol = "bitNot"
+            }
+            return "UNARY \(symbol) r\(dst), r\(src)"
         case .binary(let dst, let op, let lhs, let rhs):
             return "BINARY '\(op.symbol)' r\(dst), r\(lhs), r\(rhs)"
         case .numericConvert(let dst, let target, let src):

@@ -72,17 +72,17 @@ public struct LilaTokenStream: Sendable {
     }
 
     public func peek(_ offset: Int = 0) -> LilaToken {
-        let target = index + offset
         if tokens.isEmpty {
             return LilaToken(kind: .eof, lexeme: "", span: SourceSpan(line: 1, column: 1))
         }
-        if target < 0 {
-            return tokens[0]
+        // Avoid forming `index + offset` so extreme offsets cannot trap on overflow.
+        if offset < 0 {
+            if offset < -index { return tokens[0] }
+            return tokens[index + offset]
         }
-        if target >= tokens.count {
-            return tokens[tokens.count - 1]
-        }
-        return tokens[target]
+        let remaining = tokens.count - 1 - index
+        if offset > remaining { return tokens[tokens.count - 1] }
+        return tokens[index + offset]
     }
 
     @discardableResult
@@ -161,9 +161,8 @@ public enum LilaLexer {
             hadLeadingSpace = false
         }
 
-        while !cursor.isEmpty {
+        while let ch = cursor.first {
             let start = cursor.startIndex
-            let ch = cursor.first!
 
             // Horizontal whitespace
             if ch == " " || ch == "\t" {
@@ -175,14 +174,7 @@ public enum LilaLexer {
             // Newlines (\r\n, \n, \r, or Unicode newline)
             var nlIdx = start
             if LilaLexicon.advanceIfNewline(cursor, index: &nlIdx) {
-                let lexeme = String(source[start..<nlIdx])
-                tokens.append(LilaToken(
-                    kind: .newline,
-                    lexeme: lexeme,
-                    span: makeSpan(from: start, to: nlIdx),
-                    hadLeadingSpace: hadLeadingSpace
-                ))
-                hadLeadingSpace = false
+                appendToken(.newline, start: start, end: nlIdx)
                 cursor = source[nlIdx...]
                 continue
             }
@@ -192,23 +184,8 @@ public enum LilaLexer {
                 var sub = cursor
                 LilaLexicon.skipLineComment(&sub)
                 let end = sub.startIndex
-                let slice = source[start..<end]
-                if slice.hasPrefix("///") {
-                    let afterThree = slice.utf8.index(slice.startIndex, offsetBy: 3)
-                    let isQuadSlash = afterThree < slice.endIndex && slice.utf8[afterThree] == 0x2F
-                    if !isQuadSlash {
-                        var docBody = slice[afterThree...]
-                        if docBody.first == " " {
-                            docBody = docBody.dropFirst()
-                        }
-                        tokens.append(LilaToken(
-                            kind: .docComment(String(docBody)),
-                            lexeme: String(slice),
-                            span: makeSpan(from: start, to: end),
-                            hadLeadingSpace: hadLeadingSpace
-                        ))
-                        hadLeadingSpace = false
-                    }
+                if let body = lineDocCommentBody(source[start..<end]) {
+                    appendToken(.docComment(body), start: start, end: end)
                 }
                 cursor = sub
                 continue
@@ -222,20 +199,8 @@ public enum LilaLexer {
                     throw LilaParseError(message: "unterminated block comment", span: errSpan)
                 }
                 let end = sub.startIndex
-                let slice = source[start..<end]
-                if slice.hasPrefix("/**"), slice.hasSuffix("*/"), slice.utf8.count >= 5 {
-                    let fourth = slice.utf8.index(slice.startIndex, offsetBy: 3)
-                    if slice.utf8[fourth] != 0x2A {
-                        let innerStart = slice.utf8.index(slice.startIndex, offsetBy: 3)
-                        let innerEnd = slice.utf8.index(slice.endIndex, offsetBy: -2)
-                        tokens.append(LilaToken(
-                            kind: .docComment(String(slice[innerStart..<innerEnd])),
-                            lexeme: String(slice),
-                            span: makeSpan(from: start, to: end),
-                            hadLeadingSpace: hadLeadingSpace
-                        ))
-                        hadLeadingSpace = false
-                    }
+                if let body = blockDocCommentBody(source[start..<end]) {
+                    appendToken(.docComment(body), start: start, end: end)
                 }
                 cursor = sub
                 continue
@@ -293,59 +258,72 @@ public enum LilaLexer {
                 continue
             }
 
-            // Single-character delimiters
+            // Single-character delimiters and operators
             let nextIdx = cursor.index(after: start)
-            switch ch {
-            case "(":
-                appendToken(.lParen, start: start, end: nextIdx)
+            if let kind = singleCharDelimiterKind(ch) {
+                appendToken(kind, start: start, end: nextIdx)
                 cursor = source[nextIdx...]
-            case ")":
-                appendToken(.rParen, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case "{":
-                appendToken(.lBrace, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case "}":
-                appendToken(.rBrace, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case "[":
-                appendToken(.lBracket, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case "]":
-                appendToken(.rBracket, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case ",":
-                appendToken(.comma, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case ":":
-                appendToken(.colon, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case ";":
-                appendToken(.semicolon, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case ".":
-                appendToken(.dot, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case "@":
-                appendToken(.at, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            case "?":
-                appendToken(.question, start: start, end: nextIdx)
-                cursor = source[nextIdx...]
-            default:
-                if singleCharOperators.contains(ch) {
-                    appendToken(.operatorSymbol(String(ch)), start: start, end: nextIdx)
-                    cursor = source[nextIdx...]
-                } else {
-                    let errSpan = makeSpan(from: start, to: nextIdx)
-                    throw LilaParseError(message: "unexpected character '\(ch)'", span: errSpan)
-                }
+                continue
             }
+            if singleCharOperators.contains(ch) {
+                appendToken(.operatorSymbol(String(ch)), start: start, end: nextIdx)
+                cursor = source[nextIdx...]
+                continue
+            }
+            let errSpan = makeSpan(from: start, to: nextIdx)
+            throw LilaParseError(message: "unexpected character '\(ch)'", span: errSpan)
         }
 
         let eofSpan = lineIndex.span(from: source.endIndex, to: source.endIndex, in: source, file: fileName)
         tokens.append(LilaToken(kind: .eof, lexeme: "", span: eofSpan, hadLeadingSpace: hadLeadingSpace))
         return tokens
+    }
+
+    /// Extracts the body of a `///` doc comment (stripping one leading space) or
+    /// returns `nil` for `////` divider comments and non-doc line comments.
+    private static func lineDocCommentBody(_ comment: Substring) -> String? {
+        guard comment.hasPrefix("///") else { return nil }
+        let afterThree = comment.utf8.index(comment.startIndex, offsetBy: 3)
+        if afterThree < comment.endIndex && comment.utf8[afterThree] == 0x2F {
+            return nil
+        }
+        var body = comment[afterThree...]
+        if body.first == " " {
+            body = body.dropFirst()
+        }
+        return String(body)
+    }
+
+    /// Extracts the raw inner text of a `/** ... */` doc comment, or returns `nil`
+    /// for `/***` banners and empty `/**/` comments.
+    private static func blockDocCommentBody(_ comment: Substring) -> String? {
+        guard comment.hasPrefix("/**"), comment.hasSuffix("*/"), comment.utf8.count >= 5 else {
+            return nil
+        }
+        let innerStart = comment.utf8.index(comment.startIndex, offsetBy: 3)
+        if comment.utf8[innerStart] == 0x2A {
+            return nil
+        }
+        let innerEnd = comment.utf8.index(comment.endIndex, offsetBy: -2)
+        return String(comment[innerStart..<innerEnd])
+    }
+
+    private static func singleCharDelimiterKind(_ ch: Character) -> LilaTokenKind? {
+        switch ch {
+        case "(": return .lParen
+        case ")": return .rParen
+        case "{": return .lBrace
+        case "}": return .rBrace
+        case "[": return .lBracket
+        case "]": return .rBracket
+        case ",": return .comma
+        case ":": return .colon
+        case ";": return .semicolon
+        case ".": return .dot
+        case "@": return .at
+        case "?": return .question
+        default: return nil
+        }
     }
 
     private static func scanDigits(
@@ -364,6 +342,48 @@ public enum LilaLexer {
         return (scanned, rest[scanned.endIndex...])
     }
 
+    private static func scanRadixNumericToken(
+        from input: Substring,
+        isValidDigit: (Character) -> Bool,
+        invalidMessage: String,
+        startSpan: SourceSpan
+    ) throws -> (LilaTokenKind, Substring) {
+        let prefix = input.prefix(2)
+        let afterPrefix = input.dropFirst(2)
+        let (digits, afterInt) = try scanDigits(
+            in: afterPrefix,
+            isValidDigit: isValidDigit,
+            invalidMessage: invalidMessage,
+            startSpan: startSpan
+        )
+        if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
+            throw LilaParseError(message: invalidMessage, span: startSpan)
+        }
+        return (.intLiteral(String(prefix) + String(digits)), afterInt)
+    }
+
+    private static func scanFloatExponent(
+        from cursor: Substring,
+        startSpan: SourceSpan
+    ) throws -> (exponent: String, after: Substring) {
+        guard let expChar = cursor.first, expChar == "e" || expChar == "E" else {
+            return ("", cursor)
+        }
+        var expCursor = cursor.dropFirst()
+        var expSign = ""
+        if let signChar = expCursor.first, signChar == "+" || signChar == "-" {
+            expSign = String(signChar)
+            expCursor = expCursor.dropFirst()
+        }
+        let (expDigits, afterExp) = try scanDigits(
+            in: expCursor,
+            isValidDigit: LilaLexicon.isDigit,
+            invalidMessage: "invalid floating-point literal",
+            startSpan: startSpan
+        )
+        return ("\(expChar)\(expSign)\(expDigits)", afterExp)
+    }
+
     private static func scanNumericToken(
         from input: Substring,
         lineIndex: SourceLineIndex,
@@ -373,29 +393,29 @@ public enum LilaLexer {
         let start = input.startIndex
         let startSpan = lineIndex.span(from: start, to: start, in: source, file: fileName)
 
-        func scanRadix(isValidDigit: (Character) -> Bool, invalidMessage: String) throws -> (LilaTokenKind, Substring) {
-            let prefix = input.prefix(2)
-            let afterPrefix = input.dropFirst(2)
-            let (digits, afterInt) = try scanDigits(
-                in: afterPrefix,
-                isValidDigit: isValidDigit,
-                invalidMessage: invalidMessage,
+        if input.hasPrefix("0b") || input.hasPrefix("0B") {
+            return try scanRadixNumericToken(
+                from: input,
+                isValidDigit: LilaLexicon.isBinaryDigit,
+                invalidMessage: "invalid binary integer literal",
                 startSpan: startSpan
             )
-            if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
-                throw LilaParseError(message: invalidMessage, span: startSpan)
-            }
-            return (.intLiteral(String(prefix) + String(digits)), afterInt)
-        }
-
-        if input.hasPrefix("0b") || input.hasPrefix("0B") {
-            return try scanRadix(isValidDigit: LilaLexicon.isBinaryDigit, invalidMessage: "invalid binary integer literal")
         }
         if input.hasPrefix("0o") || input.hasPrefix("0O") {
-            return try scanRadix(isValidDigit: LilaLexicon.isOctalDigit, invalidMessage: "invalid octal integer literal")
+            return try scanRadixNumericToken(
+                from: input,
+                isValidDigit: LilaLexicon.isOctalDigit,
+                invalidMessage: "invalid octal integer literal",
+                startSpan: startSpan
+            )
         }
         if input.hasPrefix("0x") || input.hasPrefix("0X") {
-            return try scanRadix(isValidDigit: LilaLexicon.isHexDigit, invalidMessage: "invalid hexadecimal integer literal")
+            return try scanRadixNumericToken(
+                from: input,
+                isValidDigit: LilaLexicon.isHexDigit,
+                invalidMessage: "invalid hexadecimal integer literal",
+                startSpan: startSpan
+            )
         }
 
         let (intDigits, afterInt) = try scanDigits(
@@ -406,7 +426,7 @@ public enum LilaLexer {
         )
 
         // Float literal (avoiding `..` range operator such as `1..5`).
-        if afterInt.first == "." && !afterInt.hasPrefix("..") {
+        if afterInt.first == ".", !afterInt.hasPrefix("..") {
             let afterDot = afterInt.dropFirst()
             if let nextAfterDot = afterDot.first, LilaLexicon.isDigit(nextAfterDot) {
                 let (fracDigits, afterFrac) = try scanDigits(
@@ -415,25 +435,7 @@ public enum LilaLexer {
                     invalidMessage: "invalid floating-point literal",
                     startSpan: startSpan
                 )
-                var cursor = afterFrac
-                var exponentPart = ""
-                if let expChar = cursor.first, expChar == "e" || expChar == "E" {
-                    var expCursor = cursor.dropFirst()
-                    var expSign = ""
-                    if let signChar = expCursor.first, signChar == "+" || signChar == "-" {
-                        expSign = String(signChar)
-                        expCursor = expCursor.dropFirst()
-                    }
-                    let (expDigits, afterExp) = try scanDigits(
-                        in: expCursor,
-                        isValidDigit: LilaLexicon.isDigit,
-                        invalidMessage: "invalid floating-point literal",
-                        startSpan: startSpan
-                    )
-                    exponentPart = "\(expChar)\(expSign)\(expDigits)"
-                    cursor = afterExp
-                }
-
+                let (exponentPart, cursor) = try scanFloatExponent(from: afterFrac, startSpan: startSpan)
                 if let trailing = cursor.first, LilaLexicon.isIdentifierContinue(trailing) {
                     throw LilaParseError(message: "invalid floating-point literal", span: startSpan)
                 }

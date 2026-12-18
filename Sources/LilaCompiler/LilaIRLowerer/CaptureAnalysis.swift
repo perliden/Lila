@@ -23,6 +23,10 @@ enum CaptureAnalyzer {
         let depth: Int
         let type: LilaType
         let irType: IRType
+        /// True when the binding belongs to the function passed to `CaptureAnalyzer.analyze`.
+        /// Locals inside a nested function can share the same numeric depth as an outer local
+        /// but must never be recorded in the root `capturedKeys` set.
+        let isRootOwned: Bool
     }
 
     private struct CaptureVisitor: LoweredASTVisitor {
@@ -33,12 +37,15 @@ enum CaptureAnalyzer {
         var freeVars = Set<CaptureKey>()
         var enclosingFuncDepth: Int
         var selfFuncName: String? = nil
+        /// Nesting level of the function body currently being walked; `0` is the analyzed function.
+        /// Only direct child `funcDecl`s consume root indices and record descriptors.
+        var nestingLevel = 0
 
         init(params: [LilaParam]) {
             var initialScope: [String: VarEntry] = [:]
             let paramDepth = 1
             for p in params {
-                initialScope[p.name] = VarEntry(depth: paramDepth, type: p.type, irType: .any)
+                initialScope[p.name] = VarEntry(depth: paramDepth, type: p.type, irType: .any, isRootOwned: true)
             }
             // Dummy bottom frame makes `scopes.count - 1` match `FunctionLowerer.scopeStack.count`
             // (1-based depth) so `CaptureKey.scopeDepth` aligns across both passes.
@@ -56,16 +63,18 @@ enum CaptureAnalyzer {
         private mutating func recordIdent(_ name: String) {
             if name == selfFuncName { return }
             if let entry = lookupVar(name), entry.depth < enclosingFuncDepth {
-                let k = CaptureKey(scopeDepth: entry.depth, name: name)
-                freeVars.insert(k)
-                capturedKeys.insert(k)
+                let key = CaptureKey(scopeDepth: entry.depth, name: name)
+                freeVars.insert(key)
+                if entry.isRootOwned {
+                    capturedKeys.insert(key)
+                }
             }
         }
 
         private func collectPatternNames(_ pat: LilaPattern, depth: Int, into scope: inout [String: VarEntry]) {
             switch pat {
             case .binding(let n), .mutableBinding(let n), .identifier(let n):
-                scope[n] = VarEntry(depth: depth, type: .void, irType: .any)
+                scope[n] = VarEntry(depth: depth, type: .void, irType: .any, isRootOwned: nestingLevel == 0)
             case .variant(_, _, let subs):
                 for sub in subs { collectPatternNames(sub, depth: depth, into: &scope) }
             case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
@@ -87,78 +96,114 @@ enum CaptureAnalyzer {
                     try walk(cap.initExpr)
                 }
                 return false
-            default:
+            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+                 .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
+                 .memberAccess, .methodCall, .callValue, .functionRef,
+                 .constructUnion, .intrinsicCall, .constructBuffer,
+                 .constructObjectDirect, .comptimeExpr, .compileError,
+                 .reflectCall, .take, .mutBorrow, .allocPointer,
+                 .convertPointer, .createInvocation, .tryExpr, .optionalTake:
                 // Standard LoweredASTVisitor recursion for remaining expression forms.
                 return true
             }
         }
 
+        /// Protocol entry point kept for `LoweredExpr.walkChildren`; statement-list traversal uses
+        /// `walkStatements` directly so it can track block termination.
         mutating func visitStmt(_ stmt: LoweredStmt) throws -> Bool {
+            _ = try walkStatement(stmt)
+            return false
+        }
+
+        /// Walks statements in order and returns `true` if the block ended with an explicit
+        /// terminator, mirroring `FunctionLowerer.lowerStatements` stopping on terminated blocks.
+        /// Trailing unreachable statements are skipped so nested-function visit indices stay aligned
+        /// with `nextNestedFuncIndex`.
+        fileprivate mutating func walkStatements(_ stmts: [LoweredStmt]) throws -> Bool {
+            for stmt in stmts {
+                if try walkStatement(stmt) { return true }
+            }
+            return false
+        }
+
+        /// Pushes a scope frame for the duration of `body` (including on thrown errors).
+        private mutating func withScope<T>(
+            _ initial: [String: VarEntry] = [:],
+            _ body: (inout CaptureVisitor) throws -> T
+        ) rethrows -> T {
+            scopes.append(initial)
+            defer { scopes.removeLast() }
+            return try body(&self)
+        }
+
+        private mutating func walkStatement(_ stmt: LoweredStmt) throws -> Bool {
             switch stmt {
-            case .letDecl(_, let name, let type, let value):
+            case .letDecl(_, let name, let type, let value),
+                 .varDecl(let name, let type, let value):
                 try walk(value)
                 let depth = scopes.count - 1
-                scopes[depth][name] = VarEntry(depth: depth, type: type, irType: .any)
-                return false
-            case .varDecl(let name, let type, let value):
-                try walk(value)
-                let depth = scopes.count - 1
-                scopes[depth][name] = VarEntry(depth: depth, type: type, irType: .any)
+                scopes[depth][name] = VarEntry(depth: depth, type: type, irType: .any, isRootOwned: nestingLevel == 0)
                 return false
             case .assignment(let name, let value):
                 recordIdent(name)
                 try walk(value)
                 return false
-            case .ifElse(let cond, let thenB, let elseB):
+            case .memberAssignment(let target, _, let value):
+                try walk(target)
+                try walk(value)
+                return false
+            case .ifElse(let cond, let thenBranch, let elseBranch):
                 try walk(cond)
-                scopes.append([:])
-                try walk(thenB)
-                scopes.removeLast()
-                if let elseB {
-                    scopes.append([:])
-                    try walk(elseB)
-                    scopes.removeLast()
+                try withScope { _ = try $0.walkStatements(thenBranch) }
+                if let elseBranch {
+                    try withScope { _ = try $0.walkStatements(elseBranch) }
                 }
                 return false
             case .whileLoop(let cond, let body):
                 try walk(cond)
-                scopes.append([:])
-                try walk(body)
-                scopes.removeLast()
+                try withScope { _ = try $0.walkStatements(body) }
                 return false
             case .forRangeLoop(let varName, let start, let end, _, let body):
                 try walk(start)
                 try walk(end)
                 let depth = scopes.count
-                scopes.append([varName: VarEntry(depth: depth, type: .int64, irType: .any)])
-                try walk(body)
-                scopes.removeLast()
+                let seed = [varName: VarEntry(depth: depth, type: .int64, irType: .any, isRootOwned: nestingLevel == 0)]
+                try withScope(seed) { _ = try $0.walkStatements(body) }
                 return false
+            case .breakStmt, .continueStmt:
+                return true
+            case .funcDecl(_, _, _, let fnName, let fnParams, let fnRet, let fnBody):
+                try visitNestedFuncDecl(name: fnName, params: fnParams, returnType: fnRet, body: fnBody)
+                return false
+            case .returnStmt(let expr):
+                if let expr {
+                    try walk(expr)
+                }
+                return true
+            case .block(let body), .comptimeBlock(let body):
+                return try withScope { visitor in
+                    try visitor.walkStatements(body)
+                }
             case .matchStmt(let subject, let arms):
                 try walk(subject)
                 for arm in arms {
                     let depth = scopes.count
                     var armScope: [String: VarEntry] = [:]
                     collectPatternNames(arm.pattern, depth: depth, into: &armScope)
-                    scopes.append(armScope)
-                    if let g = arm.guardExpr { try walk(g) }
-                    try walk(arm.body)
-                    scopes.removeLast()
+                    try withScope(armScope) { visitor in
+                        if let g = arm.guardExpr {
+                            try visitor.walk(g)
+                        }
+                        _ = try visitor.walkStatements(arm.body)
+                    }
                 }
-                return false
-            case .block(let body), .comptimeBlock(let body):
-                scopes.append([:])
-                try walk(body)
-                scopes.removeLast()
-                return false
-            case .funcDecl(_, _, _, let fnName, let fnParams, let fnRet, let fnBody):
-                try visitNestedFuncDecl(name: fnName, params: fnParams, returnType: fnRet, body: fnBody)
                 return false
             case .structDecl, .unionDecl, .objectDecl:
                 return false
-            default:
-                // Standard LoweredASTVisitor recursion for remaining statement forms.
-                return true
+            case .expr(let expr):
+                try walk(expr)
+                return false
             }
         }
 
@@ -168,47 +213,81 @@ enum CaptureAnalyzer {
             returnType: LilaType,
             body: [LoweredStmt]
         ) throws {
-            let myIdx = nextNestedIndex
-            nextNestedIndex += 1
-            let fnDepth = scopes.count
-            var pScope: [String: VarEntry] = [:]
-            for p in params {
-                pScope[p.name] = VarEntry(depth: fnDepth, type: p.type, irType: .any)
+            let directIndex: Int?
+            if nestingLevel == 0 {
+                directIndex = nextNestedIndex
+                nextNestedIndex += 1
+            } else {
+                directIndex = nil
             }
-            let savedFreeVars = freeVars
-            let savedEnclosingDepth = enclosingFuncDepth
-            let savedSelfFuncName = selfFuncName
-            freeVars = []
-            enclosingFuncDepth = fnDepth
-            selfFuncName = name
-
-            scopes.append(pScope)
-            try walk(body)
-            scopes.removeLast()
-
-            let innerFree = freeVars
-            freeVars = savedFreeVars
-            enclosingFuncDepth = savedEnclosingDepth
-            selfFuncName = savedSelfFuncName
-
-            let sortedFree = innerFree.sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
-            capturesByNestedFuncIndex[myIdx] = try sortedFree.map { key in
-                let info = (key.scopeDepth < scopes.count ? scopes[key.scopeDepth][key.name] : nil) ?? lookupVar(key.name)
-                guard let info else {
-                    throw LilaIRLowererError.unsupportedConstruct("missing capture metadata for '\(key.name)' at scope depth \(key.scopeDepth)")
-                }
-                return CaptureDescriptor(key: key, irType: info.irType, lilaType: info.type)
+            let functionDepth = scopes.count
+            let innerFree = try walkNestedFunctionBody(
+                name: name,
+                params: params,
+                body: body,
+                functionDepth: functionDepth
+            )
+            if let directIndex {
+                capturesByNestedFuncIndex[directIndex] = try captureDescriptors(for: innerFree)
             }
-            for k in innerFree where k.scopeDepth < enclosingFuncDepth {
-                freeVars.insert(k)
-                capturedKeys.insert(k)
+            // Propagate only captures that escape the enclosing function; captures of the
+            // enclosing function's own bindings were already recorded here as root captures.
+            for key in innerFree where key.scopeDepth < enclosingFuncDepth {
+                freeVars.insert(key)
             }
             let outerDepth = scopes.count - 1
             scopes[outerDepth][name] = VarEntry(
                 depth: outerDepth,
                 type: .function(params: params.map(\.type), returnType: returnType),
-                irType: .function
+                irType: .function,
+                isRootOwned: nestingLevel == 0
             )
+        }
+
+        /// Walks a nested function body in an isolated free-variable context and returns the
+        /// outer-scope variables it references. Nested `funcDecl`s inside it do not consume the
+        /// caller's `nextNestedIndex` slots because their own `FunctionLowerer` analyzes them.
+        private mutating func walkNestedFunctionBody(
+            name: String,
+            params: [LilaParam],
+            body: [LoweredStmt],
+            functionDepth: Int
+        ) throws -> Set<CaptureKey> {
+            var paramScope: [String: VarEntry] = [:]
+            paramScope.reserveCapacity(params.count)
+            for p in params {
+                paramScope[p.name] = VarEntry(depth: functionDepth, type: p.type, irType: .any, isRootOwned: false)
+            }
+            let savedFreeVars = freeVars
+            let savedEnclosingDepth = enclosingFuncDepth
+            let savedSelfFuncName = selfFuncName
+            freeVars = []
+            enclosingFuncDepth = functionDepth
+            selfFuncName = name
+            nestingLevel += 1
+            scopes.append(paramScope)
+            defer {
+                scopes.removeLast()
+                nestingLevel -= 1
+                freeVars = savedFreeVars
+                enclosingFuncDepth = savedEnclosingDepth
+                selfFuncName = savedSelfFuncName
+            }
+            _ = try walkStatements(body)
+            return freeVars
+        }
+
+        private func captureDescriptors(for keys: Set<CaptureKey>) throws -> [CaptureDescriptor] {
+            let sortedKeys = keys.sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
+            return try sortedKeys.map { key in
+                guard key.scopeDepth >= 0, key.scopeDepth < scopes.count,
+                      let info = scopes[key.scopeDepth][key.name] else {
+                    throw LilaIRLowererError.unsupportedConstruct(
+                        "missing capture metadata for '\(key.name)' at scope depth \(key.scopeDepth)"
+                    )
+                }
+                return CaptureDescriptor(key: key, irType: info.irType, lilaType: info.type)
+            }
         }
     }
 
@@ -220,8 +299,7 @@ enum CaptureAnalyzer {
         body: [LoweredStmt]
     ) throws -> (capturedKeys: Set<CaptureKey>, capturesByNestedFuncIndex: [Int: [CaptureDescriptor]]) {
         var visitor = CaptureVisitor(params: params)
-        try visitor.walk(body)
+        _ = try visitor.walkStatements(body)
         return (visitor.capturedKeys, visitor.capturesByNestedFuncIndex)
     }
 }
-

@@ -7,6 +7,22 @@
 
 import Foundation
 
+/// Constant per-statement metadata shared by module-level declaration helpers.
+private struct ModuleStatementContext {
+    let moduleID: ModuleID
+    let openScopeID: OpenScopeID
+    let fileID: FileID?
+    let strictness: LilaStrictnessLevel
+    let isStdlib: Bool
+    let isEntry: Bool
+}
+
+/// Flattened module declarations after stdlib reachability pruning.
+private struct PrunedModuleDeclarations {
+    let constStmts: [(canonicalName: String, stmt: LilaStmt)]
+    let otherEntries: [(canonicalName: String?, isStdlib: Bool, moduleID: ModuleID, strictness: LilaStrictnessLevel, stmt: LilaStmt)]
+}
+
 /// Reference-backed Pass 2 module resolution state, avoiding large value copies on stack frames.
 final class ModuleResolutionContext {
     typealias LocalScope = LilaModuleSystem.LocalScope
@@ -35,6 +51,8 @@ final class ModuleResolutionContext {
     ) {
         self.tree = tree
         self.isInteractiveRoot = isInteractiveRoot
+        // Build warnings belong to the tree itself; incremental turns only report
+        // diagnostics produced while resolving the new items.
         self.warnings = (entryStartIndex == nil) ? tree.buildWarnings : []
         self.entryStrictness = tree.entryOpenScopeID.map { tree.openScopes[$0].strictness } ?? .easy
 
@@ -49,7 +67,7 @@ final class ModuleResolutionContext {
         }
     }
 
-    func checkMissingDoc(
+    private func checkMissingDoc(
         kind: String,
         name: String,
         hasDoc: Bool,
@@ -107,11 +125,11 @@ final class ModuleResolutionContext {
         }
     }
 
-    func canonicalName(for simpleName: String, visibility: LilaVisibility, fileID: FileID?, in moduleID: ModuleID) -> String {
+    private func canonicalName(for simpleName: String, visibility: LilaVisibility, fileID: FileID?, in moduleID: ModuleID) -> String {
         tree.nodes[moduleID].canonicalMemberName(simpleName, visibility: visibility, fileID: fileID)
     }
 
-    func recordDeclCanon(_ canon: String, isStdlib: Bool) {
+    private func recordDeclCanon(_ canon: String, isStdlib: Bool) {
         if isStdlib {
             stdlibCanonicalNames.insert(canon)
         } else {
@@ -119,9 +137,8 @@ final class ModuleResolutionContext {
         }
     }
 
-    func resolveModule(_ moduleID: ModuleID, startItemIndex: Int = 0) throws {
+    private func resolveModule(_ moduleID: ModuleID, startItemIndex: Int = 0) throws {
         let node = tree.nodes[moduleID]
-        let modIsStdlib = node.isStdlib
         if startItemIndex == 0 && node.hasInlineDeclaration && node.visibility == .public {
             try checkMissingDoc(
                 kind: "module",
@@ -136,246 +153,428 @@ final class ModuleResolutionContext {
                 try resolveModule(childID)
 
             case .statement(let stmt, let stmtOpenScopeID):
-                let stmtFileID = tree.openScopes[stmtOpenScopeID].fileID
-                let stmtStrictness = tree.openScopes[stmtOpenScopeID].strictness
-                func checkPublicDeclDoc(_ name: String, vis: LilaVisibility, kind: String, canon: String) throws {
-                    guard !node.isEntry, vis == .public else { return }
-                    let hasDoc = node.declarations[name]?.hasDocComment ?? false
-                    try checkMissingDoc(
-                        kind: kind,
-                        name: canon,
-                        hasDoc: hasDoc,
-                        strictness: stmtStrictness,
-                        span: tree.declSpans[canon]
-                    )
-                }
-                switch stmt {
-                case .letDecl(let vis, let name, let rawType, let val):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "constant", canon: canon)
-                    let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
-                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
-                    if node.isEntry {
-                        entryGlobalStmts.append(.letDecl(visibility: vis, name: canon, type: resType, value: resVal))
-                    } else {
-                        let wrappedVal: LilaExpr
-                        if case .comptimeExpr = resVal {
-                            wrappedVal = resVal
-                        } else {
-                            wrappedVal = .comptimeExpr(resVal)
-                        }
-                        moduleConstStmts.append((canon, modIsStdlib, .letDecl(visibility: vis, name: canon, type: resType, value: wrappedVal)))
-                    }
-
-                case .varDecl(let name, let rawType, let val):
-                    let canon = canonicalName(for: name, visibility: .private, fileID: stmtFileID, in: moduleID)
-                    hasUserItems = true
-                    declStrictness[canon] = stmtStrictness
-                    let resType = try rawType.map { try resolveType($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
-                    let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
-                    entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
-
-                case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let whereDecls):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "function", canon: canon)
-                    let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
-                    let resParams = try resolveParams(params, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
-                    let resRet = try resolveType(ret, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
-                    let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
-                    let fnLocals = Set(params.map(\.name)).union(fnComptimes)
-                    let resWhere: [LilaStmt]
-                    let resBody: [LilaStmt]
-                    if !whereDecls.isEmpty {
-                        (resWhere, resBody) = try resolveWhereModule(
-                            whereDecls: whereDecls,
-                            wherePrefix: allocateWherePrefix(forEnclosing: canon),
-                            enclosingDisplayName: name,
-                            enclosingParamNames: Set(params.map(\.name)),
-                            enclosingComptimeNames: fnComptimes,
-                            enclosingTypeParamNames: fnTypeParams,
-                            enclosingAssocNames: [],
-                            enclosingBody: body,
-                            outerScopes: [],
-                            in: moduleID,
-                            openScopeID: stmtOpenScopeID,
-                            enclosingStrictness: stmtStrictness
-                        )
-                    } else {
-                        resWhere = []
-                        let fnScopes = [LocalScope(valueLocals: fnLocals)]
-                        resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: stmtStrictness)
-                    }
-                    var refs = (vars: Set<String>(), calls: Set<String>())
-                    LilaModuleSystem.collectExprReferences(in: resBody, into: &refs)
-                    LilaModuleSystem.collectExprReferences(in: resWhere, into: &refs)
-                    funcReferencesByCanonical[canon] = refs
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resWhere)))
-
-                case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "struct", canon: canon)
-                    let (resTp, stParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
-                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: stParams)
-                    let resFields = try fields.map {
-                        LilaStructField(name: $0.name, type: try resolveType($0.type, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: stParams, assocNames: []))
-                    }
-                    let deinitScopes = [LocalScope(valueLocals: Set(resFields.map(\.name)))]
-                    let resDeinit = try deinitBody.map {
-                        try resolveBlockStatements($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: stmtStrictness)
-                    }
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .structDecl(visibility: vis, isLocal: isLocal, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)))
-
-                case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "union", canon: canon)
-                    if !node.isEntry && vis == .public {
-                        for method in methods where method.visibility == .public {
-                            try checkMissingDoc(kind: "method", name: "\(canon).\(method.name)", hasDoc: isNonEmptyLilaDocComment(method.docComment), strictness: stmtStrictness)
-                        }
-                        for op in ops where op.visibility == .public {
-                            try checkMissingDoc(kind: "operator", name: "\(canon).operator \(op.op.rawValue)", hasDoc: isNonEmptyLilaDocComment(op.docComment), strictness: stmtStrictness)
-                        }
-                    }
-                    let resolvedUnion = try resolveUnionDeclBody(
-                        visibility: vis,
-                        annotations: ann,
-                        canonicalName: canon,
-                        typeParams: tp,
-                        conformances: conf,
-                        variants: variants,
-                        associatedTypes: assoc,
-                        methods: methods,
-                        operators: ops,
-                        in: moduleID,
-                        openScopeID: stmtOpenScopeID,
-                        localScopes: [],
-                        outerTypeParams: [],
-                        strictness: stmtStrictness
-                    )
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, resolvedUnion))
-
-                case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "object", canon: canon)
-                    if !node.isEntry && vis == .public {
-                        for field in fields where field.visibility == .public {
-                            try checkMissingDoc(kind: "field", name: "\(canon).\(field.name)", hasDoc: isNonEmptyLilaDocComment(field.docComment), strictness: stmtStrictness)
-                        }
-                        if let initDecl, initDecl.visibility == .public {
-                            try checkMissingDoc(kind: "initializer", name: "\(canon).init", hasDoc: isNonEmptyLilaDocComment(initDecl.docComment), strictness: stmtStrictness)
-                        }
-                        for method in methods where method.visibility == .public {
-                            try checkMissingDoc(kind: "method", name: "\(canon).\(method.name)", hasDoc: isNonEmptyLilaDocComment(method.docComment), strictness: stmtStrictness)
-                        }
-                        for op in ops where op.visibility == .public {
-                            try checkMissingDoc(kind: "operator", name: "\(canon).operator \(op.op.rawValue)", hasDoc: isNonEmptyLilaDocComment(op.docComment), strictness: stmtStrictness)
-                        }
-                    }
-                    let resolvedObj = try resolveObjectDeclBody(
-                        visibility: vis, annotations: ann, isSynchronized: isSync, isIsolated: isIso, isLocal: isLocal, canonicalName: canon,
-                        displayName: name,
-                        typeParams: tp, conformances: conf, associatedTypes: assoc,
-                        fields: fields, initializer: initDecl, deinitDecl: deinitDecl,
-                        methods: methods, operators: ops, whereDecls: whereDecls,
-                        in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [],
-                        strictness: stmtStrictness
-                    )
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, resolvedObj))
-
-                case .newtypeDecl(let vis, let name, let underlying, let conf):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "newtype", canon: canon)
-                    let resU = try resolveType(underlying, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
-                    let resConf = try resolveConformances(conf, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .newtypeDecl(visibility: vis, name: canon, underlyingType: resU, conformances: resConf)))
-
-                case .aliasDecl(let vis, let name, let target):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
-                    let resTarget = try resolveAliasTargetName(target, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [])
-                    canonicalAliasTargets[canon] = resTarget
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .aliasDecl(visibility: vis, name: canon, target: resTarget)))
-
-                case .aliasTypeDecl(let vis, let name, let targetType):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
-                    let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .aliasTypeDecl(visibility: vis, name: canon, targetType: resTarget)))
-
-                case .genericAliasDecl(let vis, let name, let tp, let targetType):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "alias", canon: canon)
-                    let (resTp, gaParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
-                    let resTarget = try resolveAliasTargetType(targetType, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .genericAliasDecl(visibility: vis, name: canon, typeParams: resTp, targetType: resTarget)))
-
-                case .typespecDecl(let vis, let name, let isSealed, let tp, let permitted, let body):
-                    let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
-                    recordDeclCanon(canon, isStdlib: modIsStdlib)
-                    declStrictness[canon] = stmtStrictness
-                    try checkPublicDeclDoc(name, vis: vis, kind: "typespec", canon: canon)
-                    let (resTp, tsParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], outerTypeParams: [])
-                    let resPerm = try permitted?.map { try resolvePermittedTypeName($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: []) }
-                    let resBody = try body.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: tsParams) }
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .typespecDecl(visibility: vis, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody)))
-
-                case .comptimeBlock(let body):
-                    if !modIsStdlib { hasUserItems = true }
-                    let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], strictness: stmtStrictness)
-                    otherDeclStmts.append((nil, modIsStdlib, moduleID, stmtStrictness, .comptimeBlock(resBody)))
-
-                default:
-                    if isInteractiveRoot && node.isEntry {
-                        hasUserItems = true
-                        let resolved = try resolveBlockStatements([stmt], in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [], strictness: stmtStrictness)
-                        for s in resolved {
-                            otherDeclStmts.append((nil, false, moduleID, stmtStrictness, s))
-                        }
-                    }
-                }
+                let context = ModuleStatementContext(
+                    moduleID: moduleID,
+                    openScopeID: stmtOpenScopeID,
+                    fileID: tree.openScopes[stmtOpenScopeID].fileID,
+                    strictness: tree.openScopes[stmtOpenScopeID].strictness,
+                    isStdlib: node.isStdlib,
+                    isEntry: node.isEntry
+                )
+                try resolveModuleStatement(stmt, in: context)
             }
         }
     }
 
-    func finalize(
-        onlyNewEntryItemsFrom entryStartIndex: Int?,
-        newSubmoduleStartID: Int?
-    ) throws -> ResolvedProgram {
-        if let entryStartIndex {
-            _ = newSubmoduleStartID
-            if let entryID = tree.entryModuleID {
-                try resolveModule(entryID, startItemIndex: entryStartIndex)
-            }
-        } else {
-            // Resolve all top-level named modules in deterministic order, then the entry module.
-            for topName in tree.nodes[tree.rootID].childModules.keys.sorted() {
-                if let topID = tree.nodes[tree.rootID].childModules[topName] {
-                    try resolveModule(topID)
-                }
-            }
-            if let entryID = tree.entryModuleID {
-                try resolveModule(entryID)
+    private func resolveModuleStatement(_ stmt: LilaStmt, in context: ModuleStatementContext) throws {
+        switch stmt {
+        case .letDecl(let vis, let name, let rawType, let val):
+            try resolveLetDeclStmt(visibility: vis, name: name, rawType: rawType, value: val, in: context)
+
+        case .varDecl(let name, let rawType, let val):
+            try resolveVarDeclStmt(name: name, rawType: rawType, value: val, in: context)
+
+        case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let whereDecls):
+            try resolveFuncDeclStmt(
+                visibility: vis,
+                annotations: ann,
+                isComptime: isCt,
+                name: name,
+                typeParams: tp,
+                params: params,
+                returnType: ret,
+                isSingleExprBody: isSingleExprBody,
+                body: body,
+                whereDecls: whereDecls,
+                in: context
+            )
+
+        case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
+            try resolveStructDeclStmt(
+                visibility: vis,
+                isLocal: isLocal,
+                name: name,
+                typeParams: tp,
+                conformances: conf,
+                fields: fields,
+                deinitBody: deinitBody,
+                in: context
+            )
+
+        case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):
+            try resolveUnionDeclStmt(
+                visibility: vis,
+                annotations: ann,
+                name: name,
+                typeParams: tp,
+                conformances: conf,
+                variants: variants,
+                associatedTypes: assoc,
+                methods: methods,
+                operators: ops,
+                in: context
+            )
+
+        case .objectDecl(let vis, let ann, let isSync, let isIso, let isLocal, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
+            try resolveObjectDeclStmt(
+                visibility: vis,
+                annotations: ann,
+                isSynchronized: isSync,
+                isIsolated: isIso,
+                isLocal: isLocal,
+                name: name,
+                typeParams: tp,
+                conformances: conf,
+                associatedTypes: assoc,
+                fields: fields,
+                initializer: initDecl,
+                deinitDecl: deinitDecl,
+                methods: methods,
+                operators: ops,
+                whereDecls: whereDecls,
+                in: context
+            )
+
+        case .newtypeDecl(let vis, let name, let underlying, let conf):
+            try resolveNewtypeDeclStmt(visibility: vis, name: name, underlyingType: underlying, conformances: conf, in: context)
+
+        case .aliasDecl(let vis, let name, let target):
+            try resolveAliasDeclStmt(visibility: vis, name: name, target: target, in: context)
+
+        case .aliasTypeDecl(let vis, let name, let targetType):
+            try resolveAliasTypeDeclStmt(visibility: vis, name: name, targetType: targetType, in: context)
+
+        case .genericAliasDecl(let vis, let name, let tp, let targetType):
+            try resolveGenericAliasDeclStmt(visibility: vis, name: name, typeParams: tp, targetType: targetType, in: context)
+
+        case .typespecDecl(let vis, let name, let isSealed, let tp, let permitted, let body):
+            try resolveTypespecDeclStmt(
+                visibility: vis,
+                name: name,
+                isSealed: isSealed,
+                typeParams: tp,
+                permittedTypes: permitted,
+                body: body,
+                in: context
+            )
+
+        case .comptimeBlock(let body):
+            if !context.isStdlib { hasUserItems = true }
+            let resBody = try resolveBlockStatements(body, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], strictness: context.strictness)
+            otherDeclStmts.append((nil, context.isStdlib, context.moduleID, context.strictness, .comptimeBlock(resBody)))
+
+        case .openDecl, .moduleDecl, .moduleHeader, .strictnessDirective, .documented:
+            // Consumed or stripped during pass-1 module tree construction.
+            break
+
+        case .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .matchStmt,
+             .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+             .closureDecl, .stmtWithWhere, .returnStmt, .block, .expr:
+            // Executable statements are only admitted at the interactive entry root.
+            guard isInteractiveRoot && context.isEntry else { return }
+            hasUserItems = true
+            let resolved = try resolveBlockStatements([stmt], in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], strictness: context.strictness)
+            for s in resolved {
+                otherDeclStmts.append((nil, false, context.moduleID, context.strictness, s))
             }
         }
+    }
 
+    private func checkPublicDeclDoc(
+        name: String,
+        visibility: LilaVisibility,
+        kind: String,
+        canon: String,
+        in context: ModuleStatementContext
+    ) throws {
+        guard !context.isEntry, visibility == .public else { return }
+        let hasDoc = tree.nodes[context.moduleID].declarations[name]?.hasDocComment ?? false
+        try checkMissingDoc(
+            kind: kind,
+            name: canon,
+            hasDoc: hasDoc,
+            strictness: context.strictness,
+            span: tree.declSpans[canon]
+        )
+    }
+
+    private func registerNamedModuleDecl(
+        name: String,
+        visibility: LilaVisibility,
+        docKind: String,
+        in context: ModuleStatementContext
+    ) throws -> String {
+        let canon = canonicalName(for: name, visibility: visibility, fileID: context.fileID, in: context.moduleID)
+        recordDeclCanon(canon, isStdlib: context.isStdlib)
+        declStrictness[canon] = context.strictness
+        try checkPublicDeclDoc(name: name, visibility: visibility, kind: docKind, canon: canon, in: context)
+        return canon
+    }
+
+    private func checkPublicMethodAndOperatorDocs(
+        canonicalName: String,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        strictness: LilaStrictnessLevel
+    ) throws {
+        for method in methods where method.visibility == .public {
+            try checkMissingDoc(kind: "method", name: "\(canonicalName).\(method.name)", hasDoc: isNonEmptyLilaDocComment(method.docComment), strictness: strictness)
+        }
+        for op in operators where op.visibility == .public {
+            try checkMissingDoc(kind: "operator", name: "\(canonicalName).operator \(op.op.rawValue)", hasDoc: isNonEmptyLilaDocComment(op.docComment), strictness: strictness)
+        }
+    }
+
+    private func resolveLetDeclStmt(
+        visibility: LilaVisibility,
+        name: String,
+        rawType: LilaType?,
+        value: LilaExpr,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "constant", in: context)
+        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [])
+        if context.isEntry {
+            entryGlobalStmts.append(.letDecl(visibility: visibility, name: canon, type: resType, value: resVal))
+        } else {
+            let wrappedVal: LilaExpr
+            if case .comptimeExpr = resVal {
+                wrappedVal = resVal
+            } else {
+                wrappedVal = .comptimeExpr(resVal)
+            }
+            moduleConstStmts.append((canon, context.isStdlib, .letDecl(visibility: visibility, name: canon, type: resType, value: wrappedVal)))
+        }
+    }
+
+    private func resolveVarDeclStmt(
+        name: String,
+        rawType: LilaType?,
+        value: LilaExpr,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = canonicalName(for: name, visibility: .private, fileID: context.fileID, in: context.moduleID)
+        hasUserItems = true
+        declStrictness[canon] = context.strictness
+        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], assocNames: []) }
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [])
+        entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
+    }
+
+    private func resolveFuncDeclStmt(
+        visibility: LilaVisibility,
+        annotations: LilaAnnotations,
+        isComptime: Bool,
+        name: String,
+        typeParams: [LilaTypeParam],
+        params: [LilaParam],
+        returnType: LilaType,
+        isSingleExprBody: Bool,
+        body: [LilaStmt],
+        whereDecls: [LilaStmt],
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "function", in: context)
+        let (resTp, fnTypeParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
+        let resParams = try resolveParams(params, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
+        let resRet = try resolveType(returnType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: fnTypeParams, assocNames: [])
+        let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
+        let fnParamNames = Set(params.map(\.name))
+        let fnLocals = fnParamNames.union(fnComptimes)
+        let resWhere: [LilaStmt]
+        let resBody: [LilaStmt]
+        if !whereDecls.isEmpty {
+            (resWhere, resBody) = try resolveWhereModule(
+                whereDecls: whereDecls,
+                wherePrefix: allocateWherePrefix(forEnclosing: canon),
+                enclosingDisplayName: name,
+                enclosingParamNames: fnParamNames,
+                enclosingComptimeNames: fnComptimes,
+                enclosingTypeParamNames: fnTypeParams,
+                enclosingAssocNames: [],
+                enclosingBody: body,
+                outerScopes: [],
+                in: context.moduleID,
+                openScopeID: context.openScopeID,
+                enclosingStrictness: context.strictness
+            )
+        } else {
+            resWhere = []
+            let fnScopes = [LocalScope(valueLocals: fnLocals)]
+            resBody = try resolveBlockStatements(body, in: context.moduleID, openScopeID: context.openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: context.strictness)
+        }
+        var refs = (vars: Set<String>(), calls: Set<String>())
+        LilaModuleSystem.collectExprReferences(in: resBody, into: &refs)
+        LilaModuleSystem.collectExprReferences(in: resWhere, into: &refs)
+        funcReferencesByCanonical[canon] = refs
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .funcDecl(visibility: visibility, annotations: annotations, isComptime: isComptime, name: canon, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resWhere)))
+    }
+
+    private func resolveStructDeclStmt(
+        visibility: LilaVisibility,
+        isLocal: Bool,
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        fields: [LilaStructField],
+        deinitBody: [LilaStmt]?,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "struct", in: context)
+        let (resTp, stParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
+        let resConf = try resolveConformances(conformances, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: stParams)
+        let resFields = try fields.map {
+            LilaStructField(name: $0.name, type: try resolveType($0.type, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: stParams, assocNames: []))
+        }
+        let deinitScopes = [LocalScope(valueLocals: Set(resFields.map(\.name)))]
+        let resDeinit = try deinitBody.map {
+            try resolveBlockStatements($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: context.strictness)
+        }
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .structDecl(visibility: visibility, isLocal: isLocal, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)))
+    }
+
+    private func resolveUnionDeclStmt(
+        visibility: LilaVisibility,
+        annotations: LilaAnnotations,
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        variants: [LilaUnionVariant],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "union", in: context)
+        if !context.isEntry && visibility == .public {
+            try checkPublicMethodAndOperatorDocs(canonicalName: canon, methods: methods, operators: operators, strictness: context.strictness)
+        }
+        let resolvedUnion = try resolveUnionDeclBody(
+            visibility: visibility,
+            annotations: annotations,
+            canonicalName: canon,
+            typeParams: typeParams,
+            conformances: conformances,
+            variants: variants,
+            associatedTypes: associatedTypes,
+            methods: methods,
+            operators: operators,
+            in: context.moduleID,
+            openScopeID: context.openScopeID,
+            localScopes: [],
+            outerTypeParams: [],
+            strictness: context.strictness
+        )
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolvedUnion))
+    }
+
+    private func resolveObjectDeclStmt(
+        visibility: LilaVisibility,
+        annotations: LilaAnnotations,
+        isSynchronized: Bool,
+        isIsolated: Bool,
+        isLocal: Bool,
+        name: String,
+        typeParams: [LilaTypeParam],
+        conformances: [LilaTypespecRef],
+        associatedTypes: [LilaAssociatedTypeBinding],
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt],
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "object", in: context)
+        if !context.isEntry && visibility == .public {
+            for field in fields where field.visibility == .public {
+                try checkMissingDoc(kind: "field", name: "\(canon).\(field.name)", hasDoc: isNonEmptyLilaDocComment(field.docComment), strictness: context.strictness)
+            }
+            if let initializer, initializer.visibility == .public {
+                try checkMissingDoc(kind: "initializer", name: "\(canon).init", hasDoc: isNonEmptyLilaDocComment(initializer.docComment), strictness: context.strictness)
+            }
+            try checkPublicMethodAndOperatorDocs(canonicalName: canon, methods: methods, operators: operators, strictness: context.strictness)
+        }
+        let resolvedObj = try resolveObjectDeclBody(
+            visibility: visibility, annotations: annotations, isSynchronized: isSynchronized, isIsolated: isIsolated, isLocal: isLocal, canonicalName: canon,
+            displayName: name,
+            typeParams: typeParams, conformances: conformances, associatedTypes: associatedTypes,
+            fields: fields, initializer: initializer, deinitDecl: deinitDecl,
+            methods: methods, operators: operators, whereDecls: whereDecls,
+            in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [],
+            strictness: context.strictness
+        )
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolvedObj))
+    }
+
+    private func resolveNewtypeDeclStmt(
+        visibility: LilaVisibility,
+        name: String,
+        underlyingType: LilaType,
+        conformances: [LilaTypespecRef],
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "newtype", in: context)
+        let resU = try resolveType(underlyingType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
+        let resConf = try resolveConformances(conformances, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [])
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .newtypeDecl(visibility: visibility, name: canon, underlyingType: resU, conformances: resConf)))
+    }
+
+    private func resolveAliasDeclStmt(
+        visibility: LilaVisibility,
+        name: String,
+        target: String,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "alias", in: context)
+        let resTarget = try resolveAliasTargetName(target, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [])
+        canonicalAliasTargets[canon] = resTarget
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .aliasDecl(visibility: visibility, name: canon, target: resTarget)))
+    }
+
+    private func resolveAliasTypeDeclStmt(
+        visibility: LilaVisibility,
+        name: String,
+        targetType: LilaType,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "alias", in: context)
+        let resTarget = try resolveAliasTargetType(targetType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: [], assocNames: [])
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .aliasTypeDecl(visibility: visibility, name: canon, targetType: resTarget)))
+    }
+
+    private func resolveGenericAliasDeclStmt(
+        visibility: LilaVisibility,
+        name: String,
+        typeParams: [LilaTypeParam],
+        targetType: LilaType,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "alias", in: context)
+        let (resTp, gaParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
+        let resTarget = try resolveAliasTargetType(targetType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: gaParams, assocNames: [])
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .genericAliasDecl(visibility: visibility, name: canon, typeParams: resTp, targetType: resTarget)))
+    }
+
+    private func resolveTypespecDeclStmt(
+        visibility: LilaVisibility,
+        name: String,
+        isSealed: Bool,
+        typeParams: [LilaTypeParam],
+        permittedTypes: [String]?,
+        body: LilaTypespecExpr?,
+        in context: ModuleStatementContext
+    ) throws {
+        let canon = try registerNamedModuleDecl(name: name, visibility: visibility, docKind: "typespec", in: context)
+        let (resTp, tsParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [])
+        let resPerm = try permittedTypes?.map { try resolvePermittedTypeName($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: []) }
+        let resBody = try body.map { try resolveTypespecExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], activeTypeParams: tsParams) }
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .typespecDecl(visibility: visibility, name: canon, isSealed: isSealed, typeParams: resTp, permittedTypes: resPerm, body: resBody)))
+    }
+
+    private func emitUnusedOpenDiagnostics() throws {
         for entry in openTracker.entries where !entry.isUsed {
             switch entry.strictness {
             case .easy:
@@ -386,63 +585,86 @@ final class ModuleResolutionContext {
                 throw LilaCompileError.strictnessUnusedOpen(description: entry.description)
             }
         }
+    }
+
+    /// Drops stdlib declarations unreachable from user code and retained stdlib declarations.
+    /// Stdlib comptime blocks have no canonical name and stay when any declaration in their
+    /// owning module is reachable.
+    private func pruneUnreachableStdlibDeclarations() -> PrunedModuleDeclarations {
+        var stdlibDeclMap: [String: (moduleID: ModuleID, stmt: LilaStmt)] = [:]
+        for item in moduleConstStmts where item.isStdlib {
+            stdlibDeclMap[item.canonicalName] = (tree.declVisibilityMap[item.canonicalName]?.ownerModule ?? 0, item.stmt)
+        }
+        for item in otherDeclStmts where item.isStdlib {
+            if let canon = item.canonicalName {
+                stdlibDeclMap[canon] = (item.moduleID, item.stmt)
+            }
+        }
+
+        var reachableNames = Set<String>()
+        var reachableModules = Set<ModuleID>()
+        var worklist: [LilaStmt] = entryGlobalStmts
+        for item in moduleConstStmts where !item.isStdlib {
+            worklist.append(item.stmt)
+        }
+        for item in otherDeclStmts where !item.isStdlib {
+            worklist.append(item.stmt)
+        }
+
+        var cursor = 0
+        while cursor < worklist.count {
+            let current = worklist[cursor]
+            cursor += 1
+            var refs = Set<String>()
+            LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)
+            for name in refs {
+                if reachableNames.insert(name).inserted, let found = stdlibDeclMap[name] {
+                    reachableModules.insert(found.moduleID)
+                    worklist.append(found.stmt)
+                }
+            }
+        }
+
+        let constStmts: [(canonicalName: String, stmt: LilaStmt)] = moduleConstStmts
+            .filter { !$0.isStdlib || reachableNames.contains($0.canonicalName) }
+            .map { ($0.canonicalName, $0.stmt) }
+        let otherEntries = otherDeclStmts.filter { item in
+            if !item.isStdlib {
+                return true
+            }
+            if let canon = item.canonicalName {
+                return reachableNames.contains(canon)
+            }
+            return reachableModules.contains(item.moduleID)
+        }
+        return PrunedModuleDeclarations(constStmts: constStmts, otherEntries: otherEntries)
+    }
+
+    func finalize(onlyNewEntryItemsFrom entryStartIndex: Int?) throws -> ResolvedProgram {
+        if let entryStartIndex {
+            if let entryID = tree.entryModuleID {
+                try resolveModule(entryID, startItemIndex: entryStartIndex)
+            }
+        } else {
+            // Resolve all top-level named modules in deterministic order, then the entry module.
+            for (_, topID) in tree.nodes[tree.rootID].childModules.sorted(by: { $0.key < $1.key }) {
+                try resolveModule(topID)
+            }
+            if let entryID = tree.entryModuleID {
+                try resolveModule(entryID)
+            }
+        }
+
+        try emitUnusedOpenDiagnostics()
 
         // Prune unreachable stdlib declarations when compiling a user program (not standalone stdlib check or REPL).
-        var finalConstStmts = moduleConstStmts.map { ($0.canonicalName, $0.stmt) }
+        var finalConstStmts: [(canonicalName: String, stmt: LilaStmt)] = moduleConstStmts.map { ($0.canonicalName, $0.stmt) }
         var finalOtherEntries = otherDeclStmts
 
         if !isInteractiveRoot && entryStartIndex == nil && hasUserItems {
-            var stdlibDeclMap: [String: (moduleID: ModuleID, stmt: LilaStmt)] = [:]
-            for item in moduleConstStmts where item.isStdlib {
-                stdlibDeclMap[item.canonicalName] = (tree.declVisibilityMap[item.canonicalName]?.ownerModule ?? 0, item.stmt)
-            }
-            for item in otherDeclStmts where item.isStdlib {
-                if let canon = item.canonicalName {
-                    stdlibDeclMap[canon] = (item.moduleID, item.stmt)
-                }
-            }
-
-            var reachableNames = Set<String>()
-            var reachableModules = Set<ModuleID>()
-            var worklist: [LilaStmt] = entryGlobalStmts
-            for item in moduleConstStmts where !item.isStdlib {
-                worklist.append(item.stmt)
-            }
-            for item in otherDeclStmts where !item.isStdlib {
-                worklist.append(item.stmt)
-            }
-
-            var cursor = 0
-            while cursor < worklist.count {
-                let current = worklist[cursor]
-                cursor += 1
-                var refs = Set<String>()
-                LilaModuleSystem.collectCanonicalRefs(in: current, into: &refs)
-                for name in refs {
-                    if reachableNames.insert(name).inserted {
-                        if let found = stdlibDeclMap[name] {
-                            reachableModules.insert(found.moduleID)
-                            worklist.append(found.stmt)
-                        }
-                    }
-                }
-            }
-
-            finalConstStmts = moduleConstStmts.compactMap { item in
-                if !item.isStdlib || reachableNames.contains(item.canonicalName) {
-                    return (item.canonicalName, item.stmt)
-                }
-                return nil
-            }
-            finalOtherEntries = otherDeclStmts.filter { item in
-                if !item.isStdlib {
-                    return true
-                }
-                if let canon = item.canonicalName {
-                    return reachableNames.contains(canon)
-                }
-                return reachableModules.contains(item.moduleID)
-            }
+            let pruned = pruneUnreachableStdlibDeclarations()
+            finalConstStmts = pruned.constStmts
+            finalOtherEntries = pruned.otherEntries
         }
 
         var finalOtherStmts: [LilaStmt] = []
@@ -499,8 +721,7 @@ extension LilaModuleSystem {
             newSubmoduleStartID: newSubmoduleStartID
         )
         return try context.finalize(
-            onlyNewEntryItemsFrom: entryStartIndex,
-            newSubmoduleStartID: newSubmoduleStartID
+            onlyNewEntryItemsFrom: entryStartIndex
         )
     }
 }

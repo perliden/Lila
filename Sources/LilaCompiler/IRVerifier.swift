@@ -48,6 +48,7 @@ public enum IRVerifier {
     public static func verify(_ module: IRModule, startingAtFunction: Int = 0) throws {
         try verifyModuleMetadata(module)
         let start = max(0, startingAtFunction)
+        guard start < module.functions.count else { return }
         for fid in start..<module.functions.count {
             try verify(function: module.functions[fid], in: module)
         }
@@ -97,108 +98,101 @@ public enum IRVerifier {
 
     // MARK: - Module Metadata Verification
 
+    private static func checkModuleIndex(
+        _ index: Int,
+        count: Int,
+        kind: String,
+        detail: @autoclosure () -> String
+    ) throws {
+        guard index >= 0 && index < count else {
+            throw IRVerificationError.invalidModuleIndex(
+                kind: kind,
+                index: index,
+                count: count,
+                detail: detail()
+            )
+        }
+    }
+
+    private static func checkOptionalFuncID(
+        _ funcID: IRFuncID?,
+        funcCount: Int,
+        detail: @autoclosure () -> String
+    ) throws {
+        guard let funcID else { return }
+        try checkModuleIndex(funcID, count: funcCount, kind: "funcID", detail: detail())
+    }
+
+    private static func verifyObjectMetadata(_ obj: IRObjectLayout, funcCount: Int) throws {
+        try checkOptionalFuncID(obj.initFunc, funcCount: funcCount, detail: "object '\(obj.name)' initFunc")
+        try checkOptionalFuncID(obj.deinitFunc, funcCount: funcCount, detail: "object '\(obj.name)' deinitFunc")
+        for field in obj.fields {
+            try checkOptionalFuncID(
+                field.defaultFunc,
+                funcCount: funcCount,
+                detail: "object '\(obj.name)' field '\(field.name)' defaultFunc"
+            )
+        }
+        // Sort so diagnostics for malformed IR do not depend on Dictionary iteration order.
+        for method in obj.methods.values.sorted(by: { $0.name < $1.name }) {
+            try checkModuleIndex(
+                method.funcID,
+                count: funcCount,
+                kind: "funcID",
+                detail: "object '\(obj.name)' method '\(method.name)'"
+            )
+        }
+    }
+
+    private static func verifyUnionMetadata(_ union: IRUnionLayout, funcCount: Int) throws {
+        for method in union.methods.values.sorted(by: { $0.name < $1.name }) {
+            try checkModuleIndex(
+                method.funcID,
+                count: funcCount,
+                kind: "funcID",
+                detail: "union '\(union.name)' method '\(method.name)'"
+            )
+        }
+    }
+
     private static func verifyModuleMetadata(_ module: IRModule) throws {
         let funcCount = module.functions.count
         let globalCount = module.globals.count
 
-        if let mainID = module.mainFuncID, mainID < 0 || mainID >= funcCount {
-            throw IRVerificationError.invalidModuleIndex(
-                kind: "mainFuncID",
-                index: mainID,
-                count: funcCount,
-                detail: "module.mainFuncID"
-            )
+        if let mainID = module.mainFuncID {
+            try checkModuleIndex(mainID, count: funcCount, kind: "mainFuncID", detail: "module.mainFuncID")
         }
 
-        for gid in module.globalInitOrder where gid < 0 || gid >= globalCount {
-            throw IRVerificationError.invalidModuleIndex(
-                kind: "globalID",
-                index: gid,
-                count: globalCount,
-                detail: "module.globalInitOrder"
-            )
+        for gid in module.globalInitOrder {
+            try checkModuleIndex(gid, count: globalCount, kind: "globalID", detail: "module.globalInitOrder")
         }
 
         for (idx, st) in module.structs.enumerated() {
-            if st.id != idx {
+            guard st.id == idx else {
                 throw IRVerificationError.mismatchedID(kind: "struct", expected: idx, actual: st.id)
             }
-            if let deinitID = st.deinitFunc, deinitID < 0 || deinitID >= funcCount {
-                throw IRVerificationError.invalidModuleIndex(
-                    kind: "funcID",
-                    index: deinitID,
-                    count: funcCount,
-                    detail: "struct '\(st.name)' deinitFunc"
-                )
-            }
+            try checkOptionalFuncID(st.deinitFunc, funcCount: funcCount, detail: "struct '\(st.name)' deinitFunc")
         }
 
         for (idx, obj) in module.objects.enumerated() {
-            if obj.id != idx {
+            guard obj.id == idx else {
                 throw IRVerificationError.mismatchedID(kind: "object", expected: idx, actual: obj.id)
             }
-            if let initID = obj.initFunc, initID < 0 || initID >= funcCount {
-                throw IRVerificationError.invalidModuleIndex(
-                    kind: "funcID",
-                    index: initID,
-                    count: funcCount,
-                    detail: "object '\(obj.name)' initFunc"
-                )
-            }
-            if let deinitID = obj.deinitFunc, deinitID < 0 || deinitID >= funcCount {
-                throw IRVerificationError.invalidModuleIndex(
-                    kind: "funcID",
-                    index: deinitID,
-                    count: funcCount,
-                    detail: "object '\(obj.name)' deinitFunc"
-                )
-            }
-            for field in obj.fields {
-                if let defID = field.defaultFunc, defID < 0 || defID >= funcCount {
-                    throw IRVerificationError.invalidModuleIndex(
-                        kind: "funcID",
-                        index: defID,
-                        count: funcCount,
-                        detail: "object '\(obj.name)' field '\(field.name)' defaultFunc"
-                    )
-                }
-            }
-            for method in obj.methods.values where method.funcID < 0 || method.funcID >= funcCount {
-                throw IRVerificationError.invalidModuleIndex(
-                    kind: "funcID",
-                    index: method.funcID,
-                    count: funcCount,
-                    detail: "object '\(obj.name)' method '\(method.name)'"
-                )
-            }
+            try verifyObjectMetadata(obj, funcCount: funcCount)
         }
 
         for (idx, union) in module.unions.enumerated() {
-            if union.id != idx {
+            guard union.id == idx else {
                 throw IRVerificationError.mismatchedID(kind: "union", expected: idx, actual: union.id)
             }
-            for method in union.methods.values where method.funcID < 0 || method.funcID >= funcCount {
-                throw IRVerificationError.invalidModuleIndex(
-                    kind: "funcID",
-                    index: method.funcID,
-                    count: funcCount,
-                    detail: "union '\(union.name)' method '\(method.name)'"
-                )
-            }
+            try verifyUnionMetadata(union, funcCount: funcCount)
         }
 
         for (idx, g) in module.globals.enumerated() {
-            if g.id != idx {
+            guard g.id == idx else {
                 throw IRVerificationError.mismatchedID(kind: "global", expected: idx, actual: g.id)
             }
-            if let initID = g.initFunc, initID < 0 || initID >= funcCount {
-                throw IRVerificationError.invalidModuleIndex(
-                    kind: "funcID",
-                    index: initID,
-                    count: funcCount,
-                    detail: "global '\(g.name)' initFunc"
-                )
-            }
+            try checkOptionalFuncID(g.initFunc, funcCount: funcCount, detail: "global '\(g.name)' initFunc")
         }
 
         for (idx, fn) in module.functions.enumerated() where fn.id != idx {
@@ -265,8 +259,33 @@ public enum IRVerifier {
             try checkID(typeID, count: module.unions.count, kind: "unionTypeID", in: fn, blockID: blockID)
             try checkID(variantIndex, count: module.unions[typeID].variants.count, kind: "variantIndex", in: fn, blockID: blockID)
 
-        default:
+        case .loadConst, .copy, .unary, .binary, .numericConvert,
+             .allocCell, .loadCell, .storeCell,
+             .constructBuffer, .getField, .getUnionTag, .getUnionField,
+             .refLocal, .refCell, .refPointer, .refField, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
+             .allocPointer, .convertPointer, .derefPointer,
+             .initMoveFlag, .markMoved, .markLive, .checkNotMoved, .dropValue, .dropIfLive,
+             .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
+             .callIndirect, .lockMonitor, .unlockMonitor, .intrinsic, .compileError,
+             .reflect, .reflectMethod:
             break
+        }
+    }
+
+    private static func checkBlockTarget(
+        _ target: IRBlockID,
+        in fn: IRFunction,
+        fromBlock: IRBlockID
+    ) throws {
+        let blockCount = fn.blocks.count
+        guard target >= 0 && target < blockCount else {
+            throw IRVerificationError.outOfBoundsBlock(
+                funcID: fn.id,
+                name: fn.name,
+                fromBlock: fromBlock,
+                targetBlock: target,
+                count: blockCount
+            )
         }
     }
 
@@ -275,25 +294,19 @@ public enum IRVerifier {
         in fn: IRFunction,
         blockID: IRBlockID
     ) throws {
-        let blockCount = fn.blocks.count
         switch term {
         case .jump(let target):
-            guard target >= 0 && target < blockCount else {
-                throw IRVerificationError.outOfBoundsBlock(funcID: fn.id, name: fn.name, fromBlock: blockID, targetBlock: target, count: blockCount)
-            }
+            try checkBlockTarget(target, in: fn, fromBlock: blockID)
         case .branch(let cond, let thenBlock, let elseBlock):
             try checkReg(cond, in: fn, blockID: blockID)
-            for target in [thenBlock, elseBlock] where target < 0 || target >= blockCount {
-                throw IRVerificationError.outOfBoundsBlock(funcID: fn.id, name: fn.name, fromBlock: blockID, targetBlock: target, count: blockCount)
-            }
+            try checkBlockTarget(thenBlock, in: fn, fromBlock: blockID)
+            try checkBlockTarget(elseBlock, in: fn, fromBlock: blockID)
         case .switchTag(let tag, let cases, let defaultBlock):
             try checkReg(tag, in: fn, blockID: blockID)
-            for c in cases where c.block < 0 || c.block >= blockCount {
-                throw IRVerificationError.outOfBoundsBlock(funcID: fn.id, name: fn.name, fromBlock: blockID, targetBlock: c.block, count: blockCount)
+            for c in cases {
+                try checkBlockTarget(c.block, in: fn, fromBlock: blockID)
             }
-            if defaultBlock < 0 || defaultBlock >= blockCount {
-                throw IRVerificationError.outOfBoundsBlock(funcID: fn.id, name: fn.name, fromBlock: blockID, targetBlock: defaultBlock, count: blockCount)
-            }
+            try checkBlockTarget(defaultBlock, in: fn, fromBlock: blockID)
         case .returnValue(let reg):
             if let reg {
                 try checkReg(reg, in: fn, blockID: blockID)
@@ -309,6 +322,123 @@ public enum IRVerifier {
         var defined: Set<IRReg>
         let dropGuardDepth: Int
         let monitorStack: [IRReg]
+    }
+
+    private static func undefinedUseError(
+        _ reg: IRReg,
+        in fn: IRFunction,
+        blockID: IRBlockID
+    ) -> IRVerificationError {
+        IRVerificationError.undefinedRegisterUse(
+            funcID: fn.id,
+            name: fn.name,
+            blockID: blockID,
+            reg: reg
+        )
+    }
+
+    private static func applyInstructionEffects(
+        _ inst: IRInst,
+        blockID: IRBlockID,
+        fn: IRFunction,
+        defined: inout Set<IRReg>,
+        dropGuardDepth: inout Int,
+        monitorStack: inout [IRReg]
+    ) throws {
+        let (uses, defs) = regsUsedAndDefined(inst)
+        for reg in uses where !defined.contains(reg) {
+            throw undefinedUseError(reg, in: fn, blockID: blockID)
+        }
+
+        switch inst {
+        case .pushDropGuard:
+            dropGuardDepth += 1
+        case .popDropGuard(let count):
+            guard count >= 0 && dropGuardDepth >= count else {
+                throw IRVerificationError.unbalancedDropGuard(
+                    funcID: fn.id,
+                    name: fn.name,
+                    blockID: blockID,
+                    detail: "popDropGuard(\(count)) with active depth \(dropGuardDepth)"
+                )
+            }
+            dropGuardDepth -= count
+        case .lockMonitor(let syncObj):
+            monitorStack.append(syncObj)
+        case .unlockMonitor(let syncObj):
+            guard let top = monitorStack.last, top == syncObj else {
+                let expected = monitorStack.last.map { "%r\($0)" } ?? "<empty>"
+                throw IRVerificationError.unbalancedMonitor(
+                    funcID: fn.id,
+                    name: fn.name,
+                    blockID: blockID,
+                    detail: "unlockMonitor(%r\(syncObj)) does not match active top \(expected)"
+                )
+            }
+            monitorStack.removeLast()
+        case .loadConst, .copy, .unary, .binary, .numericConvert,
+             .loadGlobal, .storeGlobal, .takeGlobal, .markGlobalMoved,
+             .allocCell, .loadCell, .storeCell, .makeClosure, .loadCapture,
+             .constructStruct, .constructObject, .constructSyncObject, .constructUnion,
+             .constructBuffer, .getField, .getUnionTag, .getUnionField,
+             .refLocal, .refGlobal, .refCell, .refPointer, .refField,
+             .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
+             .allocPointer, .convertPointer, .derefPointer,
+             .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
+             .dropValue, .dropIfLive, .pushRegion, .popRegion,
+             .callDirect, .callIndirect, .createInvocation, .intrinsic,
+             .compileError, .reflect, .reflectMethod:
+            break
+        }
+
+        defined.formUnion(defs)
+    }
+
+    private static func dataflowSuccessors(
+        of terminator: IRTerminator,
+        blockID: IRBlockID,
+        fn: IRFunction,
+        defined: Set<IRReg>,
+        dropGuardDepth: Int,
+        monitorStack: [IRReg]
+    ) throws -> [IRBlockID] {
+        switch terminator {
+        case .jump(let target):
+            return [target]
+        case .branch(let cond, let thenBlock, let elseBlock):
+            guard defined.contains(cond) else {
+                throw undefinedUseError(cond, in: fn, blockID: blockID)
+            }
+            return [thenBlock, elseBlock]
+        case .switchTag(let tag, let cases, let defaultBlock):
+            guard defined.contains(tag) else {
+                throw undefinedUseError(tag, in: fn, blockID: blockID)
+            }
+            return cases.map(\.block) + [defaultBlock]
+        case .returnValue(let reg):
+            if let reg, !defined.contains(reg) {
+                throw undefinedUseError(reg, in: fn, blockID: blockID)
+            }
+            if dropGuardDepth != 0 {
+                throw IRVerificationError.unbalancedDropGuard(
+                    funcID: fn.id,
+                    name: fn.name,
+                    blockID: blockID,
+                    detail: "return with dropGuardDepth \(dropGuardDepth) (expected 0)"
+                )
+            }
+            if !monitorStack.isEmpty {
+                throw IRVerificationError.unbalancedMonitor(
+                    funcID: fn.id,
+                    name: fn.name,
+                    blockID: blockID,
+                    detail: "return with \(monitorStack.count) active monitor lock(s)"
+                )
+            }
+            return []
+        case .unreachable:
+            return []
+        }
     }
 
     private static func verifyCFGDataflow(function fn: IRFunction) throws {
@@ -333,89 +463,24 @@ public enum IRVerifier {
 
             let block = fn.blocks[blockID]
             for inst in block.instructions {
-                let (uses, defs) = regsUsedAndDefined(inst)
-                for reg in uses where !defined.contains(reg) {
-                    throw IRVerificationError.undefinedRegisterUse(
-                        funcID: fn.id,
-                        name: fn.name,
-                        blockID: blockID,
-                        reg: reg
-                    )
-                }
-
-                switch inst {
-                case .pushDropGuard:
-                    dropGuardDepth += 1
-                case .popDropGuard(let count):
-                    guard count >= 0 && dropGuardDepth >= count else {
-                        throw IRVerificationError.unbalancedDropGuard(
-                            funcID: fn.id,
-                            name: fn.name,
-                            blockID: blockID,
-                            detail: "popDropGuard(\(count)) with active depth \(dropGuardDepth)"
-                        )
-                    }
-                    dropGuardDepth -= count
-                case .lockMonitor(let syncObj):
-                    monitorStack.append(syncObj)
-                case .unlockMonitor(let syncObj):
-                    guard let top = monitorStack.last, top == syncObj else {
-                        let expected = monitorStack.last.map { "%r\($0)" } ?? "<empty>"
-                        throw IRVerificationError.unbalancedMonitor(
-                            funcID: fn.id,
-                            name: fn.name,
-                            blockID: blockID,
-                            detail: "unlockMonitor(%r\(syncObj)) does not match active top \(expected)"
-                        )
-                    }
-                    monitorStack.removeLast()
-                default:
-                    break
-                }
-
-                for reg in defs {
-                    defined.insert(reg)
-                }
+                try applyInstructionEffects(
+                    inst,
+                    blockID: blockID,
+                    fn: fn,
+                    defined: &defined,
+                    dropGuardDepth: &dropGuardDepth,
+                    monitorStack: &monitorStack
+                )
             }
 
-            let successors: [IRBlockID]
-            switch block.terminator {
-            case .jump(let target):
-                successors = [target]
-            case .branch(let cond, let thenBlock, let elseBlock):
-                if !defined.contains(cond) {
-                    throw IRVerificationError.undefinedRegisterUse(funcID: fn.id, name: fn.name, blockID: blockID, reg: cond)
-                }
-                successors = [thenBlock, elseBlock]
-            case .switchTag(let tag, let cases, let defaultBlock):
-                if !defined.contains(tag) {
-                    throw IRVerificationError.undefinedRegisterUse(funcID: fn.id, name: fn.name, blockID: blockID, reg: tag)
-                }
-                successors = cases.map(\.block) + [defaultBlock]
-            case .returnValue(let reg):
-                if let reg, !defined.contains(reg) {
-                    throw IRVerificationError.undefinedRegisterUse(funcID: fn.id, name: fn.name, blockID: blockID, reg: reg)
-                }
-                if dropGuardDepth != 0 {
-                    throw IRVerificationError.unbalancedDropGuard(
-                        funcID: fn.id,
-                        name: fn.name,
-                        blockID: blockID,
-                        detail: "return with dropGuardDepth \(dropGuardDepth) (expected 0)"
-                    )
-                }
-                if !monitorStack.isEmpty {
-                    throw IRVerificationError.unbalancedMonitor(
-                        funcID: fn.id,
-                        name: fn.name,
-                        blockID: blockID,
-                        detail: "return with \(monitorStack.count) active monitor lock(s)"
-                    )
-                }
-                successors = []
-            case .unreachable:
-                successors = []
-            }
+            let successors = try dataflowSuccessors(
+                of: block.terminator,
+                blockID: blockID,
+                fn: fn,
+                defined: defined,
+                dropGuardDepth: dropGuardDepth,
+                monitorStack: monitorStack
+            )
 
             for succ in successors {
                 if let existing = entryStates[succ] {
@@ -436,25 +501,21 @@ public enum IRVerifier {
                         )
                     }
                     let narrowed = existing.defined.intersection(defined)
-                    if narrowed != existing.defined {
-                        entryStates[succ] = BlockEntryState(
-                            defined: narrowed,
-                            dropGuardDepth: existing.dropGuardDepth,
-                            monitorStack: existing.monitorStack
-                        )
-                        if inWorklist.insert(succ).inserted {
-                            worklist.append(succ)
-                        }
-                    }
+                    guard narrowed != existing.defined else { continue }
+                    entryStates[succ] = BlockEntryState(
+                        defined: narrowed,
+                        dropGuardDepth: existing.dropGuardDepth,
+                        monitorStack: existing.monitorStack
+                    )
                 } else {
                     entryStates[succ] = BlockEntryState(
                         defined: defined,
                         dropGuardDepth: dropGuardDepth,
                         monitorStack: monitorStack
                     )
-                    if inWorklist.insert(succ).inserted {
-                        worklist.append(succ)
-                    }
+                }
+                if inWorklist.insert(succ).inserted {
+                    worklist.append(succ)
                 }
             }
         }

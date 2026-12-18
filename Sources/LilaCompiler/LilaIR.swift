@@ -679,14 +679,14 @@ public struct IRLayoutTable: Equatable, Sendable {
         case unionType(IRTypeID)
     }
 
+    /// Nominal IDs in the `*IDByName` tables are array indices into the matching layout array.
     private func resolveNominal(_ lilaType: LilaType) -> NominalKind? {
         let name: String
-        switch lilaType {
-        case .custom(let n):
+        if case .custom(let n) = lilaType {
             name = n
-        case .generic:
+        } else if case .generic = lilaType {
             name = LilaTypeChecker.mangleType(lilaType)
-        default:
+        } else {
             return nil
         }
         if let sid = structIDByName[name] { return .structType(sid) }
@@ -730,7 +730,12 @@ public struct IRLayoutTable: Equatable, Sendable {
             return lilaTypeContainsSyncPtr(elem)
         case .generic(_, let args):
             return args.contains(where: lilaTypeContainsSyncPtr)
-        default:
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .associated, .function,
+             .invocation, .threadHandle, .constant,
+             .reflectDescriptor, .inferred:
             return false
         }
     }
@@ -901,6 +906,14 @@ public struct IRModule: Equatable, Sendable {
 // MARK: - Human-Readable IR Dumper
 
 extension IRModule {
+    private func funcRefSuffix(_ label: String, _ id: IRFuncID?) -> String {
+        id.map { " \(label)=fn#\($0)" } ?? ""
+    }
+
+    private func dropSuffix(_ needsDrop: Bool) -> String {
+        needsDrop ? " [needsDrop]" : ""
+    }
+
     public func dump() -> String {
         var lines: [String] = []
         lines.append("=== LILA IR Module ===")
@@ -910,8 +923,8 @@ extension IRModule {
             lines.append("-- Structs --")
             for st in structs {
                 let fieldStr = st.fields.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
-                let deinitStr = st.deinitFunc.map { " deinit=fn#\($0)" } ?? ""
-                let dropStr = st.needsDrop ? " [needsDrop]" : ""
+                let deinitStr = funcRefSuffix("deinit", st.deinitFunc)
+                let dropStr = dropSuffix(st.needsDrop)
                 lines.append("struct#\(st.id) \(st.name) { \(fieldStr) }\(deinitStr)\(dropStr)")
             }
         }
@@ -922,9 +935,9 @@ extension IRModule {
             for obj in objects {
                 let kind = obj.isSynchronized ? "synchronized object" : (obj.isIsolated ? "isolated object" : "object")
                 let fieldStr = obj.fields.map { "\($0.isMutable ? "var" : "let") \($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
-                let initStr = obj.initFunc.map { " init=fn#\($0)" } ?? ""
-                let deinitStr = obj.deinitFunc.map { " deinit=fn#\($0)" } ?? ""
-                let dropStr = obj.needsDrop ? " [needsDrop]" : ""
+                let initStr = funcRefSuffix("init", obj.initFunc)
+                let deinitStr = funcRefSuffix("deinit", obj.deinitFunc)
+                let dropStr = dropSuffix(obj.needsDrop)
                 lines.append("\(kind)#\(obj.id) \(obj.name) { \(fieldStr) }\(initStr)\(deinitStr)\(dropStr)")
             }
         }
@@ -937,7 +950,7 @@ extension IRModule {
                     let fStr = v.fields.map { "\($0.name): \($0.irType.displayName)" }.joined(separator: ", ")
                     return fStr.isEmpty ? "#\(idx) \(v.name)" : "#\(idx) \(v.name)(\(fStr))"
                 }.joined(separator: " | ")
-                let dropStr = u.needsDrop ? " [needsDrop]" : ""
+                let dropStr = dropSuffix(u.needsDrop)
                 lines.append("union#\(u.id) \(u.name) = \(variants)\(dropStr)")
             }
         }
@@ -947,7 +960,7 @@ extension IRModule {
             lines.append("-- Globals --")
             for g in globals {
                 let mutStr = g.isMutable ? "var" : "let"
-                let initStr = g.initFunc.map { " init=fn#\($0)" } ?? ""
+                let initStr = funcRefSuffix("init", g.initFunc)
                 lines.append("global#\(g.id) \(mutStr) \(g.name): \(g.irType.displayName)\(initStr)")
             }
         }
@@ -986,6 +999,26 @@ extension IRModule {
 }
 
 extension IRInst {
+    private func functionName(_ id: IRFuncID, in module: IRModule) -> String {
+        module.functions.indices.contains(id) ? module.functions[id].name : "fn#\(id)"
+    }
+
+    private func globalName(_ id: IRGlobalID, in module: IRModule) -> String {
+        module.globals.indices.contains(id) ? module.globals[id].name : "g#\(id)"
+    }
+
+    private func structName(_ id: IRTypeID, in module: IRModule) -> String {
+        module.structs.indices.contains(id) ? module.structs[id].name : "struct#\(id)"
+    }
+
+    private func objectName(_ id: IRTypeID, fallbackPrefix: String, in module: IRModule) -> String {
+        module.objects.indices.contains(id) ? module.objects[id].name : "\(fallbackPrefix)#\(id)"
+    }
+
+    private func unionName(_ id: IRTypeID, in module: IRModule) -> String {
+        module.unions.indices.contains(id) ? module.unions[id].name : "union#\(id)"
+    }
+
     public func format(in module: IRModule) -> String {
         func regs(_ rs: [IRReg]) -> String { rs.map { "%r\($0)" }.joined(separator: ", ") }
         switch self {
@@ -994,16 +1027,22 @@ extension IRInst {
         case .copy(let dst, let src):
             return "%r\(dst) = copy %r\(src)"
         case .unary(let dst, let op, let src):
-            return "%r\(dst) = unary \(op == .negate ? "-" : "!") %r\(src)"
+            let symbol: String
+            switch op {
+            case .negate: symbol = "-"
+            case .not: symbol = "!"
+            case .bitNot: symbol = "bitNot"
+            }
+            return "%r\(dst) = unary \(symbol) %r\(src)"
         case .binary(let dst, let op, let lhs, let rhs):
             return "%r\(dst) = binary '\(op.symbol)' %r\(lhs), %r\(rhs)"
         case .numericConvert(let dst, let target, let src):
             return "%r\(dst) = convert \(target.descriptionName) %r\(src)"
         case .loadGlobal(let dst, let gid):
-            let name = gid < module.globals.count ? module.globals[gid].name : "g#\(gid)"
+            let name = globalName(gid, in: module)
             return "%r\(dst) = load_global @\(name) (#\(gid))"
         case .storeGlobal(let gid, let src):
-            let name = gid < module.globals.count ? module.globals[gid].name : "g#\(gid)"
+            let name = globalName(gid, in: module)
             return "store_global @\(name) (#\(gid)), %r\(src)"
         case .takeGlobal(let dst, let gid, let name):
             return "%r\(dst) = take_global @\(name) (#\(gid))"
@@ -1016,21 +1055,21 @@ extension IRInst {
         case .storeCell(let cell, let src, let dropOld):
             return "store_cell %r\(cell), %r\(src)\(dropOld ? " [drop_old]" : "")"
         case .makeClosure(let dst, let funcID, let captures):
-            let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
+            let fnName = functionName(funcID, in: module)
             return "%r\(dst) = make_closure @\(fnName) (#\(funcID)) [\(regs(captures))]"
         case .loadCapture(let dst, let index):
             return "%r\(dst) = load_capture #\(index)"
         case .constructStruct(let dst, let typeID, let fields):
-            let name = typeID < module.structs.count ? module.structs[typeID].name : "struct#\(typeID)"
+            let name = structName(typeID, in: module)
             return "%r\(dst) = construct_struct \(name) (\(regs(fields)))"
         case .constructObject(let dst, let typeID, let fields):
-            let name = typeID < module.objects.count ? module.objects[typeID].name : "obj#\(typeID)"
+            let name = objectName(typeID, fallbackPrefix: "obj", in: module)
             return "%r\(dst) = construct_object \(name) (\(regs(fields)))"
         case .constructSyncObject(let dst, let typeID, let fields):
-            let name = typeID < module.objects.count ? module.objects[typeID].name : "sync#\(typeID)"
+            let name = objectName(typeID, fallbackPrefix: "sync", in: module)
             return "%r\(dst) = construct_sync_object \(name) (\(regs(fields)))"
         case .constructUnion(let dst, let typeID, let variantIndex, let fields):
-            let name = typeID < module.unions.count ? module.unions[typeID].name : "union#\(typeID)"
+            let name = unionName(typeID, in: module)
             return "%r\(dst) = construct_union \(name)#\(variantIndex) (\(regs(fields)))"
         case .constructBuffer(let dst, let elements, let capacity):
             return "%r\(dst) = construct_buffer cap=\(capacity) [\(regs(elements))]"
@@ -1085,7 +1124,7 @@ extension IRInst {
         case .popRegion:
             return "pop_region"
         case .callDirect(let dst, let funcID, let args):
-            let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
+            let fnName = functionName(funcID, in: module)
             return "%r\(dst) = call @\(fnName) (#\(funcID))(\(regs(args)))"
         case .callIndirect(let dst, let callee, let args):
             return "%r\(dst) = call_indirect %r\(callee)(\(regs(args)))"
@@ -1094,7 +1133,7 @@ extension IRInst {
         case .unlockMonitor(let syncObj):
             return "unlock_monitor %r\(syncObj)"
         case .createInvocation(let dst, let funcID, let captures, let args):
-            let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
+            let fnName = functionName(funcID, in: module)
             return "%r\(dst) = create_invocation @\(fnName) captures=[\(regs(captures))] args=(\(regs(args)))"
         case .intrinsic(let dst, let op, let args):
             return "%r\(dst) = intrinsic \(op.rawValue)(\(regs(args)))"

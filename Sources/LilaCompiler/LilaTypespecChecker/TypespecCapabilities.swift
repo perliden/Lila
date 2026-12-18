@@ -72,10 +72,10 @@ extension LilaTypeChecker {
             case .int(let v): return String(v)
             case .bool(let b): return b ? "true" : "false"
             case .string(let s):
+                let hexDigits: [Character] = Array("0123456789abcdef")
                 let hex = s.utf8.map { byte in
                     let hi = (byte >> 4) & 0xF
                     let lo = byte & 0xF
-                    let hexDigits: [Character] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
                     return String([hexDigits[Int(hi)], hexDigits[Int(lo)]])
                 }.joined()
                 return "str:\(s.utf8.count):\(hex)"
@@ -84,10 +84,10 @@ extension LilaTypeChecker {
         case .associated(let base, let member):
             return "\(mangleType(base)).\(member)"
         case .function(let params, let returnType, let effects, let isPure):
-            let tag = isPure ? "@pure" : (effects == .none ? "" : "@\(effects.names.joined(separator: "+"))")
+            let tag = mangledEffectTag(effects: effects, isPure: isPure)
             return "Fn<(\(params.map(mangleType).joined(separator: ","))),\(mangleType(returnType))\(tag)>"
         case .invocation(let returnType, let effects, let isPure):
-            let tag = isPure ? "@pure" : (effects == .none ? "" : "@\(effects.names.joined(separator: "+"))")
+            let tag = mangledEffectTag(effects: effects, isPure: isPure)
             return "Invocation<\(mangleType(returnType))\(tag)>"
         case .threadHandle(let returnType):
             return "LiThreadHandle<\(mangleType(returnType))>"
@@ -98,6 +98,11 @@ extension LilaTypeChecker {
         case .inferred:
             return "<inferred>"
         }
+    }
+
+    private static func mangledEffectTag(effects: LilaEffectSet, isPure: Bool) -> String {
+        if isPure { return "@pure" }
+        return effects == .none ? "" : "@\(effects.names.joined(separator: "+"))"
     }
 
     static func builtInOperatorSignature(
@@ -123,7 +128,10 @@ extension LilaTypeChecker {
                     return ([type], type)
                 }
                 return nil
-            default:
+            case .add, .multiply, .divide, .intDivide, .intModulo, .concat,
+                 .equal, .notEqual, .lessThan, .lessThanOrEqual,
+                 .greaterThan, .greaterThanOrEqual, .bitAnd, .bitOr, .bitXor,
+                 .shl, .shr:
                 return nil
             }
         }
@@ -169,14 +177,11 @@ extension LilaTypeChecker {
     }
 
     static func isConcreteType(_ type: LilaType, ctx: CheckContext) -> Bool {
-        switch type {
-        case .selfType:
-            return false
-        case .custom(let name):
+        if case .selfType = type { return false }
+        if case .custom(let name) = type {
             return ctx.callable.activeTypeParams[name] == nil
-        default:
-            return !type.anyChild { !isConcreteType($0, ctx: ctx) }
         }
+        return !type.anyChild { !isConcreteType($0, ctx: ctx) }
     }
 
     static func baseTypeName(of type: LilaType) -> String? {
@@ -211,6 +216,43 @@ extension LilaTypeChecker {
     }
 
     // MARK: - Built-In Semantic Typespecs (`NoDeinit` & `Frozen`)
+
+    private static let elementwiseContainerGenericNames: Set<String> = [
+        LilaStdlibNames.array,
+        LilaStdlibNames.fixedArray,
+        "Optional",
+        "Result",
+        LilaStdlibNames.range,
+        LilaStdlibNames.closedRange,
+    ]
+
+    /// Non-constant element arguments of a generic container whose elements are checked
+    /// individually for `NoDeinit`/`Frozen`, or `nil` if `type` is not such a container.
+    private static func elementwiseContainerArgs(of type: LilaType) -> [LilaType]? {
+        guard case .generic(let baseName, let args) = type,
+              elementwiseContainerGenericNames.contains(baseName) else {
+            return nil
+        }
+        return args.filter { if case .constant = $0 { return false }; return true }
+    }
+
+    private static func nonConstantGenericArgs(of type: LilaType) -> [LilaType] {
+        guard case .generic(_, let args) = type else { return [] }
+        return args.filter { if case .constant = $0 { return false }; return true }
+    }
+
+    private static func activeTypeParamSatisfiesCapability(
+        _ current: LilaType,
+        activeTypeParams: [String: LilaTypespecExpr?],
+        capabilityName: String,
+        source: NominalLookupSource,
+        localTypeParams: Set<String>
+    ) -> Bool {
+        guard case .custom(let name) = current, !localTypeParams.contains(name) else { return false }
+        guard let paramBound = activeTypeParams[name] ?? nil,
+              case .env(let env) = source else { return false }
+        return constraintImplies(paramBound, .named(name: capabilityName, typeArgs: []), env: env)
+    }
 
     static func satisfiesNoDeinit(
         _ type: LilaType,
@@ -252,30 +294,20 @@ extension LilaTypeChecker {
             case .buffer(let elem):
                 return .descend([elem])
             case .custom, .generic:
-                if case .custom(let name) = current, case .activeTypeParam = info {
-                    if localTypeParams.contains(name) {
-                        return .stop(false)
-                    }
-                    guard let paramBound = activeTypeParams[name] ?? nil,
-                          case .env(let env) = source else { return .stop(false) }
-                    return constraintImplies(paramBound, .named(name: "NoDeinit", typeArgs: []), env: env) ? .skip : .stop(false)
+                if let containerArgs = elementwiseContainerArgs(of: current) {
+                    return .descend(containerArgs)
                 }
-                let nonConstArgs: [LilaType] = {
-                    guard case .generic(_, let args) = current else { return [] }
-                    return args.filter { if case .constant = $0 { return false }; return true }
-                }()
-                if case .generic(let baseName, _) = current,
-                   baseName == LilaStdlibNames.array
-                    || baseName == LilaStdlibNames.fixedArray
-                    || baseName == "Optional"
-                    || baseName == "Result"
-                    || baseName == LilaStdlibNames.range
-                    || baseName == LilaStdlibNames.closedRange {
-                    return .descend(nonConstArgs)
-                }
+                let nonConstArgs = nonConstantGenericArgs(of: current)
                 switch info {
                 case .activeTypeParam:
-                    return .skip
+                    let satisfied = activeTypeParamSatisfiesCapability(
+                        current,
+                        activeTypeParams: activeTypeParams,
+                        capabilityName: "NoDeinit",
+                        source: source,
+                        localTypeParams: localTypeParams
+                    )
+                    return satisfied ? .skip : .stop(false)
                 case .alias(let aliasT):
                     return .descend([aliasT])
                 case .newtype(let immediateUnderlying, _):
@@ -329,30 +361,20 @@ extension LilaTypeChecker {
             case .buffer(let elem):
                 return .descend([elem])
             case .custom, .generic:
-                if case .custom(let name) = current, case .activeTypeParam = info {
-                    if localTypeParams.contains(name) {
-                        return .stop(false)
-                    }
-                    guard let paramBound = activeTypeParams[name] ?? nil,
-                          case .env(let env) = source else { return .stop(false) }
-                    return constraintImplies(paramBound, .named(name: "Frozen", typeArgs: []), env: env) ? .skip : .stop(false)
+                if let containerArgs = elementwiseContainerArgs(of: current) {
+                    return .descend(containerArgs)
                 }
-                let nonConstArgs: [LilaType] = {
-                    guard case .generic(_, let args) = current else { return [] }
-                    return args.filter { if case .constant = $0 { return false }; return true }
-                }()
-                if case .generic(let baseName, _) = current,
-                   baseName == LilaStdlibNames.array
-                    || baseName == LilaStdlibNames.fixedArray
-                    || baseName == "Optional"
-                    || baseName == "Result"
-                    || baseName == LilaStdlibNames.range
-                    || baseName == LilaStdlibNames.closedRange {
-                    return .descend(nonConstArgs)
-                }
+                let nonConstArgs = nonConstantGenericArgs(of: current)
                 switch info {
                 case .activeTypeParam:
-                    return .skip
+                    let satisfied = activeTypeParamSatisfiesCapability(
+                        current,
+                        activeTypeParams: activeTypeParams,
+                        capabilityName: "Frozen",
+                        source: source,
+                        localTypeParams: localTypeParams
+                    )
+                    return satisfied ? .skip : .stop(false)
                 case .alias(let aliasT):
                     return .descend([aliasT])
                 case .newtype(let immediateUnderlying, _):
@@ -371,25 +393,7 @@ extension LilaTypeChecker {
 
     // MARK: - Typespec Expression Structural Helpers
 
-    static func containsBehavioral(_ expr: LilaTypespecExpr, env: LilaTypeEnv, visited: Set<String> = []) -> Bool {
-        switch expr {
-        case .behavioral:
-            return true
-        case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
-            return containsBehavioral(lhs, env: env, visited: visited) || containsBehavioral(rhs, env: env, visited: visited)
-        case .named(let name, _):
-            if visited.contains(name) { return false }
-            guard let def = env.lookupTypespec(name) else { return true }
-            if (def.isBuiltIn && def.isSealed) || def.body == nil {
-                return false
-            }
-            var next = visited
-            next.insert(name)
-            return containsBehavioral(def.body!, env: env, visited: next)
-        }
-    }
-
-    static func isPurelyCompositional(_ expr: LilaTypespecExpr) -> Bool {
+    private static func isPurelyCompositional(_ expr: LilaTypespecExpr) -> Bool {
         switch expr {
         case .behavioral:
             return false
@@ -397,6 +401,23 @@ extension LilaTypeChecker {
             return isPurelyCompositional(lhs) && isPurelyCompositional(rhs)
         case .named:
             return true
+        }
+    }
+
+    /// Built-in numeric/capability hierarchy edges checked before a named typespec's own body
+    /// (e.g. `SignedInt` -> `Integer`, `FloatingPoint` -> `Number`, `Number` -> `Equatable`/`Frozen`, `Frozen` -> `NoDeinit`).
+    private static func builtInImpliedTypespecNames(for name: String) -> [String] {
+        switch name {
+        case "SignedInt", "UnsignedInt":
+            return ["Integer"]
+        case "Integer", "FloatingPoint":
+            return ["Number"]
+        case "Number":
+            return ["Equatable", "Comparable", "Hashable", "Frozen"]
+        case "Frozen":
+            return ["NoDeinit"]
+        default:
+            return []
         }
     }
 
@@ -442,28 +463,9 @@ extension LilaTypeChecker {
             var nextVisited = visited
             nextVisited.insert("H:\(haveName)")
 
-            // Built-in numeric hierarchy: SignedInt / UnsignedInt -> Integer -> Number, FloatingPoint -> Number,
-            // Number -> Equatable, Comparable, Hashable, Frozen; Frozen -> NoDeinit.
-            if haveName == "SignedInt" || haveName == "UnsignedInt" {
-                let integerExpr = LilaTypespecExpr.named(name: "Integer", typeArgs: [])
-                if constraintImplies(integerExpr, need, env: env, visited: nextVisited) {
-                    return true
-                }
-            } else if haveName == "Integer" || haveName == "FloatingPoint" {
-                let numberExpr = LilaTypespecExpr.named(name: "Number", typeArgs: [])
-                if constraintImplies(numberExpr, need, env: env, visited: nextVisited) {
-                    return true
-                }
-            } else if haveName == "Number" {
-                for builtinSpec in ["Equatable", "Comparable", "Hashable", "Frozen"] {
-                    let specExpr = LilaTypespecExpr.named(name: builtinSpec, typeArgs: [])
-                    if constraintImplies(specExpr, need, env: env, visited: nextVisited) {
-                        return true
-                    }
-                }
-            } else if haveName == "Frozen" {
-                let noDeinitExpr = LilaTypespecExpr.named(name: "NoDeinit", typeArgs: [])
-                if constraintImplies(noDeinitExpr, need, env: env, visited: nextVisited) {
+            for impliedName in builtInImpliedTypespecNames(for: haveName) {
+                let impliedExpr = LilaTypespecExpr.named(name: impliedName, typeArgs: [])
+                if constraintImplies(impliedExpr, need, env: env, visited: nextVisited) {
                     return true
                 }
             }
@@ -508,7 +510,7 @@ extension LilaTypeChecker {
             guard let paramBound = paramBoundOpt else { return false }
             return constraintImplies(paramBound, constraint, env: ctx.program.env)
         }
-        if case .associated = type {
+        if case .associated(let base, let member) = type {
             let assocCaps = capabilities(for: type, ctx: ctx)
             if assocCaps.isInteger && constraintImplies(.named(name: "Integer", typeArgs: []), constraint, env: ctx.program.env) {
                 return true
@@ -516,11 +518,9 @@ extension LilaTypeChecker {
             if assocCaps.isNumeric && constraintImplies(.named(name: "Number", typeArgs: []), constraint, env: ctx.program.env) {
                 return true
             }
-            if case .associated(let base, let member) = type {
-                let baseCaps = capabilities(for: base, ctx: ctx)
-                if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
-                    return constraintImplies(bound, constraint, env: ctx.program.env)
-                }
+            let baseCaps = capabilities(for: base, ctx: ctx)
+            if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
+                return constraintImplies(bound, constraint, env: ctx.program.env)
             }
             return false
         }
@@ -575,9 +575,19 @@ extension LilaTypeChecker {
              "Comparable" where type.isBuiltInValueType,
              "Hashable" where type.isBuiltInValueType:
             results.append([])
-        case "NoDeinit" where satisfiesNoDeinit(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams):
+        case "NoDeinit" where satisfiesNoDeinit(
+            type,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ):
             results.append([])
-        case "Frozen" where isFrozenType(type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams):
+        case "Frozen" where isFrozenType(
+            type,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ):
             results.append([])
         default:
             break
@@ -588,44 +598,86 @@ extension LilaTypeChecker {
             return findConformanceTypeArgs(of: inner, to: typespecName, ctx: ctx)
         }
 
-        // Direct conformances declared on `type`
-        var directConformances: [LilaTypespecRef] = []
-        switch type {
-        case .custom(let name):
-            if let nt = ctx.program.env.lookupNewtype(name) {
-                directConformances.append(contentsOf: nt.conformances)
-            } else if let st = ctx.program.env.lookupStruct(name) {
-                directConformances.append(contentsOf: st.conformances)
-            } else if let obj = ctx.program.env.lookupObject(name) {
-                directConformances.append(contentsOf: obj.conformances)
-            } else if let u = ctx.program.env.lookupUnion(name) {
-                directConformances.append(contentsOf: u.conformances)
-            }
-        case .generic(let name, let args):
-            if let st = ctx.program.env.lookupStruct(name) {
-                let subMap = typeParamSubstitutionMap(st.typeParams, args: args)
-                for conf in st.conformances {
-                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: subMap, selfType: type) }
-                    directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
-                }
-            } else if let obj = ctx.program.env.lookupObject(name) {
-                let subMap = typeParamSubstitutionMap(obj.typeParams, args: args)
-                for conf in obj.conformances {
-                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: subMap, selfType: type) }
-                    directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
-                }
-            } else if let u = ctx.program.env.lookupUnion(name) {
-                let subMap = typeParamSubstitutionMap(u.typeParams, args: args)
-                for conf in u.conformances {
-                    let subArgs = conf.typeArgs.map { substituteTypeRaw($0, map: subMap, selfType: type) }
-                    directConformances.append(LilaTypespecRef(name: conf.name, typeArgs: subArgs))
-                }
-            }
-        default:
-            break
-        }
+        results.append(contentsOf: conformanceTypeArgs(
+            from: directConformances(of: type, ctx: ctx),
+            to: typespecName,
+            selfType: type,
+            ctx: ctx
+        ))
+        return results
+    }
 
-        // Collect direct matches and transitive matches via `&` intersections
+    private static func directConformances(
+        of type: LilaType,
+        ctx: CheckContext
+    ) -> [LilaTypespecRef] {
+        if case .custom(let name) = type {
+            if let nt = ctx.program.env.lookupNewtype(name) {
+                return nt.conformances
+            }
+            if let st = ctx.program.env.lookupStruct(name) {
+                return st.conformances
+            }
+            if let obj = ctx.program.env.lookupObject(name) {
+                return obj.conformances
+            }
+            if let u = ctx.program.env.lookupUnion(name) {
+                return u.conformances
+            }
+            return []
+        }
+        if case .generic(let name, let args) = type {
+            if let st = ctx.program.env.lookupStruct(name) {
+                return substitutedConformances(
+                    st.conformances,
+                    typeParams: st.typeParams,
+                    args: args,
+                    selfType: type
+                )
+            }
+            if let obj = ctx.program.env.lookupObject(name) {
+                return substitutedConformances(
+                    obj.conformances,
+                    typeParams: obj.typeParams,
+                    args: args,
+                    selfType: type
+                )
+            }
+            if let u = ctx.program.env.lookupUnion(name) {
+                return substitutedConformances(
+                    u.conformances,
+                    typeParams: u.typeParams,
+                    args: args,
+                    selfType: type
+                )
+            }
+        }
+        return []
+    }
+
+    private static func substitutedConformances(
+        _ conformances: [LilaTypespecRef],
+        typeParams: [LilaTypeParam],
+        args: [LilaType],
+        selfType: LilaType
+    ) -> [LilaTypespecRef] {
+        let subMap = typeParamSubstitutionMap(typeParams, args: args)
+        return conformances.map { conf in
+            let subArgs = conf.typeArgs.map {
+                substituteTypeRaw($0, map: subMap, selfType: selfType)
+            }
+            return LilaTypespecRef(name: conf.name, typeArgs: subArgs)
+        }
+    }
+
+    /// Collects direct matches and transitive matches via expanded `&` intersections.
+    private static func conformanceTypeArgs(
+        from conformances: [LilaTypespecRef],
+        to typespecName: String,
+        selfType: LilaType,
+        ctx: CheckContext
+    ) -> [[LilaType]] {
+        var results: [[LilaType]] = []
         var visited = Set<String>()
         func collectFromExpr(_ expr: LilaTypespecExpr) {
             switch expr {
@@ -638,7 +690,7 @@ extension LilaTypeChecker {
                 }
                 if let def = ctx.program.env.lookupTypespec(name), let body = def.body {
                     let subMap = typeParamSubstitutionMap(def.typeParams, args: args)
-                    let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: type)
+                    let subBody = substituteTypespecExprRaw(body, map: subMap, selfType: selfType)
                     collectFromExpr(subBody)
                 }
             case .intersection(let l, let r):
@@ -648,57 +700,47 @@ extension LilaTypeChecker {
                 break
             }
         }
-
-        for conf in directConformances {
+        for conf in conformances {
             collectFromExpr(.named(name: conf.name, typeArgs: conf.typeArgs))
         }
-
         return results
     }
 
     // MARK: - Capability Extraction (for Generic Bodies)
 
-    static func rootTypeParamName(of type: LilaType) -> String? {
-        switch type {
-        case .custom(let n): return n
-        case .associated(let base, _): return rootTypeParamName(of: base)
-        default: return nil
-        }
+    private static func rootTypeParamName(of type: LilaType) -> String? {
+        if case .custom(let n) = type { return n }
+        if case .associated(let base, _) = type { return rootTypeParamName(of: base) }
+        return nil
     }
 
     static func capabilities(for type: LilaType, ctx: CheckContext) -> TypeCapabilities {
-        if let rootName = rootTypeParamName(of: type),
-           ctx.callable.activeTypeParams.keys.contains(rootName) {
-            let rootBound = ctx.callable.activeTypeParams[rootName] ?? nil
-            let cacheKey = CapabilitiesCache.Key(type: type, bound: rootBound)
-            if let cached = ctx.program.capabilitiesCache.get(cacheKey) {
-                return cached
-            }
-            let result: TypeCapabilities
-            switch type {
-            case .custom:
-                if let bound = rootBound {
-                    result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
-                } else {
-                    result = TypeCapabilities()
-                }
-            case .associated(let base, let member):
-                let baseCaps = capabilities(for: base, ctx: ctx)
-                if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
-                    result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
-                } else {
-                    result = TypeCapabilities()
-                }
-            default:
+        guard let rootName = rootTypeParamName(of: type),
+              let rootBound = ctx.callable.activeTypeParams[rootName] else {
+            return TypeCapabilities()
+        }
+        let cacheKey = CapabilitiesCache.Key(type: type, bound: rootBound)
+        if let cached = ctx.program.capabilitiesCache.get(cacheKey) {
+            return cached
+        }
+        let result: TypeCapabilities
+        if case .associated(let base, let member) = type {
+            let baseCaps = capabilities(for: base, ctx: ctx)
+            if let boundOpt = baseCaps.associatedTypes[member], let bound = boundOpt {
+                result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+            } else {
                 result = TypeCapabilities()
             }
-            ctx.program.capabilitiesCache.set(result, for: cacheKey)
-            return result
+        } else if let bound = rootBound {
+            result = capabilities(forConstraint: bound, selfType: type, ctx: ctx)
+        } else {
+            result = TypeCapabilities()
         }
-        return TypeCapabilities()
+        ctx.program.capabilitiesCache.set(result, for: cacheKey)
+        return result
     }
 
-    static func capabilities(
+    private static func capabilities(
         forConstraint expr: LilaTypespecExpr,
         selfType: LilaType,
         ctx: CheckContext,
@@ -738,39 +780,7 @@ extension LilaTypeChecker {
             return capabilities(forConstraint: subBody, selfType: selfType, ctx: ctx, visited: nextVisited)
 
         case .behavioral(let members):
-            var caps = TypeCapabilities()
-            for member in members {
-                switch member {
-                case .associatedType(let name, let constraint):
-                    caps.associatedTypes[name] = constraint
-                case .field(let isMutable, let name, let type):
-                    let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
-                    caps.fields[name] = (isMutable, subType)
-                case .method(let annotations, let isMutating, let name, let params, let ret):
-                    let subParams = params.map {
-                        LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
-                    }
-                    let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
-                    let method = LilaObjectMethod(
-                        annotations: annotations,
-                        visibility: .public,
-                        isMutating: isMutating,
-                        name: name,
-                        params: subParams,
-                        returnType: subRet,
-                        body: []
-                    )
-                    caps.methods[name, default: []].append(method)
-                case .operatorReq(let annotations, let op, let params, let ret):
-                    let subParams = params.map {
-                        substituteTypeRaw($0.type, map: [:], selfType: selfType)
-                    }
-                    let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
-                    let key = OperatorKey(op: op, arity: params.count)
-                    caps.operators[key, default: []].append((subParams, subRet, annotations))
-                }
-            }
-            return caps
+            return behavioralCapabilities(from: members, selfType: selfType)
 
         case .intersection(let lhs, let rhs):
             return joinCapabilities(
@@ -786,7 +796,46 @@ extension LilaTypeChecker {
         }
     }
 
-    static func builtInNumericCapabilities(
+    private static func behavioralCapabilities(
+        from members: [LilaTypespecMember],
+        selfType: LilaType
+    ) -> TypeCapabilities {
+        var caps = TypeCapabilities()
+        for member in members {
+            switch member {
+            case .associatedType(let name, let constraint):
+                caps.associatedTypes[name] = constraint
+            case .field(let isMutable, let name, let type):
+                let subType = substituteTypeRaw(type, map: [:], selfType: selfType)
+                caps.fields[name] = (isMutable, subType)
+            case .method(let annotations, let isMutating, let name, let params, let ret):
+                let subParams = params.map {
+                    LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: [:], selfType: selfType), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
+                }
+                let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
+                let method = LilaObjectMethod(
+                    annotations: annotations,
+                    visibility: .public,
+                    isMutating: isMutating,
+                    name: name,
+                    params: subParams,
+                    returnType: subRet,
+                    body: []
+                )
+                caps.methods[name, default: []].append(method)
+            case .operatorReq(let annotations, let op, let params, let ret):
+                let subParams = params.map {
+                    substituteTypeRaw($0.type, map: [:], selfType: selfType)
+                }
+                let subRet = substituteTypeRaw(ret, map: [:], selfType: selfType)
+                let key = OperatorKey(op: op, arity: params.count)
+                caps.operators[key, default: []].append((subParams, subRet, annotations))
+            }
+        }
+        return caps
+    }
+
+    private static func builtInNumericCapabilities(
         signedInt: Bool,
         unsignedInt: Bool,
         float: Bool,
@@ -844,7 +893,8 @@ extension LilaTypeChecker {
         return caps
     }
 
-    static func joinCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities) -> TypeCapabilities {
+    /// Intersection (`&`): capabilities are combined from both branches.
+    private static func joinCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities) -> TypeCapabilities {
         var res = a
         res.isSignedInteger = a.isSignedInteger || b.isSignedInteger
         res.isUnsignedInteger = a.isUnsignedInteger || b.isUnsignedInteger
@@ -887,7 +937,8 @@ extension LilaTypeChecker {
         return res
     }
 
-    static func meetCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities) -> TypeCapabilities {
+    /// Union (`|`): only capabilities guaranteed by both branches are kept.
+    private static func meetCapabilities(_ a: TypeCapabilities, _ b: TypeCapabilities) -> TypeCapabilities {
         var res = TypeCapabilities()
         res.isSignedInteger = a.isSignedInteger && b.isSignedInteger
         res.isUnsignedInteger = a.isUnsignedInteger && b.isUnsignedInteger
@@ -908,11 +959,8 @@ extension LilaTypeChecker {
                         am.params.map(\.type) == bm.params.map(\.type) &&
                         am.returnType == bm.returnType
                     }) {
-                        let mergedEffects = am.annotations.effectiveEffects(default: .outside)
-                            .union(bm.annotations.effectiveEffects(default: .outside))
-                        let mergedPure = am.annotations.isPure && bm.annotations.isPure
                         common.append(LilaObjectMethod(
-                            annotations: LilaAnnotations(sideEffects: mergedEffects, isPure: mergedPure),
+                            annotations: mergedCapabilityAnnotations(am.annotations, bm.annotations),
                             visibility: am.visibility,
                             isMutating: am.isMutating,
                             name: am.name,
@@ -937,13 +985,10 @@ extension LilaTypeChecker {
                 var common: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)] = []
                 for aSig in aSigs {
                     if let bSig = bSigs.first(where: { $0.params == aSig.params && $0.returnType == aSig.returnType }) {
-                        let mergedEffects = aSig.annotations.effectiveEffects(default: .outside)
-                            .union(bSig.annotations.effectiveEffects(default: .outside))
-                        let mergedPure = aSig.annotations.isPure && bSig.annotations.isPure
                         common.append((
                             params: aSig.params,
                             returnType: aSig.returnType,
-                            annotations: LilaAnnotations(sideEffects: mergedEffects, isPure: mergedPure)
+                            annotations: mergedCapabilityAnnotations(aSig.annotations, bSig.annotations)
                         ))
                     }
                 }
@@ -958,6 +1003,15 @@ extension LilaTypeChecker {
             }
         }
         return res
+    }
+
+    private static func mergedCapabilityAnnotations(
+        _ a: LilaAnnotations,
+        _ b: LilaAnnotations
+    ) -> LilaAnnotations {
+        let mergedEffects = a.effectiveEffects(default: .outside)
+            .union(b.effectiveEffects(default: .outside))
+        return LilaAnnotations(sideEffects: mergedEffects, isPure: a.isPure && b.isPure)
     }
 
 }

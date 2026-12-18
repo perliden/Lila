@@ -6,24 +6,30 @@
 import Foundation
 
 extension ModuleResolutionContext {
-    func appendBuiltinUnionVariantCandidates(for name: String, to unionNames: inout [String]) {
-        if (name == "Ok" || name == "Err") && !unionNames.contains("Result") {
-            unionNames.append("Result")
+    /// Builtin union variant names belong to at most one synthetic union, so a
+    /// name maps to a single candidate union.
+    private func builtinUnionContainingVariant(_ name: String) -> String? {
+        switch name {
+        case "Ok", "Err":
+            return "Result"
+        case "Some", "None":
+            return "Optional"
+        case "Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer":
+            return "ReflectPointerAccess"
+        case "Pure", "NoneEffect", "Outside",
+             "IO", "IOConsole", "IOFileSystem", "IONetwork",
+             "Environment", "Time", "Random",
+             "Globals", "GlobalsRead", "GlobalsWrite":
+            return "ReflectSideEffect"
+        default:
+            return nil
         }
-        if (name == "Some" || name == "None") && !unionNames.contains("Optional") {
-            unionNames.append("Optional")
-        }
-        if ["Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer"].contains(name) && !unionNames.contains("ReflectPointerAccess") {
-            unionNames.append("ReflectPointerAccess")
-        }
-        if [
-            "Pure", "NoneEffect", "Outside",
-            "IO", "IOConsole", "IOFileSystem", "IONetwork",
-            "Environment", "Time", "Random",
-            "Globals", "GlobalsRead", "GlobalsWrite"
-        ].contains(name) && !unionNames.contains("ReflectSideEffect") {
-            unionNames.append("ReflectSideEffect")
-        }
+    }
+
+    private func appendBuiltinUnionVariantCandidates(for name: String, to unionNames: inout [String]) {
+        guard let unionName = builtinUnionContainingVariant(name),
+              !unionNames.contains(unionName) else { return }
+        unionNames.append(unionName)
     }
 
     func resolveModulePrefixedExprChain(
@@ -32,6 +38,7 @@ extension ModuleResolutionContext {
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope]
     ) throws -> (canonicalName: String, remaining: [String])? {
+        // Only a leading module identifier (not intrinsics like `reflect`/`self`) can start such a chain.
         guard let first = chain.first, first != "reflect", first != "self" else { return nil }
         guard case .module(let startMod) = try LilaModuleSystem.lookupUnqualified(first, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) else {
             return nil
@@ -74,12 +81,18 @@ extension ModuleResolutionContext {
         }
         var bodyScopes = localScopes
         if let registerLocalName {
+            // Named closure declarations are visible to their own body, but the
+            // closure's parameter/capture scope still shadows the declaration name.
+            if bodyScopes.isEmpty {
+                bodyScopes.append(LocalScope())
+            }
             bodyScopes[bodyScopes.count - 1].valueLocals.insert(registerLocalName)
         }
         var closureLocals = Set(resParams.map(\.name))
         for cap in captures {
             switch cap {
             case .copyPath(let path):
+                // Multi-segment copy paths keep their outer root visible.
                 if path.count == 1 { closureLocals.insert(path[0]) }
             case .moveVar(let v):
                 closureLocals.insert(v)
@@ -112,22 +125,7 @@ extension ModuleResolutionContext {
             )
 
         case .variable(let name):
-            switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
-            case .localBinding:
-                return .variable(name)
-            case .module:
-                throw LilaCompileError.moduleUsedAsValue(name)
-            case .declaration(let decl):
-                return .variable(decl.canonicalName)
-            case .unionVariants(var unionNames):
-                appendBuiltinUnionVariantCandidates(for: name, to: &unionNames)
-                if unionNames.count == 1 {
-                    return .memberAccess(target: .variable(unionNames[0]), member: name)
-                }
-                return .variantCandidates(unionNames: unionNames, variant: name, args: nil)
-            case .none:
-                return .variable(name)
-            }
+            return try resolveVariableExpr(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
 
         case .unary(let op, let inner):
             return .unary(op: op, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
@@ -140,109 +138,29 @@ extension ModuleResolutionContext {
             )
 
         case .call(let name, let args):
-            let resArgs = try args.map {
-                LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
-            }
-            switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
-            case .localBinding:
-                return .call(name: name, args: resArgs)
-            case .module:
-                throw LilaCompileError.moduleUsedAsValue(name)
-            case .declaration(let decl):
-                return .call(name: decl.canonicalName, args: resArgs)
-            case .unionVariants(var unionNames):
-                appendBuiltinUnionVariantCandidates(for: name, to: &unionNames)
-                if unionNames.count == 1 {
-                    return .methodCall(target: .variable(unionNames[0]), method: name, args: resArgs)
-                }
-                return .variantCandidates(unionNames: unionNames, variant: name, args: resArgs)
-            case .none:
-                return .call(name: name, args: resArgs)
-            }
+            return try resolveCallExpr(name, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
 
         case .genericCall(let name, let typeArgs, let args):
-            let resTypeArgs = try typeArgs.map {
-                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
-            }
-            let resArgs = try args.map {
-                LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
-            }
-            let resolvedName: String
-            if name.contains(".") {
-                resolvedName = try LilaModuleSystem.resolveDottedDeclName(
-                    name.split(separator: ".").map(String.init),
-                    in: moduleID,
-                    openScopeID: openScopeID,
-                    localScopes: localScopes,
-                    asType: false,
-                    ignoreValueLocals: false,
-                    tree: tree,
-                    openTracker: openTracker
-                )
-            } else {
-                switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
-                case .module:
-                    throw LilaCompileError.moduleUsedAsValue(name)
-                case .declaration(let decl):
-                    resolvedName = decl.canonicalName
-                case .localBinding, .unionVariants, .none:
-                    resolvedName = name
-                }
-            }
-            return .genericCall(name: resolvedName, typeArgs: resTypeArgs, args: resArgs)
+            return try resolveGenericCallExpr(name, typeArgs: typeArgs, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
 
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
-            let resTypeArgs = try typeArgs.map {
-                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
-            }
-            let resArgs = try args?.map {
-                LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            let resArgs = try args.map {
+                try resolveCallArguments($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
             }
             let resolvedUnion = try resolveNamedTypeOrTypespec(typeName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
             return .qualifiedVariant(typeName: resolvedUnion, typeArgs: resTypeArgs, variant: variant, args: resArgs)
 
-        case .memberAccess:
-            if let chain = LilaModuleSystem.extractDottedExprChain(expr),
-               let resolved = try resolveModulePrefixedExprChain(chain, in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
-                var current: LilaExpr = .variable(resolved.canonicalName)
-                for rem in resolved.remaining {
-                    current = .memberAccess(target: current, member: rem)
-                }
-                return current
-            }
-            guard case .memberAccess(let target, let member) = expr else { return expr }
-            return .memberAccess(
-                target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                member: member
-            )
+        case .memberAccess(let target, let member):
+            return try resolveMemberAccessExpr(target: target, member: member, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
 
         case .methodCall(let target, let method, let args):
-            let resArgs = try args.map {
-                LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
-            }
-            if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
-               let resolved = try resolveModulePrefixedExprChain(prefixChain + [method], in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
-                if resolved.remaining.isEmpty {
-                    return .call(name: resolved.canonicalName, args: resArgs)
-                }
-                var current: LilaExpr = .variable(resolved.canonicalName)
-                for rem in resolved.remaining.dropLast() {
-                    current = .memberAccess(target: current, member: rem)
-                }
-                return .methodCall(target: current, method: resolved.remaining.last!, args: resArgs)
-            }
-            return .methodCall(
-                target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                method: method,
-                args: resArgs
-            )
+            return try resolveMethodCallExpr(target: target, method: method, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
 
         case .callValue(let callee, let args):
             return .callValue(
                 callee: try resolveExpr(callee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                args: try args.map {
-                    LilaCallArg(label: $0.label, marker: $0.marker, expr: try resolveExpr($0.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
-                }
+                args: try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
             )
 
         case .arrayLiteral(let elems):
@@ -362,6 +280,192 @@ extension ModuleResolutionContext {
         }
     }
 
+    private func resolveVariableExpr(
+        _ name: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> LilaExpr {
+        switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
+        case .localBinding:
+            return .variable(name)
+        case .module:
+            throw LilaCompileError.moduleUsedAsValue(name)
+        case .declaration(let decl):
+            return .variable(decl.canonicalName)
+        case .unionVariants(var unionNames):
+            appendBuiltinUnionVariantCandidates(for: name, to: &unionNames)
+            if unionNames.count == 1 {
+                return .memberAccess(target: .variable(unionNames[0]), member: name)
+            }
+            return .variantCandidates(unionNames: unionNames, variant: name, args: nil)
+        case .none:
+            return .variable(name)
+        }
+    }
+
+    private func resolveCallExpr(
+        _ name: String,
+        args: [LilaCallArg],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> LilaExpr {
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
+        case .localBinding:
+            return .call(name: name, args: resArgs)
+        case .module:
+            throw LilaCompileError.moduleUsedAsValue(name)
+        case .declaration(let decl):
+            return .call(name: decl.canonicalName, args: resArgs)
+        case .unionVariants(var unionNames):
+            appendBuiltinUnionVariantCandidates(for: name, to: &unionNames)
+            if unionNames.count == 1 {
+                return .methodCall(target: .variable(unionNames[0]), method: name, args: resArgs)
+            }
+            return .variantCandidates(unionNames: unionNames, variant: name, args: resArgs)
+        case .none:
+            return .call(name: name, args: resArgs)
+        }
+    }
+
+    private func resolveGenericCallExpr(
+        _ name: String,
+        typeArgs: [LilaType],
+        args: [LilaCallArg],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> LilaExpr {
+        let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        let resolvedName: String
+        if name.contains(".") {
+            resolvedName = try LilaModuleSystem.resolveDottedDeclName(
+                name.split(separator: ".").map(String.init),
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                asType: false,
+                ignoreValueLocals: false,
+                tree: tree,
+                openTracker: openTracker
+            )
+        } else {
+            switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
+            case .module:
+                throw LilaCompileError.moduleUsedAsValue(name)
+            case .declaration(let decl):
+                resolvedName = decl.canonicalName
+            case .localBinding, .unionVariants, .none:
+                resolvedName = name
+            }
+        }
+        return .genericCall(name: resolvedName, typeArgs: resTypeArgs, args: resArgs)
+    }
+
+    private func resolveMemberAccessExpr(
+        target: LilaExpr,
+        member: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> LilaExpr {
+        if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
+           let resolved = try resolveModulePrefixedExprChain(prefixChain + [member], in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
+            return buildMemberChainExpr(from: resolved.canonicalName, members: resolved.remaining[...])
+        }
+        return .memberAccess(
+            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+            member: member
+        )
+    }
+
+    private func resolveMethodCallExpr(
+        target: LilaExpr,
+        method: String,
+        args: [LilaCallArg],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> LilaExpr {
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
+           let resolved = try resolveModulePrefixedExprChain(prefixChain + [method], in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
+            guard let lastMember = resolved.remaining.last else {
+                return .call(name: resolved.canonicalName, args: resArgs)
+            }
+            let chainTarget = buildMemberChainExpr(from: resolved.canonicalName, members: resolved.remaining.dropLast())
+            return .methodCall(target: chainTarget, method: lastMember, args: resArgs)
+        }
+        return .methodCall(
+            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+            method: method,
+            args: resArgs
+        )
+    }
+
+    private func buildMemberChainExpr(from canonicalName: String, members: ArraySlice<String>) -> LilaExpr {
+        var current: LilaExpr = .variable(canonicalName)
+        for member in members {
+            current = .memberAccess(target: current, member: member)
+        }
+        return current
+    }
+
+    private func resolveCallArguments(
+        _ args: [LilaCallArg],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> [LilaCallArg] {
+        try args.map { arg in
+            LilaCallArg(
+                label: arg.label,
+                marker: arg.marker,
+                expr: try resolveExpr(arg.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            )
+        }
+    }
+
+    private func resolveTypeArguments(
+        _ typeArgs: [LilaType],
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope],
+        activeTypeParams: Set<String>
+    ) throws -> [LilaType] {
+        try typeArgs.map { typeArg in
+            try resolveType(typeArg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+        }
+    }
+
+    /// Best-effort lookup used only so open-usage tags are recorded for pattern
+    /// names that may refer to unqualified union variants. Ambiguity is ignored
+    /// intentionally because an unqualified pattern name may also be a binding.
+    private func recordPatternNameLookup(
+        _ name: String,
+        in moduleID: ModuleID,
+        openScopeID: OpenScopeID?,
+        localScopes: [LocalScope]
+    ) {
+        _ = try? LilaModuleSystem.lookupUnqualified(
+            name,
+            in: moduleID,
+            openScopeID: openScopeID,
+            localScopes: localScopes,
+            tree: tree,
+            openTracker: openTracker
+        )
+    }
+
     func resolvePattern(
         _ pattern: LilaPattern,
         in moduleID: ModuleID,
@@ -375,9 +479,7 @@ extension ModuleResolutionContext {
         case .intLiteral, .boolLiteral, .stringLiteral:
             return pattern
         case .identifier(let name):
-            if case .unionVariants = try? LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
-                // Unqualified zero-arity variant pattern; open usage recorded.
-            }
+            recordPatternNameLookup(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
             boundNames.insert(name)
             return .identifier(name)
         case .binding(let name):
@@ -391,9 +493,7 @@ extension ModuleResolutionContext {
             if let tn = rawTypeName {
                 resTypeName = try resolveNamedTypeOrTypespec(tn, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
             } else {
-                if case .unionVariants = try? LilaModuleSystem.lookupUnqualified(variantName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
-                    // Unqualified variant pattern; open usage recorded.
-                }
+                recordPatternNameLookup(variantName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
                 resTypeName = nil
             }
             let resSubs = try subs.map {

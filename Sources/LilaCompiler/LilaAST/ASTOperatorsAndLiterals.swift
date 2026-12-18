@@ -143,7 +143,10 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
         case .subtract: return .negate
         case .not: return .not
         case .bitNot: return .bitNot
-        default: return nil
+        case .add, .multiply, .divide, .intDivide, .intModulo, .concat,
+             .equal, .notEqual, .lessThan, .lessThanOrEqual, .greaterThan,
+             .greaterThanOrEqual, .bitAnd, .bitOr, .bitXor, .shl, .shr:
+            return nil
         }
     }
 
@@ -183,9 +186,13 @@ public enum LilaOperatorSymbol: String, Equatable, Hashable, Sendable {
 
 /// Shared parsing helpers for decimal, binary (`0b`), octal (`0o`), hexadecimal (`0x`), and underscore-separated numeric literals.
 public enum LilaNumericLiteralParser {
-    private static func splitSignAndRadix(_ raw: String) -> (isNeg: Bool, radix: Int, digits: String)? {
+    private static func strippingUnderscores(_ raw: String) -> String? {
         let cleaned = raw.filter { $0 != "_" }
-        guard !cleaned.isEmpty else { return nil }
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func splitSignAndRadix(_ raw: String) -> (isNeg: Bool, radix: Int, digits: String)? {
+        guard let cleaned = strippingUnderscores(raw) else { return nil }
         var body = Substring(cleaned)
         var isNeg = false
         if body.first == "-" {
@@ -222,14 +229,12 @@ public enum LilaNumericLiteralParser {
     }
 
     public static func parseDouble(_ raw: String) -> Double? {
-        let cleaned = raw.filter { $0 != "_" }
-        guard !cleaned.isEmpty else { return nil }
+        guard let cleaned = strippingUnderscores(raw) else { return nil }
         return Double(cleaned)
     }
 
     public static func parseFloat(_ raw: String) -> Float? {
-        let cleaned = raw.filter { $0 != "_" }
-        guard !cleaned.isEmpty else { return nil }
+        guard let cleaned = strippingUnderscores(raw) else { return nil }
         return Float(cleaned)
     }
 }
@@ -244,18 +249,12 @@ public enum LilaIntegerOps {
     }
 
     public static func logicalLeftShift<T: FixedWidthInteger>(_ lhs: T, by shift: Int) -> T {
-        if let v = lhs as? Int8 { return Int8(bitPattern: UInt8(bitPattern: v) &<< shift) as! T }
-        if let v = lhs as? Int16 { return Int16(bitPattern: UInt16(bitPattern: v) &<< shift) as! T }
-        if let v = lhs as? Int32 { return Int32(bitPattern: UInt32(bitPattern: v) &<< shift) as! T }
-        if let v = lhs as? Int64 { return Int64(bitPattern: UInt64(bitPattern: v) &<< shift) as! T }
-        return lhs &<< shift
+        lhs &<< shift
     }
 
     public static func logicalRightShift<T: FixedWidthInteger>(_ lhs: T, by shift: Int) -> T {
-        if let v = lhs as? Int8 { return Int8(bitPattern: UInt8(bitPattern: v) &>> shift) as! T }
-        if let v = lhs as? Int16 { return Int16(bitPattern: UInt16(bitPattern: v) &>> shift) as! T }
-        if let v = lhs as? Int32 { return Int32(bitPattern: UInt32(bitPattern: v) &>> shift) as! T }
-        if let v = lhs as? Int64 { return Int64(bitPattern: UInt64(bitPattern: v) &>> shift) as! T }
-        return lhs &>> shift
+        // Reinterpret the bit pattern in the unsigned Magnitude type so signed
+        // right shifts zero-fill instead of sign-extending.
+        T(truncatingIfNeeded: T.Magnitude(truncatingIfNeeded: lhs) &>> shift)
     }
 }

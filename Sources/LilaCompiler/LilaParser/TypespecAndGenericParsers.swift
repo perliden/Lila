@@ -8,7 +8,7 @@ import Parsing
 // MARK: - Typespecs & Generics Parsers
 
 /// `[Module.]Name [<TypeArgs>]`
-struct TypespecRefParser: Parser {
+private struct TypespecRefParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaTypespecRef {
         try Spaces().parse(&input)
         var segments = [try Name(role: "typespec name").parse(&input)]
@@ -113,10 +113,9 @@ struct GenericParamListParser: Parser {
                 role: isComptime ? "compile-time parameter name" : "type parameter name",
                 disallowContextualTypeKeywords: !isComptime
             ).parse(&cursor)
-            guard !seen.contains(name) else {
+            guard seen.insert(name).inserted else {
                 throw LilaSyntaxError("duplicate type parameter '\(name)'", at: namePos)
             }
-            seen.insert(name)
 
             try Spaces(includesLineBreaks: true).parse(&cursor)
             if isComptime {
@@ -147,7 +146,7 @@ struct GenericParamListParser: Parser {
 }
 
 /// Parses `object { ... }` behavioral typespec body requirements.
-struct TypespecBodyParser: Parser {
+private struct TypespecBodyParser: Parser {
     func parse(_ input: inout Substring) throws -> [LilaTypespecMember] {
         try Spaces().parse(&input)
         try Keyword("object").parse(&input)
@@ -166,20 +165,7 @@ struct TypespecBodyParser: Parser {
                 try Spaces().parse(&input)
             }
 
-            if let (firstWord, rest) = LilaLexicon.peekWord(input),
-               firstWord == "public" || firstWord == "private" || firstWord == "fileprivate" || firstWord == "isolated" {
-                if firstWord == "private" {
-                    throw LilaSyntaxError("typespec requirements cannot be marked 'private'", at: input)
-                }
-                if firstWord == "fileprivate" {
-                    throw LilaSyntaxError("typespec requirements cannot be marked 'fileprivate'", at: input)
-                }
-                if firstWord == "isolated" {
-                    throw LilaSyntaxError("typespec requirements cannot be marked 'isolated'", at: input)
-                }
-                input = rest
-                try Spaces().parse(&input)
-            }
+            try parseRequirementVisibility(&input)
 
             guard let memberFirst = input.first, LilaLexicon.isIdentifierStart(memberFirst) else {
                 throw LilaSyntaxError(
@@ -190,129 +176,31 @@ struct TypespecBodyParser: Parser {
             var kwProbe = input
             let kw = try Word().parse(&kwProbe)
 
+            let member: LilaTypespecMember
             switch kw {
             case "type":
-                if !memberAnnotations.isEmpty {
-                    throw LilaSyntaxError("annotations cannot be applied to associated type requirements", at: input)
-                }
-                input = kwProbe
-                try Spaces().parse(&input)
-                let pos = input
-                let assocName = try Name(role: "associated type name", disallowContextualTypeKeywords: true).parse(&input)
-                guard !seenNames.contains(assocName) else {
-                    throw LilaSyntaxError("duplicate requirement '\(assocName)' in typespec", at: pos)
-                }
-                seenNames.insert(assocName)
-
-                var constraint: LilaTypespecExpr? = nil
-                var colonProbe = input
-                try Spaces(includesLineBreaks: false).parse(&colonProbe)
-                if colonProbe.first == ":" && !colonProbe.hasPrefix(":=") {
-                    colonProbe = colonProbe.dropFirst()
-                    try Spaces(includesLineBreaks: false).parse(&colonProbe)
-                    constraint = try TypespecExprParser(multiline: false).parse(&colonProbe)
-                    input = colonProbe
-                }
-                members.append(.associatedType(name: assocName, constraint: constraint))
-
-            case "let", "var":
-                if !memberAnnotations.isEmpty {
-                    throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
-                }
-                let isMutable = (kw == "var")
-                input = kwProbe
-                try Spaces().parse(&input)
-                let pos = input
-                let fieldName = try Name(role: "field name").parse(&input)
-                guard !seenNames.contains(fieldName) else {
-                    throw LilaSyntaxError("duplicate requirement '\(fieldName)' in typespec", at: pos)
-                }
-                seenNames.insert(fieldName)
-                try Spaces().parse(&input)
-                try Symbol(":").parse(&input)
-                try Spaces().parse(&input)
-                let fieldType = try TypeAnnotation().parse(&input)
-
-                var defaultProbe = input
-                try Spaces(includesLineBreaks: false).parse(&defaultProbe)
-                if defaultProbe.hasPrefix(":=") {
-                    throw LilaSyntaxError("typespec field requirement cannot have a default value", at: defaultProbe)
-                }
-                members.append(.field(isMutable: isMutable, name: fieldName, type: fieldType))
-
-            case "mutating", "fn":
-                var isMutating = false
-                if kw == "mutating" {
-                    isMutating = true
-                    input = kwProbe
-                    try Spaces().parse(&input)
-                    if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
-                        throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
-                    }
-                    try Keyword("fn").parse(&input)
-                } else {
-                    input = kwProbe
-                }
-                try Spaces().parse(&input)
-                let pos = input
-                if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
-                    throw LilaSyntaxError("'init' cannot be declared in a typespec", at: pos)
-                }
-                let methodName = try Name(role: "method name").parse(&input)
-                guard !seenNames.contains(methodName) else {
-                    throw LilaSyntaxError("duplicate requirement '\(methodName)' in typespec", at: pos)
-                }
-                seenNames.insert(methodName)
-                let params = try ParamListParser().parse(&input)
-                let returnType = try parseOptionalReturnType(&input)
-                var bodyProbe = input
-                try Spaces(includesLineBreaks: false).parse(&bodyProbe)
-                if bodyProbe.first == LilaLexicon.blockOpen {
-                    throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
-                }
-                members.append(.method(
-                    annotations: memberAnnotations,
-                    isMutating: isMutating,
-                    name: methodName,
-                    params: params,
-                    returnType: returnType
-                ))
-
-            case "operator":
-                input = kwProbe
-                let opPos = input
-                let op = try OperatorSymbolParser().parse(&input)
-                let params = try ParamListParser().parse(&input)
-                try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
-                let key = ParserOperatorKey(op: op, arity: params.count)
-                guard !seenOperators.contains(key) else {
-                    throw LilaSyntaxError("duplicate operator requirement '\(op.rawValue)' in typespec", at: opPos)
-                }
-                seenOperators.insert(key)
-
-                let returnType = try parseRequiredOperatorReturnType(
-                    &input,
-                    missingArrowMessage: "expected '->' and return type in operator requirement"
+                member = try parseAssociatedTypeRequirement(
+                    &input, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
                 )
-
-                var bodyProbe = input
-                try Spaces(includesLineBreaks: false).parse(&bodyProbe)
-                if bodyProbe.first == LilaLexicon.blockOpen {
-                    throw LilaSyntaxError("typespec operator requirement cannot have a body", at: bodyProbe)
-                }
-                members.append(.operatorReq(
-                    annotations: memberAnnotations,
-                    op: op,
-                    params: params,
-                    returnType: returnType
-                ))
-
+            case "let", "var":
+                member = try parseFieldRequirement(
+                    &input, keyword: kw, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                )
+            case "mutating", "fn":
+                member = try parseMethodRequirement(
+                    &input, keyword: kw, kwProbe: kwProbe, annotations: memberAnnotations, seenNames: &seenNames
+                )
+            case "operator":
+                member = try parseOperatorRequirement(
+                    &input, kwProbe: kwProbe, annotations: memberAnnotations, seenOperators: &seenOperators
+                )
             default:
                 throw LilaSyntaxError(
                     "expected typespec requirement ('type', 'let', 'var', 'fn', 'mutating fn', or 'operator'), found '\(kw)'",
                     at: input
                 )
             }
+            members.append(member)
 
             let separators = try StatementSeparators().parse(&input)
             if isAtBlockClose(input) { break }
@@ -323,6 +211,176 @@ struct TypespecBodyParser: Parser {
 
         try BlockClose().parse(&input)
         return members
+    }
+
+    /// Consumes an allowed `public` modifier and rejects visibilities that
+    /// cannot appear on typespec requirements.
+    private func parseRequirementVisibility(_ input: inout Substring) throws {
+        guard let (modifier, rest) = LilaLexicon.peekWord(input) else { return }
+        switch modifier {
+        case "public":
+            input = rest
+            try Spaces().parse(&input)
+        case "private", "fileprivate", "isolated":
+            throw LilaSyntaxError("typespec requirements cannot be marked '\(modifier)'", at: input)
+        default:
+            break
+        }
+    }
+
+    /// Parses a requirement name and rejects duplicates across associated types,
+    /// fields, and methods (all of which share `seenNames`).
+    private func parseUniqueRequirementName(
+        _ input: inout Substring,
+        role: String,
+        disallowContextualTypeKeywords: Bool = false,
+        seenNames: inout Set<String>
+    ) throws -> String {
+        let pos = input
+        let name = try Name(
+            role: role,
+            disallowContextualTypeKeywords: disallowContextualTypeKeywords
+        ).parse(&input)
+        guard seenNames.insert(name).inserted else {
+            throw LilaSyntaxError("duplicate requirement '\(name)' in typespec", at: pos)
+        }
+        return name
+    }
+
+    private func parseAssociatedTypeRequirement(
+        _ input: inout Substring,
+        kwProbe: Substring,
+        annotations: LilaAnnotations,
+        seenNames: inout Set<String>
+    ) throws -> LilaTypespecMember {
+        if !annotations.isEmpty {
+            throw LilaSyntaxError("annotations cannot be applied to associated type requirements", at: input)
+        }
+        input = kwProbe
+        try Spaces().parse(&input)
+        let assocName = try parseUniqueRequirementName(
+            &input,
+            role: "associated type name",
+            disallowContextualTypeKeywords: true,
+            seenNames: &seenNames
+        )
+
+        var constraint: LilaTypespecExpr? = nil
+        var colonProbe = input
+        try Spaces(includesLineBreaks: false).parse(&colonProbe)
+        if colonProbe.first == ":" && !colonProbe.hasPrefix(":=") {
+            colonProbe = colonProbe.dropFirst()
+            try Spaces(includesLineBreaks: false).parse(&colonProbe)
+            constraint = try TypespecExprParser(multiline: false).parse(&colonProbe)
+            input = colonProbe
+        }
+        return .associatedType(name: assocName, constraint: constraint)
+    }
+
+    private func parseFieldRequirement(
+        _ input: inout Substring,
+        keyword: String,
+        kwProbe: Substring,
+        annotations: LilaAnnotations,
+        seenNames: inout Set<String>
+    ) throws -> LilaTypespecMember {
+        if !annotations.isEmpty {
+            throw LilaSyntaxError("annotations cannot be applied to field requirements", at: input)
+        }
+        let isMutable = (keyword == "var")
+        input = kwProbe
+        try Spaces().parse(&input)
+        let fieldName = try parseUniqueRequirementName(
+            &input, role: "field name", seenNames: &seenNames
+        )
+        try Spaces().parse(&input)
+        try Symbol(":").parse(&input)
+        try Spaces().parse(&input)
+        let fieldType = try TypeAnnotation().parse(&input)
+
+        var defaultProbe = input
+        try Spaces(includesLineBreaks: false).parse(&defaultProbe)
+        if defaultProbe.hasPrefix(":=") {
+            throw LilaSyntaxError("typespec field requirement cannot have a default value", at: defaultProbe)
+        }
+        return .field(isMutable: isMutable, name: fieldName, type: fieldType)
+    }
+
+    private func parseMethodRequirement(
+        _ input: inout Substring,
+        keyword: String,
+        kwProbe: Substring,
+        annotations: LilaAnnotations,
+        seenNames: inout Set<String>
+    ) throws -> LilaTypespecMember {
+        var isMutating = false
+        if keyword == "mutating" {
+            isMutating = true
+            input = kwProbe
+            try Spaces().parse(&input)
+            if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "operator" {
+                throw LilaSyntaxError("'operator' cannot be marked 'mutating'", at: input)
+            }
+            try Keyword("fn").parse(&input)
+        } else {
+            input = kwProbe
+        }
+        try Spaces().parse(&input)
+        let pos = input
+        if let (nextWord, _) = LilaLexicon.peekWord(input), nextWord == "init" {
+            throw LilaSyntaxError("'init' cannot be declared in a typespec", at: pos)
+        }
+        let methodName = try parseUniqueRequirementName(
+            &input, role: "method name", seenNames: &seenNames
+        )
+        let params = try ParamListParser().parse(&input)
+        let returnType = try parseOptionalReturnType(&input)
+        var bodyProbe = input
+        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
+        if bodyProbe.first == LilaLexicon.blockOpen {
+            throw LilaSyntaxError("typespec method requirement cannot have a body", at: bodyProbe)
+        }
+        return .method(
+            annotations: annotations,
+            isMutating: isMutating,
+            name: methodName,
+            params: params,
+            returnType: returnType
+        )
+    }
+
+    private func parseOperatorRequirement(
+        _ input: inout Substring,
+        kwProbe: Substring,
+        annotations: LilaAnnotations,
+        seenOperators: inout Set<ParserOperatorKey>
+    ) throws -> LilaTypespecMember {
+        input = kwProbe
+        let opPos = input
+        let op = try OperatorSymbolParser().parse(&input)
+        let params = try ParamListParser().parse(&input)
+        try validateOperatorSignature(op: op, paramCount: params.count, at: opPos)
+        let key = ParserOperatorKey(op: op, arity: params.count)
+        guard seenOperators.insert(key).inserted else {
+            throw LilaSyntaxError("duplicate operator requirement '\(op.rawValue)' in typespec", at: opPos)
+        }
+
+        let returnType = try parseRequiredOperatorReturnType(
+            &input,
+            missingArrowMessage: "expected '->' and return type in operator requirement"
+        )
+
+        var bodyProbe = input
+        try Spaces(includesLineBreaks: false).parse(&bodyProbe)
+        if bodyProbe.first == LilaLexicon.blockOpen {
+            throw LilaSyntaxError("typespec operator requirement cannot have a body", at: bodyProbe)
+        }
+        return .operatorReq(
+            annotations: annotations,
+            op: op,
+            params: params,
+            returnType: returnType
+        )
     }
 }
 
@@ -350,40 +408,52 @@ struct TypespecExprParser: Parser {
     }
 
     private func parseUnion(_ input: inout Substring) throws -> LilaTypespecExpr {
-        var lhs = try parseIntersection(&input)
-        while true {
-            var probe = input
-            try Spaces(includesLineBreaks: multiline).parse(&probe)
-            if probe.hasPrefix("||") {
-                throw LilaSyntaxError("use '|' for typespec union, not '||'", at: probe)
-            }
-            guard probe.first == "|" else {
-                return lhs
-            }
-            probe = probe.dropFirst()
-            try Spaces(includesLineBreaks: true).parse(&probe)
-            let rhs = try parseIntersection(&probe)
-            input = probe
-            lhs = .union(lhs, rhs)
-        }
+        try parseBinaryChain(
+            &input,
+            single: "|",
+            doubled: "||",
+            doubledError: "use '|' for typespec union, not '||'",
+            parseOperand: parseIntersection,
+            combine: { .union($0, $1) }
+        )
     }
 
     private func parseIntersection(_ input: inout Substring) throws -> LilaTypespecExpr {
-        var lhs = try parsePrimary(&input)
+        try parseBinaryChain(
+            &input,
+            single: "&",
+            doubled: "&&",
+            doubledError: "use '&' for typespec intersection, not '&&'",
+            parseOperand: parsePrimary,
+            combine: { .intersection($0, $1) }
+        )
+    }
+
+    /// Parses a left-associative chain of `single` operators, rejecting `doubled`
+    /// (which belongs to value-expression syntax) with a dedicated diagnostic.
+    private func parseBinaryChain(
+        _ input: inout Substring,
+        single: Character,
+        doubled: String,
+        doubledError: String,
+        parseOperand: (inout Substring) throws -> LilaTypespecExpr,
+        combine: (LilaTypespecExpr, LilaTypespecExpr) -> LilaTypespecExpr
+    ) throws -> LilaTypespecExpr {
+        var lhs = try parseOperand(&input)
         while true {
             var probe = input
             try Spaces(includesLineBreaks: multiline).parse(&probe)
-            if probe.hasPrefix("&&") {
-                throw LilaSyntaxError("use '&' for typespec intersection, not '&&'", at: probe)
+            if probe.hasPrefix(doubled) {
+                throw LilaSyntaxError(doubledError, at: probe)
             }
-            guard probe.first == "&" else {
+            guard probe.first == single else {
                 return lhs
             }
             probe = probe.dropFirst()
             try Spaces(includesLineBreaks: true).parse(&probe)
-            let rhs = try parsePrimary(&probe)
+            let rhs = try parseOperand(&probe)
             input = probe
-            lhs = .intersection(lhs, rhs)
+            lhs = combine(lhs, rhs)
         }
     }
 
@@ -404,4 +474,3 @@ struct TypespecExprParser: Parser {
         return .named(name: ref.name, typeArgs: ref.typeArgs)
     }
 }
-

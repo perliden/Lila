@@ -92,6 +92,8 @@ extension LilaTypeChecker {
     }
 
     struct RawScopeDecls {
+        // `*Order` arrays mirror insertion into the dictionaries; passes that emit diagnostics
+        // or monomorphizations iterate these arrays because dictionaries have no stable order.
         var typespecs: [String: RawTypespecDecl] = [:]
         var structs: [String: RawStructDecl] = [:]
         var unions: [String: RawUnionDecl] = [:]
@@ -146,7 +148,11 @@ extension LilaTypeChecker {
                 case .typespecDecl, .structDecl, .unionDecl, .objectDecl, .funcDecl,
                      .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl:
                     return true
-                default:
+                case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+                     .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+                     .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+                     .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+                     .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
                     return false
                 }
             }
@@ -169,23 +175,16 @@ extension LilaTypeChecker {
         let scopeIdx = ctx.program.env.scopes.count - 1
         var loweredStatements: [LilaStmt] = []
         for stmt in statements {
-            if let lowered = try checkStatement(stmt, ctx: &ctx) {
-                if let pendingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx), !pendingMonos.isEmpty {
-                    loweredStatements.append(contentsOf: pendingMonos)
-                }
-                if !ctx.emittedStatementWhereStmts.isEmpty {
-                    loweredStatements.append(contentsOf: ctx.emittedStatementWhereStmts)
-                    ctx.emittedStatementWhereStmts.removeAll(keepingCapacity: true)
-                }
+            let lowered = try checkStatement(stmt, ctx: &ctx)
+            if let pendingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx), !pendingMonos.isEmpty {
+                loweredStatements.append(contentsOf: pendingMonos)
+            }
+            if !ctx.emittedStatementWhereStmts.isEmpty {
+                loweredStatements.append(contentsOf: ctx.emittedStatementWhereStmts)
+                ctx.emittedStatementWhereStmts.removeAll(keepingCapacity: true)
+            }
+            if let lowered {
                 loweredStatements.append(lowered)
-            } else {
-                if let pendingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx), !pendingMonos.isEmpty {
-                    loweredStatements.append(contentsOf: pendingMonos)
-                }
-                if !ctx.emittedStatementWhereStmts.isEmpty {
-                    loweredStatements.append(contentsOf: ctx.emittedStatementWhereStmts)
-                    ctx.emittedStatementWhereStmts.removeAll(keepingCapacity: true)
-                }
             }
         }
         let remainingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx) ?? []
@@ -202,10 +201,266 @@ extension LilaTypeChecker {
     ) throws -> [LilaStmt] {
         var mutableStatements = statements
         // Pass 1: Collect raw declarations in the current scope.
-        var raw = RawScopeDecls()
-        var declaredSymbols = Set<String>()
         let scopeIdx = ctx.program.env.scopes.count - 1
         let currentScope = ctx.program.env.scopes[scopeIdx]
+        let raw = try collectRawScopeDeclarations(statements, currentScope: currentScope)
+
+        // Pass 2: Resolve newtypes, aliases, aliasTypes, and typespecs with cycle detection.
+        let rawLookup = RawDeclLookup(raw: raw)
+
+        for tsName in raw.typespecOrder {
+            _ = try rawLookup.resolveSymbolName(tsName, originatingAlias: nil, ctx: ctx)
+        }
+        for ntName in raw.newtypeOrder {
+            _ = try rawLookup.resolveSymbolName(ntName, originatingAlias: nil, ctx: ctx)
+        }
+        for aliasName in raw.aliasOrder {
+            _ = try rawLookup.resolveSymbolName(aliasName, originatingAlias: aliasName, ctx: ctx)
+        }
+        for aliasTypeName in raw.aliasTypeOrder {
+            _ = try rawLookup.resolveSymbolName(aliasTypeName, originatingAlias: aliasTypeName, ctx: ctx)
+        }
+        for gaName in raw.genericAliasOrder {
+            _ = try rawLookup.resolveRawGenericAlias(gaName, ctx: ctx)
+        }
+
+        // Commit resolved typespecs, newtypes, and aliases into current scope before Pass 3.
+        var introducedLocalTypespec = !rawLookup.resolvedTypespecs.isEmpty
+        for (name, tsDef) in rawLookup.resolvedTypespecs {
+            ctx.program.env.scopes[scopeIdx].typespecs[name] = tsDef
+        }
+        for (name, ntDef) in rawLookup.resolvedNewtypes {
+            ctx.program.env.scopes[scopeIdx].newtypes[name] = ntDef
+        }
+        for (name, gaDef) in rawLookup.resolvedGenericAliases {
+            ctx.program.env.scopes[scopeIdx].genericAliases[name] = gaDef
+        }
+        let savedDeferFunctionConstants = ctx.program.deferFunctionConstants
+        let savedDidDeferInstantiation = ctx.program.didDeferInstantiation
+        defer {
+            ctx.program.deferFunctionConstants = savedDeferFunctionConstants
+            ctx.program.didDeferInstantiation = savedDidDeferInstantiation
+            if !isTopLevelProgram && !isInteractiveRoot && introducedLocalTypespec {
+                ctx.program.capabilitiesCache.clear()
+            }
+        }
+        ctx.program.deferFunctionConstants = true
+        ctx.program.didDeferInstantiation = false
+        var pendingLocalFunctionAliases: [(aliasName: String, targetName: String)] = []
+        for aliasName in raw.aliasOrder {
+            guard let resolved = rawLookup.resolvedAliases[aliasName] else { continue }
+            switch resolved {
+            case .type(let resolvedType):
+                ctx.program.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
+            case .typespec(let resolvedSpec):
+                ctx.program.env.scopes[scopeIdx].typespecAliases[aliasName] = resolvedSpec
+                introducedLocalTypespec = true
+            case .localRawFunction(let targetName):
+                pendingLocalFunctionAliases.append((aliasName, targetName))
+            case .existingFunction(let sig):
+                ctx.program.env.scopes[scopeIdx].functionAliases[aliasName] = sig
+            case .pendingGenericFunctionAlias(let targetName):
+                if let pending = rawLookup.pendingGenericFunctionAliases[targetName] {
+                    rawLookup.pendingGenericFunctionAliases[aliasName] = PendingGenericFunctionAlias(
+                        name: aliasName,
+                        aliasTypeParams: pending.aliasTypeParams,
+                        target: pending.target,
+                        targetTypeArgs: pending.targetTypeArgs
+                    )
+                }
+            case .existingGenericFunctionAlias(let gfa):
+                let canonicalAliasName = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
+                    ? ctx.program.env.freshCanonicalName(for: aliasName)
+                    : aliasName
+                ctx.program.env.scopes[scopeIdx].genericFunctionAliases[aliasName] = CheckedGenericFunctionAlias(
+                    name: aliasName,
+                    canonicalName: canonicalAliasName,
+                    aliasTypeParams: gfa.aliasTypeParams,
+                    targetFunction: gfa.targetFunction,
+                    targetTypeArgs: gfa.targetTypeArgs
+                )
+            }
+        }
+        if introducedLocalTypespec {
+            // Clear entries computed before the new typespec/alias entries were visible;
+            // local scopes clear again on exit so capabilities tied to them do not leak outward.
+            ctx.program.capabilitiesCache.clear()
+        }
+        for (aliasName, resolvedType) in rawLookup.resolvedAliasTypes {
+            ctx.program.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
+        }
+
+        // Pass 3.1: Resolve struct headers.
+        for structName in raw.structOrder {
+            guard let rawStruct = raw.structs[structName] else {
+                throw LilaCompileError.invalidControlFlow("missing raw struct declaration '\(structName)'")
+            }
+            let resolvedTypeParams = try rawLookup.resolveTypeParams(rawStruct.typeParams, ctx: ctx)
+            let (resolvedFields, resolvedConformances) = try ctx.withSavedState { ctx -> ([LilaStructField], [LilaTypespecRef]) in
+                if ctx.program.env.stdlibCanonicalNames.contains(structName) {
+                    ctx.callable.isInsideStdlib = true
+                }
+                ctx.bindTypeParams(resolvedTypeParams)
+                let selfType: LilaType = resolvedTypeParams.isEmpty
+                    ? .custom(structName)
+                    : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
+                ctx.callable.selfType = selfType
+
+                var seenFields = Set<String>()
+                let fields = try rawStruct.fields.map { field in
+                    if seenFields.contains(field.name) {
+                        throw LilaCompileError.duplicateMember(type: structName, member: field.name)
+                    }
+                    seenFields.insert(field.name)
+                    let t = try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: false, ctx: ctx)
+                    if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                        throw LilaCompileError.voidVariable(field.name)
+                    }
+                    try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "struct field '\(structName).\(field.name)'")
+                    return LilaStructField(name: field.name, type: t)
+                }
+                let conformances = try rawLookup.resolveConformances(rawStruct.conformances, allowSelf: true, ctx: ctx)
+                return (fields, conformances)
+            }
+
+            ctx.program.env.scopes[scopeIdx].structs[structName] = CheckedStructDef(
+                isLocal: rawStruct.isLocal,
+                name: structName,
+                typeParams: resolvedTypeParams,
+                conformances: resolvedConformances,
+                fields: resolvedFields,
+                deinitBody: rawStruct.deinitBody,
+                definingScopeDepth: scopeIdx,
+                isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+            )
+        }
+
+        // Pass 3.1b: Resolve union headers (associated types -> variants -> methods -> operators -> conformances).
+        for unionName in raw.unionOrder {
+            guard let rawUnion = raw.unions[unionName] else {
+                throw LilaCompileError.invalidControlFlow("missing raw union declaration '\(unionName)'")
+            }
+            try resolveUnionHeader(
+                unionName: unionName,
+                rawUnion: rawUnion,
+                rawLookup: rawLookup,
+                scopeIdx: scopeIdx,
+                ctx: &ctx
+            )
+        }
+
+        // Pass 3.2: Resolve object headers (associated types -> fields -> init -> methods -> operators -> conformances).
+        for objectName in raw.objectOrder {
+            guard let rawObj = raw.objects[objectName] else {
+                throw LilaCompileError.invalidControlFlow("missing raw object declaration '\(objectName)'")
+            }
+            try resolveObjectHeader(
+                objectName: objectName,
+                rawObj: rawObj,
+                rawLookup: rawLookup,
+                scopeIdx: scopeIdx,
+                ctx: &ctx
+            )
+        }
+
+        // Pass 3.2b: Reject directly or mutually recursive non-union value types (structs/objects/newtypes).
+        try validateValueTypeAcyclicity(raw: raw, scopeIdx: scopeIdx, ctx: &ctx)
+
+        // Pass 3.2c: Reject recursive unions that declare `<local? T>` or carry local payloads.
+        for unionName in raw.unionOrder {
+            if let u = ctx.program.env.scopes[scopeIdx].unions[unionName],
+               isUnionRecursive(unionName, env: ctx.program.env) {
+                if let localTP = u.typeParams.first(where: \.allowsLocal) {
+                    throw LilaCompileError.pointerError(
+                        "recursive union '\(unionName)' cannot declare '<local? \(localTP.name)>' type parameter; recursive unions require heap indirection"
+                    )
+                }
+                for v in u.variants {
+                    for f in v.fields {
+                        if containsLocalType(f.type, env: ctx.program.env) {
+                            throw LilaCompileError.pointerError(
+                                "recursive union '\(unionName)' cannot contain local type '\(f.type.descriptionName)' in variant '\(v.name).\(f.name)'"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 3.3: Resolve newtype conformances.
+        for ntName in raw.newtypeOrder {
+            guard let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] else { continue }
+            try ctx.withSavedState { ctx in
+                ctx.callable.selfType = .custom(ntName)
+                let resolvedConformances = try rawLookup.resolveConformances(nt.conformances, allowSelf: true, ctx: ctx)
+                ctx.program.env.scopes[scopeIdx].newtypes[ntName] = CheckedNewtypeDef(
+                    name: nt.name,
+                    immediateUnderlying: nt.immediateUnderlying,
+                    baseRuntimeType: nt.baseRuntimeType,
+                    conformances: resolvedConformances
+                )
+            }
+        }
+
+        // Pass 3.5: Validate generic type applications across typespecs/aliases/newtypes/structs/objects,
+        // and verify ALL typespec conformances.
+        try validateResolvedTypeDeclarations(
+            raw: raw,
+            rawLookup: rawLookup,
+            scopeIdx: scopeIdx,
+            ctx: &ctx
+        )
+
+        // Pass 3.6: Resolve function signatures.
+        try resolveFunctionSignatures(
+            raw: raw,
+            rawLookup: rawLookup,
+            scopeIdx: scopeIdx,
+            ctx: &ctx
+        )
+
+        // Pass 3.7: Resolve local function aliases and generic function aliases.
+        try commitPendingFunctionAliases(
+            raw: raw,
+            pendingLocalFunctionAliases: pendingLocalFunctionAliases,
+            rawLookup: rawLookup,
+            scopeIdx: scopeIdx,
+            ctx: &ctx
+        )
+        // All local function signatures are committed; stop deferring function-constant instantiation.
+        ctx.program.deferFunctionConstants = savedDeferFunctionConstants
+        try finalizeGenericFunctionAliasComptimeArgs(raw: raw, scopeIdx: scopeIdx, ctx: &ctx)
+        if ctx.program.didDeferInstantiation {
+            ctx.program.didDeferInstantiation = false
+            // Function constants are now resolvable; complete any instantiation postponed above.
+            try retryDeferredInstantiations(raw: raw, rawLookup: rawLookup, scopeIdx: scopeIdx, ctx: &ctx)
+        }
+
+        if let afterPass3_7 {
+            try afterPass3_7(&mutableStatements, &ctx)
+        }
+        if stopAfterSignatures {
+            return []
+        }
+
+        // Pass 4: Type-check and lower statements.
+        if isTopLevelProgram {
+            return try lowerTopLevelStatements(mutableStatements, scopeIdx: scopeIdx, ctx: &ctx)
+        }
+        return try lowerNestedStatements(
+            mutableStatements,
+            scopeIdx: scopeIdx,
+            isInteractiveRoot: isInteractiveRoot,
+            ctx: &ctx
+        )
+    }
+
+    private static func collectRawScopeDeclarations(
+        _ statements: [LilaStmt],
+        currentScope: LilaTypeScope
+    ) throws -> RawScopeDecls {
+        var raw = RawScopeDecls()
+        var declaredSymbols = Set<String>()
 
         func registerSymbol(_ name: String) throws {
             if LilaType.builtInTypeNames.contains(name) {
@@ -312,720 +567,754 @@ extension LilaTypeChecker {
                 raw.genericAliasOrder.append(name)
 
             case .letDecl(_, let name, _, _), .varDecl(let name, _, _):
+                // Duplicate variable-vs-variable bindings are left to Pass 4 (`duplicateVariable`);
+                // this pass only rejects collisions with declarations in the same list or scope.
                 if declaredSymbols.contains(name) || currentScope.hasDeclarationNamed(name) {
                     throw LilaCompileError.duplicateDeclaration(name)
                 }
                 raw.varNames.insert(name)
 
-            default:
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+                 .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
+                 .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt, .returnStmt,
+                 .block, .matchStmt, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
                 break
             }
         }
+        return raw
+    }
 
-        // Pass 2: Resolve newtypes, aliases, aliasTypes, and typespecs with cycle detection.
-        let rawLookup = RawDeclLookup(raw: raw)
+    private static func resolveMemberParam(
+        _ param: LilaParam,
+        seenParams: inout Set<String>,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        contextDesc: String,
+        includeMutable: Bool,
+        ctx: CheckContext
+    ) throws -> LilaParam {
+        if seenParams.contains(param.name) {
+            throw LilaCompileError.duplicateParameter(param.name)
+        }
+        seenParams.insert(param.name)
+        let t = try substituteType(
+            try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: true, ctx: ctx),
+            map: [:],
+            selfType: selfType,
+            ctx: ctx
+        )
+        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+            throw LilaCompileError.voidVariable(param.name)
+        }
+        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: contextDesc)
+        return LilaParam(
+            name: param.name,
+            type: t,
+            isTake: param.isTake,
+            isMutable: includeMutable && param.isMutable
+        )
+    }
 
-        for tsName in raw.typespecOrder {
-            _ = try rawLookup.resolveSymbolName(tsName, originatingAlias: nil, ctx: ctx)
-        }
-        for ntName in raw.newtypeOrder {
-            _ = try rawLookup.resolveSymbolName(ntName, originatingAlias: nil, ctx: ctx)
-        }
-        for aliasName in raw.aliasOrder {
-            _ = try rawLookup.resolveSymbolName(aliasName, originatingAlias: aliasName, ctx: ctx)
-        }
-        for aliasTypeName in raw.aliasTypeOrder {
-            _ = try rawLookup.resolveSymbolName(aliasTypeName, originatingAlias: aliasTypeName, ctx: ctx)
-        }
-        for gaName in raw.genericAliasOrder {
-            _ = try rawLookup.resolveRawGenericAlias(gaName, ctx: ctx)
-        }
-
-        // Commit resolved typespecs, newtypes, and aliases into current scope before Pass 3.
-        var introducedLocalTypespec = !rawLookup.resolvedTypespecs.isEmpty
-        for (name, tsDef) in rawLookup.resolvedTypespecs {
-            ctx.program.env.scopes[scopeIdx].typespecs[name] = tsDef
-        }
-        for (name, ntDef) in rawLookup.resolvedNewtypes {
-            ctx.program.env.scopes[scopeIdx].newtypes[name] = ntDef
-        }
-        for (name, gaDef) in rawLookup.resolvedGenericAliases {
-            ctx.program.env.scopes[scopeIdx].genericAliases[name] = gaDef
-        }
-        let savedDeferFunctionConstants = ctx.program.deferFunctionConstants
-        defer {
-            ctx.program.deferFunctionConstants = savedDeferFunctionConstants
-            if !isTopLevelProgram && !isInteractiveRoot && introducedLocalTypespec {
-                ctx.program.capabilitiesCache.clear()
+    private static func resolveAssociatedTypes(
+        _ bindings: [LilaAssociatedTypeBinding],
+        typeName: String,
+        rawLookup: RawDeclLookup,
+        ctx: inout CheckContext
+    ) throws -> [String: LilaType] {
+        var assocMap: [String: LilaType] = [:]
+        for binding in bindings {
+            if assocMap[binding.name] != nil {
+                throw LilaCompileError.duplicateMember(type: typeName, member: binding.name)
             }
-        }
-        ctx.program.deferFunctionConstants = true
-        ctx.program.didDeferInstantiation = false
-        var pendingLocalFunctionAliases: [(aliasName: String, targetName: String)] = []
-        for aliasName in raw.aliasOrder {
-            guard let resolved = rawLookup.resolvedAliases[aliasName] else { continue }
-            switch resolved {
-            case .type(let resolvedType):
-                ctx.program.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
-            case .typespec(let resolvedSpec):
-                ctx.program.env.scopes[scopeIdx].typespecAliases[aliasName] = resolvedSpec
-                introducedLocalTypespec = true
-            case .localRawFunction(let targetName):
-                pendingLocalFunctionAliases.append((aliasName, targetName))
-            case .existingFunction(let sig):
-                ctx.program.env.scopes[scopeIdx].functionAliases[aliasName] = sig
-            case .pendingGenericFunctionAlias(let targetName):
-                if let pending = rawLookup.pendingGenericFunctionAliases[targetName] {
-                    rawLookup.pendingGenericFunctionAliases[aliasName] = PendingGenericFunctionAlias(
-                        name: aliasName,
-                        aliasTypeParams: pending.aliasTypeParams,
-                        target: pending.target,
-                        targetTypeArgs: pending.targetTypeArgs
-                    )
-                }
-            case .existingGenericFunctionAlias(let gfa):
-                let canonicalAliasName = (ctx.program.env.currentDepth > 0 && ctx.whereCheckContext == nil)
-                    ? ctx.program.env.freshCanonicalName(for: aliasName)
-                    : aliasName
-                ctx.program.env.scopes[scopeIdx].genericFunctionAliases[aliasName] = CheckedGenericFunctionAlias(
-                    name: aliasName,
-                    canonicalName: canonicalAliasName,
-                    aliasTypeParams: gfa.aliasTypeParams,
-                    targetFunction: gfa.targetFunction,
-                    targetTypeArgs: gfa.targetTypeArgs
-                )
+            let resolvedAssoc = try rawLookup.resolveType(
+                binding.type,
+                typeParamNames: Set(ctx.callable.activeTypeParams.keys),
+                allowSelf: false,
+                ctx: ctx
+            )
+            if resolvedAssoc == .void || ctx.program.env.eraseToRuntimeType(resolvedAssoc) == .void {
+                throw LilaCompileError.voidVariable(binding.name)
             }
+            assocMap[binding.name] = resolvedAssoc
         }
-        if introducedLocalTypespec {
-            ctx.program.capabilitiesCache.clear()
-        }
-        for (aliasName, resolvedType) in rawLookup.resolvedAliasTypes {
-            ctx.program.env.scopes[scopeIdx].typeAliases[aliasName] = resolvedType
-        }
+        return assocMap
+    }
 
-        // Pass 3.1: Resolve struct headers.
-        for structName in raw.structOrder {
-            let rawStruct = raw.structs[structName]!
-            let resolvedTypeParams = try rawLookup.resolveTypeParams(rawStruct.typeParams, ctx: ctx)
-            let (resolvedFields, resolvedConformances) = try ctx.withSavedState { ctx -> ([LilaStructField], [LilaTypespecRef]) in
-                if ctx.program.env.stdlibCanonicalNames.contains(structName) {
-                    ctx.callable.isInsideStdlib = true
-                }
-                ctx.bindTypeParams(resolvedTypeParams)
-                let selfType: LilaType = resolvedTypeParams.isEmpty
-                    ? .custom(structName)
-                    : .generic(name: structName, args: resolvedTypeParams.map { .custom($0.name) })
-                ctx.callable.selfType = selfType
-
-                var seenFields = Set<String>()
-                let fields = try rawStruct.fields.map { field in
-                    if seenFields.contains(field.name) {
-                        throw LilaCompileError.duplicateMember(type: structName, member: field.name)
-                    }
-                    seenFields.insert(field.name)
-                    let t = try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: false, ctx: ctx)
-                    if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                        throw LilaCompileError.voidVariable(field.name)
-                    }
-                    try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "struct field '\(structName).\(field.name)'")
-                    return LilaStructField(name: field.name, type: t)
-                }
-                let conformances = try rawLookup.resolveConformances(rawStruct.conformances, allowSelf: true, ctx: ctx)
-                return (fields, conformances)
+    private static func resolveUnionHeader(
+        unionName: String,
+        rawUnion: RawUnionDecl,
+        rawLookup: RawDeclLookup,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
+        try validateAnnotations(rawUnion.annotations, context: "union '\(unionName)'")
+        let unionDefault = rawUnion.annotations.effectiveEffects(default: .outside)
+        let resolvedTypeParams = try rawLookup.resolveTypeParams(rawUnion.typeParams, ctx: ctx)
+        try ctx.withSavedState { ctx in
+            if ctx.program.env.stdlibCanonicalNames.contains(unionName) {
+                ctx.callable.isInsideStdlib = true
             }
+            ctx.bindTypeParams(resolvedTypeParams)
+            let selfType: LilaType = resolvedTypeParams.isEmpty
+                ? .custom(unionName)
+                : .generic(name: unionName, args: resolvedTypeParams.map { .custom($0.name) })
+            ctx.callable.selfType = selfType
 
-            ctx.program.env.scopes[scopeIdx].structs[structName] = CheckedStructDef(
-                isLocal: rawStruct.isLocal,
-                name: structName,
+            let assocMap = try resolveAssociatedTypes(
+                rawUnion.associatedTypes,
+                typeName: unionName,
+                rawLookup: rawLookup,
+                ctx: &ctx
+            )
+            ctx.callable.associatedTypes = assocMap
+            let resolvedVariants = try resolveUnionVariants(
+                rawUnion: rawUnion,
+                unionName: unionName,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                ctx: &ctx
+            )
+            let variantNames = Set(rawUnion.variants.map(\.name))
+            let resolvedMethods = try resolveUnionMethods(
+                rawUnion: rawUnion,
+                unionName: unionName,
+                unionDefault: unionDefault,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                variantNames: variantNames,
+                ctx: &ctx
+            )
+            let resolvedOperators = try resolveUnionOperators(
+                rawUnion: rawUnion,
+                unionName: unionName,
+                unionDefault: unionDefault,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                ctx: &ctx
+            )
+
+            let resolvedConformances = try rawLookup.resolveConformances(rawUnion.conformances, allowSelf: true, ctx: ctx)
+            let uCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
+                ? ctx.program.env.freshCanonicalName(for: unionName)
+                : unionName
+
+            ctx.program.env.scopes[scopeIdx].unions[unionName] = CheckedUnionDef(
+                annotations: rawUnion.annotations,
+                name: unionName,
+                callGraphID: uCallGraphID,
                 typeParams: resolvedTypeParams,
                 conformances: resolvedConformances,
-                fields: resolvedFields,
-                deinitBody: rawStruct.deinitBody,
+                associatedTypes: assocMap,
+                variants: resolvedVariants,
+                methods: resolvedMethods.byName,
+                operators: resolvedOperators.byKey,
+                rawMethods: resolvedMethods.rawMethods,
+                rawOperators: resolvedOperators.rawOperators,
                 definingScopeDepth: scopeIdx,
                 isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
             )
         }
+    }
 
-        // Pass 3.1b: Resolve union headers (associated types -> variants -> methods -> operators -> conformances).
-        for unionName in raw.unionOrder {
-            let rawUnion = raw.unions[unionName]!
-            try validateAnnotations(rawUnion.annotations, context: "union '\(unionName)'")
-            let unionDefault = rawUnion.annotations.effectiveEffects(default: .outside)
-            let resolvedTypeParams = try rawLookup.resolveTypeParams(rawUnion.typeParams, ctx: ctx)
-            try ctx.withSavedState { ctx in
-                if ctx.program.env.stdlibCanonicalNames.contains(unionName) {
-                    ctx.callable.isInsideStdlib = true
+    private static func resolveUnionVariants(
+        rawUnion: RawUnionDecl,
+        unionName: String,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        ctx: inout CheckContext
+    ) throws -> [LilaUnionVariant] {
+        var seenVariants = Set<String>()
+        return try rawUnion.variants.map { variant in
+            if seenVariants.contains(variant.name) {
+                throw LilaCompileError.duplicateVariant(union: unionName, variant: variant.name)
+            }
+            seenVariants.insert(variant.name)
+            var seenFields = Set<String>()
+            let resolvedFields = try variant.fields.map { field in
+                if seenFields.contains(field.name) {
+                    throw LilaCompileError.duplicateMember(type: "\(unionName).\(variant.name)", member: field.name)
                 }
-                ctx.bindTypeParams(resolvedTypeParams)
-                let selfType: LilaType = resolvedTypeParams.isEmpty
-                    ? .custom(unionName)
-                    : .generic(name: unionName, args: resolvedTypeParams.map { .custom($0.name) })
-                ctx.callable.selfType = selfType
-
-                var assocMap: [String: LilaType] = [:]
-                for binding in rawUnion.associatedTypes {
-                    if assocMap[binding.name] != nil {
-                        throw LilaCompileError.duplicateMember(type: unionName, member: binding.name)
-                    }
-                    let resolvedAssoc = try rawLookup.resolveType(
-                        binding.type,
-                        typeParamNames: Set(ctx.callable.activeTypeParams.keys),
-                        allowSelf: false,
-                        ctx: ctx
-                    )
-                    if resolvedAssoc == .void || ctx.program.env.eraseToRuntimeType(resolvedAssoc) == .void {
-                        throw LilaCompileError.voidVariable(binding.name)
-                    }
-                    assocMap[binding.name] = resolvedAssoc
+                seenFields.insert(field.name)
+                let t = try substituteType(
+                    try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
+                    map: [:],
+                    selfType: selfType,
+                    ctx: ctx
+                )
+                if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                    throw LilaCompileError.voidVariable(field.name)
                 }
-                ctx.callable.associatedTypes = assocMap
+                try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "union variant field '\(unionName).\(variant.name).\(field.name)'")
+                return LilaStructField(name: field.name, type: t)
+            }
+            return LilaUnionVariant(name: variant.name, fields: resolvedFields)
+        }
+    }
 
-                var seenVariants = Set<String>()
-                let resolvedVariants = try rawUnion.variants.map { variant in
-                    if seenVariants.contains(variant.name) {
-                        throw LilaCompileError.duplicateVariant(union: unionName, variant: variant.name)
-                    }
-                    seenVariants.insert(variant.name)
-                    var seenFields = Set<String>()
-                    let resolvedFields = try variant.fields.map { field in
-                        if seenFields.contains(field.name) {
-                            throw LilaCompileError.duplicateMember(type: "\(unionName).\(variant.name)", member: field.name)
-                        }
-                        seenFields.insert(field.name)
-                        let t = try substituteType(
-                            try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
-                            map: [:],
-                            selfType: selfType,
-                            ctx: ctx
-                        )
-                        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                            throw LilaCompileError.voidVariable(field.name)
-                        }
-                        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "union variant field '\(unionName).\(variant.name).\(field.name)'")
-                        return LilaStructField(name: field.name, type: t)
-                    }
-                    return LilaUnionVariant(name: variant.name, fields: resolvedFields)
-                }
-
-                var seenMethods = Set<String>()
-                var methodMap: [String: LilaObjectMethod] = [:]
-                var resolvedRawMethods: [LilaObjectMethod] = []
-                for method in rawUnion.methods {
-                    if seenVariants.contains(method.name) || seenMethods.contains(method.name) {
-                        throw LilaCompileError.duplicateMember(type: unionName, member: method.name)
-                    }
-                    seenMethods.insert(method.name)
-                    if method.isMutating {
-                        throw LilaCompileError.invalidOperatorDeclaration("mutating methods are not supported on union '\(unionName)'")
-                    }
-                    _ = try validateAndResolveObjectMemberEffects(
-                        annotations: method.annotations,
-                        objectName: unionName,
-                        memberName: method.name,
-                        objectDefault: unionDefault,
-                        objectIsPure: rawUnion.annotations.isPure,
-                        isMutating: false,
-                        allowLifetime: true
-                    )
-                    var seenParams = Set<String>()
-                    let resolvedParams = try method.params.map { param in
-                        if seenParams.contains(param.name) {
-                            throw LilaCompileError.duplicateParameter(param.name)
-                        }
-                        seenParams.insert(param.name)
-                        let t = try substituteType(
-                            try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: true, ctx: ctx),
-                            map: [:],
-                            selfType: selfType,
-                            ctx: ctx
-                        )
-                        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                            throw LilaCompileError.voidVariable(param.name)
-                        }
-                        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "method '\(unionName).\(method.name)'")
-                        return LilaParam(name: param.name, type: t, isTake: param.isTake, isMutable: param.isMutable)
-                    }
-                    let resolvedRet = try substituteType(
-                        try rawLookup.resolveTypeWithActiveContext(method.returnType, allowSelf: true, ctx: ctx),
-                        map: [:],
-                        selfType: selfType,
-                        ctx: ctx
-                    )
-                    try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "method '\(unionName).\(method.name)'")
-                    let m = LilaObjectMethod(
-                        annotations: method.annotations,
-                        visibility: method.visibility,
-                        isMutating: false,
-                        name: method.name,
-                        params: resolvedParams,
-                        returnType: resolvedRet,
-                        isSingleExprBody: method.isSingleExprBody,
-                        body: method.body,
-                        whereDecls: method.whereDecls
-                    )
-                    methodMap[method.name] = m
-                    resolvedRawMethods.append(m)
-                }
-
-                var operatorMap: [OperatorKey: LilaOperatorDecl] = [:]
-                var resolvedRawOperators: [LilaOperatorDecl] = []
-                for opDecl in rawUnion.operators {
-                    let key = OperatorKey(op: opDecl.op, arity: opDecl.params.count)
-                    if operatorMap[key] != nil {
-                        throw LilaCompileError.duplicateMember(type: unionName, member: "operator \(opDecl.op.rawValue)")
-                    }
-                    _ = try validateAndResolveObjectMemberEffects(
-                        annotations: opDecl.annotations,
-                        objectName: unionName,
-                        memberName: "operator \(opDecl.op.rawValue)",
-                        objectDefault: unionDefault,
-                        objectIsPure: rawUnion.annotations.isPure
-                    )
-                    var seenParams = Set<String>()
-                    let resolvedParams = try opDecl.params.map { param in
-                        if seenParams.contains(param.name) {
-                            throw LilaCompileError.duplicateParameter(param.name)
-                        }
-                        seenParams.insert(param.name)
-                        let t = try substituteType(
-                            try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: true, ctx: ctx),
-                            map: [:],
-                            selfType: selfType,
-                            ctx: ctx
-                        )
-                        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                            throw LilaCompileError.voidVariable(param.name)
-                        }
-                        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "operator '\(opDecl.op.rawValue)' on '\(unionName)'")
-                        return LilaParam(name: param.name, type: t, isTake: param.isTake)
-                    }
-                    if !resolvedParams.contains(where: { $0.type == selfType }) {
-                        throw LilaCompileError.invalidOperatorDeclaration(
-                            "at least one parameter of operator '\(opDecl.op.rawValue)' on '\(unionName)' must have type 'Self'"
-                        )
-                    }
-                    let resolvedRet = try substituteType(
-                        try rawLookup.resolveTypeWithActiveContext(opDecl.returnType, allowSelf: true, ctx: ctx),
-                        map: [:],
-                        selfType: selfType,
-                        ctx: ctx
-                    )
-                    if resolvedRet == .void || ctx.program.env.eraseToRuntimeType(resolvedRet) == .void {
-                        throw LilaCompileError.invalidOperatorDeclaration(
-                            "operator '\(opDecl.op.rawValue)' cannot return 'Void'"
-                        )
-                    }
-                    try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "operator '\(opDecl.op.rawValue)' on '\(unionName)'")
-                    let resolvedOp = LilaOperatorDecl(
-                        annotations: opDecl.annotations,
-                        visibility: opDecl.visibility,
-                        op: opDecl.op,
-                        params: resolvedParams,
-                        returnType: resolvedRet,
-                        body: opDecl.body,
-                        whereDecls: opDecl.whereDecls
-                    )
-                    operatorMap[key] = resolvedOp
-                    resolvedRawOperators.append(resolvedOp)
-                }
-
-                let resolvedConformances = try rawLookup.resolveConformances(rawUnion.conformances, allowSelf: true, ctx: ctx)
-                let uCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
-                    ? ctx.program.env.freshCanonicalName(for: unionName)
-                    : unionName
-
-                ctx.program.env.scopes[scopeIdx].unions[unionName] = CheckedUnionDef(
-                    annotations: rawUnion.annotations,
-                    name: unionName,
-                    callGraphID: uCallGraphID,
-                    typeParams: resolvedTypeParams,
-                    conformances: resolvedConformances,
-                    associatedTypes: assocMap,
-                    variants: resolvedVariants,
-                    methods: methodMap,
-                    operators: operatorMap,
-                    rawMethods: resolvedRawMethods,
-                    rawOperators: resolvedRawOperators,
-                    definingScopeDepth: scopeIdx,
-                    isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+    private static func resolveUnionMethods(
+        rawUnion: RawUnionDecl,
+        unionName: String,
+        unionDefault: LilaEffectSet,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        variantNames: Set<String>,
+        ctx: inout CheckContext
+    ) throws -> (byName: [String: LilaObjectMethod], rawMethods: [LilaObjectMethod]) {
+        var seenMethods = Set<String>()
+        var methodMap: [String: LilaObjectMethod] = [:]
+        var resolvedRawMethods: [LilaObjectMethod] = []
+        for method in rawUnion.methods {
+            if variantNames.contains(method.name) || seenMethods.contains(method.name) {
+                throw LilaCompileError.duplicateMember(type: unionName, member: method.name)
+            }
+            seenMethods.insert(method.name)
+            if method.isMutating {
+                throw LilaCompileError.invalidOperatorDeclaration("mutating methods are not supported on union '\(unionName)'")
+            }
+            _ = try validateAndResolveObjectMemberEffects(
+                annotations: method.annotations,
+                objectName: unionName,
+                memberName: method.name,
+                objectDefault: unionDefault,
+                objectIsPure: rawUnion.annotations.isPure,
+                isMutating: false,
+                allowLifetime: true
+            )
+            var seenParams = Set<String>()
+            let resolvedParams = try method.params.map { param in
+                try resolveMemberParam(
+                    param,
+                    seenParams: &seenParams,
+                    rawLookup: rawLookup,
+                    selfType: selfType,
+                    contextDesc: "method '\(unionName).\(method.name)'",
+                    includeMutable: true,
+                    ctx: ctx
                 )
             }
+            let resolvedRet = try substituteType(
+                try rawLookup.resolveTypeWithActiveContext(method.returnType, allowSelf: true, ctx: ctx),
+                map: [:],
+                selfType: selfType,
+                ctx: ctx
+            )
+            try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "method '\(unionName).\(method.name)'")
+            let m = LilaObjectMethod(
+                annotations: method.annotations,
+                visibility: method.visibility,
+                isMutating: false,
+                name: method.name,
+                params: resolvedParams,
+                returnType: resolvedRet,
+                isSingleExprBody: method.isSingleExprBody,
+                body: method.body,
+                whereDecls: method.whereDecls
+            )
+            methodMap[method.name] = m
+            resolvedRawMethods.append(m)
         }
+        return (byName: methodMap, rawMethods: resolvedRawMethods)
+    }
 
-        // Pass 3.2: Resolve object headers (associated types -> fields -> init -> methods -> operators -> conformances).
-        for objectName in raw.objectOrder {
-            let rawObj = raw.objects[objectName]!
-            try validateAnnotations(rawObj.annotations, context: "object '\(objectName)'")
-            if rawObj.isSynchronized {
-                if rawObj.annotations.isPure {
-                    throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' cannot be marked '@pure'"
-                    )
-                }
-                if let se = rawObj.annotations.sideEffects, se.hasAnyGlobals {
-                    throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' cannot declare 'Globals' side effects, found '@sideEffects(\(se.canonicalString))'"
-                    )
-                }
-                if rawObj.deinitDecl != nil {
-                    throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' cannot declare 'deinit'"
-                    )
-                }
-                if !rawObj.operators.isEmpty {
-                    throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' cannot declare custom operators"
-                    )
-                }
+    private static func resolveUnionOperators(
+        rawUnion: RawUnionDecl,
+        unionName: String,
+        unionDefault: LilaEffectSet,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        ctx: inout CheckContext
+    ) throws -> (byKey: [OperatorKey: LilaOperatorDecl], rawOperators: [LilaOperatorDecl]) {
+        var operatorMap: [OperatorKey: LilaOperatorDecl] = [:]
+        var resolvedRawOperators: [LilaOperatorDecl] = []
+        for opDecl in rawUnion.operators {
+            let key = OperatorKey(op: opDecl.op, arity: opDecl.params.count)
+            if operatorMap[key] != nil {
+                throw LilaCompileError.duplicateMember(type: unionName, member: "operator \(opDecl.op.rawValue)")
             }
-            let objDefault = rawObj.annotations.effectiveEffects(default: rawObj.isSynchronized ? .none : .outside)
-            let resolvedTypeParams = try rawLookup.resolveTypeParams(rawObj.typeParams, ctx: ctx)
-            try ctx.withSavedState { ctx in
-                if ctx.program.env.stdlibCanonicalNames.contains(objectName) {
-                    ctx.callable.isInsideStdlib = true
-                }
-                var pushedObjWhereScope = false
-                var objWhereScopeIdx = -1
-                if !rawObj.whereDecls.isEmpty {
-                    ctx.program.env.pushScope()
-                    pushedObjWhereScope = true
-                    objWhereScopeIdx = ctx.program.env.scopes.count - 1
-                    ctx.whereCheckContext = WhereCheckContext(
-                        enclosingDisplayName: objectName,
-                        enclosingAllowedEffects: objDefault,
-                        enclosingIsPure: rawObj.annotations.isPure,
-                        isInsideIsolatedObject: rawObj.isIsolated
-                    )
-                    ctx.whereCaptureGuard = WhereCaptureGuard(
-                        minAllowedScopeDepth: objWhereScopeIdx,
-                        enclosingDisplayName: objectName
-                    )
-                    ctx.bindTypeParams([], clearExisting: true)
-                    _ = try checkStatementListWithDeclarations(
-                        rawObj.whereDecls,
-                        isTopLevelProgram: false,
-                        isInteractiveRoot: false,
-                        stopAfterSignatures: true,
-                        ctx: &ctx
-                    )
-                    ctx.program.env.objectWhereScopes[objectName] = ctx.program.env.scopes[objWhereScopeIdx]
-                    ctx.whereCheckContext = nil
-                    ctx.whereCaptureGuard = nil
-                    let rawPrivateWhereTypes = privateWhereTypeNames(in: ctx.program.env.scopes[objWhereScopeIdx])
-                    try validateObjectWhereVisibilityAndInitRules(
-                        objectName: objectName,
-                        privateWhereTypes: rawPrivateWhereTypes,
-                        associatedTypes: rawObj.associatedTypes.map { ($0.name, $0.type) },
-                        fields: rawObj.fields,
-                        initializer: rawObj.initializer,
-                        methods: rawObj.methods,
-                        operators: rawObj.operators
-                    )
-                }
-                defer {
-                    if pushedObjWhereScope {
-                        _ = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: objWhereScopeIdx)
-                        ctx.popScope()
-                    }
-                }
-                ctx.bindTypeParams(resolvedTypeParams)
-                let selfType: LilaType = resolvedTypeParams.isEmpty
-                    ? .custom(objectName)
-                    : .generic(name: objectName, args: resolvedTypeParams.map { .custom($0.name) })
-                ctx.callable.selfType = selfType
-
-                var assocMap: [String: LilaType] = [:]
-                for binding in rawObj.associatedTypes {
-                    if assocMap[binding.name] != nil {
-                        throw LilaCompileError.duplicateMember(type: objectName, member: binding.name)
-                    }
-                    let resolvedAssoc = try rawLookup.resolveType(
-                        binding.type,
-                        typeParamNames: Set(ctx.callable.activeTypeParams.keys),
-                        allowSelf: false,
-                        ctx: ctx
-                    )
-                    if resolvedAssoc == .void || ctx.program.env.eraseToRuntimeType(resolvedAssoc) == .void {
-                        throw LilaCompileError.voidVariable(binding.name)
-                    }
-                    assocMap[binding.name] = resolvedAssoc
-                }
-                ctx.callable.associatedTypes = assocMap
-
-                var seenMembers = Set<String>()
-                let resolvedFields = try rawObj.fields.map { field in
-                    if seenMembers.contains(field.name) {
-                        throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
-                    }
-                    seenMembers.insert(field.name)
-                    try validateRestrictedObjectMemberVisibility(
-                        objectName: objectName,
-                        isIsolated: rawObj.isIsolated,
-                        isSynchronized: rawObj.isSynchronized,
-                        memberDesc: "field '\(field.name)'",
-                        visibility: field.visibility,
-                        allowedVisibilities: field.isMutable ? [.isolated] : [.isolated, .public],
-                        reason: field.isMutable
-                            ? "mutable fields must be 'isolated'"
-                            : "fields must be 'isolated' or 'public let'"
-                    )
-                    let t = try substituteType(
-                        try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
-                        map: [:],
-                        selfType: selfType,
-                        ctx: ctx
-                    )
-                    if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                        throw LilaCompileError.voidVariable(field.name)
-                    }
-                    try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "object field '\(objectName).\(field.name)'")
-                    return LilaObjectField(
-                        visibility: field.visibility,
-                        isMutable: field.isMutable,
-                        name: field.name,
-                        type: t,
-                        defaultValue: field.defaultValue
-                    )
-                }
-
-                let resolvedInit: LilaObjectInit?
-                if let initDef = rawObj.initializer {
-                    try validateRestrictedObjectMemberVisibility(
-                        objectName: objectName,
-                        isIsolated: rawObj.isIsolated,
-                        isSynchronized: rawObj.isSynchronized,
-                        memberDesc: "initializer 'init'",
-                        visibility: initDef.visibility,
-                        allowedVisibilities: [.public],
-                        reason: "initializers must be 'public'"
-                    )
-                    if rawObj.isSynchronized && initDef.annotations.isPure {
-                        throw LilaCompileError.synchronizedObjectError(
-                            "initializer of synchronized object '\(objectName)' cannot be marked '@pure'"
-                        )
-                    }
-                    _ = try validateAndResolveObjectMemberEffects(
-                        annotations: initDef.annotations,
-                        objectName: objectName,
-                        memberName: "init",
-                        objectDefault: objDefault,
-                        objectIsPure: rawObj.annotations.isPure
-                    )
-                    var seenParams = Set<String>()
-                    let resolvedParams = try initDef.params.map { param in
-                        if seenParams.contains(param.name) {
-                            throw LilaCompileError.duplicateParameter(param.name)
-                        }
-                        seenParams.insert(param.name)
-                        let t = try substituteType(
-                            try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: true, ctx: ctx),
-                            map: [:],
-                            selfType: selfType,
-                            ctx: ctx
-                        )
-                        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                            throw LilaCompileError.voidVariable(param.name)
-                        }
-                        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "initializer of '\(objectName)'")
-                        return LilaParam(name: param.name, type: t, isTake: param.isTake)
-                    }
-                    resolvedInit = LilaObjectInit(
-                        annotations: initDef.annotations,
-                        visibility: initDef.visibility,
-                        params: resolvedParams,
-                        body: initDef.body,
-                        whereDecls: initDef.whereDecls
-                    )
-                } else {
-                    resolvedInit = nil
-                }
-                if let deinitDef = rawObj.deinitDecl {
-                    _ = try validateAndResolveObjectMemberEffects(
-                        annotations: deinitDef.annotations,
-                        objectName: objectName,
-                        memberName: "deinit",
-                        objectDefault: objDefault,
-                        objectIsPure: rawObj.annotations.isPure
-                    )
-                }
-
-                var methodMap: [String: LilaObjectMethod] = [:]
-                var resolvedRawMethods: [LilaObjectMethod] = []
-                for method in rawObj.methods {
-                    if seenMembers.contains(method.name) {
-                        throw LilaCompileError.duplicateMember(type: objectName, member: method.name)
-                    }
-                    seenMembers.insert(method.name)
-                    try validateRestrictedObjectMemberVisibility(
-                        objectName: objectName,
-                        isIsolated: rawObj.isIsolated,
-                        isSynchronized: rawObj.isSynchronized,
-                        memberDesc: "method '\(method.name)'",
-                        visibility: method.visibility,
-                        allowedVisibilities: [.isolated, .public],
-                        reason: "methods must be 'isolated' or 'public'"
-                    )
-                    if rawObj.isSynchronized && method.annotations.isPure {
-                        throw LilaCompileError.synchronizedObjectError(
-                            "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@pure'"
-                        )
-                    }
-                    if rawObj.isSynchronized && method.annotations.lifetime != nil {
-                        throw LilaCompileError.synchronizedObjectError(
-                            "method '\(objectName).\(method.name)' of synchronized object cannot declare '@lifetime(...)'"
-                        )
-                    }
-                    _ = try validateAndResolveObjectMemberEffects(
-                        annotations: method.annotations,
-                        objectName: objectName,
-                        memberName: method.name,
-                        objectDefault: objDefault,
-                        objectIsPure: rawObj.annotations.isPure,
-                        isMutating: method.isMutating,
-                        allowLifetime: !rawObj.isSynchronized
-                    )
-                    var seenParams = Set<String>()
-                    let resolvedParams = try method.params.map { param in
-                        if seenParams.contains(param.name) {
-                            throw LilaCompileError.duplicateParameter(param.name)
-                        }
-                        seenParams.insert(param.name)
-                        let t = try substituteType(
-                            try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: true, ctx: ctx),
-                            map: [:],
-                            selfType: selfType,
-                            ctx: ctx
-                        )
-                        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                            throw LilaCompileError.voidVariable(param.name)
-                        }
-                        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "method '\(objectName).\(method.name)'")
-                        return LilaParam(name: param.name, type: t, isTake: param.isTake, isMutable: param.isMutable)
-                    }
-                    let resolvedRet = try substituteType(
-                        try rawLookup.resolveTypeWithActiveContext(method.returnType, allowSelf: true, ctx: ctx),
-                        map: [:],
-                        selfType: selfType,
-                        ctx: ctx
-                    )
-                    try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "method '\(objectName).\(method.name)'")
-                    let m = LilaObjectMethod(
-                        annotations: method.annotations,
-                        visibility: method.visibility,
-                        isMutating: method.isMutating,
-                        name: method.name,
-                        params: resolvedParams,
-                        returnType: resolvedRet,
-                        isSingleExprBody: method.isSingleExprBody,
-                        body: method.body,
-                        whereDecls: method.whereDecls
-                    )
-                    methodMap[method.name] = m
-                    resolvedRawMethods.append(m)
-                }
-
-                var operatorMap: [OperatorKey: LilaOperatorDecl] = [:]
-                var resolvedRawOperators: [LilaOperatorDecl] = []
-                for opDecl in rawObj.operators {
-                    try validateRestrictedObjectMemberVisibility(
-                        objectName: objectName,
-                        isIsolated: rawObj.isIsolated,
-                        isSynchronized: rawObj.isSynchronized,
-                        memberDesc: "operator '\(opDecl.op.rawValue)'",
-                        visibility: opDecl.visibility,
-                        allowedVisibilities: [.public],
-                        reason: "custom operators must be 'public'"
-                    )
-                    let key = OperatorKey(op: opDecl.op, arity: opDecl.params.count)
-                    if operatorMap[key] != nil {
-                        throw LilaCompileError.duplicateMember(type: objectName, member: "operator \(opDecl.op.rawValue)")
-                    }
-                    _ = try validateAndResolveObjectMemberEffects(
-                        annotations: opDecl.annotations,
-                        objectName: objectName,
-                        memberName: "operator \(opDecl.op.rawValue)",
-                        objectDefault: objDefault,
-                        objectIsPure: rawObj.annotations.isPure
-                    )
-                    var seenParams = Set<String>()
-                    let resolvedParams = try opDecl.params.map { param in
-                        if seenParams.contains(param.name) {
-                            throw LilaCompileError.duplicateParameter(param.name)
-                        }
-                        seenParams.insert(param.name)
-                        let t = try substituteType(
-                            try rawLookup.resolveTypeWithActiveContext(param.type, allowSelf: true, ctx: ctx),
-                            map: [:],
-                            selfType: selfType,
-                            ctx: ctx
-                        )
-                        if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
-                            throw LilaCompileError.voidVariable(param.name)
-                        }
-                        try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "operator '\(opDecl.op.rawValue)' on '\(objectName)'")
-                        return LilaParam(name: param.name, type: t, isTake: param.isTake)
-                    }
-                    if !resolvedParams.contains(where: { $0.type == selfType }) {
-                        throw LilaCompileError.invalidOperatorDeclaration(
-                            "at least one parameter of operator '\(opDecl.op.rawValue)' on '\(objectName)' must have type 'Self'"
-                        )
-                    }
-                    let resolvedRet = try substituteType(
-                        try rawLookup.resolveTypeWithActiveContext(opDecl.returnType, allowSelf: true, ctx: ctx),
-                        map: [:],
-                        selfType: selfType,
-                        ctx: ctx
-                    )
-                    if resolvedRet == .void || ctx.program.env.eraseToRuntimeType(resolvedRet) == .void {
-                        throw LilaCompileError.invalidOperatorDeclaration(
-                            "operator '\(opDecl.op.rawValue)' cannot return 'Void'"
-                        )
-                    }
-                    try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "operator '\(opDecl.op.rawValue)' on '\(objectName)'")
-                    let resolvedOp = LilaOperatorDecl(
-                        annotations: opDecl.annotations,
-                        visibility: opDecl.visibility,
-                        op: opDecl.op,
-                        params: resolvedParams,
-                        returnType: resolvedRet,
-                        isSingleExprBody: opDecl.isSingleExprBody,
-                        body: opDecl.body,
-                        whereDecls: opDecl.whereDecls
-                    )
-                    operatorMap[key] = resolvedOp
-                    resolvedRawOperators.append(resolvedOp)
-                }
-
-                let resolvedConformances = try rawLookup.resolveConformances(rawObj.conformances, allowSelf: true, ctx: ctx)
-                let objCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
-                    ? ctx.program.env.freshCanonicalName(for: objectName)
-                    : objectName
-
-                ctx.program.env.scopes[scopeIdx].objects[objectName] = CheckedObjectDef(
-                    annotations: rawObj.annotations,
-                    isLocal: rawObj.isLocal,
-                    isSynchronized: rawObj.isSynchronized,
-                    isIsolated: rawObj.isIsolated,
-                    name: objectName,
-                    callGraphID: objCallGraphID,
-                    typeParams: resolvedTypeParams,
-                    conformances: resolvedConformances,
-                    associatedTypes: assocMap,
-                    fields: resolvedFields,
-                    initializer: resolvedInit,
-                    deinitDecl: rawObj.deinitDecl,
-                    methods: methodMap,
-                    operators: operatorMap,
-                    rawMethods: resolvedRawMethods,
-                    rawOperators: resolvedRawOperators,
-                    whereDecls: rawObj.whereDecls,
-                    definingScopeDepth: scopeIdx
+            _ = try validateAndResolveObjectMemberEffects(
+                annotations: opDecl.annotations,
+                objectName: unionName,
+                memberName: "operator \(opDecl.op.rawValue)",
+                objectDefault: unionDefault,
+                objectIsPure: rawUnion.annotations.isPure
+            )
+            var seenParams = Set<String>()
+            let resolvedParams = try opDecl.params.map { param in
+                try resolveMemberParam(
+                    param,
+                    seenParams: &seenParams,
+                    rawLookup: rawLookup,
+                    selfType: selfType,
+                    contextDesc: "operator '\(opDecl.op.rawValue)' on '\(unionName)'",
+                    includeMutable: false,
+                    ctx: ctx
                 )
             }
+            if !resolvedParams.contains(where: { $0.type == selfType }) {
+                throw LilaCompileError.invalidOperatorDeclaration(
+                    "at least one parameter of operator '\(opDecl.op.rawValue)' on '\(unionName)' must have type 'Self'"
+                )
+            }
+            let resolvedRet = try substituteType(
+                try rawLookup.resolveTypeWithActiveContext(opDecl.returnType, allowSelf: true, ctx: ctx),
+                map: [:],
+                selfType: selfType,
+                ctx: ctx
+            )
+            if resolvedRet == .void || ctx.program.env.eraseToRuntimeType(resolvedRet) == .void {
+                throw LilaCompileError.invalidOperatorDeclaration(
+                    "operator '\(opDecl.op.rawValue)' cannot return 'Void'"
+                )
+            }
+            try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "operator '\(opDecl.op.rawValue)' on '\(unionName)'")
+            let resolvedOp = LilaOperatorDecl(
+                annotations: opDecl.annotations,
+                visibility: opDecl.visibility,
+                op: opDecl.op,
+                params: resolvedParams,
+                returnType: resolvedRet,
+                isSingleExprBody: opDecl.isSingleExprBody,
+                body: opDecl.body,
+                whereDecls: opDecl.whereDecls
+            )
+            operatorMap[key] = resolvedOp
+            resolvedRawOperators.append(resolvedOp)
         }
+        return (byKey: operatorMap, rawOperators: resolvedRawOperators)
+    }
 
-        // Pass 3.2b: Reject directly or mutually recursive non-union value types (structs/objects/newtypes).
+    private static func validateSynchronizedObjectHeader(
+        objectName: String,
+        rawObj: RawObjectDecl
+    ) throws {
+        guard rawObj.isSynchronized else { return }
+        if rawObj.annotations.isPure {
+            throw LilaCompileError.synchronizedObjectError(
+                "synchronized object '\(objectName)' cannot be marked '@pure'"
+            )
+        }
+        if let se = rawObj.annotations.sideEffects, se.hasAnyGlobals {
+            throw LilaCompileError.synchronizedObjectError(
+                "synchronized object '\(objectName)' cannot declare 'Globals' side effects, found '@sideEffects(\(se.canonicalString))'"
+            )
+        }
+        if rawObj.deinitDecl != nil {
+            throw LilaCompileError.synchronizedObjectError(
+                "synchronized object '\(objectName)' cannot declare 'deinit'"
+            )
+        }
+        if !rawObj.operators.isEmpty {
+            throw LilaCompileError.synchronizedObjectError(
+                "synchronized object '\(objectName)' cannot declare custom operators"
+            )
+        }
+    }
+
+    private static func resolveObjectHeader(
+        objectName: String,
+        rawObj: RawObjectDecl,
+        rawLookup: RawDeclLookup,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
+        try validateAnnotations(rawObj.annotations, context: "object '\(objectName)'")
+        try validateSynchronizedObjectHeader(objectName: objectName, rawObj: rawObj)
+        let objDefault = rawObj.annotations.effectiveEffects(default: rawObj.isSynchronized ? .none : .outside)
+        let resolvedTypeParams = try rawLookup.resolveTypeParams(rawObj.typeParams, ctx: ctx)
+        try ctx.withSavedState { ctx in
+            // Keep any pushed where-scope alive through object member resolution, and always
+            // pop it even if where-signature checking or validation throws.
+            var objWhereScopeIdx: Int?
+            defer {
+                if let idx = objWhereScopeIdx {
+                    _ = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: idx)
+                    ctx.popScope()
+                }
+            }
+            if ctx.program.env.stdlibCanonicalNames.contains(objectName) {
+                ctx.callable.isInsideStdlib = true
+            }
+            if !rawObj.whereDecls.isEmpty {
+                ctx.program.env.pushScope()
+                let whereScopeIdx = ctx.program.env.scopes.count - 1
+                objWhereScopeIdx = whereScopeIdx
+                ctx.whereCheckContext = WhereCheckContext(
+                    enclosingDisplayName: objectName,
+                    enclosingAllowedEffects: objDefault,
+                    enclosingIsPure: rawObj.annotations.isPure,
+                    isInsideIsolatedObject: rawObj.isIsolated
+                )
+                ctx.whereCaptureGuard = WhereCaptureGuard(
+                    minAllowedScopeDepth: whereScopeIdx,
+                    enclosingDisplayName: objectName
+                )
+                ctx.bindTypeParams([], clearExisting: true)
+                _ = try checkStatementListWithDeclarations(
+                    rawObj.whereDecls,
+                    isTopLevelProgram: false,
+                    isInteractiveRoot: false,
+                    stopAfterSignatures: true,
+                    ctx: &ctx
+                )
+                ctx.program.env.objectWhereScopes[objectName] = ctx.program.env.scopes[whereScopeIdx]
+                ctx.whereCheckContext = nil
+                ctx.whereCaptureGuard = nil
+                let rawPrivateWhereTypes = privateWhereTypeNames(in: ctx.program.env.scopes[whereScopeIdx])
+                try validateObjectWhereVisibilityAndInitRules(
+                    objectName: objectName,
+                    privateWhereTypes: rawPrivateWhereTypes,
+                    associatedTypes: rawObj.associatedTypes.map { ($0.name, $0.type) },
+                    fields: rawObj.fields,
+                    initializer: rawObj.initializer,
+                    methods: rawObj.methods,
+                    operators: rawObj.operators
+                )
+            }
+            ctx.bindTypeParams(resolvedTypeParams)
+            let selfType: LilaType = resolvedTypeParams.isEmpty
+                ? .custom(objectName)
+                : .generic(name: objectName, args: resolvedTypeParams.map { .custom($0.name) })
+            ctx.callable.selfType = selfType
+
+            let assocMap = try resolveAssociatedTypes(
+                rawObj.associatedTypes,
+                typeName: objectName,
+                rawLookup: rawLookup,
+                ctx: &ctx
+            )
+            ctx.callable.associatedTypes = assocMap
+
+            var seenMembers = Set<String>()
+            let resolvedFields = try resolveObjectFields(
+                rawObj: rawObj,
+                objectName: objectName,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                seenMembers: &seenMembers,
+                ctx: &ctx
+            )
+            let resolvedInit = try resolveObjectInitializer(
+                rawObj: rawObj,
+                objectName: objectName,
+                objDefault: objDefault,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                ctx: &ctx
+            )
+            if let deinitDef = rawObj.deinitDecl {
+                _ = try validateAndResolveObjectMemberEffects(
+                    annotations: deinitDef.annotations,
+                    objectName: objectName,
+                    memberName: "deinit",
+                    objectDefault: objDefault,
+                    objectIsPure: rawObj.annotations.isPure
+                )
+            }
+            let resolvedMethods = try resolveObjectMethods(
+                rawObj: rawObj,
+                objectName: objectName,
+                objDefault: objDefault,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                seenMembers: &seenMembers,
+                ctx: &ctx
+            )
+            let resolvedOperators = try resolveObjectOperators(
+                rawObj: rawObj,
+                objectName: objectName,
+                objDefault: objDefault,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                ctx: &ctx
+            )
+            let resolvedConformances = try rawLookup.resolveConformances(rawObj.conformances, allowSelf: true, ctx: ctx)
+            let objCallGraphID = (scopeIdx > 0 && ctx.whereCheckContext == nil)
+                ? ctx.program.env.freshCanonicalName(for: objectName)
+                : objectName
+            ctx.program.env.scopes[scopeIdx].objects[objectName] = CheckedObjectDef(
+                annotations: rawObj.annotations,
+                isLocal: rawObj.isLocal,
+                isSynchronized: rawObj.isSynchronized,
+                isIsolated: rawObj.isIsolated,
+                name: objectName,
+                callGraphID: objCallGraphID,
+                typeParams: resolvedTypeParams,
+                conformances: resolvedConformances,
+                associatedTypes: assocMap,
+                fields: resolvedFields,
+                initializer: resolvedInit,
+                deinitDecl: rawObj.deinitDecl,
+                methods: resolvedMethods.byName,
+                operators: resolvedOperators.byKey,
+                rawMethods: resolvedMethods.rawMethods,
+                rawOperators: resolvedOperators.rawOperators,
+                whereDecls: rawObj.whereDecls,
+                definingScopeDepth: scopeIdx
+            )
+        }
+    }
+
+    private static func resolveObjectFields(
+        rawObj: RawObjectDecl,
+        objectName: String,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        seenMembers: inout Set<String>,
+        ctx: inout CheckContext
+    ) throws -> [LilaObjectField] {
+        var resolvedFields: [LilaObjectField] = []
+        resolvedFields.reserveCapacity(rawObj.fields.count)
+        for field in rawObj.fields {
+            if seenMembers.contains(field.name) {
+                throw LilaCompileError.duplicateMember(type: objectName, member: field.name)
+            }
+            seenMembers.insert(field.name)
+            try validateRestrictedObjectMemberVisibility(
+                objectName: objectName,
+                isIsolated: rawObj.isIsolated,
+                isSynchronized: rawObj.isSynchronized,
+                memberDesc: "field '\(field.name)'",
+                visibility: field.visibility,
+                allowedVisibilities: field.isMutable ? [.isolated] : [.isolated, .public],
+                reason: field.isMutable
+                    ? "mutable fields must be 'isolated'"
+                    : "fields must be 'isolated' or 'public let'"
+            )
+            let t = try substituteType(
+                try rawLookup.resolveTypeWithActiveContext(field.type, allowSelf: true, ctx: ctx),
+                map: [:],
+                selfType: selfType,
+                ctx: ctx
+            )
+            if t == .void || ctx.program.env.eraseToRuntimeType(t) == .void {
+                throw LilaCompileError.voidVariable(field.name)
+            }
+            try forbidComptimeOnlyTypeAtRuntime(t, contextDesc: "object field '\(objectName).\(field.name)'")
+            resolvedFields.append(LilaObjectField(
+                visibility: field.visibility,
+                isMutable: field.isMutable,
+                name: field.name,
+                type: t,
+                defaultValue: field.defaultValue
+            ))
+        }
+        return resolvedFields
+    }
+
+    private static func resolveObjectInitializer(
+        rawObj: RawObjectDecl,
+        objectName: String,
+        objDefault: LilaEffectSet,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        ctx: inout CheckContext
+    ) throws -> LilaObjectInit? {
+        guard let initDef = rawObj.initializer else { return nil }
+        try validateRestrictedObjectMemberVisibility(
+            objectName: objectName,
+            isIsolated: rawObj.isIsolated,
+            isSynchronized: rawObj.isSynchronized,
+            memberDesc: "initializer 'init'",
+            visibility: initDef.visibility,
+            allowedVisibilities: [.public],
+            reason: "initializers must be 'public'"
+        )
+        if rawObj.isSynchronized && initDef.annotations.isPure {
+            throw LilaCompileError.synchronizedObjectError(
+                "initializer of synchronized object '\(objectName)' cannot be marked '@pure'"
+            )
+        }
+        _ = try validateAndResolveObjectMemberEffects(
+            annotations: initDef.annotations,
+            objectName: objectName,
+            memberName: "init",
+            objectDefault: objDefault,
+            objectIsPure: rawObj.annotations.isPure
+        )
+        var seenParams = Set<String>()
+        let resolvedParams = try initDef.params.map { param in
+            try resolveMemberParam(
+                param,
+                seenParams: &seenParams,
+                rawLookup: rawLookup,
+                selfType: selfType,
+                contextDesc: "initializer of '\(objectName)'",
+                includeMutable: false,
+                ctx: ctx
+            )
+        }
+        return LilaObjectInit(
+            annotations: initDef.annotations,
+            visibility: initDef.visibility,
+            params: resolvedParams,
+            body: initDef.body,
+            whereDecls: initDef.whereDecls
+        )
+    }
+
+    private static func resolveObjectMethods(
+        rawObj: RawObjectDecl,
+        objectName: String,
+        objDefault: LilaEffectSet,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        seenMembers: inout Set<String>,
+        ctx: inout CheckContext
+    ) throws -> (byName: [String: LilaObjectMethod], rawMethods: [LilaObjectMethod]) {
+        var methodMap: [String: LilaObjectMethod] = [:]
+        var resolvedRawMethods: [LilaObjectMethod] = []
+        for method in rawObj.methods {
+            if seenMembers.contains(method.name) {
+                throw LilaCompileError.duplicateMember(type: objectName, member: method.name)
+            }
+            seenMembers.insert(method.name)
+            try validateRestrictedObjectMemberVisibility(
+                objectName: objectName,
+                isIsolated: rawObj.isIsolated,
+                isSynchronized: rawObj.isSynchronized,
+                memberDesc: "method '\(method.name)'",
+                visibility: method.visibility,
+                allowedVisibilities: [.isolated, .public],
+                reason: "methods must be 'isolated' or 'public'"
+            )
+            if rawObj.isSynchronized && method.annotations.isPure {
+                throw LilaCompileError.synchronizedObjectError(
+                    "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@pure'"
+                )
+            }
+            if rawObj.isSynchronized && method.annotations.lifetime != nil {
+                throw LilaCompileError.synchronizedObjectError(
+                    "method '\(objectName).\(method.name)' of synchronized object cannot declare '@lifetime(...)'"
+                )
+            }
+            _ = try validateAndResolveObjectMemberEffects(
+                annotations: method.annotations,
+                objectName: objectName,
+                memberName: method.name,
+                objectDefault: objDefault,
+                objectIsPure: rawObj.annotations.isPure,
+                isMutating: method.isMutating,
+                allowLifetime: !rawObj.isSynchronized
+            )
+            var seenParams = Set<String>()
+            let resolvedParams = try method.params.map { param in
+                try resolveMemberParam(
+                    param,
+                    seenParams: &seenParams,
+                    rawLookup: rawLookup,
+                    selfType: selfType,
+                    contextDesc: "method '\(objectName).\(method.name)'",
+                    includeMutable: true,
+                    ctx: ctx
+                )
+            }
+            let resolvedRet = try substituteType(
+                try rawLookup.resolveTypeWithActiveContext(method.returnType, allowSelf: true, ctx: ctx),
+                map: [:],
+                selfType: selfType,
+                ctx: ctx
+            )
+            try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "method '\(objectName).\(method.name)'")
+            let m = LilaObjectMethod(
+                annotations: method.annotations,
+                visibility: method.visibility,
+                isMutating: method.isMutating,
+                name: method.name,
+                params: resolvedParams,
+                returnType: resolvedRet,
+                isSingleExprBody: method.isSingleExprBody,
+                body: method.body,
+                whereDecls: method.whereDecls
+            )
+            methodMap[method.name] = m
+            resolvedRawMethods.append(m)
+        }
+        return (byName: methodMap, rawMethods: resolvedRawMethods)
+    }
+
+    private static func resolveObjectOperators(
+        rawObj: RawObjectDecl,
+        objectName: String,
+        objDefault: LilaEffectSet,
+        rawLookup: RawDeclLookup,
+        selfType: LilaType,
+        ctx: inout CheckContext
+    ) throws -> (byKey: [OperatorKey: LilaOperatorDecl], rawOperators: [LilaOperatorDecl]) {
+        var operatorMap: [OperatorKey: LilaOperatorDecl] = [:]
+        var resolvedRawOperators: [LilaOperatorDecl] = []
+        for opDecl in rawObj.operators {
+            try validateRestrictedObjectMemberVisibility(
+                objectName: objectName,
+                isIsolated: rawObj.isIsolated,
+                isSynchronized: rawObj.isSynchronized,
+                memberDesc: "operator '\(opDecl.op.rawValue)'",
+                visibility: opDecl.visibility,
+                allowedVisibilities: [.public],
+                reason: "custom operators must be 'public'"
+            )
+            let key = OperatorKey(op: opDecl.op, arity: opDecl.params.count)
+            if operatorMap[key] != nil {
+                throw LilaCompileError.duplicateMember(type: objectName, member: "operator \(opDecl.op.rawValue)")
+            }
+            _ = try validateAndResolveObjectMemberEffects(
+                annotations: opDecl.annotations,
+                objectName: objectName,
+                memberName: "operator \(opDecl.op.rawValue)",
+                objectDefault: objDefault,
+                objectIsPure: rawObj.annotations.isPure
+            )
+            var seenParams = Set<String>()
+            let resolvedParams = try opDecl.params.map { param in
+                try resolveMemberParam(
+                    param,
+                    seenParams: &seenParams,
+                    rawLookup: rawLookup,
+                    selfType: selfType,
+                    contextDesc: "operator '\(opDecl.op.rawValue)' on '\(objectName)'",
+                    includeMutable: false,
+                    ctx: ctx
+                )
+            }
+            if !resolvedParams.contains(where: { $0.type == selfType }) {
+                throw LilaCompileError.invalidOperatorDeclaration(
+                    "at least one parameter of operator '\(opDecl.op.rawValue)' on '\(objectName)' must have type 'Self'"
+                )
+            }
+            let resolvedRet = try substituteType(
+                try rawLookup.resolveTypeWithActiveContext(opDecl.returnType, allowSelf: true, ctx: ctx),
+                map: [:],
+                selfType: selfType,
+                ctx: ctx
+            )
+            if resolvedRet == .void || ctx.program.env.eraseToRuntimeType(resolvedRet) == .void {
+                throw LilaCompileError.invalidOperatorDeclaration(
+                    "operator '\(opDecl.op.rawValue)' cannot return 'Void'"
+                )
+            }
+            try forbidComptimeOnlyTypeAtRuntime(resolvedRet, contextDesc: "operator '\(opDecl.op.rawValue)' on '\(objectName)'")
+            let resolvedOp = LilaOperatorDecl(
+                annotations: opDecl.annotations,
+                visibility: opDecl.visibility,
+                op: opDecl.op,
+                params: resolvedParams,
+                returnType: resolvedRet,
+                isSingleExprBody: opDecl.isSingleExprBody,
+                body: opDecl.body,
+                whereDecls: opDecl.whereDecls
+            )
+            operatorMap[key] = resolvedOp
+            resolvedRawOperators.append(resolvedOp)
+        }
+        return (byKey: operatorMap, rawOperators: resolvedRawOperators)
+    }
+
+    private static func validateValueTypeAcyclicity(
+        raw: RawScopeDecls,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
         var provenAcyclicValueTypes = Set<LilaType>()
+        let depthLimit = 64
         func checkValueTypeAcyclic(
             _ type: LilaType,
             visiting: inout Set<LilaType>,
@@ -1054,7 +1343,10 @@ extension LilaTypeChecker {
             case .generic(let n, let args):
                 typeName = n
                 typeArgs = args
-            default:
+            case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+                 .float32, .float64, .string, .bool, .void, .selfType, .buffer,
+                 .pointer, .associated, .function, .invocation, .threadHandle,
+                 .constant, .reflectDescriptor, .localComposite, .inferred:
                 return
             }
             if ctx.program.env.lookupUnion(typeName) != nil {
@@ -1072,8 +1364,8 @@ extension LilaTypeChecker {
             } else {
                 return
             }
-            if visiting.contains(resolved) || depth >= 64 {
-                throw LilaCompileError.recursiveValueType(depth >= 64 ? rootName : typeName)
+            if visiting.contains(resolved) || depth >= depthLimit {
+                throw LilaCompileError.recursiveValueType(depth >= depthLimit ? rootName : typeName)
             }
             visiting.insert(resolved)
             defer { visiting.remove(resolved) }
@@ -1122,46 +1414,41 @@ extension LilaTypeChecker {
                 try checkValueTypeAcyclic(startType, visiting: &visiting, depth: 0, rootName: objectName, opaqueParams: opaque)
             }
         }
+    }
 
-        // Pass 3.2c: Reject recursive unions that declare `<local? T>` or carry local payloads.
-        for unionName in raw.unionOrder {
-            if let u = ctx.program.env.scopes[scopeIdx].unions[unionName],
-               isUnionRecursive(unionName, env: ctx.program.env) {
-                if let localTP = u.typeParams.first(where: \.allowsLocal) {
-                    throw LilaCompileError.pointerError(
-                        "recursive union '\(unionName)' cannot declare '<local? \(localTP.name)>' type parameter; recursive unions require heap indirection"
-                    )
-                }
-                for v in u.variants {
-                    for f in v.fields {
-                        if containsLocalType(f.type, env: ctx.program.env) {
-                            throw LilaCompileError.pointerError(
-                                "recursive union '\(unionName)' cannot contain local type '\(f.type.descriptionName)' in variant '\(v.name).\(f.name)'"
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    private static func validateResolvedMethodReturn(
+        annotations: LilaAnnotations,
+        isMutating: Bool,
+        returnType: LilaType,
+        callableName: String,
+        ctx: inout CheckContext
+    ) throws {
+        let hasLifetime = effectiveLifetimeSources(
+            explicit: annotations.lifetime,
+            isMethod: true,
+            isMutatingMethod: isMutating,
+            returnType: returnType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) != nil
+        try validatePointerType(
+            returnType,
+            position: hasLifetime ? .returnTypeWithLifetime(callable: callableName) : .returnType(callable: callableName),
+            isTake: false,
+            ctx: ctx
+        )
+        try ensureTypeReady(returnType, ctx: &ctx)
+    }
 
-        // Pass 3.3: Resolve newtype conformances.
-        for ntName in raw.newtypeOrder {
-            guard let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] else { continue }
-            try ctx.withSavedState { ctx in
-                ctx.callable.selfType = .custom(ntName)
-                let resolvedConformances = try rawLookup.resolveConformances(nt.conformances, allowSelf: true, ctx: ctx)
-                ctx.program.env.scopes[scopeIdx].newtypes[ntName] = CheckedNewtypeDef(
-                    name: nt.name,
-                    immediateUnderlying: nt.immediateUnderlying,
-                    baseRuntimeType: nt.baseRuntimeType,
-                    conformances: resolvedConformances
-                )
-            }
-        }
-
-        // Pass 3.5: Validate generic type applications across typespecs/aliases/newtypes/structs/objects,
-        // and verify ALL typespec conformances.
-        for (_, tsDef) in rawLookup.resolvedTypespecs {
+    private static func validateResolvedTypeDeclarations(
+        raw: RawScopeDecls,
+        rawLookup: RawDeclLookup,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
+        for tsName in raw.typespecOrder {
+            guard let tsDef = rawLookup.resolvedTypespecs[tsName] else { continue }
             try validateLocalTypeParamConstraints(tsDef.typeParams, env: ctx.program.env)
             let paramMap = Dictionary(uniqueKeysWithValues: tsDef.typeParams.map { ($0.name, $0.activeEntry) })
             for tp in tsDef.typeParams {
@@ -1173,7 +1460,8 @@ extension LilaTypeChecker {
                 try validateTypespecExprGenerics(body, activeTypeParams: paramMap, ctx: &ctx)
             }
         }
-        for (_, aliasType) in rawLookup.resolvedAliasTypes {
+        for aliasTypeName in raw.aliasTypeOrder {
+            guard let aliasType = rawLookup.resolvedAliasTypes[aliasTypeName] else { continue }
             try ctx.withSavedState { ctx in
                 ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
                 try ensureTypeReady(aliasType, ctx: &ctx)
@@ -1229,198 +1517,14 @@ extension LilaTypeChecker {
         for unionName in raw.unionOrder {
             if let u = ctx.program.env.scopes[scopeIdx].unions[unionName] {
                 try ctx.withSavedState { ctx in
-                    ctx.bindTypeParams(u.typeParams)
-                    ctx.callable.selfType = u.typeParams.isEmpty
-                        ? .custom(unionName)
-                        : .generic(name: unionName, args: u.typeParams.map { .custom($0.name) })
-                    try validateLocalTypeParamConstraints(u.typeParams, env: ctx.program.env)
-                    for (_, assocT) in u.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
-                    for v in u.variants {
-                        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
-                        ctx.callable.allowLinkInCurrentTypeDecl = u.isIsolatedWhereType
-                        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
-                        for f in v.fields {
-                            try validatePointerType(f.type, position: .field(owner: "\(unionName).\(v.name)", name: f.name), isTake: false, ctx: ctx)
-                            if !u.isBuiltIn,
-                               let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                                throw DiagnosticBuilder.cannotStoreSyncPtr(
-                                    kind: "union",
-                                    typeName: unionName,
-                                    memberKind: "variant",
-                                    memberName: "\(v.name).\(f.name)",
-                                    syncHit: syncHit
-                                )
-                            }
-                            try ensureTypeReady(f.type, ctx: &ctx)
-                        }
-                    }
-                    for m in u.rawMethods {
-                        for p in m.params {
-                            try validatePointerType(p.type, position: .param(callable: "\(unionName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
-                            try ensureTypeReady(p.type, ctx: &ctx)
-                        }
-                        try validateLifetimeAnnotation(
-                            m.annotations,
-                            params: m.params,
-                            isMethod: true,
-                            isMutating: m.isMutating,
-                            returnType: m.returnType,
-                            callableName: "\(unionName).\(m.name)",
-                            ctx: ctx
-                        )
-                        let hasLifetime = effectiveLifetimeSources(
-                            explicit: m.annotations.lifetime,
-                            isMethod: true,
-                            isMutatingMethod: m.isMutating,
-                            returnType: m.returnType,
-                            env: ctx.program.env,
-                            activeTypeParams: ctx.callable.activeTypeParams,
-                            localTypeParams: ctx.callable.localTypeParams
-                        ) != nil
-                        try validatePointerType(
-                            m.returnType,
-                            position: hasLifetime ? .returnTypeWithLifetime(callable: "\(unionName).\(m.name)") : .returnType(callable: "\(unionName).\(m.name)"),
-                            isTake: false,
-                            ctx: ctx
-                        )
-                        try ensureTypeReady(m.returnType, ctx: &ctx)
-                    }
-                    for op in u.rawOperators {
-                        for p in op.params {
-                            try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
-                            try ensureTypeReady(p.type, ctx: &ctx)
-                        }
-                        try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
-                        try ensureTypeReady(op.returnType, ctx: &ctx)
-                    }
+                    try validateResolvedUnionDecl(unionName: unionName, u: u, ctx: &ctx)
                 }
             }
         }
         for objectName in raw.objectOrder {
             if let obj = ctx.program.env.scopes[scopeIdx].objects[objectName] {
                 try ctx.withSavedState { ctx in
-                    var pushedObjWhere = false
-                    if let ws = ctx.program.env.objectWhereScopes[objectName] {
-                        ctx.program.env.scopes.append(ws)
-                        pushedObjWhere = true
-                        let privateWhereTypes = privateWhereTypeNames(in: ws)
-                        try validateObjectWhereVisibilityAndInitRules(
-                            objectName: objectName,
-                            privateWhereTypes: privateWhereTypes,
-                            associatedTypes: obj.associatedTypes.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
-                            fields: obj.fields,
-                            initializer: obj.initializer,
-                            methods: obj.rawMethods,
-                            operators: obj.rawOperators
-                        )
-                    }
-                    defer {
-                        if pushedObjWhere {
-                            ctx.popScope()
-                        }
-                    }
-                    ctx.callable.isInsideIsolatedObject = obj.isIsolated
-                    ctx.bindTypeParams(obj.typeParams)
-                    ctx.callable.selfType = obj.typeParams.isEmpty
-                        ? .custom(objectName)
-                        : .generic(name: objectName, args: obj.typeParams.map { .custom($0.name) })
-                    try validateLocalTypeParamConstraints(obj.typeParams, env: ctx.program.env)
-                    for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
-                    for f in obj.fields {
-                        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
-                        ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated
-                        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
-                        let pos: PointerTypePosition = obj.isLocal
-                            ? .localField(owner: objectName, name: f.name)
-                            : .field(owner: objectName, name: f.name)
-                        try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
-                        if ![LilaStdlibNames.array, LilaStdlibNames.fixedArray].contains(objectName),
-                           let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                            throw DiagnosticBuilder.cannotStoreSyncPtr(
-                                kind: "object",
-                                typeName: objectName,
-                                memberKind: "field",
-                                memberName: f.name,
-                                syncHit: syncHit
-                            )
-                        }
-                        if f.visibility == .isolated {
-                            try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, isIsolatedObject: obj.isIsolated, ctx: ctx)
-                        }
-                        try ensureTypeReady(f.type, ctx: &ctx)
-                    }
-                    if obj.isSynchronized {
-                        try validateSynchronizedObjectFields(objectName: objectName, fields: obj.fields, ctx: ctx)
-                    } else if obj.isIsolated {
-                        try validateIsolatedObjectLinkRules(
-                            objectName: objectName,
-                            fields: obj.fields,
-                            initializer: obj.initializer,
-                            methods: obj.rawMethods,
-                            operators: obj.rawOperators,
-                            associatedTypes: obj.associatedTypes.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
-                            ctx: ctx
-                        )
-                        try validateRestrictedObjectPublicLetFields(
-                            objectName: objectName,
-                            isIsolated: true,
-                            isSynchronized: false,
-                            fields: obj.fields,
-                            ctx: ctx
-                        )
-                    }
-                    if let initDef = obj.initializer {
-                        for p in initDef.params {
-                            try validatePointerType(p.type, position: .param(callable: "\(objectName).init", name: p.name), isTake: p.isTake, ctx: ctx)
-                            try ensureTypeReady(p.type, ctx: &ctx)
-                        }
-                    }
-                    for m in obj.rawMethods {
-                        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
-                        ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated && m.visibility == .isolated
-                        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
-                        for p in m.params {
-                            try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
-                            try ensureTypeReady(p.type, ctx: &ctx)
-                        }
-                        if obj.isSynchronized {
-                            try validateSynchronizedMethodNoBorrows(objectName: objectName, method: m, ctx: ctx)
-                        }
-                        try validateLifetimeAnnotation(
-                            m.annotations,
-                            params: m.params,
-                            isMethod: true,
-                            isMutating: m.isMutating,
-                            selfIsLocal: obj.isLocal,
-                            returnType: m.returnType,
-                            callableName: "\(objectName).\(m.name)",
-                            ctx: ctx
-                        )
-                        let hasLifetime = effectiveLifetimeSources(
-                            explicit: m.annotations.lifetime,
-                            isMethod: true,
-                            isMutatingMethod: m.isMutating,
-                            returnType: m.returnType,
-                            env: ctx.program.env,
-                            activeTypeParams: ctx.callable.activeTypeParams,
-                            localTypeParams: ctx.callable.localTypeParams
-                        ) != nil
-                        try validatePointerType(
-                            m.returnType,
-                            position: hasLifetime ? .returnTypeWithLifetime(callable: "\(objectName).\(m.name)") : .returnType(callable: "\(objectName).\(m.name)"),
-                            isTake: false,
-                            ctx: ctx
-                        )
-                        try ensureTypeReady(m.returnType, ctx: &ctx)
-                    }
-                    for op in obj.rawOperators {
-                        for p in op.params {
-                            try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
-                            try ensureTypeReady(p.type, ctx: &ctx)
-                        }
-                        try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
-                        try ensureTypeReady(op.returnType, ctx: &ctx)
-                    }
+                    try validateResolvedObjectDecl(objectName: objectName, obj: obj, ctx: &ctx)
                 }
             }
         }
@@ -1433,19 +1537,210 @@ extension LilaTypeChecker {
             scopeIdx: scopeIdx,
             ctx: &ctx
         )
+    }
 
-        // Pass 3.6: Resolve function signatures.
+    private static func validateResolvedUnionDecl(
+        unionName: String,
+        u: CheckedUnionDef,
+        ctx: inout CheckContext
+    ) throws {
+        ctx.bindTypeParams(u.typeParams)
+        ctx.callable.selfType = u.typeParams.isEmpty
+            ? .custom(unionName)
+            : .generic(name: unionName, args: u.typeParams.map { .custom($0.name) })
+        try validateLocalTypeParamConstraints(u.typeParams, env: ctx.program.env)
+        for (_, assocT) in u.associatedTypes.sorted(by: { $0.key < $1.key }) {
+            try ensureTypeReady(assocT, ctx: &ctx)
+        }
+        for v in u.variants {
+            let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+            ctx.callable.allowLinkInCurrentTypeDecl = u.isIsolatedWhereType
+            defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
+            for f in v.fields {
+                try validatePointerType(f.type, position: .field(owner: "\(unionName).\(v.name)", name: f.name), isTake: false, ctx: ctx)
+                if !u.isBuiltIn,
+                   let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw DiagnosticBuilder.cannotStoreSyncPtr(
+                        kind: "union",
+                        typeName: unionName,
+                        memberKind: "variant",
+                        memberName: "\(v.name).\(f.name)",
+                        syncHit: syncHit
+                    )
+                }
+                try ensureTypeReady(f.type, ctx: &ctx)
+            }
+        }
+        for m in u.rawMethods {
+            for p in m.params {
+                try validatePointerType(p.type, position: .param(callable: "\(unionName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
+            try validateLifetimeAnnotation(
+                m.annotations,
+                params: m.params,
+                isMethod: true,
+                isMutating: m.isMutating,
+                returnType: m.returnType,
+                callableName: "\(unionName).\(m.name)",
+                ctx: ctx
+            )
+            try validateResolvedMethodReturn(
+                annotations: m.annotations,
+                isMutating: m.isMutating,
+                returnType: m.returnType,
+                callableName: "\(unionName).\(m.name)",
+                ctx: &ctx
+            )
+        }
+        for op in u.rawOperators {
+            for p in op.params {
+                try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
+            try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
+            try ensureTypeReady(op.returnType, ctx: &ctx)
+        }
+    }
+
+    private static func validateResolvedObjectDecl(
+        objectName: String,
+        obj: CheckedObjectDef,
+        ctx: inout CheckContext
+    ) throws {
+        var pushedObjWhere = false
+        defer {
+            if pushedObjWhere {
+                ctx.popScope()
+            }
+        }
+        if let ws = ctx.program.env.objectWhereScopes[objectName] {
+            ctx.program.env.scopes.append(ws)
+            pushedObjWhere = true
+            let privateWhereTypes = privateWhereTypeNames(in: ws)
+            try validateObjectWhereVisibilityAndInitRules(
+                objectName: objectName,
+                privateWhereTypes: privateWhereTypes,
+                associatedTypes: obj.associatedTypes.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
+                fields: obj.fields,
+                initializer: obj.initializer,
+                methods: obj.rawMethods,
+                operators: obj.rawOperators
+            )
+        }
+        ctx.callable.isInsideIsolatedObject = obj.isIsolated
+        ctx.bindTypeParams(obj.typeParams)
+        ctx.callable.selfType = obj.typeParams.isEmpty
+            ? .custom(objectName)
+            : .generic(name: objectName, args: obj.typeParams.map { .custom($0.name) })
+        try validateLocalTypeParamConstraints(obj.typeParams, env: ctx.program.env)
+        for (_, assocT) in obj.associatedTypes.sorted(by: { $0.key < $1.key }) {
+            try ensureTypeReady(assocT, ctx: &ctx)
+        }
+        for f in obj.fields {
+            let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+            ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated
+            defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
+            let pos: PointerTypePosition = obj.isLocal
+                ? .localField(owner: objectName, name: f.name)
+                : .field(owner: objectName, name: f.name)
+            try validatePointerType(f.type, position: pos, isTake: false, ctx: ctx)
+            if objectName != LilaStdlibNames.array && objectName != LilaStdlibNames.fixedArray,
+               let syncHit = containsSyncPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw DiagnosticBuilder.cannotStoreSyncPtr(
+                    kind: "object",
+                    typeName: objectName,
+                    memberKind: "field",
+                    memberName: f.name,
+                    syncHit: syncHit
+                )
+            }
+            if f.visibility == .isolated {
+                try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, isIsolatedObject: obj.isIsolated, ctx: ctx)
+            }
+            try ensureTypeReady(f.type, ctx: &ctx)
+        }
+        if obj.isSynchronized {
+            try validateSynchronizedObjectFields(objectName: objectName, fields: obj.fields, ctx: ctx)
+        } else if obj.isIsolated {
+            try validateIsolatedObjectLinkRules(
+                objectName: objectName,
+                fields: obj.fields,
+                initializer: obj.initializer,
+                methods: obj.rawMethods,
+                operators: obj.rawOperators,
+                associatedTypes: obj.associatedTypes.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
+                ctx: ctx
+            )
+            try validateRestrictedObjectPublicLetFields(
+                objectName: objectName,
+                isIsolated: true,
+                isSynchronized: false,
+                fields: obj.fields,
+                ctx: ctx
+            )
+        }
+        if let initDef = obj.initializer {
+            for p in initDef.params {
+                try validatePointerType(p.type, position: .param(callable: "\(objectName).init", name: p.name), isTake: p.isTake, ctx: ctx)
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
+        }
+        for m in obj.rawMethods {
+            let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+            ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated && m.visibility == .isolated
+            defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
+            for p in m.params {
+                try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
+            if obj.isSynchronized {
+                try validateSynchronizedMethodNoBorrows(objectName: objectName, method: m, ctx: ctx)
+            }
+            try validateLifetimeAnnotation(
+                m.annotations,
+                params: m.params,
+                isMethod: true,
+                isMutating: m.isMutating,
+                selfIsLocal: obj.isLocal,
+                returnType: m.returnType,
+                callableName: "\(objectName).\(m.name)",
+                ctx: ctx
+            )
+            try validateResolvedMethodReturn(
+                annotations: m.annotations,
+                isMutating: m.isMutating,
+                returnType: m.returnType,
+                callableName: "\(objectName).\(m.name)",
+                ctx: &ctx
+            )
+        }
+        for op in obj.rawOperators {
+            for p in op.params {
+                try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
+                try ensureTypeReady(p.type, ctx: &ctx)
+            }
+            try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
+            try ensureTypeReady(op.returnType, ctx: &ctx)
+        }
+    }
+
+    private static func resolveFunctionSignatures(
+        raw: RawScopeDecls,
+        rawLookup: RawDeclLookup,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
         for funcName in raw.funcOrder {
-            let rawFn = raw.funcs[funcName]!
+            guard let rawFn = raw.funcs[funcName] else {
+                throw LilaCompileError.invalidControlFlow("missing raw function declaration '\(funcName)'")
+            }
             try validateAnnotations(rawFn.annotations, context: "fn '\(funcName)'", isComptime: rawFn.isComptime, allowLifetime: true)
             var effectiveAnnotations = rawFn.annotations
             var isUnannotatedWhereHelper = false
-            if let wCtx = ctx.whereCheckContext {
-                if rawFn.isComptime {
-                    // comptime functions remain effect-free
-                } else if rawFn.annotations.isPure {
-                    // @pure restricts any enclosing bound
-                } else if let declared = rawFn.annotations.sideEffects {
+            // comptime functions remain effect-free; @pure restricts any enclosing bound.
+            if let wCtx = ctx.whereCheckContext, !rawFn.isComptime, !rawFn.annotations.isPure {
+                if let declared = rawFn.annotations.sideEffects {
                     if !declared.isSubset(of: wCtx.enclosingAllowedEffects) || (wCtx.enclosingIsPure && !declared.isEmpty) {
                         throw LilaCompileError.whereExceedsEnclosingEffects(
                             funcName: funcName,
@@ -1559,8 +1854,15 @@ extension LilaTypeChecker {
                 definingScopeDepth: scopeIdx
             )
         }
+    }
 
-        // Pass 3.7: Resolve local function aliases and generic function aliases.
+    private static func commitPendingFunctionAliases(
+        raw: RawScopeDecls,
+        pendingLocalFunctionAliases: [(aliasName: String, targetName: String)],
+        rawLookup: RawDeclLookup,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
         for entry in pendingLocalFunctionAliases {
             guard let sig = ctx.program.env.scopes[scopeIdx].functions[entry.targetName] else {
                 throw LilaCompileError.unresolvedAliasTarget(alias: entry.aliasName, target: entry.targetName)
@@ -1590,58 +1892,64 @@ extension LilaTypeChecker {
                 targetTypeArgs: pending.targetTypeArgs
             )
         }
+    }
 
-        // Function constants are now resolvable; complete any instantiation postponed above.
-        ctx.program.deferFunctionConstants = savedDeferFunctionConstants
-
-        func resolveComptimeAliasArg(
-            _ type: LilaType,
-            visiting: inout Set<String>,
-            ctx: inout CheckContext
-        ) throws -> LilaType {
-            switch type {
-            case .constant(.function(let fnName)):
-                if let inner = ctx.program.env.lookupGenericFunctionAlias(fnName) {
-                    guard !visiting.contains(fnName) else {
-                        throw LilaCompileError.circularAlias(fnName)
-                    }
-                    guard inner.aliasTypeParams.isEmpty else {
-                        throw LilaCompileError.invalidComptimeArgument(
-                            param: fnName,
-                            expected: "a non-generic function",
-                            actual: "generic function '\(fnName)'"
-                        )
-                    }
-                    visiting.insert(fnName)
-                    let resolvedInnerArgs = try inner.targetTypeArgs.map {
-                        try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
-                    }
-                    let (monoName, _) = try specializeFunctionValue(
-                        sig: inner.targetFunction,
-                        typeArgs: resolvedInnerArgs,
-                        callName: fnName,
-                        ctx: &ctx
-                    )
-                    visiting.remove(fnName)
-                    return .constant(.function(monoName))
+    private static func resolveComptimeAliasArg(
+        _ type: LilaType,
+        visiting: inout Set<String>,
+        ctx: inout CheckContext
+    ) throws -> LilaType {
+        switch type {
+        case .constant(.function(let fnName)):
+            if let inner = ctx.program.env.lookupGenericFunctionAlias(fnName) {
+                guard !visiting.contains(fnName) else {
+                    throw LilaCompileError.circularAlias(fnName)
                 }
-                return type
-            case .generic(let base, let args):
-                return .generic(name: base, args: try args.map {
+                guard inner.aliasTypeParams.isEmpty else {
+                    throw LilaCompileError.invalidComptimeArgument(
+                        param: fnName,
+                        expected: "a non-generic function",
+                        actual: "generic function '\(fnName)'"
+                    )
+                }
+                visiting.insert(fnName)
+                defer { visiting.remove(fnName) }
+                let resolvedInnerArgs = try inner.targetTypeArgs.map {
                     try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
-                })
-            case .function(let params, let ret, let effects, let isPure):
-                return .function(
-                    params: try params.map { try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx) },
-                    returnType: try resolveComptimeAliasArg(ret, visiting: &visiting, ctx: &ctx),
-                    effects: effects,
-                    isPure: isPure
+                }
+                let (monoName, _) = try specializeFunctionValue(
+                    sig: inner.targetFunction,
+                    typeArgs: resolvedInnerArgs,
+                    callName: fnName,
+                    ctx: &ctx
                 )
-            default:
-                return type
+                return .constant(.function(monoName))
             }
+            return type
+        case .generic(let base, let args):
+            return .generic(name: base, args: try args.map {
+                try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
+            })
+        case .function(let params, let ret, let effects, let isPure):
+            return .function(
+                params: try params.map { try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx) },
+                returnType: try resolveComptimeAliasArg(ret, visiting: &visiting, ctx: &ctx),
+                effects: effects,
+                isPure: isPure
+            )
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .selfType, .custom,
+             .buffer, .pointer, .associated, .invocation, .threadHandle,
+             .constant, .reflectDescriptor, .localComposite, .inferred:
+            return type
         }
+    }
 
+    private static func finalizeGenericFunctionAliasComptimeArgs(
+        raw: RawScopeDecls,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
         for gaName in raw.aliasTypeOrder + raw.genericAliasOrder + raw.aliasOrder {
             guard var checkedAlias = ctx.program.env.scopes[scopeIdx].genericFunctionAliases[gaName] else { continue }
             var visiting: Set<String> = [gaName]
@@ -1671,195 +1979,222 @@ extension LilaTypeChecker {
                 )
             }
         }
-        if ctx.program.didDeferInstantiation {
-            ctx.program.didDeferInstantiation = false
-            for funcName in raw.funcOrder {
-                guard let sig = ctx.program.env.scopes[scopeIdx].functions[funcName] else { continue }
+    }
+
+    private static func retryDeferredInstantiations(
+        raw: RawScopeDecls,
+        rawLookup: RawDeclLookup,
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws {
+        for funcName in raw.funcOrder {
+            guard let sig = ctx.program.env.scopes[scopeIdx].functions[funcName] else { continue }
+            try ctx.withSavedState { ctx in
+                for tp in sig.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                for p in sig.params where p.type != .inferred { try ensureTypeReady(p.type, ctx: &ctx) }
+                if sig.returnType != .inferred {
+                    try ensureTypeReady(sig.returnType, ctx: &ctx)
+                }
+            }
+        }
+        for structName in raw.structOrder {
+            if let st = ctx.program.env.scopes[scopeIdx].structs[structName] {
                 try ctx.withSavedState { ctx in
-                    for tp in sig.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
-                    for p in sig.params where p.type != .inferred { try ensureTypeReady(p.type, ctx: &ctx) }
-                    if sig.returnType != .inferred {
-                        try ensureTypeReady(sig.returnType, ctx: &ctx)
+                    for tp in st.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                    for f in st.fields { try ensureTypeReady(f.type, ctx: &ctx) }
+                }
+            }
+        }
+        for unionName in raw.unionOrder {
+            if let u = ctx.program.env.scopes[scopeIdx].unions[unionName] {
+                try ctx.withSavedState { ctx in
+                    for tp in u.typeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                    for (_, assocT) in u.associatedTypes.sorted(by: { $0.key < $1.key }) {
+                        try ensureTypeReady(assocT, ctx: &ctx)
+                    }
+                    for v in u.variants {
+                        for f in v.fields { try ensureTypeReady(f.type, ctx: &ctx) }
+                    }
+                    for m in u.rawMethods {
+                        for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(m.returnType, ctx: &ctx)
+                    }
+                    for op in u.rawOperators {
+                        for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
             }
-            for structName in raw.structOrder {
-                if let st = ctx.program.env.scopes[scopeIdx].structs[structName] {
-                    try ctx.withSavedState { ctx in
-                        for tp in st.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
-                        for f in st.fields { try ensureTypeReady(f.type, ctx: &ctx) }
+        }
+        for objectName in raw.objectOrder {
+            if let obj = ctx.program.env.scopes[scopeIdx].objects[objectName] {
+                try ctx.withSavedState { ctx in
+                    for tp in obj.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
+                    for (_, assocT) in obj.associatedTypes.sorted(by: { $0.key < $1.key }) {
+                        try ensureTypeReady(assocT, ctx: &ctx)
+                    }
+                    for f in obj.fields { try ensureTypeReady(f.type, ctx: &ctx) }
+                    if let initDef = obj.initializer {
+                        for p in initDef.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                    }
+                    for m in obj.rawMethods {
+                        for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(m.returnType, ctx: &ctx)
+                    }
+                    for op in obj.rawOperators {
+                        for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
+                        try ensureTypeReady(op.returnType, ctx: &ctx)
                     }
                 }
             }
-            for unionName in raw.unionOrder {
-                if let u = ctx.program.env.scopes[scopeIdx].unions[unionName] {
-                    try ctx.withSavedState { ctx in
-                        for tp in u.typeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
-                        for (_, assocT) in u.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
-                        for v in u.variants {
-                            for f in v.fields { try ensureTypeReady(f.type, ctx: &ctx) }
-                        }
-                        for m in u.rawMethods {
-                            for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                            try ensureTypeReady(m.returnType, ctx: &ctx)
-                        }
-                        for op in u.rawOperators {
-                            for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                            try ensureTypeReady(op.returnType, ctx: &ctx)
-                        }
-                    }
+        }
+        for ntName in raw.newtypeOrder {
+            if let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] {
+                try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
+            }
+        }
+        for gaName in raw.genericAliasOrder {
+            if let ga = ctx.program.env.scopes[scopeIdx].genericAliases[gaName] {
+                try ctx.withSavedState { ctx in
+                    for tp in ga.typeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
+                    try ensureTypeReady(ga.target, ctx: &ctx)
                 }
             }
-            for objectName in raw.objectOrder {
-                if let obj = ctx.program.env.scopes[scopeIdx].objects[objectName] {
-                    try ctx.withSavedState { ctx in
-                        for tp in obj.typeParams { ctx.callable.activeTypeParams[tp.name] = tp.activeEntry }
-                        for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
-                        for f in obj.fields { try ensureTypeReady(f.type, ctx: &ctx) }
-                        if let initDef = obj.initializer {
-                            for p in initDef.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                        }
-                        for m in obj.rawMethods {
-                            for p in m.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                            try ensureTypeReady(m.returnType, ctx: &ctx)
-                        }
-                        for op in obj.rawOperators {
-                            for p in op.params { try ensureTypeReady(p.type, ctx: &ctx) }
-                            try ensureTypeReady(op.returnType, ctx: &ctx)
-                        }
-                    }
-                }
-            }
-            for ntName in raw.newtypeOrder {
-                if let nt = ctx.program.env.scopes[scopeIdx].newtypes[ntName] {
-                    try ensureTypeReady(nt.immediateUnderlying, ctx: &ctx)
-                }
-            }
-            for gaName in raw.genericAliasOrder {
-                if let ga = ctx.program.env.scopes[scopeIdx].genericAliases[gaName] {
-                    try ctx.withSavedState { ctx in
-                        for tp in ga.typeParams { ctx.callable.activeTypeParams.updateValue(tp.activeEntry, forKey: tp.name) }
-                        try ensureTypeReady(ga.target, ctx: &ctx)
-                    }
-                }
-            }
-            for (_, aliasType) in rawLookup.resolvedAliasTypes {
+        }
+        for aliasTypeName in raw.aliasTypeOrder {
+            if let aliasType = rawLookup.resolvedAliasTypes[aliasTypeName] {
                 try ensureTypeReady(aliasType, ctx: &ctx)
             }
         }
+    }
 
-        if let afterPass3_7 {
-            try afterPass3_7(&mutableStatements, &ctx)
-        }
-        if stopAfterSignatures {
-            return []
-        }
+    private struct MonoDeclBuckets {
+        var typesAndFuncs: [LilaStmt] = []
+        var lets: [LilaStmt] = []
+        var comptimes: [LilaStmt] = []
+    }
 
-        // Pass 4: Type-check and lower statements.
-        if isTopLevelProgram {
-            var loweredModuleConsts: [LilaStmt] = []
-            var loweredEntryGlobals: [LilaStmt] = []
-            let savedTopStrictness = ctx.callable.strictness
-            for stmt in mutableStatements {
-                switch stmt {
-                case .letDecl(_, let name, _, _):
-                    let isModuleConst: Bool
-                    if let tree = ctx.program.env.moduleTree,
-                       let info = ctx.program.env.symbolIndex?.visibility(forCanonical: name) ?? tree.declVisibilityMap[name] {
-                        isModuleConst = (info.ownerModule != tree.entryModuleID)
+    private static func partitionEmittedMonoDecls(_ monos: [LilaStmt]) -> MonoDeclBuckets {
+        var buckets = MonoDeclBuckets()
+        for m in monos {
+            switch m {
+            case .letDecl:
+                buckets.lets.append(m)
+            case .comptimeBlock:
+                buckets.comptimes.append(m)
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+                 .varDecl, .assignment, .memberAssignment, .subscriptAssignment, .ifElse,
+                 .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+                 .funcDecl, .returnStmt, .block, .structDecl, .unionDecl, .matchStmt,
+                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .closureDecl, .stmtWithWhere, .expr:
+                buckets.typesAndFuncs.append(m)
+            }
+        }
+        return buckets
+    }
+
+    private static func lowerTopLevelStatements(
+        _ statements: [LilaStmt],
+        scopeIdx: Int,
+        ctx: inout CheckContext
+    ) throws -> [LilaStmt] {
+        var loweredModuleConsts: [LilaStmt] = []
+        var loweredEntryGlobals: [LilaStmt] = []
+        let savedTopStrictness = ctx.callable.strictness
+        defer { ctx.callable.strictness = savedTopStrictness }
+        for stmt in statements {
+            switch stmt {
+            case .letDecl(_, let name, _, _):
+                let isModuleConst: Bool
+                if let tree = ctx.program.env.moduleTree,
+                   let info = ctx.program.env.symbolIndex?.visibility(forCanonical: name) ?? tree.declVisibilityMap[name] {
+                    isModuleConst = (info.ownerModule != tree.entryModuleID)
+                } else {
+                    isModuleConst = false
+                }
+                ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
+                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    if isModuleConst {
+                        loweredModuleConsts.append(lowered)
                     } else {
-                        isModuleConst = false
-                    }
-                    ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
-                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
-                        if isModuleConst {
-                            loweredModuleConsts.append(lowered)
-                        } else {
-                            loweredEntryGlobals.append(lowered)
-                        }
-                    }
-                case .varDecl(let name, _, _):
-                    ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
-                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
                         loweredEntryGlobals.append(lowered)
                     }
-                default:
-                    break
                 }
-            }
-            ctx.callable.strictness = savedTopStrictness
-            var loweredDecls: [LilaStmt] = []
-            var loweredComptimeBlocks: [LilaStmt] = []
-            for (stmtIdx, stmt) in mutableStatements.enumerated() {
-                switch stmt {
-                case .letDecl, .varDecl:
-                    continue
-                case .comptimeBlock:
-                    let prevStrictness = ctx.callable.strictness
-                    ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness
-                    defer { ctx.callable.strictness = prevStrictness }
-                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
-                        loweredComptimeBlocks.append(lowered)
-                    }
-                default:
-                    if let lowered = try checkStatement(stmt, ctx: &ctx) {
-                        loweredDecls.append(lowered)
-                    }
+            case .varDecl(let name, _, _):
+                ctx.callable.strictness = ctx.program.declStrictness[name] ?? ctx.program.entryStrictness
+                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredEntryGlobals.append(lowered)
                 }
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+                 .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
+                 .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+                 .funcDecl, .returnStmt, .block, .structDecl, .unionDecl, .matchStmt,
+                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+                break
             }
-            let topMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx) ?? []
-            var monoTypesAndFuncs: [LilaStmt] = []
-            var monoLets: [LilaStmt] = []
-            var monoComptimes: [LilaStmt] = []
-            for m in topMonos {
-                switch m {
-                case .letDecl: monoLets.append(m)
-                case .comptimeBlock: monoComptimes.append(m)
-                default: monoTypesAndFuncs.append(m)
-                }
-            }
-            return loweredDecls + monoTypesAndFuncs + monoLets + loweredModuleConsts + monoComptimes + loweredComptimeBlocks + loweredEntryGlobals
         }
+        ctx.callable.strictness = savedTopStrictness
+        var loweredDecls: [LilaStmt] = []
+        var loweredComptimeBlocks: [LilaStmt] = []
+        for (stmtIdx, stmt) in statements.enumerated() {
+            switch stmt {
+            case .letDecl, .varDecl:
+                continue
+            case .comptimeBlock:
+                let prevStrictness = ctx.callable.strictness
+                ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness
+                defer { ctx.callable.strictness = prevStrictness }
+                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredComptimeBlocks.append(lowered)
+                }
+            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+                 .assignment, .memberAssignment, .subscriptAssignment, .ifElse, .whileLoop,
+                 .forLoop, .forRangeLoop, .forEachLoop, .breakStmt, .continueStmt,
+                 .funcDecl, .returnStmt, .block, .structDecl, .unionDecl, .matchStmt,
+                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .closureDecl, .stmtWithWhere, .expr:
+                if let lowered = try checkStatement(stmt, ctx: &ctx) {
+                    loweredDecls.append(lowered)
+                }
+            }
+        }
+        let topMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx) ?? []
+        let monoBuckets = partitionEmittedMonoDecls(topMonos)
+        return loweredDecls + monoBuckets.typesAndFuncs + monoBuckets.lets + loweredModuleConsts
+            + monoBuckets.comptimes + loweredComptimeBlocks + loweredEntryGlobals
+    }
 
+    private static func lowerNestedStatements(
+        _ statements: [LilaStmt],
+        scopeIdx: Int,
+        isInteractiveRoot: Bool,
+        ctx: inout CheckContext
+    ) throws -> [LilaStmt] {
         var loweredStatements: [LilaStmt] = []
-        for (stmtIdx, stmt) in mutableStatements.enumerated() {
+        for (stmtIdx, stmt) in statements.enumerated() {
             let prevStrictness = ctx.callable.strictness
             if isInteractiveRoot, case .comptimeBlock = stmt {
                 ctx.callable.strictness = ctx.program.topLevelComptimeStrictness[stmtIdx] ?? ctx.program.entryStrictness
             }
             defer { ctx.callable.strictness = prevStrictness }
-            if let lowered = try checkStatement(stmt, ctx: &ctx) {
-                if !isInteractiveRoot, let pendingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx), !pendingMonos.isEmpty {
-                    loweredStatements.append(contentsOf: pendingMonos)
-                }
-                if !ctx.emittedStatementWhereStmts.isEmpty {
-                    loweredStatements.append(contentsOf: ctx.emittedStatementWhereStmts)
-                    ctx.emittedStatementWhereStmts.removeAll(keepingCapacity: true)
-                }
+            let lowered = try checkStatement(stmt, ctx: &ctx)
+            if !isInteractiveRoot, let pendingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx), !pendingMonos.isEmpty {
+                loweredStatements.append(contentsOf: pendingMonos)
+            }
+            if !ctx.emittedStatementWhereStmts.isEmpty {
+                loweredStatements.append(contentsOf: ctx.emittedStatementWhereStmts)
+                ctx.emittedStatementWhereStmts.removeAll(keepingCapacity: true)
+            }
+            if let lowered {
                 loweredStatements.append(lowered)
-            } else {
-                if !isInteractiveRoot, let pendingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx), !pendingMonos.isEmpty {
-                    loweredStatements.append(contentsOf: pendingMonos)
-                }
-                if !ctx.emittedStatementWhereStmts.isEmpty {
-                    loweredStatements.append(contentsOf: ctx.emittedStatementWhereStmts)
-                    ctx.emittedStatementWhereStmts.removeAll(keepingCapacity: true)
-                }
             }
         }
         let remainingMonos = ctx.program.emittedMonoDeclsByDepth.removeValue(forKey: scopeIdx) ?? []
         if isInteractiveRoot {
-            var monoTypesAndFuncs: [LilaStmt] = []
-            var monoLets: [LilaStmt] = []
-            var monoComptimes: [LilaStmt] = []
-            for m in remainingMonos {
-                switch m {
-                case .letDecl: monoLets.append(m)
-                case .comptimeBlock: monoComptimes.append(m)
-                default: monoTypesAndFuncs.append(m)
-                }
-            }
-            return monoTypesAndFuncs + monoLets + monoComptimes + loweredStatements
+            let monoBuckets = partitionEmittedMonoDecls(remainingMonos)
+            return monoBuckets.typesAndFuncs + monoBuckets.lets + monoBuckets.comptimes + loweredStatements
         }
         return loweredStatements + remainingMonos
     }

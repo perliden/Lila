@@ -14,41 +14,14 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         let name = stDef.name
-        if let explicit = explicitTypeArgs,
-           explicit.count == stDef.typeParams.count,
-           args.count == 1,
-           args[0].label == nil,
-           !isUntypedNumericExpr(args[0].expr) {
-            let instantiated = LilaType.generic(name: name, args: explicit)
-            let savedMoved = ctx.flow.movedVariables
-            let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
-            let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-            if ctx.program.env.isNewtypeDescendant(argType, of: instantiated) {
-                if args[0].marker == .mut {
-                    throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
-                }
-                if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                }
-                if let origin = argIso {
-                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be converted via newtype")
-                }
-                try verifyTypeArgsAgainstParams(name: name, typeParams: stDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
-                if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
-                    try ensureTypeReady(instantiated, ctx: &ctx)
-                }
-                let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: rawArgExpr,
-                    loweredValue: checkedArg,
-                    inferredType: ctx.program.env.eraseToRuntimeType(argType),
-                    targetType: ctx.program.env.eraseToRuntimeType(instantiated),
-                    isMutableBinding: false,
-                    contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
-                    ctx: &ctx
-                )
-                return (finalArg, instantiated)
-            }
-            ctx.flow.movedVariables = savedMoved
+        if let conversion = try tryCheckGenericNewtypeConversion(
+            name: name,
+            typeParams: stDef.typeParams,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            ctx: &ctx
+        ) {
+            return conversion
         }
         let paramTypes = try matchStructArgTypes(stDef: stDef, args: args)
         let selfPattern = LilaType.generic(name: name, args: stDef.typeParams.map { .custom($0.name) })
@@ -108,41 +81,14 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         let name = objDef.name
-        if let explicit = explicitTypeArgs,
-           explicit.count == objDef.typeParams.count,
-           args.count == 1,
-           args[0].label == nil,
-           !isUntypedNumericExpr(args[0].expr) {
-            let instantiated = LilaType.generic(name: name, args: explicit)
-            let savedMoved = ctx.flow.movedVariables
-            let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
-            let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-            if ctx.program.env.isNewtypeDescendant(argType, of: instantiated) {
-                if args[0].marker == .mut {
-                    throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
-                }
-                if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                }
-                if let origin = argIso {
-                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be converted via newtype")
-                }
-                try verifyTypeArgsAgainstParams(name: name, typeParams: objDef.typeParams, args: explicit, selfType: instantiated, ctx: ctx)
-                if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
-                    try ensureTypeReady(instantiated, ctx: &ctx)
-                }
-                let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: rawArgExpr,
-                    loweredValue: checkedArg,
-                    inferredType: ctx.program.env.eraseToRuntimeType(argType),
-                    targetType: ctx.program.env.eraseToRuntimeType(instantiated),
-                    isMutableBinding: false,
-                    contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
-                    ctx: &ctx
-                )
-                return (finalArg, instantiated)
-            }
-            ctx.flow.movedVariables = savedMoved
+        if let conversion = try tryCheckGenericNewtypeConversion(
+            name: name,
+            typeParams: objDef.typeParams,
+            explicitTypeArgs: explicitTypeArgs,
+            args: args,
+            ctx: &ctx
+        ) {
+            return conversion
         }
         let paramTypes = try matchObjectArgTypes(objDef: objDef, args: args)
         let selfPattern = LilaType.generic(name: name, args: objDef.typeParams.map { .custom($0.name) })
@@ -219,7 +165,57 @@ extension LilaTypeChecker {
         return (.call(name: mangled, args: loweredArgs), ctorResultType)
     }
 
-    static func matchStructArgTypes(stDef: CheckedStructDef, args: [LilaCallArg]) throws -> [LilaType] {
+    /// Handles `Wrapper<T>(value)` newtype conversion when explicit type arguments match a single
+    /// unlabeled argument. Returns `nil` when the call is not a newtype conversion; the speculative
+    /// argument check's moved-variable state is rolled back so normal inference can re-check the argument.
+    private static func tryCheckGenericNewtypeConversion(
+        name: String,
+        typeParams: [LilaTypeParam],
+        explicitTypeArgs: [LilaType]?,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType)? {
+        guard let explicit = explicitTypeArgs,
+              explicit.count == typeParams.count,
+              args.count == 1,
+              args[0].label == nil,
+              !isUntypedNumericExpr(args[0].expr) else {
+            return nil
+        }
+        let instantiated = LilaType.generic(name: name, args: explicit)
+        let savedMoved = ctx.flow.movedVariables
+        let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
+        let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
+        guard ctx.program.env.isNewtypeDescendant(argType, of: instantiated) else {
+            ctx.flow.movedVariables = savedMoved
+            return nil
+        }
+        if args[0].marker == .mut {
+            throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(instantiated.descriptionName)'")
+        }
+        if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+            throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
+        }
+        if let origin = argIso {
+            throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be converted via newtype")
+        }
+        try verifyTypeArgsAgainstParams(name: name, typeParams: typeParams, args: explicit, selfType: instantiated, ctx: ctx)
+        if ctx.callable.activeTypeParams.isEmpty && explicit.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+            try ensureTypeReady(instantiated, ctx: &ctx)
+        }
+        let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+            rawValueExpr: rawArgExpr,
+            loweredValue: checkedArg,
+            inferredType: ctx.program.env.eraseToRuntimeType(argType),
+            targetType: ctx.program.env.eraseToRuntimeType(instantiated),
+            isMutableBinding: false,
+            contextDesc: "newtype unwrap to '\(instantiated.descriptionName)'",
+            ctx: &ctx
+        )
+        return (finalArg, instantiated)
+    }
+
+    private static func matchStructArgTypes(stDef: CheckedStructDef, args: [LilaCallArg]) throws -> [LilaType] {
         let hasLabels = args.contains { $0.label != nil }
         if hasLabels {
             var seen = Set<String>()
@@ -246,7 +242,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func matchObjectArgTypes(objDef: CheckedObjectDef, args: [LilaCallArg]) throws -> [LilaType] {
+    private static func matchObjectArgTypes(objDef: CheckedObjectDef, args: [LilaCallArg]) throws -> [LilaType] {
         if let initDef = objDef.initializer {
             guard args.count == initDef.params.count else {
                 throw LilaCompileError.argumentCountMismatch(expected: initDef.params.count, actual: args.count)
@@ -285,29 +281,48 @@ extension LilaTypeChecker {
         }
     }
 
-    static func inferTypeArguments(
-        targetName: String,
-        typeParams: [LilaTypeParam],
-        explicitTypeArgs: [LilaType]?,
-        paramTypes: [LilaType],
-        argExprs: [LilaExpr],
-        returnPattern: LilaType,
-        expectedReturnType: LilaType?,
-        initialBindings: [String: LilaType] = [:],
+    /// Expected-type hint for an argument checked during type-argument inference.
+    private static func inferredArgumentHint(
+        subPat: LilaType,
+        isClos: Bool,
+        paramNames: Set<String>,
+        ctx: CheckContext
+    ) -> LilaType? {
+        if isClos {
+            return closureExpectedHint(from: subPat, paramNames: paramNames, ctx: ctx)
+        }
+        let isConcreteOrAbstract = !containsAnyTypeParam(subPat, paramNames)
+            && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))
+        return isConcreteOrAbstract ? (subPat.pointeeType ?? subPat) : nil
+    }
+
+    /// Checks one argument, records its pre-checked expression/invocation metadata, and unifies its
+    /// parameter pattern into `bindings`.
+    private static func checkInferredArgument(
+        index: Int,
+        paramType: LilaType,
+        argExpr: LilaExpr,
+        isClos: Bool,
+        hint: LilaType?,
+        paramNames: Set<String>,
+        bindings: inout [String: LilaType],
+        preChecked: inout [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?],
+        invMeta: inout [ArgInvocationMeta],
         ctx: inout CheckContext
-    ) throws -> (bindings: [String: LilaType], preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]) {
-        let (bindings, preChecked, _) = try inferTypeArgumentsWithMeta(
-            targetName: targetName,
-            typeParams: typeParams,
-            explicitTypeArgs: explicitTypeArgs,
-            paramTypes: paramTypes,
-            argExprs: argExprs,
-            returnPattern: returnPattern,
-            expectedReturnType: expectedReturnType,
-            initialBindings: initialBindings,
-            ctx: &ctx
+    ) throws {
+        let prevLocalClos = ctx.isCheckingLocalClosureArg
+        if isClos { ctx.isCheckingLocalClosureArg = true }
+        defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
+        ctx.lastExprProvenance = .empty
+        let (checkedExpr, actualType, actualIso) = try checkExprFull(argExpr, expectedType: hint, ctx: &ctx)
+        preChecked[index] = (checkedExpr, actualType, actualIso)
+        invMeta[index] = ArgInvocationMeta(
+            origin: ctx.lastExprInvocationOrigin,
+            isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
+            containsLocal: ctx.lastExprContainsLocalAccess,
+            provenance: ctx.lastExprProvenance
         )
-        return (bindings, preChecked)
+        _ = unifyType(pattern: paramType, concrete: actualType, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
     }
 
     static func inferTypeArgumentsWithMeta(
@@ -363,23 +378,20 @@ extension LilaTypeChecker {
                     deferredIndices.append(i)
                     continue
                 }
-                let hint: LilaType? = isClos
-                    ? closureExpectedHint(from: subPat, paramNames: paramNames, ctx: ctx)
-                    : ((!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? (subPat.pointeeType ?? subPat) : nil)
+                let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
                 do {
-                    let prevLocalClos = ctx.isCheckingLocalClosureArg
-                    if isClos { ctx.isCheckingLocalClosureArg = true }
-                    defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
-                    ctx.lastExprProvenance = .empty
-                    let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
-                    preChecked[i] = (checkedExpr, actualType, actualIso)
-                    invMeta[i] = ArgInvocationMeta(
-                        origin: ctx.lastExprInvocationOrigin,
-                        isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
-                        containsLocal: ctx.lastExprContainsLocalAccess,
-                        provenance: ctx.lastExprProvenance
+                    try checkInferredArgument(
+                        index: i,
+                        paramType: paramTypes[i],
+                        argExpr: argExprs[i],
+                        isClos: isClos,
+                        hint: hint,
+                        paramNames: paramNames,
+                        bindings: &bindings,
+                        preChecked: &preChecked,
+                        invMeta: &invMeta,
+                        ctx: &ctx
                     )
-                    _ = unifyType(pattern: paramTypes[i], concrete: actualType, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
                 } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
                     deferredIndices.append(i)
                 }
@@ -391,16 +403,18 @@ extension LilaTypeChecker {
             let subPat = substituteTypeRaw(paramTypes[i], map: bindings, selfType: nil)
             let isUnderlyingNumeric = ctx.program.env.immediateNewtypeUnderlying(subPat)?.isNumeric == true
             let hint: LilaType? = (!containsAnyTypeParam(subPat, paramNames) && (subPat.isNumeric || isAbstractType(subPat, ctx: ctx) || isUnderlyingNumeric)) ? subPat : nil
-            ctx.lastExprProvenance = .empty
-            let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
-            preChecked[i] = (checkedExpr, actualType, actualIso)
-            invMeta[i] = ArgInvocationMeta(
-                origin: ctx.lastExprInvocationOrigin,
-                isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
-                containsLocal: ctx.lastExprContainsLocalAccess,
-                provenance: ctx.lastExprProvenance
+            try checkInferredArgument(
+                index: i,
+                paramType: paramTypes[i],
+                argExpr: argExprs[i],
+                isClos: false,
+                hint: hint,
+                paramNames: paramNames,
+                bindings: &bindings,
+                preChecked: &preChecked,
+                invMeta: &invMeta,
+                ctx: &ctx
             )
-            _ = unifyType(pattern: paramTypes[i], concrete: actualType, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
         }
 
         // Phase A2: Retry deferred arguments now that bindings from other arguments and numeric literals are available
@@ -414,23 +428,20 @@ extension LilaTypeChecker {
                     remaining.append(i)
                     continue
                 }
-                let hint: LilaType? = isClos
-                    ? closureExpectedHint(from: subPat, paramNames: paramNames, ctx: ctx)
-                    : ((!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? (subPat.pointeeType ?? subPat) : nil)
+                let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
                 do {
-                    let prevLocalClos = ctx.isCheckingLocalClosureArg
-                    if isClos { ctx.isCheckingLocalClosureArg = true }
-                    defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
-                    ctx.lastExprProvenance = .empty
-                    let (checkedExpr, actualType, actualIso) = try checkExprFull(argExprs[i], expectedType: hint, ctx: &ctx)
-                    preChecked[i] = (checkedExpr, actualType, actualIso)
-                    invMeta[i] = ArgInvocationMeta(
-                        origin: ctx.lastExprInvocationOrigin,
-                        isAbstract: ctx.lastExprIsAbstractComptimeInvocation,
-                        containsLocal: ctx.lastExprContainsLocalAccess,
-                        provenance: ctx.lastExprProvenance
+                    try checkInferredArgument(
+                        index: i,
+                        paramType: paramTypes[i],
+                        argExpr: argExprs[i],
+                        isClos: isClos,
+                        hint: hint,
+                        paramNames: paramNames,
+                        bindings: &bindings,
+                        preChecked: &preChecked,
+                        invMeta: &invMeta,
+                        ctx: &ctx
                     )
-                    _ = unifyType(pattern: paramTypes[i], concrete: actualType, typeParamNames: paramNames, bindings: &bindings, allowTopLevelPointerCoercion: true)
                     progressed = true
                 } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
                     remaining.append(i)
@@ -440,9 +451,7 @@ extension LilaTypeChecker {
                 let firstIdx = remaining[0]
                 let subPat = substituteTypeRaw(paramTypes[firstIdx], map: bindings, selfType: nil)
                 let (isClos, _) = isClosureArgExpr(argExprs[firstIdx], ctx: ctx)
-                let hint: LilaType? = isClos
-                    ? closureExpectedHint(from: subPat, paramNames: paramNames, ctx: ctx)
-                    : ((!containsAnyTypeParam(subPat, paramNames) && (isConcreteType(subPat, ctx: ctx) || isAbstractType(subPat, ctx: ctx))) ? (subPat.pointeeType ?? subPat) : nil)
+                let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
                 let prevLocalClos = ctx.isCheckingLocalClosureArg
                 if isClos { ctx.isCheckingLocalClosureArg = true }
                 defer { ctx.isCheckingLocalClosureArg = prevLocalClos }
@@ -495,7 +504,7 @@ extension LilaTypeChecker {
         return type.anyChild { containsAnyTypeParam($0, paramNames) }
     }
 
-    static func collectNamedRefs(in expr: LilaTypespecExpr, into refs: inout [LilaTypespecRef]) {
+    private static func collectNamedRefs(in expr: LilaTypespecExpr, into refs: inout [LilaTypespecRef]) {
         switch expr {
         case .named(let name, let args):
             refs.append(LilaTypespecRef(name: name, typeArgs: args))
@@ -507,51 +516,104 @@ extension LilaTypeChecker {
         }
     }
 
+    /// Numeric type calls (`Int(x)`, `UInt64(1)`, ...): literal parsing and numeric conversion.
+    private static func checkNumericTypeCall(
+        targetType: LilaType,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType) {
+        guard args.count == 1 else {
+            throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+        }
+        if let label = args[0].label {
+            throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: label)
+        }
+        let argExpr = args[0].expr
+        let checkedArg: LilaExpr
+        let argType: LilaType
+
+        if case .intLiteral(let raw) = argExpr {
+            if let v64 = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) {
+                checkedArg = .int64(v64)
+                argType = .int64
+            } else if let u64 = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) {
+                checkedArg = .uint64(u64)
+                argType = .uint64
+            } else {
+                throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: "UInt64")
+            }
+        } else {
+            (checkedArg, argType) = try checkExpr(argExpr, expectedType: nil, ctx: &ctx)
+        }
+
+        if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
+            return (checkedArg, targetType)
+        }
+        if argType.isNumeric {
+            return (.numericConvert(target: targetType, expr: checkedArg), targetType)
+        }
+        throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: targetType.descriptionName)
+    }
+
+    /// Attempts newtype-unwrapping conversion for `StructName(value)` / `ObjectName(value)` / union
+    /// alias calls. If the argument is not a newtype descendant, restores speculative moved/strictness
+    /// state and returns `nil` so the caller can fall back to normal constructor checking (or report
+    /// an undefined type for unions).
+    private static func tryNewtypeUnwrapConversion(
+        targetType: LilaType,
+        typeName: String,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (LilaExpr, LilaType)? {
+        guard args.count == 1, args[0].label == nil, !isUntypedNumericExpr(args[0].expr) else {
+            return nil
+        }
+        let savedMoved = ctx.flow.movedVariables
+        let savedStrictness = ctx.program.strictness
+        let arg = args[0]
+        let rawArgExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
+        let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
+        guard ctx.program.env.isNewtypeDescendant(argType, of: targetType) else {
+            ctx.flow.movedVariables = savedMoved
+            ctx.program.strictness = savedStrictness
+            return nil
+        }
+        if arg.marker == .mut {
+            throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
+        }
+        if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+            throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
+        }
+        if let origin = argIso {
+            throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
+        }
+        let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
+            rawValueExpr: rawArgExpr,
+            loweredValue: checkedArg,
+            inferredType: ctx.program.env.eraseToRuntimeType(argType),
+            targetType: ctx.program.env.eraseToRuntimeType(targetType),
+            isMutableBinding: false,
+            contextDesc: "newtype unwrap to '\(typeName)'",
+            ctx: &ctx
+        )
+        return (finalArg, targetType)
+    }
+
     static func checkTypeCall(
         targetType: LilaType,
         args: [LilaCallArg],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         if targetType.isNumeric {
-            guard args.count == 1 else {
-                throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
-            }
-            guard args[0].label == nil else {
-                throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: args[0].label!)
-            }
-            let argExpr = args[0].expr
-            let checkedArg: LilaExpr
-            let argType: LilaType
-
-            if case .intLiteral(let raw) = argExpr {
-                if let v64 = LilaNumericLiteralParser.parseSigned(raw, as: Int64.self) {
-                    checkedArg = .int64(v64)
-                    argType = .int64
-                } else if let u64 = LilaNumericLiteralParser.parseUnsigned(raw, as: UInt64.self) {
-                    checkedArg = .uint64(u64)
-                    argType = .uint64
-                } else {
-                    throw LilaCompileError.integerLiteralOutOfRange(literal: raw, type: "UInt64")
-                }
-            } else {
-                (checkedArg, argType) = try checkExpr(argExpr, expectedType: nil, ctx: &ctx)
-            }
-
-            if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
-                return (checkedArg, targetType)
-            }
-            if argType.isNumeric {
-                return (.numericConvert(target: targetType, expr: checkedArg), targetType)
-            }
-            throw LilaCompileError.invalidConversion(from: argType.descriptionName, to: targetType.descriptionName)
+            return try checkNumericTypeCall(targetType: targetType, args: args, ctx: &ctx)
         }
 
         if targetType == .string || targetType == .bool || targetType == .void {
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
-            guard args[0].label == nil else {
-                throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: args[0].label!)
+            if let label = args[0].label {
+                throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: label)
             }
             let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
             if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
@@ -593,8 +655,8 @@ extension LilaTypeChecker {
             guard args.count == 1 else {
                 throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
             }
-            guard args[0].label == nil else {
-                throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: args[0].label!)
+            if let label = args[0].label {
+                throw LilaCompileError.typeMismatch(expected: "unlabeled argument", actual: label)
             }
             if args[0].marker == .mut {
                 throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype conversion to '\(typeName)'")
@@ -632,68 +694,16 @@ extension LilaTypeChecker {
         }
 
         if let structDef = ctx.program.env.lookupStruct(typeName) {
-            if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let savedMoved = ctx.flow.movedVariables
-                let savedStrictness = ctx.program.strictness
-                let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
-                let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
-                    if args[0].marker == .mut {
-                        throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
-                    }
-                    if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                    }
-                    if let origin = argIso {
-                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
-                    }
-                    let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
-                        rawValueExpr: rawArgExpr,
-                        loweredValue: checkedArg,
-                        inferredType: ctx.program.env.eraseToRuntimeType(argType),
-                        targetType: ctx.program.env.eraseToRuntimeType(targetType),
-                        isMutableBinding: false,
-                        contextDesc: "newtype unwrap to '\(typeName)'",
-                        ctx: &ctx
-                    )
-                    return (finalArg, targetType)
-                }
-                ctx.flow.movedVariables = savedMoved
-                ctx.program.strictness = savedStrictness
+            if let converted = try tryNewtypeUnwrapConversion(targetType: targetType, typeName: typeName, args: args, ctx: &ctx) {
+                return converted
             }
             let loweredArgs = try checkStructConstructor(structDef: structDef, args: args, ctx: &ctx)
             return (.call(name: typeName, args: loweredArgs), targetType)
         }
 
         if let objDef = ctx.program.env.lookupObject(typeName) {
-            if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let savedMoved = ctx.flow.movedVariables
-                let savedStrictness = ctx.program.strictness
-                let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
-                let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
-                    if args[0].marker == .mut {
-                        throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
-                    }
-                    if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                    }
-                    if let origin = argIso {
-                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
-                    }
-                    let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
-                        rawValueExpr: rawArgExpr,
-                        loweredValue: checkedArg,
-                        inferredType: ctx.program.env.eraseToRuntimeType(argType),
-                        targetType: ctx.program.env.eraseToRuntimeType(targetType),
-                        isMutableBinding: false,
-                        contextDesc: "newtype unwrap to '\(typeName)'",
-                        ctx: &ctx
-                    )
-                    return (finalArg, targetType)
-                }
-                ctx.flow.movedVariables = savedMoved
-                ctx.program.strictness = savedStrictness
+            if let converted = try tryNewtypeUnwrapConversion(targetType: targetType, typeName: typeName, args: args, ctx: &ctx) {
+                return converted
             }
             let loweredArgs = try checkObjectConstructor(objDef: objDef, args: args, ctx: &ctx)
             let ctorResultType: LilaType = objDef.isSynchronized ? .pointer(.sync(isMutable: true), targetType) : targetType
@@ -701,30 +711,8 @@ extension LilaTypeChecker {
         }
 
         if ctx.program.env.lookupUnion(typeName) != nil {
-            if args.count == 1 && args[0].label == nil && !isUntypedNumericExpr(args[0].expr) {
-                let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
-                let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
-                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
-                    if args[0].marker == .mut {
-                        throw LilaCompileError.pointerError("unexpected 'mut' marker in newtype unwrap to '\(typeName)'")
-                    }
-                    if case .selfRef = rawArgExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                    }
-                    if let origin = argIso {
-                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
-                    }
-                    let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
-                        rawValueExpr: rawArgExpr,
-                        loweredValue: checkedArg,
-                        inferredType: ctx.program.env.eraseToRuntimeType(argType),
-                        targetType: ctx.program.env.eraseToRuntimeType(targetType),
-                        isMutableBinding: false,
-                        contextDesc: "newtype unwrap to '\(typeName)'",
-                        ctx: &ctx
-                    )
-                    return (finalArg, targetType)
-                }
+            if let converted = try tryNewtypeUnwrapConversion(targetType: targetType, typeName: typeName, args: args, ctx: &ctx) {
+                return converted
             }
         }
 
@@ -748,7 +736,69 @@ extension LilaTypeChecker {
         )
     }
 
-    static func checkStructConstructor(
+    /// Checks, validates, and lowers one field-initializer argument for a struct/object constructor.
+    /// `container` is the diagnostic description, e.g. `"struct field 'S.x'"`.
+    private static func checkAndLowerConstructorFieldArg(
+        rawExpr: LilaExpr,
+        originalExpr: LilaExpr,
+        index: Int,
+        fieldType: LilaType,
+        container: String,
+        isMutableBinding: Bool,
+        preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]?,
+        ctx: inout CheckContext
+    ) throws -> LilaExpr {
+        let expectedExprType = fieldType.pointeeType ?? fieldType
+        let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
+        if let cached = preChecked?[index] {
+            (checkedExpr, valType, valIso) = cached
+        } else {
+            (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
+        }
+        try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
+        if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
+            throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
+        }
+        if let origin = valIso {
+            throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in \(container)")
+        }
+        if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: container)
+        }
+        try checkNoLocalInvocationEscape(rawExpr, context: container, ctx: ctx)
+        let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
+            rawValueExpr: rawExpr,
+            loweredValue: checkedExpr,
+            inferredType: valType,
+            targetType: fieldType,
+            isMutableBinding: isMutableBinding,
+            contextDesc: container,
+            ctx: &ctx
+        )
+        recordVariableEscape(originalExpr, type: valType, context: container, ctx: &ctx)
+        return finalExpr
+    }
+
+    /// Rejects overlapping exclusive/borrowed access paths among constructor field arguments.
+    private static func validateNoConstructorArgPathOverlap(
+        argPaths: [(path: AccessPath?, isExclusive: Bool)],
+        constructorKind: String,
+        name: String
+    ) throws {
+        for i in 0..<argPaths.count {
+            guard let pathI = argPaths[i].path else { continue }
+            for j in (i + 1)..<argPaths.count {
+                guard let pathJ = argPaths[j].path else { continue }
+                if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
+                    throw LilaCompileError.pointerError(
+                        "conflicting access to overlapping path '\(pathI.rootName)' in \(constructorKind) constructor '\(name)'"
+                    )
+                }
+            }
+        }
+    }
+
+    private static func checkStructConstructor(
         structDef: CheckedStructDef,
         args: [LilaCallArg],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
@@ -826,99 +876,53 @@ extension LilaTypeChecker {
                     throw LilaCompileError.duplicateArgumentLabel(type: name, label: label)
                 }
                 let rawExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
-                let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
-                if let cached = preChecked?[i] {
-                    (checkedExpr, valType, valIso) = cached
-                } else {
-                    (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
-                }
-                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
-                if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                }
-                if let origin = valIso {
-                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in struct field '\(name).\(label)'")
-                }
-                if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "struct field '\(name).\(label)'")
-                }
-                try checkNoLocalInvocationEscape(rawExpr, context: "struct field '\(name).\(label)'", ctx: ctx)
-                let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: rawExpr,
-                    loweredValue: checkedExpr,
-                    inferredType: valType,
-                    targetType: fieldDef.type,
+                let finalExpr = try checkAndLowerConstructorFieldArg(
+                    rawExpr: rawExpr,
+                    originalExpr: arg.expr,
+                    index: i,
+                    fieldType: fieldDef.type,
+                    container: "struct field '\(name).\(label)'",
                     isMutableBinding: true,
-                    contextDesc: "struct field '\(name).\(label)'",
+                    preChecked: preChecked,
                     ctx: &ctx
                 )
-                recordVariableEscape(arg.expr, type: valType, context: "struct field '\(name).\(label)'", ctx: &ctx)
                 argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .take))
                 seenFields.insert(label)
                 loweredArgs.append(LilaCallArg(label: label, expr: finalExpr))
             }
-            for fieldDef in structDef.fields {
-                if !seenFields.contains(fieldDef.name) {
-                    throw LilaCompileError.missingStructField(structName: name, fieldName: fieldDef.name)
-                }
+            for fieldDef in structDef.fields where !seenFields.contains(fieldDef.name) {
+                throw LilaCompileError.missingStructField(structName: name, fieldName: fieldDef.name)
             }
         } else {
             guard args.count == structDef.fields.count else {
                 throw LilaCompileError.argumentCountMismatch(expected: structDef.fields.count, actual: args.count)
             }
             for (i, fieldDef) in structDef.fields.enumerated() {
-                if args[i].marker == .mut {
+                let arg = args[i]
+                if arg.marker == .mut {
                     throw LilaCompileError.pointerError("unexpected 'mut' marker in struct constructor '\(name)'")
                 }
-                let rawExpr: LilaExpr = (args[i].marker == .take) ? .take(args[i].expr) : args[i].expr
-                let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
-                if let cached = preChecked?[i] {
-                    (checkedExpr, valType, valIso) = cached
-                } else {
-                    (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
-                }
-                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
-                if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                    throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                }
-                if let origin = valIso {
-                    throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in struct field '\(name).\(fieldDef.name)'")
-                }
-                if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                    throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "struct field '\(name).\(fieldDef.name)'")
-                }
-                try checkNoLocalInvocationEscape(rawExpr, context: "struct field '\(name).\(fieldDef.name)'", ctx: ctx)
-                let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                    rawValueExpr: rawExpr,
-                    loweredValue: checkedExpr,
-                    inferredType: valType,
-                    targetType: fieldDef.type,
+                let rawExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
+                let finalExpr = try checkAndLowerConstructorFieldArg(
+                    rawExpr: rawExpr,
+                    originalExpr: arg.expr,
+                    index: i,
+                    fieldType: fieldDef.type,
+                    container: "struct field '\(name).\(fieldDef.name)'",
                     isMutableBinding: true,
-                    contextDesc: "struct field '\(name).\(fieldDef.name)'",
+                    preChecked: preChecked,
                     ctx: &ctx
                 )
-                recordVariableEscape(args[i].expr, type: valType, context: "struct field '\(name).\(fieldDef.name)'", ctx: &ctx)
-                argPaths.append((resolveAccessPath(for: args[i].expr, ctx: ctx), args[i].marker == .take))
+                argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .take))
                 loweredArgs.append(LilaCallArg(label: nil, expr: finalExpr))
             }
         }
-        for i in 0..<argPaths.count {
-            guard let pathI = argPaths[i].path else { continue }
-            for j in (i + 1)..<argPaths.count {
-                guard let pathJ = argPaths[j].path else { continue }
-                if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
-                    throw LilaCompileError.pointerError("conflicting access to overlapping path '\(pathI.rootName)' in struct constructor '\(name)'"
-                    )
-                }
-            }
-        }
+        try validateNoConstructorArgPathOverlap(argPaths: argPaths, constructorKind: "struct", name: name)
         ctx.lastExprProvenance = .empty
         return loweredArgs
     }
 
-    static func checkObjectConstructor(
+    private static func checkObjectConstructor(
         objDef: CheckedObjectDef,
         args: [LilaCallArg],
         preChecked: [(expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?)?]? = nil,
@@ -1008,8 +1012,7 @@ extension LilaTypeChecker {
                     guard args.count <= objDef.fields.count else {
                         throw LilaCompileError.argumentCountMismatch(expected: objDef.fields.count, actual: args.count)
                     }
-                    for (i, _) in args.enumerated() {
-                        let fieldDef = objDef.fields[i]
+                    for fieldDef in objDef.fields.prefix(args.count) {
                         initialized.insert(fieldDef.name)
                         matchedParams.append(LilaParam(name: fieldDef.name, type: fieldDef.type))
                     }
@@ -1052,34 +1055,16 @@ extension LilaTypeChecker {
                     }
                     seenLabels.insert(label)
                     let rawExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
-                    let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                    let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
-                    if let cached = preChecked?[i] {
-                        (checkedExpr, valType, valIso) = cached
-                    } else {
-                        (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
-                    }
-                    try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
-                    if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                    }
-                    if let origin = valIso {
-                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in object field '\(name).\(label)'")
-                    }
-                    if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "object field '\(name).\(label)'")
-                    }
-                    try checkNoLocalInvocationEscape(rawExpr, context: "object field '\(name).\(label)'", ctx: ctx)
-                    let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                        rawValueExpr: rawExpr,
-                        loweredValue: checkedExpr,
-                        inferredType: valType,
-                        targetType: fieldDef.type,
+                    let finalExpr = try checkAndLowerConstructorFieldArg(
+                        rawExpr: rawExpr,
+                        originalExpr: arg.expr,
+                        index: i,
+                        fieldType: fieldDef.type,
+                        container: "object field '\(name).\(label)'",
                         isMutableBinding: fieldDef.isMutable,
-                        contextDesc: "object field '\(name).\(label)'",
+                        preChecked: preChecked,
                         ctx: &ctx
                     )
-                    recordVariableEscape(arg.expr, type: valType, context: "object field '\(name).\(label)'", ctx: &ctx)
                     argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .take))
                     initialized.insert(label)
                     loweredArgs.append(LilaCallArg(label: label, expr: finalExpr))
@@ -1094,53 +1079,24 @@ extension LilaTypeChecker {
                         throw LilaCompileError.pointerError("unexpected 'mut' marker in object constructor '\(name)'")
                     }
                     let rawExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
-                    let expectedExprType = fieldDef.type.pointeeType ?? fieldDef.type
-                    let (checkedExpr, valType, valIso): (LilaExpr, LilaType, IsolationOrigin?)
-                    if let cached = preChecked?[i] {
-                        (checkedExpr, valType, valIso) = cached
-                    } else {
-                        (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
-                    }
-                    try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
-                    if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
-                        throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
-                    }
-                    if let origin = valIso {
-                        throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be stored in object field '\(name).\(fieldDef.name)'")
-                    }
-                    if containsLocalType(valType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
-                        throw DiagnosticBuilder.localTypeCannotBeStored(type: valType, container: "object field '\(name).\(fieldDef.name)'")
-                    }
-                    try checkNoLocalInvocationEscape(rawExpr, context: "object field '\(name).\(fieldDef.name)'", ctx: ctx)
-                    let (finalExpr, _, _) = try checkAndLowerPointerValueTransfer(
-                        rawValueExpr: rawExpr,
-                        loweredValue: checkedExpr,
-                        inferredType: valType,
-                        targetType: fieldDef.type,
+                    let finalExpr = try checkAndLowerConstructorFieldArg(
+                        rawExpr: rawExpr,
+                        originalExpr: arg.expr,
+                        index: i,
+                        fieldType: fieldDef.type,
+                        container: "object field '\(name).\(fieldDef.name)'",
                         isMutableBinding: fieldDef.isMutable,
-                        contextDesc: "object field '\(name).\(fieldDef.name)'",
+                        preChecked: preChecked,
                         ctx: &ctx
                     )
-                    recordVariableEscape(arg.expr, type: valType, context: "object field '\(name).\(fieldDef.name)'", ctx: &ctx)
                     argPaths.append((resolveAccessPath(for: arg.expr, ctx: ctx), arg.marker == .take))
                     initialized.insert(fieldDef.name)
                     loweredArgs.append(LilaCallArg(label: nil, expr: finalExpr))
                 }
             }
-            for i in 0..<argPaths.count {
-                guard let pathI = argPaths[i].path else { continue }
-                for j in (i + 1)..<argPaths.count {
-                    guard let pathJ = argPaths[j].path else { continue }
-                    if pathI.overlaps(pathJ) && (argPaths[i].isExclusive || argPaths[j].isExclusive) {
-                        throw LilaCompileError.pointerError("conflicting access to overlapping path '\(pathI.rootName)' in object constructor '\(name)'"
-                        )
-                    }
-                }
-            }
-            for fieldDef in objDef.fields {
-                if !initialized.contains(fieldDef.name) {
-                    throw LilaCompileError.missingObjectField(objectName: name, fieldName: fieldDef.name)
-                }
+            try validateNoConstructorArgPathOverlap(argPaths: argPaths, constructorKind: "object", name: name)
+            for fieldDef in objDef.fields where !initialized.contains(fieldDef.name) {
+                throw LilaCompileError.missingObjectField(objectName: name, fieldName: fieldDef.name)
             }
             ctx.lastExprProvenance = .empty
             return loweredArgs

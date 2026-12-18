@@ -46,20 +46,12 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     }
 
     public init?(reflectVariantName: String) {
-        switch reflectVariantName {
-        case "Outside": self = .outside
-        case "IO": self = .io
-        case "IOConsole": self = .ioConsole
-        case "IOFileSystem": self = .ioFileSystem
-        case "IONetwork": self = .ioNetwork
-        case "Environment": self = .environment
-        case "Time": self = .time
-        case "Random": self = .random
-        case "Globals": self = .globals
-        case "GlobalsRead": self = .globalsRead
-        case "GlobalsWrite": self = .globalsWrite
-        default: return nil
+        // `reflectVariantName` is the single source of truth; a new case's exhaustive
+        // switch there forces its reflection name to be defined before this resolves it.
+        guard let effect = Self.allCases.first(where: { $0.reflectVariantName == reflectVariantName }) else {
+            return nil
         }
+        self = effect
     }
 
     public var displayName: String { rawValue }
@@ -148,16 +140,7 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         if isSuperset(of: .outside) {
             result.append(.outside)
         } else {
-            if isSuperset(of: .io) {
-                result.append(.io)
-            } else {
-                if contains(.ioConsole) { result.append(.ioConsole) }
-                if contains(.ioFileSystem) { result.append(.ioFileSystem) }
-                if contains(.ioNetwork) { result.append(.ioNetwork) }
-            }
-            if contains(.environment) { result.append(.environment) }
-            if contains(.time) { result.append(.time) }
-            if contains(.random) { result.append(.random) }
+            result.append(contentsOf: canonicalOutsideEffects())
         }
         if isSuperset(of: .globals) {
             result.append(.globals)
@@ -165,6 +148,22 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
             if contains(.globalsRead) { result.append(.globalsRead) }
             if contains(.globalsWrite) { result.append(.globalsWrite) }
         }
+        return result
+    }
+
+    /// Canonical non-umbrella `Outside` members, collapsing a complete `IO` umbrella.
+    private func canonicalOutsideEffects() -> [LilaEffect] {
+        var result: [LilaEffect] = []
+        if isSuperset(of: .io) {
+            result.append(.io)
+        } else {
+            if contains(.ioConsole) { result.append(.ioConsole) }
+            if contains(.ioFileSystem) { result.append(.ioFileSystem) }
+            if contains(.ioNetwork) { result.append(.ioNetwork) }
+        }
+        if contains(.environment) { result.append(.environment) }
+        if contains(.time) { result.append(.time) }
+        if contains(.random) { result.append(.random) }
         return result
     }
 
@@ -237,6 +236,8 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         self.rawNames = rawNames
     }
 
+    /// `rawSideEffectTokens` is populated only by the parser, always alongside `sideEffects`
+    /// (it preserves written order/duplicates for diagnostics), so it needs no separate check.
     public var isEmpty: Bool {
         sideEffects == nil && !isPure && lifetime == nil && rawNames.isEmpty
     }
@@ -297,7 +298,6 @@ public enum LilaReflectType: Equatable, Hashable, Sendable {
     }
 }
 
-/// Access multiplicity, mutability, and lifetime category of a LILA pointer type.
 /// Semantic borrow kind shared by temporary `view T` / `mut T` borrows today and
 /// future extensions.
 public enum LilaBorrowKind: Equatable, Hashable, Sendable {
@@ -307,6 +307,7 @@ public enum LilaBorrowKind: Equatable, Hashable, Sendable {
     case exclusive
 }
 
+/// Access multiplicity, mutability, and lifetime category of a LILA pointer type.
 public enum LilaPointerKind: Equatable, Hashable, Sendable {
     case single(isMutable: Bool)
     case multiple(isMutable: Bool)

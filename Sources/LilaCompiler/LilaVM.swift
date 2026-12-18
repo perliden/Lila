@@ -6,6 +6,8 @@
 
 import Foundation
 
+/// Not internally synchronized: each REPL state is confined to its session,
+/// which serializes turns (the REPL runs one compile/execute turn at a time).
 public final class LilaVMReplState: @unchecked Sendable {
     public let lowerer: LilaIRLowerer
     public var bytecode: BytecodeModule
@@ -48,6 +50,8 @@ public protocol ComptimeVMHostProtocol: AnyObject, Sendable {
 
 // MARK: - LilaVM
 
+/// Not internally synchronized: each VM instance is driven by one task at a
+/// time; only `globals` is shared between VMs and it is lock-protected.
 public final class LilaVM: @unchecked Sendable {
     public internal(set) var module: BytecodeModule
     public let mode: VMExecutionMode
@@ -142,40 +146,47 @@ public final class LilaVM: @unchecked Sendable {
         }
     }
 
-    func driveAsyncLoop(checkFatalOnJoin: Bool) async throws -> VMValue {
+    private func driveAsyncLoop(checkFatalOnJoin: Bool) async throws -> VMValue {
         while true {
             switch try runUntilSuspend() {
             case .completed(let val):
                 return val
-            case .suspend(let susp):
-                switch susp {
-                case .yield:
-                    await Task.yield()
-                case .lockMonitor(let box, let threadName):
-                    await box.monitor.lock(for: threadName)
-                    if let frame = callStack.last {
-                        frame.heldMonitors.append(box)
-                    }
-                case .joinThread(let handleBox, let dstReg):
-                    let joinedVal: VMValue
-                    switch try handleBox.beginJoin() {
-                    case .immediate(let v):
-                        joinedVal = v
-                    case .awaitTask(let task):
-                        defer { handleBox.endJoin() }
-                        do {
-                            joinedVal = try await task.value
-                        } catch {
-                            if checkFatalOnJoin {
-                                try LilaTaskContext.coordinator?.checkFatalError()
-                            }
-                            throw error
-                        }
-                    }
-                    if let frame = callStack.last {
-                        frame.registers[dstReg] = joinedVal
-                    }
+            case .suspend(let suspension):
+                try await handleSuspension(suspension, checkFatalOnJoin: checkFatalOnJoin)
+            }
+        }
+    }
+
+    private func handleSuspension(_ suspension: VMSuspension, checkFatalOnJoin: Bool) async throws {
+        switch suspension {
+        case .yield:
+            await Task.yield()
+        case .lockMonitor(let box, let threadName):
+            await box.monitor.lock(for: threadName)
+            if let frame = callStack.last {
+                frame.heldMonitors.append(box)
+            }
+        case .joinThread(let handleBox, let dstReg):
+            let joinedVal = try await awaitThreadJoin(handleBox, checkFatalOnJoin: checkFatalOnJoin)
+            if let frame = callStack.last {
+                frame.registers[dstReg] = joinedVal
+            }
+        }
+    }
+
+    private func awaitThreadJoin(_ handleBox: VMThreadHandleBox, checkFatalOnJoin: Bool) async throws -> VMValue {
+        switch try handleBox.beginJoin() {
+        case .immediate(let value):
+            return value
+        case .awaitTask(let task):
+            defer { handleBox.endJoin() }
+            do {
+                return try await task.value
+            } catch {
+                if checkFatalOnJoin {
+                    try LilaTaskContext.coordinator?.checkFatalError()
                 }
+                throw error
             }
         }
     }
@@ -213,7 +224,7 @@ public final class LilaVM: @unchecked Sendable {
         }
     }
 
-    func pushEntryFrame(funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue]) throws {
+    private func pushEntryFrame(funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue]) throws {
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
         regionStack.removeAll(keepingCapacity: true)
@@ -235,20 +246,9 @@ public final class LilaVM: @unchecked Sendable {
         callStack.append(frame)
     }
 
-    func cleanupFramesOnError() {
-        let threadName = LilaTaskContext.threadName
-        for frame in callStack.reversed() {
-            for mon in frame.heldMonitors.reversed() {
-                mon.monitor.unlock(for: threadName)
-            }
-        }
-        callStack.removeAll(keepingCapacity: true)
-        dropStack.removeAll(keepingCapacity: true)
-        regionStack.removeAll(keepingCapacity: true)
-        evaluatingGlobals.removeAll(keepingCapacity: true)
-    }
-
-    func cleanupFramesOnErrorAsync() async {
+    /// Unlocks held monitors innermost-first and returns guarded register values
+    /// in drop order (innermost frame/register last).
+    private func unlockHeldMonitorsAndCollectGuardedValues() -> [VMValue] {
         let threadName = LilaTaskContext.threadName
         var guardedValues: [VMValue] = []
         for frame in callStack.reversed() {
@@ -259,10 +259,24 @@ public final class LilaVM: @unchecked Sendable {
                 guardedValues.append(frame.registers[reg])
             }
         }
+        return guardedValues
+    }
+
+    private func resetErrorStacks() {
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
         regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
+    }
+
+    private func cleanupFramesOnError() {
+        _ = unlockHeldMonitorsAndCollectGuardedValues()
+        resetErrorStacks()
+    }
+
+    private func cleanupFramesOnErrorAsync() async {
+        let guardedValues = unlockHeldMonitorsAndCollectGuardedValues()
+        resetErrorStacks()
 
         guard !guardedValues.isEmpty else { return }
         // Push in reverse of wanted drop order so LIFO dropStack pops nearest-first
