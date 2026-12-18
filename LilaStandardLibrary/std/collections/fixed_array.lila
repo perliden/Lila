@@ -2,6 +2,7 @@ module std.collections
 
 open std.ranges { Range, ClosedRange }
 
+@sideEffects(none)
 public object FixedArray<T, comptime N: Int> implements IndexedCollection, MutContiguous<T> {
     type Element = T
 

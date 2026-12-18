@@ -395,7 +395,7 @@ extension LilaTypeChecker {
                     }
                 }
             }
-            let reqEffects = methodReq.annotations.effectiveEffects(default: .none)
+            let reqEffects = methodReq.annotations.effectiveEffects(default: .outside)
             if !implEffects.isSubset(of: reqEffects) {
                 throw LilaCompileError.conformanceViolation(
                     type: type.descriptionName,
@@ -416,7 +416,7 @@ extension LilaTypeChecker {
         for opReq in reqs.operators {
             let key = OperatorKey(op: opReq.op, arity: opReq.params.count)
             let reqParamTypes = opReq.params.map(\.type)
-            let reqEffects = opReq.annotations.effectiveEffects(default: .none)
+            let reqEffects = opReq.annotations.effectiveEffects(default: .outside)
             if let (impl, implEffects, implIsPure) = lookupOperatorForConformance(key: key, on: type, ctx: ctx) {
                 if impl.visibility != .public {
                     throw LilaCompileError.conformanceViolation(
@@ -679,11 +679,11 @@ extension LilaTypeChecker {
         switch type {
         case .custom(let typeName):
             if let obj = ctx.program.env.lookupObject(typeName), let m = obj.methods[name] {
-                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
                 return (m, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let m = u.methods[name] {
-                let uDefault = u.annotations.effectiveEffects(default: .none)
+                let uDefault = u.annotations.effectiveEffects(default: .outside)
                 return (m, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
             }
         case .generic(let typeName, let args):
@@ -702,7 +702,7 @@ extension LilaTypeChecker {
                     returnType: subRet,
                     body: m.body
                 )
-                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
                 return (subM, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let m = u.methods[name] {
@@ -720,7 +720,7 @@ extension LilaTypeChecker {
                     returnType: subRet,
                     body: m.body
                 )
-                let uDefault = u.annotations.effectiveEffects(default: .none)
+                let uDefault = u.annotations.effectiveEffects(default: .outside)
                 return (subM, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
             }
         default:
@@ -737,11 +737,11 @@ extension LilaTypeChecker {
         switch type {
         case .custom(let typeName):
             if let obj = ctx.program.env.lookupObject(typeName), let opDecl = obj.operators[key] {
-                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
                 return (opDecl, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let opDecl = u.operators[key] {
-                let uDefault = u.annotations.effectiveEffects(default: .none)
+                let uDefault = u.annotations.effectiveEffects(default: .outside)
                 return (opDecl, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
             }
         case .generic(let typeName, let args):
@@ -759,7 +759,7 @@ extension LilaTypeChecker {
                     returnType: subRet,
                     body: opDecl.body
                 )
-                let objDefault = obj.annotations.effectiveEffects(default: .none)
+                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
                 return (subOp, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let opDecl = u.operators[key] {
@@ -776,7 +776,7 @@ extension LilaTypeChecker {
                     returnType: subRet,
                     body: opDecl.body
                 )
-                let uDefault = u.annotations.effectiveEffects(default: .none)
+                let uDefault = u.annotations.effectiveEffects(default: .outside)
                 return (subOp, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
             }
         default:

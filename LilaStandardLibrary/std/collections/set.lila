@@ -5,6 +5,7 @@ fileprivate union SetSlot<T> =
     | Occupied(value: T)
     | Tombstone
 
+@sideEffects(none)
 fileprivate fn allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
     var buf := __bufAlloc<SetSlot<T>>(cap)
     var i := 0
@@ -15,12 +16,14 @@ fileprivate fn allocEmptySetSlots<T>(cap: Int) -> __Buffer<SetSlot<T>> {
     return buf
 }
 
+@pure
 fileprivate fn setBucketIndex(hashVal: UInt64, cap: Int) -> Int {
     let ucap := UInt64(cap)
     let rem := hashVal mod ucap
     return Int(rem)
 }
 
+@sideEffects(none)
 public object Set<T: Hashable & Equatable> {
     private var buckets: __Buffer<SetSlot<T>>
     private var cap: Int

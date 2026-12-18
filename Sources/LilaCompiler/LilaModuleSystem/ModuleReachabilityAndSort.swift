@@ -298,7 +298,7 @@ extension LilaModuleSystem {
                 if let g = arm.guardExpr { collectCanonicalRefs(in: g, into: &refs) }
                 for s in arm.body { collectCanonicalRefs(in: s, into: &refs) }
             }
-        case .funcDecl(_, _, _, _, let tp, let params, let ret, let body, let whereDecls):
+        case .funcDecl(_, _, _, _, let tp, let params, let ret, _, let body, let whereDecls):
             for p in tp {
                 if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
                 if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
@@ -458,7 +458,7 @@ extension LilaModuleSystem {
                     if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
                     collectExprReferences(in: arm.body, into: &refs)
                 }
-            case .funcDecl(_, _, _, _, _, _, _, let body, let whereDecls):
+            case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
                 collectExprReferences(in: body, into: &refs)
                 collectExprReferences(in: whereDecls, into: &refs)
             case .comptimeBlock(let body), .block(let body):

@@ -259,7 +259,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.typeMismatch(expected: ta[0].descriptionName, actual: invRet.descriptionName)
             }
             if name == "execute" {
-                try requireEffects(invEff, operation: "executing invocation", ctx: ctx)
+                try requireEffects(invEff, operation: "executing invocation", ctx: &ctx)
                 try requirePureCall(calleeIsPure: invPure, operation: "invocation", ctx: &ctx)
                 if !invPure {
                     ctx.program.env.syncCallGraph.recordDirectViolation(
@@ -356,7 +356,7 @@ extension LilaTypeChecker {
             guard case .function(let paramTypes, let returnType, let effects, let isPure) = fnSigType else {
                 throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
             }
-            try requireEffects(effects, operation: "calling function value", ctx: ctx)
+            try requireEffects(effects, operation: "calling function value", ctx: &ctx)
             try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: &ctx)
             if !isPure {
                 ctx.program.env.syncCallGraph.recordDirectViolation(
@@ -521,7 +521,12 @@ extension LilaTypeChecker {
         switch type {
         case .function, .invocation, .threadHandle:
             throw LilaCompileError.typeMismatch(expected: "printable value", actual: rootType.descriptionName)
-        case .pointer(_, let pointee):
+        case .pointer(let kind, let pointee):
+            if kind.isLink {
+                throw LilaCompileError.isolationError(
+                    "'\(rootType.descriptionName)' containing 'link' pointer cannot be passed directly to '\(operation)'"
+                )
+            }
             try validatePrintableTypeInner(pointee, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
         case .localComposite(let inner), .buffer(let inner):
             try validatePrintableTypeInner(inner, rootType: rootType, operation: operation, visited: &visited, ctx: ctx)
@@ -689,7 +694,7 @@ extension LilaTypeChecker {
                 if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation("effectful intrinsic '\(name)' cannot execute at compile time")
                 }
-                try requireEffects(LilaEffectSet(effects: [eff]), operation: "calling '\(name)'", ctx: ctx)
+                try requireEffects(LilaEffectSet(effects: [eff]), operation: "calling '\(name)'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: false, operation: "'\(name)'", ctx: &ctx)
             }
             guard args.count == sig.params.count else {
@@ -1132,8 +1137,7 @@ extension LilaTypeChecker {
             )
         }
         let fnEff = effectiveEffects(for: sig)
-        try requireEffects(fnEff, operation: "calling '\(callName)'", ctx: ctx)
-        try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(callName)'", ctx: &ctx)
+        try checkDirectCallableEffects(sig: sig, operation: "calling '\(callName)'", pureOperation: "'\(callName)'", ctx: &ctx)
         if sig.canonicalName == LilaStdlibNames.threadsLaunch || sig.canonicalName == LilaStdlibNames.threadsJoin {
             ctx.program.env.syncCallGraph.recordDirectViolation(
                 from: ctx.callable.key,
@@ -1315,9 +1319,7 @@ extension LilaTypeChecker {
             )
         }
         if checkEffectsAtCallSite {
-            let fnEff = effectiveEffects(for: sig)
-            try requireEffects(fnEff, operation: "calling '\(callName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(callName)'", ctx: &ctx)
+            try checkDirectCallableEffects(sig: sig, operation: "calling '\(callName)'", pureOperation: "'\(callName)'", ctx: &ctx)
         }
         let synSig = try makeSyntheticSig(for: gfa, ctx: ctx)
         guard args.count == synSig.params.count else {
@@ -1382,9 +1384,7 @@ extension LilaTypeChecker {
             )
         }
         if checkEffectsAtCallSite {
-            let fnEff = effectiveEffects(for: sig)
-            try requireEffects(fnEff, operation: "calling '\(sig.canonicalName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: sig.annotations.isPure || sig.isComptime, operation: "'\(sig.canonicalName)'", ctx: &ctx)
+            try checkDirectCallableEffects(sig: sig, operation: "calling '\(sig.canonicalName)'", pureOperation: "'\(sig.canonicalName)'", ctx: &ctx)
         }
         if sig.canonicalName == LilaStdlibNames.threadsLaunch || sig.canonicalName == LilaStdlibNames.threadsJoin {
             ctx.program.env.syncCallGraph.recordDirectViolation(
@@ -1596,13 +1596,14 @@ extension LilaTypeChecker {
         }
 
         let callerAllowedEffects = ctx.callable.allowedEffects
+        let callerIsPure = ctx.callable.isPure
         var monoName = sig.canonicalName
         if !typeArgs.isEmpty {
             monoName += "__mono<\(typeArgs.map(mangleType).joined(separator: ","))>"
         }
         if !comptimeParamDescriptors.isEmpty {
             let invFp = subParams.filter(\.isComptime).map { comptimeParamDescriptors[$0.name]!.fingerprint }.joined(separator: ";")
-            let effFp = callerAllowedEffects.names.joined(separator: ",")
+            let effFp = callerIsPure ? "pure" : callerAllowedEffects.names.joined(separator: ",")
             monoName += "__inv<\(invFp)>__eff<\(effFp)>"
         }
         let monoKey = "func:\(monoName)"
@@ -1643,12 +1644,29 @@ extension LilaTypeChecker {
             if !comptimeParamDescriptors.isEmpty {
                 ctx.program.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
                 ctx.program.env.specializedCallerEffects[monoName] = callerAllowedEffects
+                ctx.program.env.specializedCallerIsPure[monoName] = callerIsPure
             }
 
             let depth = min(sig.definingScopeDepth, ctx.program.env.scopes.count - 1)
             let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
             ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
-            defer { ctx.program.env.scopes.append(contentsOf: savedScopes) }
+            var whereOwners = Set(collectObjectWhereOwners(in: subParams.map(\.type) + [subRet] + typeArgs))
+            if let r = sig.canonicalName.range(of: ".where.") {
+                whereOwners.insert(String(sig.canonicalName[..<r.lowerBound]))
+            }
+            var pushedWhereScopes = 0
+            for owner in whereOwners.sorted() {
+                if let ws = ctx.program.env.objectWhereScopes[owner] {
+                    ctx.program.env.scopes.append(ws)
+                    pushedWhereScopes += 1
+                }
+            }
+            defer {
+                for _ in 0..<pushedWhereScopes {
+                    ctx.program.env.popScope()
+                }
+                ctx.program.env.scopes.append(contentsOf: savedScopes)
+            }
 
             let loweredBody = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
                 ctx.flow.resetForCallable()
@@ -1673,7 +1691,7 @@ extension LilaTypeChecker {
                 ctx.callable.associatedTypes = [:]
                 ctx.callable.isInComptimeContext = sig.isComptime
                 ctx.callable.isPure = sig.annotations.isPure
-                ctx.callable.allowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .none)
+                ctx.callable.allowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .outside)
                 ctx.callable.isCheckingAbstractComptimeFunction = false
                 if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                     ctx.callable.isInsideStdlib = true
@@ -1731,7 +1749,7 @@ extension LilaTypeChecker {
                 let erasedParams = subParams.map { LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable) }
                 let erasedRet = ctx.program.env.eraseToRuntimeType(subRet)
                 // Emit where every function referenced by compile-time arguments is also visible.
-                var emitDepth = sig.definingScopeDepth
+                var emitDepth = sig.canonicalName.contains(".where.") ? 0 : sig.definingScopeDepth
                 for ta in typeArgs {
                     if case .constant(.function(let fname)) = ta, let fsig = ctx.program.env.comptimeFunctions[fname] {
                         emitDepth = max(emitDepth, fsig.definingScopeDepth)

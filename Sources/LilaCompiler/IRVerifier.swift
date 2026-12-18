@@ -466,7 +466,7 @@ public enum IRVerifier {
              .loadCapture(let dst, _), .refGlobal(let dst, _), .initMoveFlag(let dst, _):
             return ([], [dst])
 
-        case .markGlobalMoved, .popDropGuard:
+        case .markGlobalMoved, .popDropGuard, .popRegion:
             return ([], [])
 
         case .copy(let dst, let src), .unary(let dst, _, let src), .numericConvert(let dst, _, let src),
@@ -483,6 +483,7 @@ public enum IRVerifier {
 
         case .storeGlobal(_, let src), .markMoved(let src), .markLive(let src),
              .checkNotMoved(let src, _), .dropValue(let src), .pushDropGuard(let src),
+             .pushRegion(let src),
              .lockMonitor(let src), .unlockMonitor(let src),
              .compileError(let src):
             return ([src], [])

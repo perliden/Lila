@@ -756,6 +756,13 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = structDef.name
+        if !ctx.callable.isInsideIsolatedObject {
+            if structDef.isIsolatedWhereType || structDef.fields.contains(where: { containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
+                throw LilaCompileError.isolationError(
+                    "cannot construct 'link'-bearing struct '\(name)' outside an 'isolated object'"
+                )
+            }
+        }
         let hasLabels = args.contains { $0.label != nil }
 
         if structDef.isLocal || structDef.fields.contains(where: { containsLocalType($0.type, ctx: ctx) }) {
@@ -949,7 +956,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.inaccessibleMember(type: name, member: "init")
             }
             let (initEffects, initPure) = effectiveMemberEffects(initDef.annotations, on: objDef)
-            try requireEffects(initEffects, operation: "initializer of '\(name)'", ctx: ctx)
+            try requireEffects(initEffects, operation: "initializer of '\(name)'", ctx: &ctx)
             try requirePureCall(calleeIsPure: initPure, operation: "initializer of '\(name)'", ctx: &ctx)
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,

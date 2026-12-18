@@ -86,6 +86,7 @@ final class LilaComptimeTests: XCTestCase {
             public let v: Int
         }
 
+        @sideEffects(none)
         fn pureHelper(x: Int) -> Int {
             return x * x
         }
@@ -250,7 +251,7 @@ final class LilaComptimeTests: XCTestCase {
             return a > 0
         }
 
-        @sideEffects(IO.Console, State)
+        @sideEffects(IO.Console, Globals)
         fn writeLog(msg: String) {
             println(msg)
         }
@@ -274,8 +275,9 @@ final class LilaComptimeTests: XCTestCase {
             if not reflect.isPure(calc) or not reflect.hasAnnotation(calc, "pure") {
                 compileError("calc purity annotation failed")
             }
-            if not reflect.sideEffects(calc).isEmpty() {
-                compileError("calc sideEffects should be empty")
+            let calcEff := reflect.sideEffects(calc)
+            if calcEff.count() != 1 or calcEff[0] != ReflectSideEffect.Pure {
+                compileError("calc sideEffects should be [Pure]")
             }
 
             let logAnns := reflect.annotations(writeLog)
@@ -283,7 +285,7 @@ final class LilaComptimeTests: XCTestCase {
                 compileError("writeLog annotations failed")
             }
             let logEff := reflect.sideEffects(writeLog)
-            if logEff.count() != 2 or not reflect.hasSideEffect(writeLog, "IO.Console") or not reflect.hasSideEffect(writeLog, "State") {
+            if logEff.count() != 2 or not reflect.hasSideEffect(writeLog, ReflectSideEffect.IOConsole) or not reflect.hasSideEffect(writeLog, ReflectSideEffect.Globals) {
                 compileError("writeLog effects failed")
             }
             if reflect.getFuncSideEffects(writeLog).count() != 2 {
@@ -291,7 +293,7 @@ final class LilaComptimeTests: XCTestCase {
             }
 
             let objEff := reflect.getObjSideEffects(Worker)
-            if objEff.count() != 1 or objEff[0] != "IO" or not reflect.hasSideEffect(Worker, "IO") or not reflect.hasSideEffect(Worker, "IO.Console") {
+            if objEff.count() != 1 or objEff[0] != ReflectSideEffect.IO or not reflect.hasSideEffect(Worker, ReflectSideEffect.IO) or not reflect.hasSideEffect(Worker, ReflectSideEffect.IOConsole) {
                 compileError("getObjSideEffects hierarchy check failed")
             }
         }

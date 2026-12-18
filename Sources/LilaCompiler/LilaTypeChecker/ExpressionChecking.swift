@@ -302,7 +302,7 @@ extension LilaTypeChecker {
                 if !ctx.isCheckingMemberAccessBase {
                     try checkBorrowLocks(accessing: readPath, throughKey: varKey, isWrite: false, ctx: ctx)
                 }
-                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: &ctx)
                 let origin: IsolationOrigin?
                 if isCopyableAndPointerFree(binding.type, ctx: ctx) {
                     origin = nil
@@ -313,6 +313,7 @@ extension LilaTypeChecker {
                 ctx.lastExprInvocationOrigin = isInvBinding ? binding.invocationOrigin : nil
                 ctx.lastExprContainsLocalAccess = isInvBinding && binding.containsLocalAccess
                 ctx.lastExprIsAbstractComptimeInvocation = isInvBinding && binding.isAbstractComptimeInvocation
+                ctx.lastExprDerivedThroughLink = binding.derivedThroughLink || (binding.type.pointerKind?.isLink == true)
                 if !binding.localProvenance.isEmpty {
                     ctx.lastExprProvenance = binding.localProvenance
                 } else if containsLocalType(binding.type, ctx: ctx),
@@ -427,7 +428,7 @@ extension LilaTypeChecker {
             guard case .function(let paramTypes, let returnType, let effects, let isPure) = fnSigType else {
                 throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
             }
-            try requireEffects(effects, operation: "calling function value", ctx: ctx)
+            try requireEffects(effects, operation: "calling function value", ctx: &ctx)
             try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: &ctx)
             if !isPure {
                 ctx.program.env.syncCallGraph.recordDirectViolation(
@@ -925,7 +926,7 @@ extension LilaTypeChecker {
                     "'\(varName)' is used in the closure or nested function but not in its capture list"
                 )
             }
-            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
             guard case .pointer(let kind, _) = binding.type else {
                 throw LilaCompileError.pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found '\(binding.type.descriptionName)'"
                 )
@@ -1006,7 +1007,7 @@ extension LilaTypeChecker {
             return (loweredClosure, closureType, nil)
 
         case .loweredClosure(_, let annotations, _, let params, let returnType, _):
-            let eff = annotations.effectiveEffects(default: .none)
+            let eff = annotations.effectiveEffects(default: .outside)
             let fnType = LilaType.function(
                 params: params.map(\.type),
                 returnType: returnType,
@@ -1305,6 +1306,11 @@ extension LilaTypeChecker {
             if containsIsolatedObject(lType, env: ctx.program.env) {
                 throw LilaCompileError.isolationError(
                     "built-in equality operator '\(op.symbol)' is not supported for isolated object type '\(lType.descriptionName)'"
+                )
+            }
+            if containsNonComparableLinkType(lType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw LilaCompileError.isolationError(
+                    "built-in equality operator '\(op.symbol)' is not supported for 'link'-bearing type '\(lType.descriptionName)'"
                 )
             }
             if containsLocalType(lType, ctx: ctx) && isNonCopyable(lType, ctx: ctx) {

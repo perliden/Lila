@@ -184,6 +184,7 @@ extension LilaASTRewriter {
             name: method.name,
             params: try method.params.map { try rewriteParam($0) },
             returnType: try rewriteType(method.returnType),
+            isSingleExprBody: method.isSingleExprBody,
             body: try rewriteStmts(method.body),
             whereDecls: try rewriteStmts(method.whereDecls),
             docComment: method.docComment
@@ -197,6 +198,7 @@ extension LilaASTRewriter {
             op: opDecl.op,
             params: try opDecl.params.map { try rewriteParam($0) },
             returnType: try rewriteType(opDecl.returnType),
+            isSingleExprBody: opDecl.isSingleExprBody,
             body: try rewriteStmts(opDecl.body),
             whereDecls: try rewriteStmts(opDecl.whereDecls),
             docComment: opDecl.docComment
@@ -253,7 +255,7 @@ extension LilaStmt {
             try visitor.walk(collection)
             try visitor.walk(body)
 
-        case .funcDecl(_, _, _, _, _, _, _, let body, let whereDecls):
+        case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
             try visitor.walk(body)
             try visitor.walk(whereDecls)
 
@@ -417,7 +419,7 @@ extension LilaStmt {
                 body: try rewriter.rewriteStmts(body)
             )
 
-        case .funcDecl(let visibility, let annotations, let isComptime, let name, let typeParams, let params, let returnType, let body, let whereDecls):
+        case .funcDecl(let visibility, let annotations, let isComptime, let name, let typeParams, let params, let returnType, let isSingleExprBody, let body, let whereDecls):
             return .funcDecl(
                 visibility: visibility,
                 annotations: annotations,
@@ -426,6 +428,7 @@ extension LilaStmt {
                 typeParams: try typeParams.map { try rewriter.rewriteTypeParam($0) },
                 params: try params.map { try rewriter.rewriteParam($0) },
                 returnType: try rewriter.rewriteType(returnType),
+                isSingleExprBody: isSingleExprBody,
                 body: try rewriter.rewriteStmts(body),
                 whereDecls: try rewriter.rewriteStmts(whereDecls)
             )

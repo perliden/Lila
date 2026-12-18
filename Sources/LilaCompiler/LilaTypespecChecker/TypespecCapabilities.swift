@@ -158,7 +158,8 @@ extension LilaTypeChecker {
         case .equal, .notEqual:
             if type != .void && env.eraseToRuntimeType(type) != .void &&
                !LilaTypeChecker.containsFunctionType(type, env: env) &&
-               !LilaTypeChecker.containsSynchronizedObject(type, env: env) {
+               !LilaTypeChecker.containsSynchronizedObject(type, env: env) &&
+               !LilaTypeChecker.containsNonComparableLinkType(type, env: env) {
                 return ([type, type], .bool)
             }
             return nil
@@ -242,10 +243,10 @@ extension LilaTypeChecker {
                     return .skip
                 case .single:
                     return .descend([inner])
-                case .multiple(isMutable: false):
+                case .multiple(isMutable: false), .multiple(isMutable: true):
                     if case .function = inner { return .stop(false) }
                     return .descend([inner])
-                case .local, .multiple(isMutable: true):
+                case .local:
                     return .stop(false)
                 }
             case .buffer(let elem):
@@ -907,8 +908,8 @@ extension LilaTypeChecker {
                         am.params.map(\.type) == bm.params.map(\.type) &&
                         am.returnType == bm.returnType
                     }) {
-                        let mergedEffects = am.annotations.effectiveEffects(default: .none)
-                            .union(bm.annotations.effectiveEffects(default: .none))
+                        let mergedEffects = am.annotations.effectiveEffects(default: .outside)
+                            .union(bm.annotations.effectiveEffects(default: .outside))
                         let mergedPure = am.annotations.isPure && bm.annotations.isPure
                         common.append(LilaObjectMethod(
                             annotations: LilaAnnotations(sideEffects: mergedEffects, isPure: mergedPure),
@@ -936,8 +937,8 @@ extension LilaTypeChecker {
                 var common: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)] = []
                 for aSig in aSigs {
                     if let bSig = bSigs.first(where: { $0.params == aSig.params && $0.returnType == aSig.returnType }) {
-                        let mergedEffects = aSig.annotations.effectiveEffects(default: .none)
-                            .union(bSig.annotations.effectiveEffects(default: .none))
+                        let mergedEffects = aSig.annotations.effectiveEffects(default: .outside)
+                            .union(bSig.annotations.effectiveEffects(default: .outside))
                         let mergedPure = aSig.annotations.isPure && bSig.annotations.isPure
                         common.append((
                             params: aSig.params,

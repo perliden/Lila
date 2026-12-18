@@ -31,7 +31,12 @@ extension LilaTypeChecker {
         if let target = targetType {
             if case .pointer(let targetKind, let targetPointee) = target {
                 if case .multiple(isMutable: true) = targetKind {
-                    throw LilaCompileError.pointerError("'multiple mut ptr' is not permitted")
+                    guard ctx.callable.isInsideIsolatedObject else {
+                        throw LilaCompileError.pointerError(
+                            "'\(target.descriptionName)' ('multiple mut ptr \(targetPointee.descriptionName)') is only permitted inside an 'isolated object'"
+                        )
+                    }
+                    try validateLinkPtrPointee(pointee: targetPointee, pointerType: target, ctx: ctx)
                 }
                 if case .sync(isMutable: false) = targetKind {
                     throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
@@ -186,6 +191,23 @@ extension LilaTypeChecker {
                         try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
                         return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
 
+                    case (.single(isMutable: true), .multiple(isMutable: true)):
+                        guard ctx.callable.selfMode != .readOnly else {
+                            throw LilaCompileError.pointerError(
+                                "cannot absorb '\(inferredType.descriptionName)' into '\(target.descriptionName)' in a non-mutating method"
+                            )
+                        }
+                        let transferred = try resolveSingleTransfer(forMultiple: true)
+                        return (.convertPointer(kind: targetKind, expr: transferred), target, nil)
+
+                    case (.single(isMutable: false), .multiple(isMutable: true)):
+                        throw LilaCompileError.pointerError(
+                            "cannot absorb read-only '\(inferredType.descriptionName)' into '\(target.descriptionName)' ('multiple mut ptr \(targetPointee.descriptionName)')"
+                        )
+
+                    case (.multiple(isMutable: true), .multiple(isMutable: true)):
+                        return (loweredValue, target, nil)
+
                     case (.multiple, .single):
                         throw LilaCompileError.pointerError(
                             "cannot convert '\(inferredType.descriptionName)' to '\(target.descriptionName)'"
@@ -242,8 +264,15 @@ extension LilaTypeChecker {
                         "'\(target.descriptionName)' cannot contain '\(offending)' inside 'single const ptr'"
                     )
                 }
-                if case .multiple = targetKind {
+                if case .multiple(isMutable: false) = targetKind {
                     try validateMultiplePtrResourceBoundary(pointee: targetPointee, pointerType: target, ctx: ctx)
+                }
+                if case .multiple(isMutable: true) = targetKind {
+                    guard ctx.callable.selfMode != .readOnly else {
+                        throw LilaCompileError.pointerError(
+                            "cannot allocate '\(target.descriptionName)' in a non-mutating method"
+                        )
+                    }
                 }
                 return (.allocPointer(kind: targetKind, value: loweredValue), target, nil)
             }
@@ -329,7 +358,12 @@ extension LilaTypeChecker {
                 return (loweredValue, inferredType, nil)
 
             case .multiple(isMutable: true):
-                throw LilaCompileError.pointerError("'multiple mut ptr' is not permitted")
+                guard ctx.callable.isInsideIsolatedObject else {
+                    throw LilaCompileError.pointerError(
+                        "'\(inferredType.descriptionName)' ('multiple mut ptr \(inferredType.pointeeType?.descriptionName ?? "")') is only permitted inside an 'isolated object'"
+                    )
+                }
+                return (loweredValue, inferredType, nil)
 
             case .sync(isMutable: false):
                 throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported")
@@ -804,7 +838,7 @@ extension LilaTypeChecker {
     }
 
     static func checkMutableGlobalLocksForCall(calleeEffects: LilaEffectSet, ctx: CheckContext) throws {
-        guard calleeEffects.hasAnyState else { return }
+        guard calleeEffects.hasAnyGlobals else { return }
         for lock in ctx.flow.activeBorrowLocks {
             for root in lock.roots {
                 try BorrowLockValidator.checkMutableGlobalCallConflict(

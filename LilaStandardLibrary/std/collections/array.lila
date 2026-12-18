@@ -8,6 +8,7 @@ public typespec IndexedCollection = object {
     fn get(index: Int) -> Element
 }
 
+@sideEffects(none)
 public object Array<T> implements IndexedCollection, MutContiguous<T> {
     type Element = T
 

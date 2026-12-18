@@ -1,5 +1,6 @@
 module std.collections
 
+@sideEffects(none)
 public object Deque<T> implements IndexedCollection {
     type Element = T
 

@@ -2,6 +2,7 @@ module std.string
 
 open std.collections { Array }
 
+@sideEffects(none)
 public object StringBuilder {
     private var chunks: Array<String>
     private var totalScalarLen: Int

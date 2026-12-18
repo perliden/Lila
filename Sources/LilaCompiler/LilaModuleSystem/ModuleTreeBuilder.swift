@@ -474,7 +474,7 @@ extension LilaModuleSystem {
                 )
                 tree.nodes[moduleID].childDeclOrder.append(.statement(stmt, openScopeID: openScopeID))
 
-            case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _, _):
+            case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _, _, _):
                 try registerModuleDeclaration(
                     name: name,
                     kind: .funcDecl,

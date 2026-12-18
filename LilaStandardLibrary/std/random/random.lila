@@ -32,6 +32,7 @@ fileprivate fn sampleRangeWithBits(bits: UInt64, min: Int, max: Int) -> Int {
     return Int(offset - negMag)
 }
 
+@sideEffects(none)
 public object Rng {
     private var state: UInt64
 

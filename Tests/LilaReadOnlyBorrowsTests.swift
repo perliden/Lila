@@ -318,14 +318,14 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         try await assertEqualAsync(try await run(allowed), "10\n3\nalpha\n")
     }
 
-    // MARK: - 4. Mutable Global + @sideEffects(State) Guard
+    // MARK: - 4. Mutable Global + @sideEffects(Globals) Guard
 
     func testMutableGlobalAliasingGuardWithStateEffect() async throws {
-        // Borrowing a mutable global in an @sideEffects(State) call is rejected
+        // Borrowing a mutable global in an @sideEffects(Globals) call is rejected
         await assertPointerError("""
         var gItems: Array<Int> := [1, 2, 3]
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn inspectAndMutate(xs: Array<Int>) -> Int {
             gItems.clear()
             return xs.count()
@@ -336,12 +336,12 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         }
         """)
 
-        // Borrowing a mutable global via `view` in an @sideEffects(State) call is also rejected
+        // Borrowing a mutable global via `view` in an @sideEffects(Globals) call is also rejected
         await assertPointerError("""
         struct Data { v: Int }
         var gData: Data := Data(v: 1)
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn inspectPtrAndMutate(d: view Data) -> Int {
             gData.v := 99
             return d.v
@@ -354,9 +354,9 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
 
         // Safe cases all succeed:
         // - mutable global passed to @pure / @sideEffects(none) / @sideEffects(IO.Console)
-        // - immutable `let` global passed to @sideEffects(State)
-        // - explicit local snapshot of mutable global passed to @sideEffects(State)
-        // - scalar mutable global passed to @sideEffects(State)
+        // - immutable `let` global passed to @sideEffects(Globals)
+        // - explicit local snapshot of mutable global passed to @sideEffects(Globals)
+        // - scalar mutable global passed to @sideEffects(Globals)
         let safeSource = """
         var gItems: Array<Int> := [10, 20, 30]
         let kFixed: Array<Int> := [1, 2]
@@ -369,13 +369,13 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             return s
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn inspectWithState(xs: Array<Int>) -> Int {
             gCount := gCount + 1
             return xs.count()
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bumpScalar(n: Int) -> Int {
             gCount := gCount + n
             return gCount

@@ -223,7 +223,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         await assertPointerError("""
         var GLOB: Array<Int> := [10, 20, 30]
-        @sideEffects(State) fn mutateState() { GLOB.add(40) }
+        @sideEffects(Globals) fn mutateState() { GLOB.add(40) }
         fn main() {
             let s := GLOB.slice(0, 2)
             mutateState()
@@ -684,7 +684,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         await assertPointerError("""
         var MUT_GLOB: String := "mutable"
         @lifetime(immortal)
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bad() -> local StringSlice = std.string.asSlice(MUT_GLOB)
         fn main() {}
         """)

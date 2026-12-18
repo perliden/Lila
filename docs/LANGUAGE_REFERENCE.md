@@ -213,12 +213,13 @@ Operators are evaluated according to the following precedence levels (highest to
 | `union` | Structural equality by variant and field values (compile error if any variant field contains a function type) |
 | `newtype` | Equality of underlying value (compile error if underlying type contains a function type) |
 | Function types (`(P) -> R`) | Not supported (compile-time error) |
+| `link T` / `Optional<link T>` / `view (link T)` | $O(1)$ slot-identity equality inside `isolated object` (`link`-bearing `struct`s/`union`s reject built-in `==` / `!=`) |
 
 > [!NOTE]
 > **Short-Circuit Evaluation & Level 1 Pure-Read RHS**:
 > - `and` evaluates its left operand first; if `false`, the right operand is not evaluated.
 > - `or` evaluates its left operand first; if `true`, the right operand is not evaluated.
-> - **Pure-read short-circuit RHS (Level 1)**: In any expression position (`let`, `var`, assignment, `return`, `while`, function call, etc.), the right-hand operand of `and` and `or` is a restricted pure-read condition context: `take`, `mut` arguments, `mutating fn` calls, `@sideEffects(State.Write)` / `@sideEffects(State)` calls, passing `sync mut ptr T` (or built-in containers holding it) as an argument, and higher-order callback methods on built-in containers holding `sync mut ptr T` are forbidden on the RHS. Reads, `view` borrows, direct non-mutating `fn` calls on `sync mut ptr T`, `@sideEffects(State.Read)` helpers, and non-`State` external effects (`IO`, `Environment`, `Time`, `Random`) remain permitted. Outside `if` / `else if` / `match` guards, the leftmost LHS of `and` / `or` evaluates unconditionally and is unrestricted.
+> - **Pure-read short-circuit RHS (Level 1)**: In any expression position (`let`, `var`, assignment, `return`, `while`, function call, etc.), the right-hand operand of `and` and `or` is a restricted pure-read condition context: `take`, `mut` arguments, `mutating fn` calls, `@sideEffects(Globals.Write)` / `@sideEffects(Globals)` calls, passing `sync mut ptr T` (or built-in containers holding it) as an argument, and higher-order callback methods on built-in containers holding `sync mut ptr T` are forbidden on the RHS. Reads, `view` borrows, direct non-mutating `fn` calls on `sync mut ptr T`, `@sideEffects(Globals.Read)` helpers, and `Outside` external effects (`IO`, `Environment`, `Time`, `Random`) remain permitted. Outside `if` / `else if` / `match` guards, the leftmost LHS of `and` / `or` evaluates unconditionally and is unrestricted.
 > - `xor` evaluates both operands unconditionally and does not restrict either operand outside `if` / `else if` / `match` guards.
 >
 > **Unary Minus & Negative Literals**:
@@ -433,7 +434,7 @@ object Person {
 
 `isolated` establishes a per-instance exclusive-ownership boundary around an object's internal data, enforced statically with zero runtime overhead:
 
-- **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned or deeply immutable (`Frozen`). A `multiple mut ptr` or `sync mut ptr` anywhere reachable inside an `isolated` field's type (recursively through `single (const | mut) ptr`, `struct`, `union`, `object` of any visibility, `Array`, `FixedArray`, `__Buffer`, `newtype`, and `alias`) is a compile-time error. Deeply immutable `multiple const ptr T` (requiring `T: Frozen`) is permitted in `isolated` fields across `object`, `local object`, `isolated object`, and `synchronized object`, and carries no isolation provenance.
+- **Allowed Types**: Everything reachable from an `isolated` field must be exclusively owned, internally region-confined (`link T` inside `isolated object` only), or deeply immutable (`Frozen`). `sync (const | mut) ptr` anywhere reachable inside an `isolated` field's type (or behind `link T`) is a compile-time error across `object`, `local object`, and `isolated object`. `multiple mut ptr` (`link T`) is rejected on non-isolated `object` / `local object` / `synchronized object` declarations and permitted strictly within `isolated object` boundaries (and any `isolated object` field mentioning `link T` must declare an explicit `fn init`). Deeply immutable `multiple const ptr T` (requiring `T: Frozen`) is permitted in `isolated` fields across `object`, `local object`, `isolated object`, and `synchronized object`, and carries no isolation provenance.
 - **Acquisition**: Pointer-bearing data enters an `isolated` field only by constructing a fresh value locally (including from a call returning freshly owned data) or receiving ownership via `take`.
 - **Pointer-Free / Copyable Values**: Values of pointer-free types (primitives, stateless function references, and composites built solely from pointer-free types) never carry isolation provenance and may be copied and returned freely.
 - **Scoped Use & Non-Escape Whitelist**: Isolated pointer-bearing access may only be used in place along paths rooted at `self.<isolatedField>`, passed to `view` / `mut` borrow parameters, bound to a local `let alias: view T := self.<isolatedField>`, inspected in-place by a read-only borrow `match` arm, passed to built-in `print`/`println`, or borrowed in-place by `for..in` / `for view` / `for mut` (enforcing exclusivity). It cannot be returned, stored in globals or any field (even on `self`), written through a pointer dereference, captured by a nested `fn`, or stripped via `newtype` wrapping/unwrapping, composite construction, or custom `operator`s. When a field is declared as `isolated var slot: Optional<single (const | mut) ptr T>`, ownership of its pointer **can** be moved out via destructive `take self.slot`, leaving `None` behind (`self.slot := None`).
@@ -457,7 +458,7 @@ fn greet(name: String) {
 - **Parameters (Immutable by Default & Automatic Read-Only Borrows)**:
   - All function, method, operator, `init`, `where`-helper, and closure parameters are **immutable bindings by default** (`let` semantics): reassigning a parameter (`x := ...`) or mutating fields/calling `mutating` methods on an ordinary value parameter (`xs.add(...)`, `p.x := ...`) is rejected at compile time. To obtain a local mutable copy, explicitly declare a `var` binding (e.g., `var copy := xs`). Mutating *through* mutable borrow/pointer parameters (`mut T`, `sync mut ptr T`, or owned `take single mut ptr T` transferred into a mutable slot) remains allowed.
   - Non-pointer aggregate, buffer, string, and generic value parameters (`String`, `Array`, `FixedArray`, `Map`, `Set`, `Deque`, `struct`, non-synchronized `object`, `union`, and abstract `T`) are **automatically read-only borrowed** under the hood (zero copy and zero callee drop overhead), while scalars, closures, `multiple const ptr`, `sync mut ptr`, and value containers containing `sync mut ptr` (O(N) atomic refcount copy) pass by value.
-  - Static exclusivity (see Section 5.6) rejects overlapping mutating/exclusive and addressable borrowed paths (such as `arr.appendAll(arr)`, `box.appendFrom(box.items)`, or `merge(mut a, a)`), as well as borrowing a mutable global into a call with `@sideEffects(State)`. Multiple simultaneous read-only borrows of the same variable (`sum(xs, xs)`) are always permitted.
+  - Static exclusivity (see Section 5.6) rejects overlapping mutating/exclusive and addressable borrowed paths (such as `arr.appendAll(arr)`, `box.appendFrom(box.items)`, or `merge(mut a, a)`), as well as borrowing a mutable global into a call with `@sideEffects(Globals)` / `@sideEffects(Globals.Write)`. Multiple simultaneous read-only borrows of the same variable (`sum(xs, xs)`) are always permitted.
   - Parameters belong to the function body's scope: declaring a local variable with the same name directly in the function body raises a compile-time duplicate declaration error, while inner blocks (`if`, `while`, `for`, `match`) may shadow parameters.
 - **Return Type**:
   - Specified with `-> ReturnType`.
@@ -531,7 +532,7 @@ for var chunk in chunksMutIter {
      - **Ambiguity Guard**: If a type implements `Iterator<Item>` AND either conforms to `Contiguous<T>` or exposes structural `count() -> Int` + `get(Int) -> T`, unqualified `for item in x` is a compile-time ambiguity error (use `x.asSlice()`, `x.iter()`, `for view`, or `for var`).
 - **Iterator Loop Provenance, `deinit`-Before-Unlock & Globals**:
   - `for [var] item in iter` lowers over statement `match __it.next()` across all three payload categories: copyable read-only/escapable payloads (`SliceIter<T>` holds a Read lock on `inherited`, allowing `best := Some(item)` into enclosing `var best: Optional<view T>` whenever the backing container outlives `best`, and a Read `cursorLock` when iterating a mutable `MutSlice`), borrow-only mutable local payloads (`MutSliceIter<T>` holds an Exclusive `cursorLock` on `__it` plus Exclusive `inherited` and rejects outer-var assignment, while permitting early `return Some(item)` across `@lifetime(...)` when the backing container or `mut` iterator parameter survives), and ownership/`deinit`-bearing payloads (`single ptr` moves via `take item` or drops on arm exit, and local `deinit` types such as `Guard<view Int>` run `deinit` deterministically on normal exit, `continue`, `break`, or `return` strictly before their borrow locks release).
-  - Iterating a mutable `var` global via `globalArr.iter()` / `iter(globalArr)` requires `State.Read` and holds a Read lock on `globalArr` (permitting `@sideEffects(State.Read)` calls inside the loop while rejecting `State.Write`/`State`). Iterating via `globalArr.iterMut()` / `iterMut(mut globalArr)` requires `State.Read` + `State.Write` and holds an Exclusive lock on `globalArr` (rejecting all `State`, `State.Read`, and `State.Write` calls inside the loop).
+  - Iterating a mutable `var` global via `globalArr.iter()` / `iter(globalArr)` requires `Globals.Read` and holds a Read lock on `globalArr` (permitting `@sideEffects(Globals.Read)` calls inside the loop while rejecting `Globals.Write`/`Globals`). Iterating via `globalArr.iterMut()` / `iterMut(mut globalArr)` requires `Globals.Read` + `Globals.Write` and holds an Exclusive lock on `globalArr` (rejecting all `Globals`, `Globals.Read`, and `Globals.Write` calls inside the loop).
 - Except when `for var item in iter` is used, the loop variable binding itself is immutable (`let`) and scoped to each iteration.
 
 #### Loop Control (`break` and `continue`)
@@ -564,8 +565,8 @@ if count > 0 {
 - Every condition must evaluate to a `Bool`.
 - **Same-line `else` / `else if` rule**: `else` must appear on the same line as the closing `}` of the preceding `if` block (`} else {` or `} else if ... {`), and `if` must appear on the same line as `else`, because statements are newline-terminated and a newline after `}` closes the `if` statement.
 - **Pure-Read Conditions (Level 1)**: The entire condition expression of every `if` and `else if` clause enforces Level 1 memory and ownership safety:
-  - **Forbidden**: `take` moves/extractions (including closure `[take x]` captures), `mut` borrow arguments, `mutating fn` method calls (including on `sync mut ptr T` and generic `typespec` requirements), calls with `@sideEffects(State.Write)` or `@sideEffects(State)`, passing `sync mut ptr T` (or `Array`/`FixedArray`/`Optional`/`Result` holding it) as an argument, and higher-order callback methods on containers holding `sync mut ptr T` (e.g., `optCounter.filter(...)`).
-  - **Permitted**: Reads, comparisons, indexing, slicing, `view` borrows, direct non-mutating `fn` calls on `sync mut ptr T` (e.g., `counter.get()`), `@sideEffects(State.Read)` helpers, non-`State` external effects (`IO`, `Time`, `Environment`, `Random`), and local `var` mutations strictly inside a closure literal body defined within the condition.
+  - **Forbidden**: `take` moves/extractions (including closure `[take x]` captures), `mut` borrow arguments, `mutating fn` method calls (including on `sync mut ptr T` and generic `typespec` requirements), calls with `@sideEffects(Globals.Write)` or `@sideEffects(Globals)`, passing `sync mut ptr T` (or `Array`/`FixedArray`/`Optional`/`Result` holding it) as an argument, and higher-order callback methods on containers holding `sync mut ptr T` (e.g., `optCounter.filter(...)`).
+  - **Permitted**: Reads, comparisons, indexing, slicing, `view` borrows, direct non-mutating `fn` calls on `sync mut ptr T` (e.g., `counter.get()`), `@sideEffects(Globals.Read)` helpers, `Outside` external effects (`IO`, `Time`, `Environment`, `Random`), and local `var` mutations strictly inside a closure literal body defined within the condition.
   - Because `else if` conditions are also pure-read, lazy mutating fallbacks must be written inside a nested `else` block:
     ```lila
     if fastCheck(data) {
@@ -691,10 +692,11 @@ Ordinary values (numbers, `String`, `struct`, `object`, `union`, `Array`) are co
 
 ### Pointer Types
 
-All explicit heap pointer types follow a single grammar with required aliasing and mutability modifiers:
+All explicit heap pointer types follow a single grammar with required aliasing and mutability modifiers, plus the idiomatic shorthand `link T` for `multiple mut ptr T` inside `isolated object`:
 
 ```
 (single | multiple | sync) (const | mut) ptr T
+link T   // exact shorthand for `multiple mut ptr T` inside `isolated object`
 ```
 
 Borrowed references use `view T` (read-only) and `mut T` (exclusive read-write).
@@ -702,20 +704,23 @@ Borrowed references use `view T` (read-only) and `mut T` (exclusive read-write).
 | Surface Syntax | Owners / Sharing | Pointee Access | Cleanup & Notes |
 |---|---|---|---|
 | `single const ptr T` | Exactly one (unique) | Deeply immutable | Deterministic `deinit` / free; moved via `take`; no reachable `sync mut ptr` |
-| `single mut ptr T` | Exactly one (unique) | Mutable | Deterministic `deinit` / free; moved via `take`; one-way freeze to `single const ptr T` |
+| `single mut ptr T` | Exactly one (unique) | Mutable | Deterministic `deinit` / free; moved via `take`; one-way freeze to `single const ptr T` or absorption into `link T` |
 | `multiple const ptr T` | Multiple (shared, atomic refcount) | Deeply immutable | Copyable; requires `T: Frozen`; thread-safe |
+| `link T` (`multiple mut ptr T`) | Multiple (internally aliasable inside `isolated object`; cycles allowed) | Receiver-gated (`fn` = read-only, `mutating fn` / `init` / `deinit` = mutable) | Confined strictly to `self`; allocated in per-instance `RegionHeap`; requires `T: NoDeinit` |
 | `sync mut ptr T` | Multiple (monitor-guarded) | Monitor-guarded mutable | Copyable (atomic refcount); `T` must be `synchronized object`; unborrowable; allowed in `Array`/`FixedArray`/`Optional`/`Result` (not user composites) |
 | `view T` | Stack-borrowed | Deeply immutable (transitive, copyable in scope) | Non-owning, second-class borrow; cannot escape unless `@lifetime`-tied |
 | `mut T` | Stack-borrowed (exclusive) | Read and write (non-copyable) | Non-owning, second-class exclusive borrow; caller writes `mut` |
 
-- **Both modifiers are required**: `const` and `mut` must always be spelled explicitly; bare `ptr T`, `mut ptr T`, `const ptr T`, `single ptr T`, `multiple ptr T`, and `sync ptr T` are compile-time errors everywhere.
-- **`multiple mut ptr T` is removed in Milestone 1** (compile-time error everywhere; planned for reintroduction strictly inside `isolated object` in Part 2). `sync const ptr T` is reserved for future use and rejected at compile time. All `local ... ptr T` forms are removed in favor of `view T` and `mut T`.
+- **Both modifiers are required**: `const` and `mut` must always be spelled explicitly; bare `ptr T`, `mut ptr T`, `const ptr T`, `single ptr T`, `multiple ptr T`, `link ptr T`, and `sync ptr T` are compile-time errors everywhere (`link (P) -> R` is also rejected—use `view (P) -> R`).
+- **`link T` (`multiple mut ptr T`) confinement**: `link T` and its exact synonym `multiple mut ptr T` are permitted strictly inside `isolated object` bodies, `isolated` methods, `init`, `deinit`, and `struct` / `union` / `alias` declarations inside an `isolated object`'s `where` clause (provided no nested `isolated object`, `synchronized object`, or `sync` pointer is reachable). They are strictly forbidden outside `isolated object`, in `where` function signatures, and in all `public` field/method, `init`, `operator`, and `type Assoc = ...` signatures. Diagnostics display `link T` primarily (with secondary notes mentioning `(multiple mut ptr T)` where helpful).
+- **`sync const ptr T` & removed forms**: `sync const ptr T` is reserved for future use and rejected at compile time (revisiting `sync const ptr` inside `isolated object` / `link` is left for a future extension). All `local ... ptr T` forms are removed in favor of `view T` and `mut T`.
+- **Printing & Equality on `link T`**: Built-in `==` and `!=` work in $O(1)$ on `link T`, `Optional<link T>`, and `view (link T)` (comparing internal slot identity), while built-in `==` / `!=` are rejected on `struct`s / `union`s containing `link T` (and `view`s thereof). `print` and `println` are rejected on `link T` and `link`-bearing composites.
 - **Deep immutability**: `single const ptr T`, `multiple const ptr T`, and `view T` are deeply immutable—reaching a nested `single mut ptr` field through any read-only pointer or borrow treats that nested pointer as read-only as well. Direct `let p: single mut ptr T` and `let s: sync mut ptr SyncObj` bindings allow mutation through the heap handle.
 - **No null pointers, interior pointers, or raw pointers**: Every pointer always refers to a live heap allocation (use `Optional<single (const | mut) ptr T>` for nullable unique slots).
 
 ### Allocation
 
-There is no `new` operator. Initializing or assigning a fresh value expression `T(...)` to a variable or field whose declared type is a pointer type allocates the value on the heap and stores the pointer. Constructing a `synchronized object` (`Counter()`) always produces a `sync mut ptr Counter` handle directly (bare `Counter` has no standalone value type). Declarations without a pointer type stay ordinary values: `let p := Person(name: "Ann", age: 30)` is an ordinary `Person` value.
+There is no `new` operator. Initializing or assigning a fresh value expression `T(...)` to a variable or field whose declared type is a pointer type allocates the value on the heap (or, for `link T` / `multiple mut ptr T` inside an `isolated object`, on `self`'s per-instance `RegionHeap`) and stores the pointer. Inside an `isolated object`, allocating or mutating through `link T` requires a mutable context (`mutating fn`, `init`, `deinit`, or default field initializer). Constructing a `synchronized object` (`Counter()`) always produces a `sync mut ptr Counter` handle directly (bare `Counter` has no standalone value type). Declarations without a pointer type stay ordinary values: `let p := Person(name: "Ann", age: 30)` is an ordinary `Person` value.
 
 ```lila
 struct Person {
@@ -740,10 +745,11 @@ Ownership transfer uses `take` and applies strictly to `single (const | mut) ptr
   - After `take p`, `p` is statically marked moved-from and cannot be read until reassigned (if `p` is a `var`).
   - Fresh rvalue expressions (`Person(...)`, function call results) construct directly into their destination without writing `take`.
 - **No value moves on ordinary non-copyable types**: Ordinary non-copyable variables (`deinit` structs/objects or composites holding `single (const | mut) ptr`) never use `take` and remain pinned to their declaring scope. To transfer ownership across functions, return a local value, store in an `Optional` slot, or send across threads, allocate it as `single (const | mut) ptr T` and move with `take`.
+- **One-way absorption (`single mut ptr T -> link T`) & teardown**: Inside an `isolated object`'s `mutating fn`, `init`, or `deinit`, transferring a `single mut ptr T` (requiring `T: NoDeinit`) into a `link T` destination (`let node: link Node := take p`, `self.head := Some(take p)`, `self.nodes.add(take p)`, `self.helper(take p)`) permanently absorbs that allocation into `self`'s `RegionHeap` (`single const ptr T -> link T` is rejected). On teardown of an `isolated object`, `deinit` runs first while `RegionHeap` is still live (and may allocate or mutate `link T` nodes), then direct fields drop in reverse declaration order, and finally `RegionHeap` reclaims all internal `link T` nodes while freeing any `single` allocations and decrementing any `multiple const ptr` refcounts owned by those nodes.
 - **Destructive `take` on `Optional<single (const | mut) ptr T>` (`Optional.take()` removed)**:
   - Extracting an `Optional<single (const | mut) ptr T>` from a mutable `Optional` place (`var` binding, `take opt` parameter, `mut` borrow, mutable field path including through `let single mut ptr` or `self.<isolated var>`) atomically extracts the current `Optional` value and writes `None` back in place, without marking the place moved-from.
-  - Disallowed inside `@pure` functions, on array indexing (`a[i]`), under active borrow locks / `for..in` iteration locks, and requires `@sideEffects(State)` where state mutation applies. `take` on a `mut (single ... ptr U)` place suggests wrapping in `Optional<single ... ptr U>`.
-- **Contextual keywords**: `take`, `view`, `const`, and `sync` are contextual keywords (usable as value/member/method names like `list.take(5)`, `let view := 1`, `let sync := true`, `for view in views`, while disallowed as user type names; `mut`, `single`, `multiple`, and `ptr` remain reserved).
+  - Disallowed inside `@pure` functions, on array indexing (`a[i]`), along any field path traversing an internally aliased `link T` node (extractable unique `Optional<single ...>` slots must live directly on `self` or along unique `single` chains), under active borrow locks / `for..in` iteration locks, and requires `@sideEffects(Globals)` (or `Globals.Read, Globals.Write`) where global state mutation applies. `take` on a `mut (single ... ptr U)` place suggests wrapping in `Optional<single ... ptr U>`.
+- **Contextual keywords**: `take`, `view`, `const`, `sync`, and `link` are contextual keywords (usable as value/member/method names like `list.take(5)`, `let view := 1`, `let sync := true`, `let link := 1`, `node.link()`, `for link in links`, while disallowed as user type names; `mut`, `single`, `multiple`, and `ptr` remain reserved).
 
 ```lila
 fn send(take data: single const ptr Person) { /* owns data until the function ends */ }
@@ -768,16 +774,16 @@ fn main() {
 `view T` and `mut T` are second-class, stack-scoped borrows: the caller retains ownership, and borrowed values cannot outlive the scope or parameter provenance from which they were derived.
 
 - **Borrow forms**:
-  - `view T`: deeply immutable read-only borrow (copyable within scope). Accepts ordinary values, `single (const | mut) ptr T`, `multiple const ptr T`, `mut T`, `view T`, and `isolated object`s (as well as `single (const | mut) ptr` to `isolated object`). Cannot borrow `synchronized object` or `sync mut ptr T` (including containers holding `sync mut ptr T`).
-  - `mut T`: exclusive mutable borrow (non-copyable). Caller passes `mut <place>` at call sites, or binds directly via `let m: mut T := mut <place>`.
+  - `view T`: deeply immutable read-only borrow (copyable within scope). Accepts ordinary values, `single (const | mut) ptr T`, `multiple const ptr T`, `link T` (inside `isolated object`), `mut T`, `view T`, and `isolated object`s (as well as `single (const | mut) ptr` to `isolated object`). Cannot borrow `synchronized object` or `sync mut ptr T` (including containers holding `sync mut ptr T`).
+  - `mut T`: exclusive mutable borrow (non-copyable). Caller passes `mut <place>` at call sites, or binds directly via `let m: mut T := mut <place>`. Values accessed through or transitively containing `link T` always pass by reference for `mut T` (never copy-in/copy-out), preserving updates across cyclic internal aliases. Reading an internal `link T` field through `view T` or `mut T` yields a read-only `view` (and read-locks a `mut T` root for the resulting `view`'s scope). Similarly, `match` on an `Optional<link T>` / `link`-bearing union through a read-only `self`, `view`, `mut`, or read-only `link` binds `view` with a Read lock on the root, while matching directly on `self.<field>` or `node.<field>` inside `mutating fn` / `init` / `deinit` binds `link T` by value without a Read lock.
   - **Direct local borrow aliases**: `let v: view T := <place>` and `let m: mut T := mut <place>` (plus temporary `mut T` returns like `let m: mut T := arr.atMut(0)`) create stack-scoped aliases protected by lexical borrow locks for the remainder of the `let` block. Using `var` on local borrow bindings is rejected.
-  - **2-level nested borrows**: `view (single (const | mut) ptr U)`, `view (multiple const ptr U)`, `mut (single (const | mut) ptr U)`, `mut (multiple const ptr U)` are valid (and disambiguated from local closure types `view (P) -> R` via `->` lookahead), auto-dereferencing cleanly on member access and method calls.
+  - **2-level nested borrows**: `view (single (const | mut) ptr U)`, `view (multiple const ptr U)`, `view (link U)`, `mut (single (const | mut) ptr U)`, `mut (multiple const ptr U)`, and `mut (link U)` (inside `isolated object`; allows slot-handle rebinding while traversing fields through `mut (link U)` downgrades to `view`) are valid (and disambiguated from local closure types `view (P) -> R` via `->` lookahead), auto-dereferencing cleanly on member access and method calls.
 - **`local object` and `local struct` composite views**: Composite declarations prefixed with `local` (`local object Slice<T>`, `local struct SlicePair<T>`, `local struct MutSlicePair<T>`) may store `view` / `mut` fields and other `local` composite fields. Type annotations write `local TypeName` (e.g., `local Slice<Int>`, `let win: local MutSlice<Int>`). Ordinary non-`local` `object`s, `isolated object`s, `struct`s, and `union`s cannot store `local` views or `view`/`mut` fields.
-- **Non-escape invariants**: Any `view` / `mut` borrow or `local` composite value cannot be assigned to globals, stored in fields of non-`local` types, captured by escaping closures (`view (...) -> R`), transferred across `std.threads.launch` (enforced via `reflect.isLocal(T)`), or returned upward unless governed by `@lifetime(...)`. `invocation f(args...)` inherits borrow locks for any local borrows it captures and keeps them active for the lifetime of the `invocation` binding. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
+- **Non-escape invariants & closures**: Any `view` / `mut` borrow, `local` composite value, or internal `link T` handle cannot be assigned to globals, stored in fields of non-`local` types, captured by escaping closures, or transferred across `std.threads.launch` (standalone `link T`). Inside an `isolated object`, a non-escaping local closure passed immediately as a call argument (`view (...) -> R`) may capture `link T` read-only (placing a Read lock on `self`). `invocation f(args...)` cannot capture `link T` and inherits borrow locks for any local borrows it captures, keeping them active for the lifetime of the `invocation` binding. Inside methods, `self` is a local receiver; inside `init` and `deinit`, `self` has temporary local mutable access.
 - **Copyability is orthogonal to locality**: A `local` composite whose fields are copyable (such as `Slice<T>`, `SlicePair<T>`, or `StringSlice`, which contain only `view` and scalar fields) can be copied freely within its lexical scope. Any `local` composite containing a `mut` borrow (such as `MutSlice<T>` or `MutSlicePair<T>`) is **non-copyable** to preserve exclusive write access.
 - **Declaration-local `@lifetime(...)` provenance**: Functions and methods returning a local view tie the returned view's lifetime directly to input parameter provenance using `@lifetime(...)`:
   - **Method defaults**: On `object`, `local object`, `isolated object`, and `union` declarations, non-mutating methods returning a local view default implicitly to `@lifetime(self)`; `mutating fn` methods returning a local view default implicitly to `@lifetime(mut self)`. Returning a mutable local view requires `@lifetime(mut ...)` or `@lifetime(copy ...)` on a mutable local source.
-  - **`isolated object` view returns & `single const ptr` access**: Methods on `isolated object` (both `public` and `isolated`) integrate with `@lifetime(...)` (`self`, `mut self`, `copy ...`, `immortal`), placing Read (`@lifetime(self)`) or Exclusive (`@lifetime(mut self)`) borrow locks on the `isolated object` in the caller. A `single const ptr` to an `isolated object` enforces transitive read-only access (allowing only non-mutating `public fn` calls, including `@lifetime(self)` view returns, and reading `public let` fields).
+  - **`isolated object` view returns & `single const ptr` access**: Methods on `isolated object` (both `public` and `isolated`) integrate with `@lifetime(...)` (`self`, `mut self`, `copy ...`, `immortal`), placing Read (`@lifetime(self)`) or Exclusive (`@lifetime(mut self)`) borrow locks on the `isolated object` in the caller. A `single const ptr` to an `isolated object` enforces transitive read-only access (allowing only non-mutating `public fn` calls, including `@lifetime(self)` view returns, and reading `public let` fields). Returning a borrow/slice/view derived through an internal `link T` handle or field from a `public` method on `isolated object` is rejected even with `@lifetime(...)` (revisiting returning views/slices/iterators from inside an `isolated object` to external callers is deferred to a future extension; inside `isolated` methods and `where` helpers, borrows derived from `link T` are permitted).
   - **Zero borrows on `synchronized object`**: No method on a `synchronized object` — neither `public` nor `isolated` — may declare `@lifetime(...)` or return `view T`, `mut T`, or any local composite type (such as `local Slice<T>` or `local MutSlice<T>`). Monitor locks release on return and do not compose with lexical borrow locks.
   - **Free functions**: Must explicitly declare `@lifetime(...)` listing every parameter from which the returned view may originate, unless `@lifetime(immortal)` applies.
   - **`@lifetime(immortal)`**: Permits returning a read-only local view backed solely by an empty view (`__bufEmpty`, `emptySlice<T>()`, `emptyStringSlice()`), a string literal, an immutable top-level `let` global without `single mut ptr`, or another `@lifetime(immortal)` call, without locking any caller argument. Forbidden on mutable return types and local / `var`-global sources.
@@ -813,6 +819,10 @@ Ownership-transferring conversions use `take`:
 | `multiple const ptr T` | `single (const \| mut) ptr T` | No: other owners may still exist |
 | `single (const \| mut) ptr T` / `multiple const ptr T` | `view T` | Yes: temporary read-only borrow, no `take` |
 | `single mut ptr T` | `mut T` | Yes, with `mut <place>` |
+| `single mut ptr T` | `link T` | Yes, with `take` (when `T: NoDeinit`, inside `isolated object` `mutating fn` / `init` / `deinit`) |
+| `single const ptr T` | `link T` | No: read-only unique pointer cannot become mutable `link` |
+| `link T` | `view T` | Yes: temporary read-only borrow inside `isolated object` |
+| `link T` | `mut T` | Yes, with `mut <place>` inside `mutating fn` / `init` / `deinit` (passed by reference; single-lock-root exclusivity) |
 | `sync mut ptr T` | `view T` / `mut T` | No: `sync mut ptr` cannot be borrowed directly |
 
 ```lila
@@ -822,16 +832,16 @@ let shared: multiple const ptr Person := take p   // p is frozen & shared (Perso
 
 ### Which Types May Sit Behind Which Pointers
 
-| Type behind the pointer | `single mut ptr` | `single const ptr` | `multiple const ptr` | `sync mut ptr` |
-|---|---|---|---|---|
-| `Frozen` value types (primitives, `String`, `Array<T: Frozen>`, `struct`/`object`/`union` with no `deinit` and deeply immutable fields) | Yes | Yes | Yes | No (`T` must be `synchronized object`) |
-| `single const ptr U` inside `Frozen` struct (when `U` has no `sync mut ptr`) | Yes | Yes | No (`single` is not `NoDeinit`/`Frozen`) | No |
-| `struct` / `object` / `isolated object` with `deinit`, or containing `single` ptrs | Yes | Yes | **No** (`T: Frozen` required) | No |
-| `isolated object` without `deinit` (and `NoDeinit` fields) | Yes | Yes | **No** (`isolated object` is not `Frozen`) | No |
-| `Array<sync mut ptr C>`, `FixedArray<sync mut ptr C, N>`, `Optional<sync mut ptr C>`, `Result<sync mut ptr C, E>` | **Yes** | **No** (no reachable `sync mut ptr` behind `single const ptr`) | **No** (`sync mut ptr` is not `Frozen`) | No |
-| `Invocation<R>`, `LiThreadHandle<R>` | Yes (`single`) | Yes (`single`) | **No** | No |
-| `synchronized object` | **No** | **No** | **No** | **Yes** (exclusive handle form) |
-| `Void` | No | No | No | No |
+| Type behind the pointer | `single mut ptr` | `single const ptr` | `multiple const ptr` | `link T` (inside `isolated object`) | `sync mut ptr` |
+|---|---|---|---|---|---|
+| `Frozen` value types (primitives, `String`, `Array<T: Frozen>`, `struct`/`object`/`union` with no `deinit` and deeply immutable fields) | Yes | Yes | Yes | Yes | No (`T` must be `synchronized object`) |
+| `single const ptr U` / `single mut ptr U` (external heap ownership) | Yes | Yes | No (`single` is not `Frozen`) | **Yes iff `U: NoDeinit`** (standard heap; freed on node reclaim / teardown; no reachable `sync` ptr) | No |
+| `struct` / `object` with `deinit`, or containing `single` ptr to `deinit` type | Yes | Yes | **No** (`T: Frozen` required) | **No** (`T: NoDeinit` required) | No |
+| `isolated object` (with or without `deinit`) | Yes (`single`) | Yes (`single`) | **No** (`isolated object` is not `Frozen`) | **No** (nested `isolated object` behind `link` is disallowed) | No |
+| `Array<sync mut ptr C>`, `FixedArray<sync mut ptr C, N>`, `Optional<sync mut ptr C>`, `Result<sync mut ptr C, E>` | **Yes** | **No** (no reachable `sync mut ptr` behind `single const ptr`) | **No** (`sync mut ptr` is not `Frozen`) | **No** (`sync` pointers are forbidden anywhere reachable behind `link T`) | No |
+| `Invocation<R>`, `LiThreadHandle<R>` | Yes (`single`) | Yes (`single`) | **No** | **No** (not `NoDeinit`) | No |
+| `synchronized object` | **No** | **No** | **No** | **No** | **Yes** (exclusive handle form) |
+| `Void` | No | No | No | No | No |
 
 ### Non-Copyable Values
 
@@ -843,12 +853,13 @@ LILA enforces exclusivity both within individual call expressions and across the
 
 - **Within-call exclusivity**: A mutable access (`mut x`, a `mutating` method receiver, a `mut` argument, or a `var` mutable view parameter) may not overlap any other access to the same variable or to a path inside it. For example, `arr.appendAll(arr)`, `box.appendFrom(box.items)`, and `merge(mut a, a)` are compile-time errors.
 - **Method receiver vs. arguments**: A mutating method call checks its receiver against its arguments: arguments rooted at `self` may not overlap the data the method modifies.
-- **Mutable globals & `@sideEffects(State)` / `State.Write`**: A mutable global may not be passed as a read-only borrowed parameter (or receiver) into a call whose effects include `@sideEffects(State.Write)` or `@sideEffects(State)` (calls with only `@sideEffects(State.Read)` are allowed), and may not be passed as a `mut` argument (or `mutating` receiver) into a call with any `State` effect (`State`, `State.Read`, or `State.Write`).
+- **Mutable globals & `@sideEffects(Globals)` / `Globals.Write`**: A mutable global may not be passed as a read-only borrowed parameter (or receiver) into a call whose effects include `@sideEffects(Globals.Write)` or `@sideEffects(Globals)` (calls with only `@sideEffects(Globals.Read)` are allowed), and may not be passed as a `mut` argument (or `mutating` receiver) into a call with any `Globals` effect (`Globals`, `Globals.Read`, or `Globals.Write`).
 - **Lexical borrow locks**: Binding a `view`, `mut`, or `local` slice returned under `@lifetime(...)` (or via direct `let v: view T := ...` / `let m: mut T := mut ...`) locks its root provenance for the remainder of the binding's lexical scope:
   - **Read lock** (e.g., `let v: view T := x`, `let win := nums.slice(1, 3)`, `nums[1..<3]`, `nums.at(0)`, `let ss := asSlice(s)`, `for view item in c`, or a read-only borrow `match` arm): multiple concurrent reads and additional read-only views are allowed, while any mutation (`nums.add(4)`), `mutSlice`, `atMut`, `splitAtMut`, or ownership transfer (`take`) is rejected.
   - **Exclusive lock** (e.g., `let m: mut Data := mut x`, `let win := nums.mutSlice(1, 3)`, `nums.atMut(0)`, `let p := nums.splitAtMut(2)`, or `for mut item in c`): direct reads and mutations on the locked root fail while the exclusive borrow is in scope (access proceeds solely through the exclusive borrow or a nested reborrow).
   - **Field-path-disjoint exclusivity**: Accessing distinct non-overlapping fields of a `local struct` (such as `pair.left` and `pair.right` produced by `splitAtMut`) in the same call or alongside recursive sub-splits is allowed, while overlapping paths (`pair.left` with `pair.left` or whole `pair`) remain rejected.
-  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read borrow lock, calling functions whose effective side effects include `State.Write` (or parent `State`) fails, while `@sideEffects(State.Read)`, `@pure`, and non-`State` calls remain allowed. While a mutable `var` global holds an active Exclusive borrow lock, any call with `State`, `State.Read`, or `State.Write` fails.
+  - **Mutable globals with active borrow locks**: While any mutable `var` global holds an active Read borrow lock, calling functions whose effective side effects include `Globals.Write` (or parent `Globals`) fails, while `@sideEffects(Globals.Read)`, `@sideEffects(Outside)`, `@pure`, and `@sideEffects(none)` calls remain allowed. While a mutable `var` global holds an active Exclusive borrow lock, any call with `Globals`, `Globals.Read`, or `Globals.Write` fails (while `@sideEffects(Outside)`, `@sideEffects(none)`, and `@pure` remain allowed).
+- **Single lock root for `isolated object` / `link T`**: Because internal `link T` nodes may alias and form cycles within an `isolated object`, `self`'s internal isolation domain acts as one lock root for `view`/`mut` borrows of `link T`: multiple `view` borrows from `self` in the same call (`compare(n1, n2)`) are allowed, one `mut` borrow from `self` (`edit(mut n1)`) in a `mutating fn` is allowed, while two `mut` borrows or a `mut` + `view` borrow from `self` in the same call (`bad(mut n1, mut n2)`, `bad(mut n1, n2)`) are rejected. Passing `link T` (or `Optional<link T>`) arguments directly into an `isolated` method on `self` (`self.linkNodes(self.head, self.tail)`) is permitted; overlapping `view` / `mut` borrows alongside `self` remain rejected. Reading a `link` field through a `view T` or `mut T` borrow downgrades to `view` (and read-locks a `mut T` root for the derived `view`'s scope).
 - Any number of simultaneous **read-only** accesses to the same data (`sum(xs, xs)`) are always allowed.
 
 ---
@@ -880,8 +891,8 @@ LILA pre-defines seven **sealed** built-in typespecs (`NoDeinit`, `Frozen`, and 
 
 | Built-In Typespec | Meaning / Membership |
 |---|---|
-| `NoDeinit` | Structural capability satisfied by types with no deterministic `deinit` (excludes `deinit` types, `single (const \| mut) ptr`, `view`/`mut`/`local` types, `Invocation`, `LiThreadHandle`; an `isolated object` satisfies `NoDeinit` iff it has no `deinit` and all its fields satisfy `NoDeinit`) |
-| `Frozen` | Structural capability satisfied by deeply immutable, thread-transferable types (implies `NoDeinit`; permits primitives, `String`, `Array`/`FixedArray`/`Optional`/`Result` of `Frozen`, `multiple const ptr T`, deeply immutable value composites; excludes `single mut ptr`, `sync mut ptr`, `local`, `isolated object`, `synchronized object`) |
+| `NoDeinit` | Structural capability satisfied by types with no deterministic `deinit` (excludes `deinit` types, `view`/`mut`/`local` types, `Invocation`, `LiThreadHandle`; `single (const \| mut) ptr U` and `link U` satisfy `NoDeinit` iff `U: NoDeinit`, with `link U` also requiring `U: NoDeinit`; an `isolated object` satisfies `NoDeinit` iff it has no `deinit` and all its fields satisfy `NoDeinit`) |
+| `Frozen` | Structural capability satisfied by deeply immutable, thread-transferable types (implies `NoDeinit`; permits primitives, `String`, `Array`/`FixedArray`/`Optional`/`Result` of `Frozen`, `multiple const ptr T`, deeply immutable value composites; excludes `single mut ptr`, `link T`, `sync mut ptr`, `local`, `isolated object`, `synchronized object`) |
 | `SignedInt` | `Int8 \| Int16 \| Int32 \| Int64` |
 | `UnsignedInt` | `UInt8 \| UInt16 \| UInt32 \| UInt64` |
 | `Integer` | `SignedInt \| UnsignedInt` |
@@ -890,13 +901,13 @@ LILA pre-defines seven **sealed** built-in typespecs (`NoDeinit`, `Frozen`, and 
 
 Built-in sealed typespecs cannot be redefined or manually implemented by user types (`Frozen => NoDeinit`, and `Number => Frozen => NoDeinit`).
 
-LILA also pre-defines three **behavioral** typespecs (which cannot be redefined, and may be implemented inline by user-defined types):
+LILA also pre-defines three **behavioral** typespecs (which cannot be redefined, and may be implemented inline by user-defined types; their built-in requirements declare `@sideEffects(none)`):
 
 | Built-In Typespec | Required Members |
 |---|---|
-| `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool` |
-| `Comparable` | `fn compare(other: Self) -> Int` |
-| `Hashable` | `fn hash() -> UInt64` |
+| `Equatable` | `@sideEffects(none) operator ==(a: Self, b: Self) -> Bool`, `@sideEffects(none) operator !=(a: Self, b: Self) -> Bool` |
+| `Comparable` | `@sideEffects(none) fn compare(other: Self) -> Int` |
+| `Hashable` | `@sideEffects(none) fn hash() -> UInt64` |
 
 Built-in value types are a special case whose implementations and conformances are provided directly by the compiler and runtime:
 
@@ -985,7 +996,7 @@ typespec IndexedContainer<T> = object {
   - **Parametric checking & borrow-only reborrowing**: Inside `<local? T>`, values of type `T` are checked conservatively (cannot escape to globals, escapable `<U>`, non-local non-polymorphic fields, or escaping closures), and callables whose return type depends on `<local? T>` must declare `@lifetime(...)`. Calling a constructor (`Some(elem)`) or `<local? T>` value parameter (`pick(m1, m2, flag)`) with a borrow-only mutable local variable (`mut U` or `local MutSlice<U>`, with no `deinit` or `single ptr`) requires no call-site `mut` marker and passes the value under an **Exclusive** `cursorLock` for the resulting scope.
   - **Conditionally local storage & `deinit`**: Types declared without `local` keep their outer spelling (`Optional<view Int>`, `Pair<local Slice<Int>, Int>`). Any concrete instantiation with `isLocal(Type) == true` uses stack-compatible inline value storage (never boxed/heap-allocated behind `single`, `multiple`, or `sync` pointers). Generic types with `deinit` run `deinit` deterministically at scope exit while their borrow locks remain active, releasing locks immediately after `deinit` completes. `var` bindings are allowed on conditionally local structs and unions (such as `var opt: Optional<view Int> := None`).
 - **Compile-Time Generic Parameters (`comptime`)**: Generic parameter lists may include compile-time constants (`comptime N: Int`, `String`, `Bool`, or fixed-width integers) and compile-time non-generic function parameters (`comptime cmp: (T, T) -> Bool`). Compile-time parameters must follow all type parameters, cannot be inferred from value arguments, and must be supplied explicitly when instantiating.
-- **Typespec Effect, Purity & `@lifetime` Sub-Contracting Contracts**: Behavioral `typespec` method and operator requirements may include `@sideEffects(...)`, `@pure`, and `@lifetime(...)` annotations. Implementations must be at least as restrictive for effects/purity (`implEffects ⊆ reqEffects`, and `@pure` when required) and satisfy a sub-contract that is equal or more permissive for lifetimes: `@lifetime(immortal)` satisfies any requirement; `@lifetime(copy self)` satisfies `@lifetime(self)` and `@lifetime(mut self)`; `@lifetime(self)` satisfies `@lifetime(mut self)` when the return type is read-only (`containsMutableLocal == false`).
+- **Typespec Effect, Purity & `@lifetime` Sub-Contracting Contracts**: Behavioral `typespec` method and operator requirements may include `@sideEffects(...)`, `@pure`, and `@lifetime(...)` annotations (unannotated user-defined requirements default to `@sideEffects(Outside)`). Implementations must be at least as restrictive for effects/purity (`implEffects ⊆ reqEffects`, and `@pure` when required) and satisfy a sub-contract that is equal or more permissive for lifetimes: `@lifetime(immortal)` satisfies any requirement; `@lifetime(copy self)` satisfies `@lifetime(self)` and `@lifetime(mut self)`; `@lifetime(self)` satisfies `@lifetime(mut self)` when the return type is read-only (`containsMutableLocal == false`).
 
 ### Associated Types
 Behavioral typespecs can declare associated types (`type Name` or `type Name: Constraint`) that conforming types bind via `type Name = ConcreteType`:
@@ -1016,7 +1027,7 @@ Both built-in types (via built-in operators and compiler-registered conformances
 
 ## 7. First-Class Functions & Closures
 
-Named functions and closures are first-class values. A function type is written `[@pure | @sideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). When omitted, a function type defaults to `@sideEffects(none)` (non-pure).
+Named functions and closures are first-class values. A function type is written `[@pure | @sideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(none) (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). When omitted, a function type defaults to `@sideEffects(Outside)` (forbidding `Globals`, allowing external effects).
 
 ```lila
 alias IntOperation = (Int, Int) -> Int
@@ -1042,10 +1053,10 @@ fn main() {
 
 - **Closure Syntax & Explicit Captures**: Anonymous closures (`fn [captures...] (params...) -> R = expr` or `{ ... }`) and named local closures (`fn name [captures...] (...) ...`) omit `[]` when non-capturing (`fn (x) = x + 1`; empty `[]` is a syntax error). All captures of enclosing parameters, locals, and `self` must be listed explicitly in `[...]`: value/read-only path captures (`[x]`, `[cfg.scale]`, `[alias := cfg.limit]`), `multiple const ptr` / `view` shares, ownership transfers of `single (const | mut) ptr` variables via `[take ptrVar]`, or destructive extraction via `[take optVar]` on `Optional<single (const | mut) ptr T>`.
 - **Closure Categories via Existing Pointer Types**:
-  - Non-capturing closures and `@pure` closures capturing only copyable `Frozen` values / `multiple const ptr` have ordinary copyable function type (`[@pure | @sideEffects(none)] (P...) -> R`).
-  - `@sideEffects(none)` closures with captures and `@pure` closures capturing a `single (const | mut) ptr` have `single const ptr (...) -> R` ownership (`take` to transfer, borrowable as `view`).
+  - Non-capturing closures and `@pure` closures capturing copyable values / `multiple const ptr` have ordinary copyable function type (`[@pure | @sideEffects(...)] (P...) -> R`).
+  - Non-pure capturing closures (including default `@sideEffects(Outside)` and `@sideEffects(none)`) and `@pure` closures capturing a `single (const | mut) ptr` have `single const ptr (...) -> R` ownership (`take` to transfer, borrowable as `view`).
   - Strictly local closures capturing `view` borrows have `view (...) -> R` and cannot escape their call site (local access cannot be returned, stored, or captured beyond the call).
-- **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and `@sideEffects(none)` only. Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or via statement-level `where` on an expression-bearing statement) infer parameter types, return type, and purity from context; standalone closures require explicit `@pure`/`@sideEffects(none)`, explicit parameter types, and `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object` / `sync mut ptr` (or containers holding `sync mut ptr`), `isolated` fields, `mut` borrows, bare non-copyable composites, mutating captured value copies, `take` on captured `single` pointers inside the body, and using closures with `invocation` / `std.threads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
+- **v1 Inference, Effect Limits & Statement `where`**: v1 closures support `@pure` and any `Outside`-subset `@sideEffects(...)` (while rejecting `Globals`, `Globals.Read`, and `Globals.Write`). Local closures passed directly to function arguments (including `std.collections` `map`/`filter`/`fold` or `withSlice`/`withMutSlice` via statement-level `where` or inline arguments) allow `Outside` effects in their body and infer parameter types, return type, `@pure` (when effect-free and purity-compliant), or their narrowed `usedEffects` set from context; standalone closures default to `@sideEffects(Outside)` when unannotated, require explicit parameter types, and require `-> ReturnType` on `= expr` bodies. Capturing `deinit` types, `synchronized object` / `sync mut ptr` (or containers holding `sync mut ptr`), `isolated` fields, `mut` borrows, bare non-copyable composites, mutating captured value copies, `take` on captured `single` pointers inside the body, and using closures with `invocation` / `std.threads.launch` are disallowed in v1 (`Specifications/CLOSURES.md`).
 - **Representation & Lifetime**: Named functions and copyable closures act as value-typed function references (equality `==`/`!=`, printing `print`/`println`, and uninstantiated generic function values remain unsupported). Nested non-capturing `fn` declarations inside function bodies should live in function-level `where` clauses (warned under `moderate` and `laborious` profiles). See [Specifications/CLOSURES.md](../Specifications/CLOSURES.md).
 
 ---
@@ -1104,7 +1115,7 @@ union List<T> =
     4. **Direct binding (`let`/`var`), `mut` borrow, or rvalue of borrow-only mutable local payload** (`Optional<mut U>`, `Optional<local MutSlice<U>>`): **Exclusive reborrow `match`** binding `mut U` (or `local MutSlice<U>`, or mutable `var ms` when scrutinee is a `var` binding, `mut` borrow, or rvalue—rejected on immutable `let` scrutinees) under an **Exclusive lock** covering arm and guard; `if` guards allowed; nested `match` on the same scrutinee is rejected while locked.
     5. **Copyable read-only local payload** (`Optional<view U>`, `Optional<local Slice<U>>`): **Read-only borrow `match`** binding `view U` / `local Slice<U>` under a **Read lock**; `var` pattern forbidden on immutable `let` / `view` scrutinees; `if` guards allowed.
     - Matching a temporary (`match arr.tryAtMut(0) { ... }`) locks its root only for the `match` statement and releases locks unconditionally at the closing `}` (upward transfer occurs only via explicit `return`). Likewise, `for [var] item in iter` lowers over `while true { match __it.next() { Some([var] item) => { ... } None => { break } } }` across all three payload categories with Level 1 pure-read `if` guards available in manual `match it.next()` loops.
-  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and enforce the unified Level 1 pure-read condition rules (forbidding `take`, `mut` arguments, `mutating fn` calls, `State.Write` / `State` calls, and `sync mut ptr T` capability passing). Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
+  - Boolean guards (`pattern if cond => ...`) require a `Bool` condition, may reference variables bound by that arm's pattern, and enforce the unified Level 1 pure-read condition rules (forbidding `take`, `mut` arguments, `mutating fn` calls, `Globals.Write` / `Globals` calls, and `sync mut ptr T` capability passing). Because guards may evaluate to `false` at runtime, guarded arms are excluded from coverage during static exhaustiveness checking.
   - Each arm (`pattern [if guard] => body`) accepts either a braced `{ ... }` block of zero or more statements (a lexical scope with no implicit trailing value-expression semantics) or a single non-block statement (such as `return expr`, `break`, `continue`, an assignment, a variable declaration, a call statement such as `panic("empty")`, or nested control flow). An exhaustive `match` statement satisfies definite return if and only if every arm diverges (`return`, `panic`, `__trap`, `compileError`, or an infinite loop).
   - In nested patterns, an identifier matching a variant name of the expected union is treated as a variant pattern (so omitting `(...)` on a variant that carries fields produces an arity mismatch error rather than binding a variable).
   - Pattern bindings are normally **immutable** (`let`) and scoped to their matching branch; `var <ident>` (valid only directly before a binding identifier inside a variant subpattern) is an explicit opt-in exception permitted only in consuming matches or exclusive reborrow matches over mutable `var`, `mut`, or rvalue scrutinees.
@@ -1123,35 +1134,49 @@ union List<T> =
 
 ## 9. Side-Effect & Purity System
 
-LILA verifies external side effects and functional purity statically at compile time via `@sideEffects(...)` and `@pure` annotations.
+LILA verifies memory-safety and external side effects statically at compile time via `@sideEffects(...)` and `@pure` annotations. Type-system effect semantics are identical across all `@strictness(...)` levels; `@strictness(...)` governs only missing-annotation, broad-umbrella, and redundancy diagnostics.
 
-### Default Permissions
-- **Functions & Objects**: Unannotated functions, `object`s, and function types default to `@sideEffects(none)` (no external side effects allowed).
-- **Entry Point & REPL**: Unannotated top-level `fn main()` and top-level REPL statements default to allowing all effect categories (`@sideEffects(IO, Environment, Time, Random, State)`). Explicit annotations on `fn main()` restrict it accordingly.
+### Default Permissions & Exact-Allowlist Rule
+
+| Declaration / Context | Unannotated Default | Notes |
+|---|---|---|
+| Top-level / nested `fn`, methods on normal / `local` / `isolated` `object`, `union` methods | `@sideEffects(Outside)` | Forbids `Globals`; permits all external effects |
+| Normal / `local` / `isolated` `object` / `union` headers | `@sideEffects(Outside)` | Members inherit the type's bound unless explicitly narrowed |
+| Behavioral `typespec` method / operator requirements | `@sideEffects(Outside)` (`Equatable`, `Comparable`, `Hashable` declare `@sideEffects(none)`) | Implementations must satisfy a subset of the requirement's effective bound |
+| Function types (`(P) -> R`), `Invocation<R>`, and standalone closures | `@sideEffects(Outside)` | Allows external effects (`IO`, `Time`, etc.) while rejecting `Globals` |
+| Local argument closures (`map(...)`, `withSlice(...)`, etc.) | Body allows `Outside`; infers `@pure` or narrowed `usedEffects` | Keeps effect-free callbacks `@pure` while allowing `println(...)` in `withSlice` |
+| `where` helper functions | Inherits enclosing declaration's bound | May explicitly narrow (`@pure`, `@sideEffects(none)`); cannot widen |
+| `synchronized object` | `@sideEffects(none)` | May opt in to `Outside`-subset `@sideEffects(...)` (in the future restricted to non-blocking I/O); forbids `@pure` & `Globals` |
+| Top-level `fn main()` & REPL statements | `@sideEffects(Outside, Globals)` | Full permissions by default; explicit annotation restricts `main()` |
+| `comptime` functions / blocks / expressions | `@sideEffects(none)` | Rejects both `Globals` and `Outside` |
+
+An explicit `@sideEffects(...)` annotation replaces the default completely (it never merges with `Outside`): e.g., `@sideEffects(Time)` forbids `IO.Console`, and `@sideEffects(Globals.Read)` forbids `Outside` and `Globals.Write`.
 
 ### Effect Hierarchy
-Built-in effect categories are hierarchical:
-- `IO` (permits all `IO` subcategories)
-  - `IO.Console` (required for built-in `print` and `println`)
-  - `IO.FileSystem`
-  - `IO.Network`
-- `Environment`
-- `Time`
-- `Random`
-- `State` (permits both `State.Read` and `State.Write`, equivalent to `@sideEffects(State.Read, State.Write)`)
-  - `State.Read` (reading or read-only borrowing a mutable top-level `var` global via reads, indexing/slicing, non-mutating methods, `view`, `for` / `for view`, or read-only `match`)
-  - `State.Write` (whole-variable reassignment `g := expr` on a mutable `var` global when `expr` does not read `g`, or mutating through an immutable `let` global owning a `single mut ptr T`; field/element mutation `g.f := v` / `g[i] := v`, `mutating fn` on `g`, `mut g`, `for mut`, and `take g` / `take g.slot` on a mutable `var` global require both `State.Read` and `State.Write`, satisfied by `State` or `State.Read, State.Write`)
-  - Reading immutable top-level `let` globals requires no effect (except mutating through a `let` global owning `single mut ptr T`, which requires `State.Write`). `std.threads.launch`, `@pure`, `synchronized object`, and `comptime` reject all `State` effects (`State`, `State.Read`, and `State.Write`).
-- `none` (cannot be combined with other categories)
+Built-in effect categories are partitioned into two disjoint top-level domains (`Outside` and `Globals`), plus `none`:
 
-Multiple categories may be comma-separated: `@sideEffects(IO.Console, State)`.
+- `none` — permits neither `Globals` nor `Outside` (still allows local variables, `mut` parameters, and `mutating fn` `self` mutation, unlike `@pure`). Cannot be combined with any other category.
+- `Outside` — umbrella covering all external effects:
+  - `IO` (subsumes `IO.Console` [required for built-in `print` / `println`], `IO.FileSystem`, `IO.Network`)
+  - `Environment`
+  - `Time`
+  - `Random`
+  - **Flat child spelling**: Write `@sideEffects(Outside)`, `@sideEffects(IO)`, `@sideEffects(IO.Console)`, `@sideEffects(Time)`, etc. Writing `Outside.IO` or `Outside.Time` is a compile-time syntax error with a hint to omit `Outside.`.
+- `Globals` — internal global mutable memory (renamed from `State`; writing `State` / `State.Read` / `State.Write` emits a targeted migration error):
+  - `Globals.Read` (reading or read-only borrowing a mutable top-level `var` global via reads, indexing/slicing, non-mutating methods, `view`, `for` / `for view`, or read-only `match`)
+  - `Globals.Write` (whole-variable reassignment `g := expr` on a mutable `var` global when `expr` does not read `g`, or mutating through an immutable `let` global owning a `single mut ptr T`; compound read-modify-write ops such as `g.f := v`, `g[i] := v`, `mutating fn` on `g`, `mut g`, `for mut`, and `take g` / `take g.slot` require both `Globals.Read` and `Globals.Write`, canonically formatted as `Globals`)
+  - `Globals` subsumes both `Globals.Read` and `Globals.Write` (equivalent to `@sideEffects(Globals.Read, Globals.Write)`).
+  - Reading immutable top-level `let` globals requires no effect (except mutating through a `let` global owning `single mut ptr T`, which requires `Globals.Write`). `std.threads.launch`, `@pure`, `synchronized object`, and `comptime` reject all `Globals` effects (`Globals`, `Globals.Read`, and `Globals.Write`).
+
+### Canonical Formatting & Redundancy Rules
+All diagnostics, function types, and strictness suggestions format effect sets deterministically: `Outside` domain before `Globals` (`IO` if all 3 `IO.*` bits are set, else `IO.Console`, `IO.FileSystem`, `IO.Network`, then `Environment`, `Time`, `Random`, or collapsed to `Outside` if all external bits are set; then `Globals` or `Globals.Read` / `Globals.Write`). Combining `none` with any category or `@pure` with any non-empty `@sideEffects(...)` is a compile error. Overlapping/duplicate lists normalize via set union; under `@strictness(moderate)` and `@strictness(laborious)`, duplicates (`@sideEffects(Time, Time)`) and subsumed children (`@sideEffects(Outside, IO)`, `@sideEffects(Globals, Globals.Read)`) emit `[redundantSideEffects]` warnings, whereas explicit sibling lists (`@sideEffects(Globals.Read, Globals.Write)`) normalize silently.
 
 ### Object Effect Bounds & Inheritance
-An `object` declaration specifies an upper bound on effects permitted to its members (`@sideEffects(none)` if omitted):
+An `object` or `union` declaration specifies an upper bound on effects permitted to its members (`@sideEffects(Outside)` if omitted):
 ```lila
-@sideEffects(IO.Console, State)
+@sideEffects(IO.Console, Globals)
 object Logger {
-    public fn log(msg: String) {        // inherits IO.Console, State
+    public fn log(msg: String) {        // inherits IO.Console, Globals
         println(msg)
     }
     @sideEffects(IO.Console)
@@ -1164,15 +1189,20 @@ object Logger {
     }
 }
 ```
-Members that declare an explicit `@sideEffects(...)` outside the object's bound fail at compile time.
+Members that declare an explicit `@sideEffects(...)` outside the object's bound fail at compile time (`[methodExceedsObjectEffects]`).
 
-### Purity (`@pure`)
+### Purity (`@pure`) & `@strictness(...)` Documentation Checks
 Functions, methods, `fn init`, operators, and function types marked `@pure` enforce stronger guarantees:
 - Cannot perform any external side effects or call non-`@pure` functions, methods, constructors, or operators.
 - Cannot read or modify mutable top-level `var` globals (reading immutable `let` globals is permitted).
 - Cannot mutate parameters or call `mutating` methods on parameters or `self` (`mutating fn` cannot be marked `@pure`; `@pure fn init` may initialize `self`'s fields).
-- Cannot combine `@pure` with non-empty `@sideEffects(...)`.
+- Cannot combine `@pure` with non-empty `@sideEffects(...)` or apply `@pure` to `deinit` or `synchronized object` headers/methods.
 - Local `var` mutation and pure local helper calls inside a `@pure` body remain allowed.
+
+Under `@strictness(...)`:
+- **`easy`**: Unannotated declarations (`Outside` default), explicit `@sideEffects(Outside)`, and duplicate/subsumed effect lists produce zero effect-documentation warnings.
+- **`moderate`**: Emits `[missingSideEffects]` warnings with exact canonical suggestions on unannotated functions and once per unannotated method-bearing `object`/`union` (exempting `where` helpers, single-expression `= expr` functions, members of annotated objects/unions, `synchronized object`, field-only objects, variant-only unions, and `fn main()`), plus `[redundantSideEffects]` warnings on duplicate/subsumed entries.
+- **`laborious`**: Promotes `[missingSideEffects]` to a compile error (including single-expression `= expr` functions, while preserving `where`, annotated-parent, `synchronized`, and `fn main()` exemptions), emits `[broadSideEffects]` warnings on explicit `@sideEffects(Outside)` whose body uses a strictly narrower effect set (without warning on `@sideEffects(IO)` or `@sideEffects(Globals)`), and emits `[redundantSideEffects]` warnings on duplicate/subsumed entries.
 
 ---
 
@@ -1201,18 +1231,18 @@ Inside `comptime` contexts (and abstractly inside generic functions or `take com
 | `reflect.kind(T)` | `String` (`"struct"`, `"object"`, `"union"`, `"newtype"`, `"function"`, `"invocation"`, `"threadHandle"`, or `"primitive"`) |
 | `reflect.isStruct(T)`, `reflect.isObject(T)`, `reflect.isIsolated(T)`, `reflect.isSynchronized(T)`, `reflect.isUnion(T)`, `reflect.isNewtype(T)` | `Bool` (`reflect.isIsolated(T)` returns `true` for `isolated object` declarations, while `reflect.isObject(T)` also returns `true` and `reflect.kind(T)` returns `"object"`; distinct from `ReflectFieldInfo.isIsolated()`) |
 | `reflect.isPointer(T)`, `reflect.isPointerMutable(T)`, `reflect.isLocal(T)`, `reflect.hasDeinit(T)`, `reflect.isNoDeinit(T)`, `reflect.isFrozen(T)`, `reflect.isConcrete(T)`, `reflect.isVoid(T)`, `reflect.isFunction(T)`, `reflect.isArray(T)`, `reflect.isInvocation(T)`, `reflect.isThreadHandle(T)` | `Bool` (`reflect.isLocal(T)` returns `true` for `view`/`mut`, `local object`/`local struct` including `SliceIter<T>` and `MutSliceIter<T>`, local closures, and conditionally local instantiations such as `Optional<view Int>`; `reflect.isNoDeinit(T)` is the direct reflection companion for `NoDeinit` (`true` iff `T: NoDeinit`); `reflect.hasDeinit(T)` is its inverse `!NoDeinit(T)`, reflecting either user-declared `deinit` or compiler-managed cleanup such as borrow locks or single/sync pointers, so `isNoDeinit(view Int) == false`, `hasDeinit(view Int) == true`, `isNoDeinit(SliceIter<Int>) == false`, `hasDeinit(SliceIter<Int>) == true`, and `isNoDeinit(single const ptr Int) == true`; `reflect.isFrozen(T)` checks `Frozen`) |
-| `reflect.pointerAccess(T)` | `ReflectPointerAccess` (`Single`, `Multiple`, `Sync`, `Local`, `NotAPointer`) |
+| `reflect.pointerAccess(T)` | `ReflectPointerAccess` (`Single`, `Multiple`, `Sync`, `Isolated`, `Local`, `NotAPointer`; `link T` / `multiple mut ptr T` yields `Isolated` and `reflect.isPointerMutable(link T) == true`) |
 | `reflect.pointee(T)`, `reflect.elementType(T)`, `reflect.underlyingType(T)` | `ReflectType` inner/element/underlying type handle |
 | `reflect.fields(T)` | `Array<ReflectFieldInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.isMutable()`, `.isPublic()`, `.isIsolated()`) |
 | `reflect.variants(T)` | `Array<ReflectVariantInfo>` (`.name()`, `.fieldCount()`, `.fieldName(i)`, `.fieldType(i)`, `.fieldTypeHandle(i) -> ReflectType`) |
-| `reflect.params(f)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.access()`, `.isMutable()`, `.isTransferred()`) |
+| `reflect.params(f)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.access()` returning `"value"`, `"view"`, `"mut"`, `"take"`, `"isolated"`, etc., `.isMutable()`, `.isTransferred()`) |
 | `reflect.returnType(target)` | `ReflectType` return type handle of function or `Invocation` |
 | `reflect.annotations(target)` | `Array<String>` annotation names |
-| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(f)` / `reflect.getObjSideEffects(T)` | `Array<String>` declared/effective side-effect names |
+| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(f)` / `reflect.getObjSideEffects(T)` | `Array<ReflectSideEffect>` (`Pure \| NoneEffect \| Outside \| IO \| IOConsole \| IOFileSystem \| IONetwork \| Environment \| Time \| Random \| Globals \| GlobalsRead \| GlobalsWrite`; returns `[ReflectSideEffect.Pure]` for `@pure`, `[ReflectSideEffect.NoneEffect]` for non-pure `@sideEffects(none)`, otherwise canonically collapsed variants) |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
-| `reflect.hasSideEffect(target, name)` | `Bool` (hierarchy-aware; `"IO"` satisfies `"IO.Console"`, `"State"` satisfies `"State.Read"` and `"State.Write"`, and `"State.Read, State.Write"` satisfies `"State"`, etc.) |
-| `reflect.callerSideEffects()` | `Array<String>` side-effect names permitted in the enclosing caller |
-| `reflect.callerPermitsSideEffect(name)` | `Bool` (hierarchy-aware; checks whether the enclosing caller permits `name`, including `"State"` / `"State.Read"` / `"State.Write"`) |
+| `reflect.hasSideEffect(target, effect)` | `Bool` (takes `ReflectSideEffect`; hierarchy-aware: `Outside` covers all `IO*`/`Environment`/`Time`/`Random`, `IO` covers `IO*`, `Globals` covers `GlobalsRead`/`GlobalsWrite`, `Pure` satisfies `Pure` and `NoneEffect`, `NoneEffect` matches when effective effects are empty) |
+| `reflect.callerSideEffects()` | `Array<ReflectSideEffect>` permitted in the enclosing caller (`[ReflectSideEffect.Pure]` when `@pure`) |
+| `reflect.callerPermitsSideEffect(effect)` | `Bool` (takes `ReflectSideEffect`; hierarchy-aware check against the enclosing caller's permissions) |
 | `reflect.isPure(target)` | `Bool` |
 
 ```lila
@@ -1437,13 +1467,14 @@ LILA provides built-in deferred call invocations (`invocation`, `Invocation<R>`,
 - **Effect Annotations on `Invocation<R>`**: Effect annotations attach directly to `Invocation<R>` (never to pointer modifiers):
   - `single const ptr @pure Invocation<Int>`
   - `single const ptr @sideEffects(IO.Console) Invocation<Void>`
+  - Unannotated `Invocation<R>` defaults to `@sideEffects(Outside)`.
   - Subtyping permits passing a narrower-effect or `@pure` invocation where a wider `@sideEffects(...)` invocation is expected.
   - `multiple const ptr Invocation<R>` is rejected (an invocation is single-use and must have exactly one owner), and `Invocation<R>` cannot be compared with `==` or printed.
 - **`execute(take inv)`**: Consumes a `single const ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
 
 ### Launching & Joining Threads (`std.threads.launch`, `LiThreadHandle<R>`, `std.threads.join`)
 - **`std.threads.launch(take inv) -> single const ptr LiThreadHandle<R>`**: Consumes a `single const ptr Invocation<R>` and runs it concurrently, returning a unique `single const ptr LiThreadHandle<R>`.
-  - **Transferability**: Compile-time `comptime` reflection checks in `std.threads` reject `@sideEffects(State)` invocations, `view`/`mut`/`local` arguments, `Invocation` / `LiThreadHandle` values crossing threads, bare `isolated object` values, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members (`single (const | mut) ptr` including `single (const | mut) ptr` to an `isolated object` whose fields are transferable, `multiple const ptr` of `Frozen`, and `sync mut ptr` handles transfer cleanly).
+  - **Transferability**: Compile-time `comptime` reflection checks in `std.threads` reject `Globals` effects (`ReflectSideEffect.Globals`, `ReflectSideEffect.GlobalsRead`, `ReflectSideEffect.GlobalsWrite` — `Outside` effects remain allowed), `view`/`mut`/`local` arguments, `Invocation` / `LiThreadHandle` values crossing threads, bare `isolated object` values, standalone `ReflectPointerAccess.Isolated` (`link T`) handles, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members (`single (const | mut) ptr` including `single (const | mut) ptr` to an `isolated object` whose internal `link T` graph is sealed and whose external fields are transferable, `multiple const ptr` of `Frozen`, and `sync mut ptr` handles transfer cleanly).
   - **Effects**: Callers must be permitted the invocation's side effects (checked via `reflect.callerPermitsSideEffect`, and `@pure` callers cannot call `std.threads.launch`).
 - **`std.threads.join(take handle) -> R`**: Consumes a `single const ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
 - **Detachment & Thread Errors**: Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is cleaned up automatically when the thread completes. An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker thread (`LiThread-N`).
@@ -1469,7 +1500,7 @@ fn main() {
 ### Synchronized Objects (`synchronized object` and `sync mut ptr T`)
 A `synchronized object` provides shared, heap-allocated mutable state protected by a per-instance reentrant monitor across threads:
 
-- **Declaration & Mandatory Effect Discipline**: Declared with `@sideEffects(none) [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Non-empty `@sideEffects(...)` and `@pure` on the header or methods are rejected.
+- **Declaration & Default Effect Discipline**: Declared with `[ @sideEffects(...) ] [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Unannotated `synchronized object` headers default to `@sideEffects(none)`; explicit opt-in to any `Outside`-subset `@sideEffects(...)` (such as `@sideEffects(IO.Console)`) is permitted, while `@pure` and all `Globals` effects (`Globals`, `Globals.Read`, `Globals.Write`) on headers or methods are rejected. *(Future note: in a future language revision, `synchronized object` I/O opt-in will be restricted to **non-blocking I/O** so monitor locks cannot stall worker threads on blocking operations.)*
 - **Explicit `sync mut ptr T` Handle Form**: There is no bare value form for `synchronized object` (except as the pointee of `sync mut ptr T`, `reflect.*` targets, and `self` inside the object's own methods). Instantiating `Counter()` returns `sync mut ptr Counter` (`sync const ptr T` is reserved and rejected).
 - **Containers, Borrowing & Operations**:
   - Forbidden directly or transitively as a field or variant payload of any user-defined `struct`, `union`, `object`, `isolated object`, `local struct`, `local object`, or `synchronized object`.
@@ -1488,7 +1519,7 @@ A `where` clause attaches a private, compile-time local module directly to the i
 
 - **Syntax**: Braced `where { ... }` (with `{` on the same line as `where`) or braceless single-declaration `where <decl>`.
 - **Permitted Declarations**: `fn`, `comptime fn`, compile-time `let` constants, `struct`, `union`, `object`, `local struct`, `local object`, `newtype`, `alias`, `typespec`/`sealed typespec`, `comptime { ... }`, and module-scoped `open` directives. Mutable `var` declarations, visibility modifiers, nested `module` declarations, and executable statements directly inside `where` are disallowed.
-- **Object-Level `where` Clauses**: Any `object`, `local object`, `isolated object`, or `synchronized object` declaration may attach one `where { ... }` / `where <decl>` block. Types and aliases declared in an object's `where` clause may be used in `isolated` fields (all object kinds), `private` fields (`object` / `local object`), `init` / `deinit` / method / operator bodies, and `isolated` method signatures (including `@lifetime(...)` borrows on non-synchronized objects), and are strictly forbidden outside the object, in `public` fields, in `type Assoc = ...` bindings, and in all `public`, `private`, `init`, and `operator` signatures. Any object declaring a field whose type references a `where`-declared type must declare an explicit `fn init` (even if that field has a default initializer), preventing the auto-generated public constructor from exposing a `where`-private type. Object `where` items do not capture `self` or the enclosing object's type/comptime parameters, inherit the enclosing object's `@sideEffects`/`@pure` bound, and are checked once without duplicating symbols during generic monomorphization.
+- **Object-Level `where` Clauses**: Any `object`, `local object`, `isolated object`, or `synchronized object` declaration may attach one `where { ... }` / `where <decl>` block. Types and aliases declared in an object's `where` clause may be used in `isolated` fields (all object kinds), `private` fields (`object` / `local object`), `init` / `deinit` / method / operator bodies, and `isolated` method signatures (including `@lifetime(...)` borrows on non-synchronized objects), and are strictly forbidden outside the object, in `public` fields, in `type Assoc = ...` bindings, and in all `public`, `private`, `init`, and `operator` signatures. Inside an `isolated object`, `where` type definitions (`struct`, `union`, `alias`) may contain `link T` (`multiple mut ptr T`), while `where` free functions cannot accept or return `link T` (use `view Node` instead); non-`isolated` `where` clauses forbid `link T` everywhere. Any object declaring a field whose type references a `where`-declared type or `link T` must declare an explicit `fn init` (even if that field has a default initializer), preventing the auto-generated public constructor from exposing a `where`-private or internal `link` type. Object `where` items do not capture `self` or the enclosing object's type/comptime parameters, inherit the enclosing object's `@sideEffects`/`@pure` bound, and are checked once without duplicating symbols during generic monomorphization.
 - **No Capture & Privacy**: `where` modules do not capture enclosing parameters, local variables, or `self`, and their declarations cannot be referenced outside the enclosing callable or object. Shadowing an outer declaration emits a compile-time warning, while colliding with the enclosing declaration name, its parameter/field/method names, or a visible module name is a compile error.
 - **Type Inference & Effects**: Non-generic `where` functions on callables may omit parameter and return types when unambiguously determinable by monomorphic inference, and inherit the enclosing declaration's effective `@sideEffects`/`@pure` bound unless narrowed explicitly.
 
@@ -1499,6 +1530,6 @@ See the complete specification in [Specifications/WHERE_MODULES.md](../Specifica
 ## 15. What is NOT Yet Implemented
 
 The following features remain outside the current language version:
-1. **Part 2B `link T` (`multiple mut ptr T`)**: Region-confined mutable `link T` (`multiple mut ptr T`) for cyclic graphs inside `isolated object` boundaries.
+1. **Local-Polymorphic Generics & Future `isolated object` Extensions**: `Optional<local? T>` / `Optional<view T>`, revisiting returning `@lifetime` slices/iterators/borrows derived through internal `link T` from `public` methods on `isolated object`, nested `isolated object` behind `link T`, and `sync const ptr` inside `isolated object` / `link T`.
 2. **Additional Future Pointer & Ownership Extensions**: `sync const ptr T`, storing `sync mut ptr T` in user-defined composites, destructive `take` on `Result` and user-defined unions, `take self` method receivers, `@allocator(arena)`, and `@threadlocal`.
 3. **Additional Standard Library Collections & Features**: `Map<K, V>`, `Set<T>`, channels/message passing, manual locking, runtime existential dispatch, packages, value-constrained newtypes, static type members, and `mut` / `deinit` captures in v1 closures.

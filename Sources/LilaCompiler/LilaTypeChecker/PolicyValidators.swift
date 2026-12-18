@@ -40,9 +40,9 @@ extension LilaTypeChecker {
             )
         }
 
-        static func forbidStateWrite(operation: String, required: LilaEffectSet, ctx: CheckContext) throws {
-            guard let condCtx = ctx.readOnlyConditionContext, required.permitsStateWrite else { return }
-            throw DiagnosticBuilder.pureReadConditionStateWrite(
+        static func forbidGlobalsWrite(operation: String, required: LilaEffectSet, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext, required.permitsGlobalsWrite else { return }
+            throw DiagnosticBuilder.pureReadConditionGlobalsWrite(
                 operation: operation,
                 required: required.description,
                 context: condCtx.description,
@@ -210,7 +210,7 @@ extension LilaTypeChecker {
             sharedMessage: (String) -> String,
             ctx: CheckContext
         ) throws {
-            guard calleeEffects.hasAnyState else { return }
+            guard calleeEffects.hasAnyGlobals else { return }
             guard path.rootScopeDepth == 0,
                   let globalBinding = ctx.program.env.scopes.first?.variables[path.rootName],
                   globalBinding.isMutable else {
@@ -218,7 +218,7 @@ extension LilaTypeChecker {
             }
             if isExclusive {
                 throw LilaCompileError.pointerError(exclusiveMessage(path.rootName))
-            } else if calleeEffects.permitsStateWrite {
+            } else if calleeEffects.permitsGlobalsWrite {
                 throw LilaCompileError.pointerError(sharedMessage(path.rootName))
             }
         }
@@ -298,9 +298,10 @@ extension LilaTypeChecker {
             _ required: LilaEffectSet,
             operation: String,
             enforceGlobalBorrowLocks: Bool = true,
-            ctx: CheckContext
+            recordUsage: Bool = true,
+            ctx: inout CheckContext
         ) throws {
-            try PureReadConditionValidator.forbidStateWrite(
+            try PureReadConditionValidator.forbidGlobalsWrite(
                 operation: operation,
                 required: required,
                 ctx: ctx
@@ -312,6 +313,10 @@ extension LilaTypeChecker {
                     )
                 }
                 return
+            }
+            if recordUsage && !required.isEmpty {
+                ctx.callable.usedEffects.formUnion(required)
+                ctx.callable.violatesPurity = true
             }
             if ctx.callable.isPure && required != .none {
                 throw LilaCompileError.pureViolation(reason: "cannot perform '\(required.description)' via \(operation)")
@@ -328,12 +333,20 @@ extension LilaTypeChecker {
             }
         }
 
-        static func requirePureCall(calleeIsPure: Bool, operation: String, ctx: inout CheckContext) throws {
+        static func requirePureCall(
+            calleeIsPure: Bool,
+            operation: String,
+            recordUsage: Bool = true,
+            ctx: inout CheckContext
+        ) throws {
             if ctx.callable.isPure && !calleeIsPure {
                 throw LilaCompileError.pureViolation(reason: "pure function cannot call non-pure \(operation)")
             }
             if !calleeIsPure {
                 ctx.closureInferredImpure = true
+                if recordUsage {
+                    ctx.callable.violatesPurity = true
+                }
             }
         }
 
@@ -343,17 +356,20 @@ extension LilaTypeChecker {
             operation: String,
             pureOperation: String? = nil,
             enforceGlobalBorrowLocks: Bool = true,
+            recordUsage: Bool = true,
             ctx: inout CheckContext
         ) throws {
             try requireEffects(
                 effects,
                 operation: operation,
                 enforceGlobalBorrowLocks: enforceGlobalBorrowLocks,
-                ctx: ctx
+                recordUsage: recordUsage,
+                ctx: &ctx
             )
             try requirePureCall(
                 calleeIsPure: isPure,
                 operation: pureOperation ?? operation,
+                recordUsage: recordUsage,
                 ctx: &ctx
             )
         }
@@ -363,7 +379,7 @@ extension LilaTypeChecker {
             depth: Int,
             binding: CheckedVarBinding,
             access: VariableAccessKind,
-            ctx: CheckContext
+            ctx: inout CheckContext
         ) throws {
             let isWrite = (access != .read)
             let isMutableGlobal = (depth == 0 && binding.isMutable)
@@ -387,18 +403,18 @@ extension LilaTypeChecker {
                     let required: LilaEffectSet
                     let opVerb: String
                     if isLetGlobalSingleMutPtr {
-                        required = LilaEffectSet(effects: [.stateWrite])
+                        required = LilaEffectSet(effects: [.globalsWrite])
                         opVerb = "modifying through global 'single mut ptr' '\(name)'"
                     } else {
                         switch access {
                         case .read:
-                            required = LilaEffectSet(effects: [.stateRead])
+                            required = LilaEffectSet(effects: [.globalsRead])
                             opVerb = "reading mutable global variable '\(name)'"
                         case .write:
-                            required = LilaEffectSet(effects: [.stateWrite])
+                            required = LilaEffectSet(effects: [.globalsWrite])
                             opVerb = "modifying mutable global variable '\(name)'"
                         case .readWrite:
-                            required = LilaEffectSet(effects: [.stateRead, .stateWrite])
+                            required = LilaEffectSet(effects: [.globalsRead, .globalsWrite])
                             opVerb = "modifying mutable global variable '\(name)'"
                         }
                     }
@@ -406,18 +422,24 @@ extension LilaTypeChecker {
                         required,
                         operation: opVerb,
                         enforceGlobalBorrowLocks: false,
-                        ctx: ctx
+                        ctx: &ctx
                     )
                 }
             }
-            if isWrite && ctx.callable.isPure,
+            if isWrite,
                let paramDepth = ctx.callable.paramScopeDepth,
                depth == paramDepth,
                ctx.callable.paramNames.contains(name) {
-                throw LilaCompileError.pureViolation(reason: "pure function cannot modify parameter '\(name)'")
+                ctx.callable.violatesPurity = true
+                if ctx.callable.isPure {
+                    throw LilaCompileError.pureViolation(reason: "pure function cannot modify parameter '\(name)'")
+                }
             }
-            if isWrite && ctx.callable.isPure && ctx.closureCapturedVarNames.contains(name) {
-                throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
+            if isWrite && ctx.closureCapturedVarNames.contains(name) {
+                ctx.callable.violatesPurity = true
+                if ctx.callable.isPure {
+                    throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
+                }
             }
         }
 

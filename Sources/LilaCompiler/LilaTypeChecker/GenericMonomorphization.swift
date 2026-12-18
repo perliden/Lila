@@ -8,6 +8,28 @@ import Foundation
 extension LilaTypeChecker {
     // MARK: Generic Monomorphization
 
+    /// Collects enclosing object names for any `Owner.where.Member` types referenced in `types`.
+    static func collectObjectWhereOwners(in types: [LilaType]) -> [String] {
+        var owners = Set<String>()
+        var stack = types
+        while let t = stack.popLast() {
+            switch t {
+            case .custom(let name):
+                if let r = name.range(of: ".where.") {
+                    owners.insert(String(name[..<r.lowerBound]))
+                }
+            case .generic(let name, let gArgs):
+                if let r = name.range(of: ".where.") {
+                    owners.insert(String(name[..<r.lowerBound]))
+                }
+                stack.append(contentsOf: gArgs)
+            default:
+                t.forEachChild { stack.append($0) }
+            }
+        }
+        return owners.sorted()
+    }
+
     static func ensureTypeReady(_ type: LilaType, ctx: inout CheckContext) throws {
         if case .generic = type {
             let quickMangled = mangleType(type)
@@ -39,7 +61,7 @@ extension LilaTypeChecker {
             return
         case .pointer(let kind, let pointee):
             try ensureTypeReady(pointee, ctx: &ctx)
-            if case .multiple = kind {
+            if case .multiple(isMutable: false) = kind {
                 try validateMultiplePtrResourceBoundary(pointee: pointee, pointerType: type, ctx: ctx)
             }
             return
@@ -101,11 +123,17 @@ extension LilaTypeChecker {
                 conformances: [],
                 fields: monoFields,
                 deinitBody: subDeinit,
-                definingScopeDepth: stDef.definingScopeDepth
+                definingScopeDepth: stDef.definingScopeDepth,
+                isIsolatedWhereType: stDef.isIsolatedWhereType
             )
             ctx.program.env.instantiatedStructs[mangled] = monoDef
             let loweredDeinit: [LilaStmt]?
             do {
+                let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+                if stDef.isIsolatedWhereType || args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
+                    ctx.callable.allowLinkInCurrentTypeDecl = true
+                }
+                defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
                 for f in monoFields {
                     let allowLocalHere = stDef.isLocal || stDef.typeParams.contains(where: \.allowsLocal)
                     let pos: PointerTypePosition = allowLocalHere
@@ -127,7 +155,17 @@ extension LilaTypeChecker {
                     let depth = min(stDef.definingScopeDepth, ctx.program.env.scopes.count - 1)
                     let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
                     ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
-                    defer { ctx.program.env.scopes.append(contentsOf: savedScopes) }
+                    var pushedWhereScopes = 0
+                    for owner in collectObjectWhereOwners(in: args) {
+                        if let ws = ctx.program.env.objectWhereScopes[owner] {
+                            ctx.program.env.scopes.append(ws)
+                            pushedWhereScopes += 1
+                        }
+                    }
+                    defer {
+                        for _ in 0..<pushedWhereScopes { ctx.program.env.popScope() }
+                        ctx.program.env.scopes.append(contentsOf: savedScopes)
+                    }
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
                     loweredDeinit = try ctx.withMonomorphizedBody { ctx -> [LilaStmt] in
                         ctx.flow.resetForCallable()
@@ -181,7 +219,8 @@ extension LilaTypeChecker {
             let erasedFields = monoFields.map { LilaStructField(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type)) }
             let monoDecl: LilaStmt = .structDecl(visibility: .private, isLocal: stDef.isLocal, name: mangled, typeParams: [], conformances: [], fields: erasedFields, deinitBody: loweredDeinit)
             ctx.program.env.cachedMonoDecls[mangled] = monoDecl
-            ctx.program.emittedMonoDeclsByDepth[stDef.definingScopeDepth, default: []].append(monoDecl)
+            let structEmitDepth = stDef.isIsolatedWhereType ? 0 : stDef.definingScopeDepth
+            ctx.program.emittedMonoDeclsByDepth[structEmitDepth, default: []].append(monoDecl)
             return
         }
 
@@ -233,7 +272,9 @@ extension LilaTypeChecker {
                 let tArg = args.count >= 1 ? args[0] : .void
                 let eArg = args.count >= 2 ? args[1] : .void
                 let tRestricted = isNonCopyable(tArg, ctx: ctx) || containsLocalType(tArg, ctx: ctx)
+                    || containsLinkPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
                 let eRestricted = isNonCopyable(eArg, ctx: ctx) || containsLocalType(eArg, ctx: ctx)
+                    || containsLinkPtr(eArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
                 if baseName == "Optional" {
                     switch methodName {
                     case "isSome", "isNone":
@@ -325,7 +366,8 @@ extension LilaTypeChecker {
                 methods: subMethodMap,
                 operators: subOperatorMap,
                 definingScopeDepth: uDef.definingScopeDepth,
-                isBuiltIn: uDef.isBuiltIn
+                isBuiltIn: uDef.isBuiltIn,
+                isIsolatedWhereType: uDef.isIsolatedWhereType
             )
             // Register BEFORE recursing into variant fields/methods so recursive generic unions terminate cleanly.
             ctx.program.env.instantiatedUnions[mangled] = monoDef
@@ -334,6 +376,10 @@ extension LilaTypeChecker {
             let loweredOpMethods: [LilaObjectMethod]
             do {
                 let unionAllowsLocalField = uDef.typeParams.contains(where: \.allowsLocal)
+                let savedAllowLinkUnion = ctx.callable.allowLinkInCurrentTypeDecl
+                if uDef.isIsolatedWhereType || uDef.isBuiltIn || args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
+                    ctx.callable.allowLinkInCurrentTypeDecl = true
+                }
                 for v in monoVariants {
                     for f in v.fields {
                         let pos: PointerTypePosition = unionAllowsLocalField
@@ -353,6 +399,7 @@ extension LilaTypeChecker {
                         try ensureTypeReady(f.type, ctx: &ctx)
                     }
                 }
+                ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLinkUnion
                 if subMethodList.isEmpty && subOperatorList.isEmpty {
                     loweredMethods = []
                     loweredOpMethods = []
@@ -360,9 +407,19 @@ extension LilaTypeChecker {
                     let depth = min(uDef.definingScopeDepth, ctx.program.env.scopes.count - 1)
                     let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
                     ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
-                    defer { ctx.program.env.scopes.append(contentsOf: savedScopes) }
+                    var pushedWhereScopes = 0
+                    for owner in collectObjectWhereOwners(in: args) {
+                        if let ws = ctx.program.env.objectWhereScopes[owner] {
+                            ctx.program.env.scopes.append(ws)
+                            pushedWhereScopes += 1
+                        }
+                    }
+                    defer {
+                        for _ in 0..<pushedWhereScopes { ctx.program.env.popScope() }
+                        ctx.program.env.scopes.append(contentsOf: savedScopes)
+                    }
 
-                    let uDefault = uDef.annotations.effectiveEffects(default: .none)
+                    let uDefault = uDef.annotations.effectiveEffects(default: .outside)
                     let uIsPure = uDef.annotations.isPure
                     let isComptimeOnlyMono = containsComptimeOnlyType(type)
 
@@ -380,6 +437,10 @@ extension LilaTypeChecker {
                         if baseName.hasPrefix(LilaStdlibNames.threadsPrefix) {
                             ctx.callable.isInsideStdThreadsModule = true
                         }
+                        let isLinkBearingUnion = uDef.isIsolatedWhereType || ((uDef.isBuiltIn || ctx.program.env.stdlibCanonicalNames.contains(baseName))
+                            && args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }))
+                        ctx.callable.isInsideIsolatedObject = isLinkBearingUnion
+                        ctx.callable.allowLinkInCurrentTypeDecl = isLinkBearingUnion
                         ctx.callable.strictness = ctx.program.declStrictness[baseName] ?? .easy
 
                         var methodsOut: [LilaObjectMethod] = []
@@ -623,19 +684,25 @@ extension LilaTypeChecker {
             let depth = min(objDef.definingScopeDepth, ctx.program.env.scopes.count - 1)
             let savedScopes = Array(ctx.program.env.scopes.dropFirst(depth + 1))
             ctx.program.env.scopes = Array(ctx.program.env.scopes.prefix(depth + 1))
-            var pushedObjWhereMono = false
+            var pushedObjWhereCount = 0
             if let ws = ctx.program.env.objectWhereScopes[baseName] {
                 ctx.program.env.scopes.append(ws)
-                pushedObjWhereMono = true
+                pushedObjWhereCount += 1
+            }
+            for owner in collectObjectWhereOwners(in: args) where owner != baseName {
+                if let ws = ctx.program.env.objectWhereScopes[owner] {
+                    ctx.program.env.scopes.append(ws)
+                    pushedObjWhereCount += 1
+                }
             }
             defer {
-                if pushedObjWhereMono {
+                for _ in 0..<pushedObjWhereCount {
                     ctx.program.env.popScope()
                 }
                 ctx.program.env.scopes.append(contentsOf: savedScopes)
             }
 
-            let objDefault = objDef.annotations.effectiveEffects(default: .none)
+            let objDefault = objDef.annotations.effectiveEffects(default: objDef.isSynchronized ? .none : .outside)
             let objIsPure = objDef.annotations.isPure
             let isComptimeOnlyMono = containsComptimeOnlyType(type)
             let loweredFields: [LilaObjectField]
@@ -659,6 +726,10 @@ extension LilaTypeChecker {
                         ctx.callable.isInsideStdThreadsModule = true
                     }
 
+                    let isLinkBearingContainer = ctx.program.env.stdlibCanonicalNames.contains(baseName)
+                        && args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil })
+                    ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
+                    ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
                     var fieldsOut: [LilaObjectField] = []
                     for field in subFields {
                         let allowLocalHere = objDef.isLocal || objDef.typeParams.contains(where: \.allowsLocal)
@@ -667,7 +738,7 @@ extension LilaTypeChecker {
                             : .field(owner: type.descriptionName, name: field.name)
                         try validatePointerType(field.type, position: pos, isTake: false, ctx: ctx)
                         if field.visibility == .isolated {
-                            try validateIsolatedFieldType(field.type, objectName: type.descriptionName, fieldName: field.name, ctx: ctx)
+                            try validateIsolatedFieldType(field.type, objectName: type.descriptionName, fieldName: field.name, isIsolatedObject: objDef.isIsolated, ctx: ctx)
                         }
                         if ![LilaStdlibNames.array, LilaStdlibNames.fixedArray].contains(baseName),
                            let syncHit = containsSyncPtr(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
@@ -691,9 +762,12 @@ extension LilaTypeChecker {
                             } else {
                                 ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(field.name)", for: fieldInitKey)
                             }
-                            ctx.callable.objectType = objDef.isIsolated ? mangled : nil
-                            ctx.callable.selfType = objDef.isIsolated ? type : nil
-                            ctx.callable.selfMode = nil
+                            ctx.callable.objectType = nil
+                            ctx.callable.selfType = nil
+                            ctx.callable.selfMode = objDef.isIsolated ? .initializing : nil
+                            ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
+                            ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
+                            ctx.callable.currentMethodVisibility = nil
                             ctx.flow.initState = nil
                             ctx.flow.activeLoopInitCheck = nil
                             ctx.callable.isInStructDeinit = false
@@ -753,6 +827,9 @@ extension LilaTypeChecker {
                         ctx.callable.objectType = mangled
                         ctx.callable.selfType = type
                         ctx.callable.selfMode = .initializing
+                        ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.currentMethodVisibility = nil
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
                         ctx.lastExprProvenance = .empty
@@ -805,6 +882,9 @@ extension LilaTypeChecker {
                         ctx.callable.objectType = mangled
                         ctx.callable.selfType = type
                         ctx.callable.selfMode = .deinitializing
+                        ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.currentMethodVisibility = nil
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
                         ctx.lastExprProvenance = .empty
@@ -873,6 +953,9 @@ extension LilaTypeChecker {
                         ctx.callable.objectType = mangled
                         ctx.callable.selfType = type
                         ctx.callable.selfMode = m.isMutating ? .mutating : .readOnly
+                        ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.currentMethodVisibility = m.visibility
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
                         ctx.lastExprProvenance = .empty
@@ -924,6 +1007,9 @@ extension LilaTypeChecker {
                         ctx.callable.objectType = mangled
                         ctx.callable.selfType = type
                         ctx.callable.selfMode = nil
+                        ctx.callable.isInsideIsolatedObject = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.allowLinkInCurrentTypeDecl = objDef.isIsolated || isLinkBearingContainer
+                        ctx.callable.currentMethodVisibility = nil
                         ctx.flow.resetForCallable()
                         ctx.callable.isInStructDeinit = false
                         ctx.lastExprProvenance = .empty
@@ -1512,7 +1598,8 @@ extension LilaTypeChecker {
         guard let kind else { return "value" }
         switch kind {
         case .single: return "single"
-        case .multiple: return "multiple"
+        case .multiple(isMutable: false): return "multiple"
+        case .multiple(isMutable: true): return "isolated"
         case .sync: return "sync"
         case .local: return "local"
         }
@@ -1734,6 +1821,11 @@ extension LilaTypeChecker {
         }
 
         for param in resolvedParams {
+            if let linkHit = containsLinkPtr(param.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw LilaCompileError.isolationError(
+                    "'link' pointer '\(linkHit)' cannot be captured in an invocation"
+                )
+            }
             if param.type.pointerKind?.isLocal != true
                 && containsUnwrappedIsolatedObject(param.type, env: ctx.program.env) {
                 throw LilaCompileError.isolationError(

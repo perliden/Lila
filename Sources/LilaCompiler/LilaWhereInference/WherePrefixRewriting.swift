@@ -68,8 +68,8 @@ extension LilaTypeChecker {
             switch mapped {
             case .letDecl(let vis, let name, let t, let v):
                 return .letDecl(visibility: vis, name: rename(name), type: t, value: v)
-            case .funcDecl(let vis, let ann, let isCt, let name, let tp, let ps, let ret, let body, let w):
-                return .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: rename(name), typeParams: tp, params: ps, returnType: ret, body: body, whereDecls: w)
+            case .funcDecl(let vis, let ann, let isCt, let name, let tp, let ps, let ret, let isSingleExprBody, let body, let w):
+                return .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: rename(name), typeParams: tp, params: ps, returnType: ret, isSingleExprBody: isSingleExprBody, body: body, whereDecls: w)
             case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
                 return .structDecl(visibility: vis, isLocal: isLocal, name: rename(name), typeParams: tp, conformances: conf, fields: fields, deinitBody: deinitBody)
             case .unionDecl(let vis, let ann, let name, let tp, let conf, let variants, let assoc, let methods, let ops):

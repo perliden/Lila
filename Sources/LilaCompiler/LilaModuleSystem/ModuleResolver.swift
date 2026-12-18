@@ -177,7 +177,7 @@ final class ModuleResolutionContext {
                     let resVal = try resolveExpr(val, in: moduleID, openScopeID: stmtOpenScopeID, localScopes: [], activeTypeParams: [])
                     entryGlobalStmts.append(.varDecl(name: canon, type: resType, value: resVal))
 
-                case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
+                case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let whereDecls):
                     let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)
                     recordDeclCanon(canon, isStdlib: modIsStdlib)
                     declStrictness[canon] = stmtStrictness
@@ -213,7 +213,7 @@ final class ModuleResolutionContext {
                     LilaModuleSystem.collectExprReferences(in: resBody, into: &refs)
                     LilaModuleSystem.collectExprReferences(in: resWhere, into: &refs)
                     funcReferencesByCanonical[canon] = refs
-                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere)))
+                    otherDeclStmts.append((canon, modIsStdlib, moduleID, stmtStrictness, .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resWhere)))
 
                 case .structDecl(let vis, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
                     let canon = canonicalName(for: name, visibility: vis, fileID: stmtFileID, in: moduleID)

@@ -587,6 +587,7 @@ final class LilaResultTests: XCTestCase {
             }
         }
 
+        @sideEffects(none)
         fn id_str(n: Int) -> String {
             if n == 1 { return "1" }
             if n == 2 { return "2" }
@@ -594,10 +595,12 @@ final class LilaResultTests: XCTestCase {
             return "other"
         }
 
+        @sideEffects(none)
         fn fail() -> Result<Int, String> {
             return Err("abort")
         }
 
+        @sideEffects(none)
         fn takeGuardAndFail(g: Guard, n: Int) -> Int {
             return n
         }

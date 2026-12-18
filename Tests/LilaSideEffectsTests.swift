@@ -24,22 +24,26 @@ final class LilaSideEffectsTests: XCTestCase {
     // MARK: - Default Effects, Hierarchy & Transitivity
 
     func testDefaultEffectsAndMainUnrestricted() async throws {
-        // Ordinary unannotated helper cannot perform IO.Console, while unannotated main can.
+        // Ordinary unannotated helper defaults to Outside (permits IO.Console, forbids Globals),
+        // while unannotated main permits Outside + Globals.
         let mainOk = """
         @sideEffects(none)
         fn add(a: Int, b: Int) -> Int {
             return a + b
         }
-        fn mul(a: Int, b: Int) -> Int {
+        fn mulAndLog(a: Int, b: Int) -> Int {
+            println("mul")
             return a * b
         }
         fn main() {
-            println(add(2, mul(3, 4)))
+            println(add(2, mulAndLog(3, 4)))
         }
         """
-        try await assertEqualAsync(try await run(mainOk), "14\n")
+        try await assertEqualAsync(try await run(mainOk), "mul\n14\n")
 
+        // Explicit @sideEffects(none) forbids IO.Console.
         let helperPrints = """
+        @sideEffects(none)
         fn badHelper() {
             println("oops")
         }
@@ -73,10 +77,10 @@ final class LilaSideEffectsTests: XCTestCase {
             return touchFile() + pingNet()
         }
 
-        @sideEffects(Environment, Time, Random, State)
+        @sideEffects(Environment, Time, Random, Globals)
         fn miscEffects() -> Int { return 42 }
 
-        @sideEffects(IO, Environment, Time, Random, State)
+        @sideEffects(IO, Environment, Time, Random, Globals)
         fn orchestrate() -> Int {
             return doAllIO() + miscEffects()
         }
@@ -136,7 +140,7 @@ final class LilaSideEffectsTests: XCTestCase {
             return constantVal * 2
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bump() -> Int {
             counter := counter + 1
             return counter
@@ -322,14 +326,14 @@ final class LilaSideEffectsTests: XCTestCase {
         let validObj = """
         var logCount: Int := 0
 
-        @sideEffects(IO.Console, State)
+        @sideEffects(IO.Console, Globals)
         object Service {
             public let id: Int
             public fn init(id: Int) {
                 self.id := id
                 logCount := logCount + 1
             }
-            // Inherits Service's (IO.Console, State)
+            // Inherits Service's (IO.Console, Globals)
             public fn work() -> Int {
                 println("work")
                 logCount := logCount + 1
@@ -382,22 +386,22 @@ final class LilaSideEffectsTests: XCTestCase {
             println(callerIOOnly())
         }
         """
-        // wait: note in Service operator +, Service(a.id + b.id) calls Service.init which needs State!
+        // wait: note in Service operator +, Service(a.id + b.id) calls Service.init which needs Globals!
         // That SHOULD fail because operator + narrowed to IO.Console only!
         await assertCompileError(validObj) { err in
             guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertTrue(req.contains("State"))
+            XCTAssertTrue(req.contains("Globals"))
             XCTAssertEqual(allowed, "IO.Console")
         }
 
-        // Now fix operator + to omit init with State, e.g. pure init or IO.Console+State operator
+        // Now fix operator + to omit init with Globals, e.g. pure init or IO.Console+Globals operator
         let validFixed = """
         var logCount: Int := 0
 
-        @sideEffects(IO.Console, State)
+        @sideEffects(IO.Console, Globals)
         object Service {
             public let id: Int
             @pure
@@ -507,15 +511,16 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // Assigning @sideEffects(IO.Console) fn to @sideEffects(none) variable fails
+        // Assigning @sideEffects(Globals) fn to unannotated (Outside) variable fails
         await assertCompileError("""
-        @sideEffects(IO.Console)
-        fn noisy(x: Int) -> Int {
-            println(x)
-            return x
+        var g: Int := 0
+        @sideEffects(Globals)
+        fn stateful(x: Int) -> Int {
+            g := g + x
+            return g
         }
         fn main() {
-            let f: (Int) -> Int := noisy
+            let f: (Int) -> Int := stateful
         }
         """) { err in
             guard case .typeMismatch = err else {
@@ -524,8 +529,40 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
+        // Assigning @sideEffects(IO.Console) fn to @sideEffects(none) variable fails
+        await assertCompileError("""
+        @sideEffects(IO.Console)
+        fn noisy(x: Int) -> Int {
+            println(x)
+            return x
+        }
+        fn main() {
+            let f: @sideEffects(none) (Int) -> Int := noisy
+        }
+        """) { err in
+            guard case .typeMismatch = err else {
+                XCTFail("expected typeMismatch, got \(err)")
+                return
+            }
+        }
+
+        // Unannotated function type (Outside) accepts @sideEffects(IO.Console) fn and can be invoked from unannotated fn
+        let outsideFnTypeOk = """
+        @sideEffects(IO.Console)
+        fn say(x: Int) { println(x) }
+        fn invoke(f: (Int) -> Void, x: Int) {
+            f(x)
+        }
+        fn main() {
+            let f: (Int) -> Void := say
+            invoke(f, 7)
+        }
+        """
+        try await assertEqualAsync(try await run(outsideFnTypeOk), "7\n")
+
         // Calling @sideEffects(IO.Console) function variable inside @sideEffects(none) function fails
         await assertCompileError("""
+        @sideEffects(none)
         fn invoke(f: @sideEffects(IO.Console) (Int) -> Void, x: Int) {
             f(x)
         }
@@ -587,9 +624,29 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // Method with IO.Console cannot satisfy unannotated (@sideEffects(none)) typespec requirement
+        // Unannotated typespec method defaults to Outside, so IO.Console implementation conforms
+        let outsideSpecOk = """
+        typespec Describable = object {
+            fn describe() -> String
+        }
+        @sideEffects(IO.Console)
+        object Noisy implements Describable {
+            public fn describe() -> String {
+                println("side effect")
+                return "noisy"
+            }
+        }
+        fn main() {
+            let n := Noisy()
+            println(n.describe())
+        }
+        """
+        try await assertEqualAsync(try await run(outsideSpecOk), "side effect\nnoisy\n")
+
+        // Method with IO.Console cannot satisfy explicit @sideEffects(none) typespec requirement
         await assertCompileError("""
         typespec Describable = object {
+            @sideEffects(none)
             fn describe() -> String
         }
         @sideEffects(IO.Console)
@@ -606,5 +663,194 @@ final class LilaSideEffectsTests: XCTestCase {
                 return
             }
         }
+    }
+
+    func testReorganizationCoreAllowlistReflectionAndMigrationErrors() async throws {
+        // 1. Unannotated fn calling println + Time compiles cleanly in easy with 0 warnings
+        let unannotatedOutsideSrc = """
+        fn greetAndCheckTime() -> Int64 {
+            println("hi-outside")
+            return std.time.unixTimestampMs()
+        }
+        fn main() {
+            let t := greetAndCheckTime()
+            if t >= 0 { println("ok") }
+        }
+        """
+        let (greetOut, greetWarnings) = try await LilaRunner.runAndCaptureOutputWithWarnings(
+            source: unannotatedOutsideSrc,
+            strictness: .easy
+        )
+        XCTAssertTrue(greetOut.hasPrefix("hi-outside\nok\n"), "got: \(greetOut)")
+        XCTAssertTrue(greetWarnings.isEmpty, "unexpected warnings in easy: \(greetWarnings)")
+
+        // 2. Unannotated fn reading/writing top-level var global fails in ALL strictness levels
+        let unannotatedReadGlobal = "var gCounter := 0\nfn f() -> Int = gCounter\nfn main() {}"
+        let unannotatedWriteGlobal = "var gCounter := 0\nfn f() { gCounter := 1 }\nfn main() {}"
+        for level in [LilaStrictnessLevel.easy, .moderate, .laborious] {
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: unannotatedReadGlobal, strictness: level)) { err in
+                guard let compileErr = err as? LilaCompileError,
+                      case .sideEffectNotPermitted(_, let req, _) = compileErr else {
+                    XCTFail("expected sideEffectNotPermitted for Globals.Read in \(level), got \(err)")
+                    return
+                }
+                XCTAssertEqual(req, "Globals.Read")
+            }
+            await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: unannotatedWriteGlobal, strictness: level)) { err in
+                guard let compileErr = err as? LilaCompileError,
+                      case .sideEffectNotPermitted(_, let req, _) = compileErr else {
+                    XCTFail("expected sideEffectNotPermitted for Globals.Write in \(level), got \(err)")
+                    return
+                }
+                XCTAssertEqual(req, "Globals.Write")
+            }
+        }
+
+        // 3. Exact allowlist rejections and acceptances
+        await assertCompileError("""
+        @sideEffects(Time)
+        fn f() { println("nope") }
+        fn main() {}
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+            XCTAssertEqual(req, "IO.Console")
+            XCTAssertEqual(allowed, "Time")
+        }
+
+        await assertCompileError("""
+        @sideEffects(Globals.Read)
+        fn g() { println("nope") }
+        fn main() {}
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+            XCTAssertEqual(req, "IO.Console")
+            XCTAssertEqual(allowed, "Globals.Read")
+        }
+
+        let exactPairOk = """
+        var gVal: Int := 41
+        @sideEffects(IO.Console, Globals.Read)
+        fn f() {
+            println(gVal + 1)
+        }
+        fn main() { f() }
+        """
+        try await assertEqualAsync(try await run(exactPairOk), "42\n")
+
+        // 4. Migration errors (State -> Globals, Outside.<Child>) and invalid combinations
+        for oldState in ["State", "State.Read", "State.Write"] {
+            let src = "@sideEffects(\(oldState))\nfn f() {}\nfn main() {}"
+            await assertThrowsAsync(try await run(src)) { err in
+                guard let parseErr = err as? LilaParseError else {
+                    XCTFail("expected LilaParseError for '\(oldState)', got \(err)")
+                    return
+                }
+                XCTAssertEqual(parseErr.line, 1)
+                XCTAssertTrue(parseErr.message.contains("Globals"), "got: \(parseErr.message)")
+            }
+        }
+
+        for badPrefix in ["Outside.IO", "Outside.Time", "Outside.IO.Console"] {
+            let src = "@sideEffects(\(badPrefix))\nfn f() {}\nfn main() {}"
+            await assertThrowsAsync(try await run(src)) { err in
+                guard let parseErr = err as? LilaParseError else {
+                    XCTFail("expected LilaParseError for '\(badPrefix)', got \(err)")
+                    return
+                }
+                XCTAssertEqual(parseErr.line, 1)
+                XCTAssertTrue(parseErr.message.contains("Outside."), "got: \(parseErr.message)")
+            }
+        }
+
+        await assertThrowsAsync(try await run("@sideEffects(none, IO)\nfn f() {}\nfn main() {}")) { err in
+            XCTAssertTrue(err is LilaParseError, "expected parse error for @sideEffects(none, IO), got \(err)")
+        }
+        await assertThrowsAsync(try await run("@pure @sideEffects(Time)\nfn f() {}\nfn main() {}")) { err in
+            XCTAssertTrue(err is LilaParseError, "expected parse error for @pure @sideEffects(Time), got \(err)")
+        }
+
+        // 5. Canonical formatting in function type mismatch diagnostics
+        await assertCompileError("""
+        @sideEffects(Globals.Read, Time, IO.Console)
+        fn messy() {}
+        fn needPure(f: @pure () -> Void) {}
+        fn main() { needPure(messy) }
+        """) { err in
+            guard case .typeMismatch(_, let actual) = err else {
+                XCTFail("expected typeMismatch, got \(err)")
+                return
+            }
+            XCTAssertTrue(actual.contains("@sideEffects(IO.Console, Time, Globals.Read)"), "actual: \(actual)")
+        }
+
+        // 6. Full ReflectSideEffect union coverage (Pure, NoneEffect, IO, Outside, Globals, hierarchy)
+        let reflectUnionSrc = """
+        @pure fn pureFn() {}
+        @sideEffects(none) fn noneFn() {}
+        @sideEffects(IO.Console, IO.FileSystem, IO.Network) fn allIOFn() {}
+        fn defaultOutsideFn() {}
+        @sideEffects(Globals.Read, Globals.Write) object RWGlobalsObj {
+            public fn touch() {}
+        }
+
+        @sideEffects(Outside)
+        fn testOutsideCaller() -> Bool {
+            comptime {
+                let p := reflect.sideEffects(pureFn)
+                if p.count() != 1 or p[0] != ReflectSideEffect.Pure {
+                    compileError("expected [Pure]")
+                }
+                let n := reflect.sideEffects(noneFn)
+                if n.count() != 1 or n[0] != ReflectSideEffect.NoneEffect {
+                    compileError("expected [NoneEffect]")
+                }
+                let io := reflect.sideEffects(allIOFn)
+                if io.count() != 1 or io[0] != ReflectSideEffect.IO {
+                    compileError("expected [IO]")
+                }
+                let out := reflect.sideEffects(defaultOutsideFn)
+                if out.count() != 1 or out[0] != ReflectSideEffect.Outside {
+                    compileError("expected [Outside]")
+                }
+                let rw := reflect.getObjSideEffects(RWGlobalsObj)
+                if rw.count() != 1 or rw[0] != ReflectSideEffect.Globals {
+                    compileError("expected [Globals]")
+                }
+                if (not reflect.hasSideEffect(defaultOutsideFn, ReflectSideEffect.IOConsole) or
+                   not reflect.hasSideEffect(defaultOutsideFn, ReflectSideEffect.Time) or
+                   not reflect.hasSideEffect(noneFn, ReflectSideEffect.NoneEffect) or
+                   not reflect.hasSideEffect(pureFn, ReflectSideEffect.Pure) or
+                   reflect.hasSideEffect(noneFn, ReflectSideEffect.Pure) or
+                   not reflect.hasSideEffect(pureFn, ReflectSideEffect.NoneEffect)) {
+                    compileError("hierarchy mismatch in hasSideEffect")
+                }
+                let c := reflect.callerSideEffects()
+                if (c.count() != 1 or c[0] != ReflectSideEffect.Outside or
+                   not reflect.callerPermitsSideEffect(ReflectSideEffect.IONetwork) or
+                   reflect.callerPermitsSideEffect(ReflectSideEffect.GlobalsRead)) {
+                    compileError("callerPermitsSideEffect mismatch")
+                }
+            }
+            return true
+        }
+
+        @sideEffects(Outside)
+        fn outsideWorker() -> Int {
+            return 7
+        }
+
+        fn main() {
+            println(testOutsideCaller())
+            let h := std.threads.launch(invocation outsideWorker())
+            println(std.threads.join(take h))
+        }
+        """
+        try await assertEqualAsync(try await run(reflectUnionSrc), "true\n7\n")
     }
 }

@@ -573,6 +573,7 @@ final class LilaStdlibTests: XCTestCase {
             return copy
         }
 
+        @sideEffects(none)
         object Bag {
             public var items: Array<Int>
             public fn init(items: Array<Int>) {
@@ -617,7 +618,7 @@ final class LilaStdlibTests: XCTestCase {
             if reflect.params(log)[0].name() != "msg" {
                 compileError("implicit reflect.params failed")
             }
-            if reflect.annotations(log)[0] != "sideEffects" or not reflect.hasSideEffect(log, "IO.Console") {
+            if reflect.annotations(log)[0] != "sideEffects" or not reflect.hasSideEffect(log, ReflectSideEffect.IOConsole) {
                 compileError("implicit reflect annotations/effects failed")
             }
         }

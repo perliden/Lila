@@ -104,6 +104,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
     public let isolationOrigin: IsolationOrigin?
     public let invocationOrigin: InvocationOrigin?
     public let containsLocalAccess: Bool
+    public let derivedThroughLink: Bool
     public let isAbstractComptimeInvocation: Bool
     public let isTakeParam: Bool
 
@@ -115,6 +116,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         isolationOrigin: IsolationOrigin? = nil,
         invocationOrigin: InvocationOrigin? = nil,
         containsLocalAccess: Bool = false,
+        derivedThroughLink: Bool = false,
         isAbstractComptimeInvocation: Bool = false,
         isTakeParam: Bool = false
     ) {
@@ -125,6 +127,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
         self.isolationOrigin = isolationOrigin
         self.invocationOrigin = invocationOrigin
         self.containsLocalAccess = containsLocalAccess
+        self.derivedThroughLink = derivedThroughLink
         self.isAbstractComptimeInvocation = isAbstractComptimeInvocation
         self.isTakeParam = isTakeParam
     }
@@ -141,6 +144,7 @@ public struct CheckedVarBinding: Equatable, Sendable {
             isolationOrigin: isolationOrigin,
             invocationOrigin: origin,
             containsLocalAccess: containsLocal,
+            derivedThroughLink: derivedThroughLink,
             isAbstractComptimeInvocation: isAbstractComptimeInvocation,
             isTakeParam: isTakeParam
         )
@@ -174,6 +178,8 @@ public struct CheckedFunctionSig: Equatable, Sendable {
     public let typeParams: [LilaTypeParam]
     public let params: [LilaParam]
     public let returnType: LilaType
+    public let isSingleExprBody: Bool
+    public let isUnannotatedWhereHelper: Bool
     public let rawBody: [LilaStmt]?
     public let rawWhereDecls: [LilaStmt]?
     public let comptimeBody: [LilaStmt]?
@@ -187,6 +193,8 @@ public struct CheckedFunctionSig: Equatable, Sendable {
         typeParams: [LilaTypeParam] = [],
         params: [LilaParam],
         returnType: LilaType,
+        isSingleExprBody: Bool = false,
+        isUnannotatedWhereHelper: Bool = false,
         rawBody: [LilaStmt]? = nil,
         rawWhereDecls: [LilaStmt]? = nil,
         comptimeBody: [LilaStmt]? = nil,
@@ -199,6 +207,8 @@ public struct CheckedFunctionSig: Equatable, Sendable {
         self.typeParams = typeParams
         self.params = params
         self.returnType = returnType
+        self.isSingleExprBody = isSingleExprBody
+        self.isUnannotatedWhereHelper = isUnannotatedWhereHelper
         self.rawBody = rawBody
         self.rawWhereDecls = rawWhereDecls
         self.comptimeBody = comptimeBody
@@ -214,6 +224,7 @@ public struct CheckedStructDef: Equatable, Sendable {
     public let fields: [LilaStructField]
     public let deinitBody: [LilaStmt]?
     public let definingScopeDepth: Int
+    public let isIsolatedWhereType: Bool
 
     public init(
         isLocal: Bool = false,
@@ -222,7 +233,8 @@ public struct CheckedStructDef: Equatable, Sendable {
         conformances: [LilaTypespecRef] = [],
         fields: [LilaStructField],
         deinitBody: [LilaStmt]? = nil,
-        definingScopeDepth: Int = 0
+        definingScopeDepth: Int = 0,
+        isIsolatedWhereType: Bool = false
     ) {
         self.isLocal = isLocal
         self.name = name
@@ -231,6 +243,7 @@ public struct CheckedStructDef: Equatable, Sendable {
         self.fields = fields
         self.deinitBody = deinitBody
         self.definingScopeDepth = definingScopeDepth
+        self.isIsolatedWhereType = isIsolatedWhereType
     }
 }
 
@@ -248,6 +261,7 @@ public struct CheckedUnionDef: Equatable, Sendable {
     public let rawOperators: [LilaOperatorDecl]
     public let definingScopeDepth: Int
     public let isBuiltIn: Bool
+    public let isIsolatedWhereType: Bool
 
     public init(
         annotations: LilaAnnotations = .empty,
@@ -262,7 +276,8 @@ public struct CheckedUnionDef: Equatable, Sendable {
         rawMethods: [LilaObjectMethod] = [],
         rawOperators: [LilaOperatorDecl] = [],
         definingScopeDepth: Int = 0,
-        isBuiltIn: Bool = false
+        isBuiltIn: Bool = false,
+        isIsolatedWhereType: Bool = false
     ) {
         self.annotations = annotations
         self.name = name
@@ -277,6 +292,7 @@ public struct CheckedUnionDef: Equatable, Sendable {
         self.rawOperators = rawOperators
         self.definingScopeDepth = definingScopeDepth
         self.isBuiltIn = isBuiltIn
+        self.isIsolatedWhereType = isIsolatedWhereType
     }
 }
 
@@ -525,6 +541,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             permittedTypes: nil,
             body: .behavioral(members: [
                 .operatorReq(
+                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
                     op: .equal,
                     params: [
                         LilaParam(name: "a", type: .selfType),
@@ -533,6 +550,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                     returnType: .bool
                 ),
                 .operatorReq(
+                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
                     op: .notEqual,
                     params: [
                         LilaParam(name: "a", type: .selfType),
@@ -550,6 +568,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             permittedTypes: nil,
             body: .behavioral(members: [
                 .method(
+                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
                     isMutating: false,
                     name: "compare",
                     params: [LilaParam(name: "other", type: .selfType)],
@@ -565,6 +584,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             permittedTypes: nil,
             body: .behavioral(members: [
                 .method(
+                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
                     isMutating: false,
                     name: "hash",
                     params: [],
@@ -606,6 +626,8 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:]
     /// Specialized caller allowed side effects keyed by specialized function canonical name.
     public var specializedCallerEffects: [String: LilaEffectSet] = [:]
+    /// Specialized caller purity flag keyed by specialized function canonical name.
+    public var specializedCallerIsPure: [String: Bool] = [:]
     /// Static invocation descriptors referenced directly in `reflect.*` calls inside `comptime` blocks.
     public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     public var moduleTree: LilaModuleTree? = nil
@@ -982,8 +1004,33 @@ public struct LilaTypeEnv: Equatable, Sendable {
                 LilaUnionVariant(name: "Single", fields: []),
                 LilaUnionVariant(name: "Multiple", fields: []),
                 LilaUnionVariant(name: "Sync", fields: []),
+                LilaUnionVariant(name: "Isolated", fields: []),
                 LilaUnionVariant(name: "Local", fields: []),
                 LilaUnionVariant(name: "NotAPointer", fields: []),
+            ],
+            methods: [:],
+            definingScopeDepth: 0,
+            isBuiltIn: true
+        )
+        rootScope.unions["ReflectSideEffect"] = CheckedUnionDef(
+            annotations: pureAnn,
+            name: "ReflectSideEffect",
+            typeParams: [],
+            conformances: [],
+            variants: [
+                LilaUnionVariant(name: "Pure", fields: []),
+                LilaUnionVariant(name: "NoneEffect", fields: []),
+                LilaUnionVariant(name: "Outside", fields: []),
+                LilaUnionVariant(name: "IO", fields: []),
+                LilaUnionVariant(name: "IOConsole", fields: []),
+                LilaUnionVariant(name: "IOFileSystem", fields: []),
+                LilaUnionVariant(name: "IONetwork", fields: []),
+                LilaUnionVariant(name: "Environment", fields: []),
+                LilaUnionVariant(name: "Time", fields: []),
+                LilaUnionVariant(name: "Random", fields: []),
+                LilaUnionVariant(name: "Globals", fields: []),
+                LilaUnionVariant(name: "GlobalsRead", fields: []),
+                LilaUnionVariant(name: "GlobalsWrite", fields: []),
             ],
             methods: [:],
             definingScopeDepth: 0,
@@ -1159,11 +1206,20 @@ public struct LilaTypeEnv: Equatable, Sendable {
         return LilaTypeChecker.substituteTypeRaw(alias.target, map: map, selfType: nil)
     }
 
+    private func objectWhereOwner(for canonicalName: String) -> String? {
+        guard let r = canonicalName.range(of: ".where.") else { return nil }
+        return String(canonicalName[..<r.lowerBound])
+    }
+
     func lookupStruct(_ name: String) -> CheckedStructDef? {
         if let mono = instantiatedStructs[name] { return mono }
         for scope in scopes.reversed() {
             if let s = scope.structs[name] { return s }
             if scope.hasDeclarationNamed(name) { return nil }
+        }
+        if let owner = objectWhereOwner(for: name),
+           let s = objectWhereScopes[owner]?.structs[name] {
+            return s
         }
         return nil
     }
@@ -1173,6 +1229,10 @@ public struct LilaTypeEnv: Equatable, Sendable {
         for scope in scopes.reversed() {
             if let u = scope.unions[name] { return u }
             if scope.hasDeclarationNamed(name) { return nil }
+        }
+        if let owner = objectWhereOwner(for: name),
+           let u = objectWhereScopes[owner]?.unions[name] {
+            return u
         }
         return nil
     }
@@ -1214,6 +1274,10 @@ public struct LilaTypeEnv: Equatable, Sendable {
             if let o = scope.objects[name] { return o }
             if scope.hasDeclarationNamed(name) { return nil }
         }
+        if let owner = objectWhereOwner(for: name),
+           let o = objectWhereScopes[owner]?.objects[name] {
+            return o
+        }
         return nil
     }
 
@@ -1230,6 +1294,10 @@ public struct LilaTypeEnv: Equatable, Sendable {
         for scope in scopes.reversed() {
             if let t = scope.typeAliases[name] { return t }
             if scope.hasDeclarationNamed(name) { return nil }
+        }
+        if let owner = objectWhereOwner(for: name),
+           let t = objectWhereScopes[owner]?.typeAliases[name] {
+            return t
         }
         return nil
     }

@@ -47,7 +47,7 @@ extension LilaTypeChecker {
             if opDecl.visibility == .private && ctx.callable.objectType != owner.name {
                 throw LilaCompileError.inaccessibleMember(type: ownerType.descriptionName, member: "operator \(op.rawValue)")
             }
-            let objDefault = owner.annotations.effectiveEffects(default: .none)
+            let objDefault = owner.annotations.effectiveEffects(default: .outside)
             let opEff: LilaEffectSet
             let opPure: Bool
             if opDecl.annotations.isPure || owner.annotations.isPure {
@@ -117,7 +117,7 @@ extension LilaTypeChecker {
                 let caps = capabilities(for: operandType, ctx: ctx)
                 if let sigs = caps.operators[key] {
                     for sig in sigs where sig.params == [operandType] {
-                        let reqEffects = sig.annotations.effectiveEffects(default: .none)
+                        let reqEffects = sig.annotations.effectiveEffects(default: .outside)
                         try EffectContractValidator.checkCallContract(
                             effects: reqEffects,
                             isPure: sig.annotations.isPure,
@@ -167,7 +167,7 @@ extension LilaTypeChecker {
                     let caps = capabilities(for: absType, ctx: ctx)
                     if let sigs = caps.operators[key] {
                         for sig in sigs where sig.params == [lhsType, rhsType] {
-                            let reqEffects = sig.annotations.effectiveEffects(default: .none)
+                            let reqEffects = sig.annotations.effectiveEffects(default: .outside)
                             try EffectContractValidator.checkCallContract(
                                 effects: reqEffects,
                                 isPure: sig.annotations.isPure,
@@ -480,7 +480,7 @@ extension LilaTypeChecker {
                 if let gPath = resolveAccessPath(for: collectionExpr, ctx: ctx),
                    gPath.rootScopeDepth == 0,
                    let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
-                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: ctx)
+                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: &ctx)
                 }
             }
 
@@ -737,7 +737,7 @@ extension LilaTypeChecker {
                 if let gPath = resolveAccessPath(for: collectionExpr, ctx: ctx),
                    gPath.rootScopeDepth == 0,
                    let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
-                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: ctx)
+                    try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: &ctx)
                 }
                 let resolvedPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
                 if let resolvedPath {
@@ -853,6 +853,7 @@ extension LilaTypeChecker {
     enum ClosureLifter {
         static func buildLoweredClosure(
             name: String,
+            effects: LilaEffectSet,
             isPure: Bool,
             captures: [LilaLoweredCapture],
             params: [LilaParam],
@@ -863,13 +864,13 @@ extension LilaTypeChecker {
             env: LilaTypeEnv
         ) -> (expr: LilaExpr, type: LilaType) {
             let closureAnnotations = LilaAnnotations(
-                sideEffects: isPure ? nil : LilaEffectSet.none,
+                sideEffects: isPure ? nil : effects,
                 isPure: isPure
             )
             let fnType = LilaType.function(
                 params: params.map(\.type),
                 returnType: returnType,
-                effects: .none,
+                effects: isPure ? .none : effects,
                 isPure: isPure
             )
             let erasedParams = params.map {

@@ -417,10 +417,13 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         let source = """
         typespec Describable = object {
             type Tag
+            @sideEffects(none)
             fn tag() -> Tag
+            @sideEffects(none)
             fn describe() -> String
         }
 
+        @sideEffects(none)
         union Expr<T> implements Describable =
             | Lit(v: T)
             | Pair(a: T, b: T) {
@@ -887,6 +890,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
+        @sideEffects(none)
         fn makeDropOpt(id: Int) -> Optional<single mut ptr DropItem> {
             return Some(DropItem(id: id))
         }

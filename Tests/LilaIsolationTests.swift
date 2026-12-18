@@ -376,7 +376,7 @@ final class LilaIsolationTests: XCTestCase {
         let assignToGlobal = """
         struct Data { v: Int }
         var globalData: single mut ptr Data := Data(v: 0)
-        @sideEffects(State)
+        @sideEffects(Globals)
         object Holder {
             isolated var data: single mut ptr Data
             public fn leak() {

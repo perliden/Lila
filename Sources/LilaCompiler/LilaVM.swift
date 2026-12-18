@@ -56,6 +56,7 @@ public final class LilaVM: @unchecked Sendable {
 
     var callStack: [VMCallFrame] = []
     var dropStack: [DropAction] = []
+    var regionStack: [VMRegionHeap] = []
     var stepCounter: UInt64 = 0
 
     // Comptime budget & lazy global state
@@ -67,6 +68,7 @@ public final class LilaVM: @unchecked Sendable {
     enum DropAction {
         case dropValue(VMValue)
         case dropFieldsAfterDeinit(box: VMHeapBox, isStruct: Bool, typeID: IRTypeID)
+        case disposeRegion(VMRegionHeap)
     }
 
     enum VMSuspension {
@@ -214,6 +216,7 @@ public final class LilaVM: @unchecked Sendable {
     func pushEntryFrame(funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue]) throws {
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
+        regionStack.removeAll(keepingCapacity: true)
         guard funcID >= 0 && funcID < module.functions.count else {
             throw LilaRuntimeError.undefinedFunction("fn#\(funcID)")
         }
@@ -224,6 +227,10 @@ public final class LilaVM: @unchecked Sendable {
         }
         for (idx, reg) in fn.paramRegisters.enumerated() {
             frame.registers[reg] = args[idx]
+        }
+        if fn.isIsolatedObjectMethod, !args.isEmpty, let region = try extractRegion(from: args[0]) {
+            regionStack.append(region)
+            frame.pushedRegionCount += 1
         }
         callStack.append(frame)
     }
@@ -237,6 +244,7 @@ public final class LilaVM: @unchecked Sendable {
         }
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
+        regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
     }
 
@@ -253,6 +261,7 @@ public final class LilaVM: @unchecked Sendable {
         }
         callStack.removeAll(keepingCapacity: true)
         dropStack.removeAll(keepingCapacity: true)
+        regionStack.removeAll(keepingCapacity: true)
         evaluatingGlobals.removeAll(keepingCapacity: true)
 
         guard !guardedValues.isEmpty else { return }

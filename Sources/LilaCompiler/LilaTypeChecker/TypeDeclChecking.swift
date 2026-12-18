@@ -18,7 +18,7 @@ extension LilaTypeChecker {
         guard let def = ctx.program.env.scopes[scopeIdx].unions[name] else {
             throw LilaCompileError.undefinedType(name)
         }
-        let unionDefault = annotations.effectiveEffects(default: LilaEffectSet.none)
+        let unionDefault = annotations.effectiveEffects(default: LilaEffectSet.outside)
         let unionIsPure = annotations.isPure
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
@@ -38,6 +38,14 @@ extension LilaTypeChecker {
             ctx.program.env.pushScope()
             defer { ctx.popScope() }
             bindComptimeParams(def.typeParams, scopeIdx: ctx.program.env.scopes.count - 1, ctx: &ctx)
+
+            ctx.program.strictness.checkRedundantSideEffects(
+                annotations: annotations,
+                level: ctx.callable.strictness,
+                suppress: ctx.callable.isCheckingMonomorphizedCopy
+            )
+            var combinedUsedEffects: LilaEffectSet = .none
+            var combinedViolatesPurity = false
 
             var loweredMethods: [LilaObjectMethod] = []
             for rawMethod in originalMethods {
@@ -67,6 +75,10 @@ extension LilaTypeChecker {
                 ctx.callable.isPure = methodDef.annotations.isPure || unionIsPure
                 ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: unionDefault)
                 ctx.callable.methodMutatedSelf = false
+                ctx.callable.usedEffects = .none
+                ctx.callable.violatesPurity = methodDef.params.contains {
+                    $0.isMutable || ($0.type.pointerKind?.isMutable == true)
+                }
                 let (loweredBody, _) = try checkCallableBody(
                     body: methodDef.body,
                     whereDecls: methodDef.whereDecls,
@@ -76,6 +88,21 @@ extension LilaTypeChecker {
                     selfMode: ctx.callable.selfMode,
                     discardEmittedWhereDecls: !def.typeParams.isEmpty,
                     ctx: &ctx
+                )
+                combinedUsedEffects.formUnion(ctx.callable.usedEffects)
+                combinedViolatesPurity = combinedViolatesPurity || ctx.callable.violatesPurity
+                ctx.program.strictness.checkRedundantSideEffects(
+                    annotations: methodDef.annotations,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
+                ctx.program.strictness.checkBroadOutsideWarning(
+                    name: "\(name).\(methodDef.name)",
+                    annotations: methodDef.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
                 )
                 let erasedParams = methodDef.params.map {
                     LilaParam(name: $0.name, type: ctx.program.env.eraseToRuntimeType($0.type), isTake: $0.isTake, isMutable: $0.isMutable)
@@ -104,6 +131,9 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = nil
+                ctx.callable.isInsideIsolatedObject = def.isIsolatedWhereType
+                ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolatedWhereType
+                ctx.callable.currentMethodVisibility = nil
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -111,6 +141,10 @@ extension LilaTypeChecker {
                 ctx.callable.isInComptimeBlockOrExpr = false
                 ctx.callable.isPure = opDef.annotations.isPure || unionIsPure
                 ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: unionDefault)
+                ctx.callable.usedEffects = .none
+                ctx.callable.violatesPurity = opDef.params.contains {
+                    $0.isMutable || ($0.type.pointerKind?.isMutable == true)
+                }
                 let (loweredBody, _) = try checkCallableBody(
                     body: opDef.body,
                     whereDecls: opDef.whereDecls,
@@ -120,8 +154,47 @@ extension LilaTypeChecker {
                     discardEmittedWhereDecls: !def.typeParams.isEmpty,
                     ctx: &ctx
                 )
+                combinedUsedEffects.formUnion(ctx.callable.usedEffects)
+                combinedViolatesPurity = combinedViolatesPurity || ctx.callable.violatesPurity
+                ctx.program.strictness.checkRedundantSideEffects(
+                    annotations: opDef.annotations,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
+                ctx.program.strictness.checkBroadOutsideWarning(
+                    name: "\(name).operator \(opDef.op.rawValue)",
+                    annotations: opDef.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
                 if def.typeParams.isEmpty {
                     loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.program.env, checkedBody: loweredBody))
+                }
+            }
+
+            if !originalMethods.isEmpty || !originalOperators.isEmpty {
+                if !annotations.hasExplicitEffectAnnotation {
+                    ctx.program.strictness.checkCallableSideEffectStrictness(
+                        name: name,
+                        annotations: annotations,
+                        usedEffects: combinedUsedEffects,
+                        violatesPurity: combinedViolatesPurity,
+                        isSingleExprBody: false,
+                        isExempt: false,
+                        level: ctx.callable.strictness,
+                        suppress: ctx.callable.isCheckingMonomorphizedCopy
+                    )
+                } else {
+                    ctx.program.strictness.checkBroadOutsideWarning(
+                        name: name,
+                        annotations: annotations,
+                        usedEffects: combinedUsedEffects,
+                        violatesPurity: combinedViolatesPurity,
+                        level: ctx.callable.strictness,
+                        suppress: ctx.callable.isCheckingMonomorphizedCopy
+                    )
                 }
             }
 
@@ -162,7 +235,7 @@ extension LilaTypeChecker {
         guard let def = ctx.program.env.scopes[scopeIdx].objects[name] else {
             throw LilaCompileError.undefinedType(name)
         }
-        let objDefault = annotations.effectiveEffects(default: LilaEffectSet.none)
+        let objDefault = annotations.effectiveEffects(default: isSynchronized ? LilaEffectSet.none : LilaEffectSet.outside)
         let objIsPure = annotations.isPure
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
@@ -191,7 +264,8 @@ extension LilaTypeChecker {
                 ctx.whereCheckContext = WhereCheckContext(
                     enclosingDisplayName: name,
                     enclosingAllowedEffects: objDefault,
-                    enclosingIsPure: objIsPure
+                    enclosingIsPure: objIsPure,
+                    isInsideIsolatedObject: def.isIsolated
                 )
                 ctx.whereCaptureGuard = WhereCaptureGuard(
                     minAllowedScopeDepth: objWhereScopeIdx,
@@ -230,6 +304,14 @@ extension LilaTypeChecker {
             defer { ctx.popScope() }
             bindComptimeParams(def.typeParams, scopeIdx: ctx.program.env.scopes.count - 1, ctx: &ctx)
 
+            ctx.program.strictness.checkRedundantSideEffects(
+                annotations: annotations,
+                level: ctx.callable.strictness,
+                suppress: ctx.callable.isCheckingMonomorphizedCopy
+            )
+            var combinedUsedEffects: LilaEffectSet = .none
+            var combinedViolatesPurity = false
+
             var loweredFields: [LilaObjectField] = []
             for field in def.fields {
                 var loweredDefault: LilaExpr? = nil
@@ -245,7 +327,10 @@ extension LilaTypeChecker {
                     }
                     ctx.callable.objectType = nil
                     ctx.callable.selfType = nil
-                    ctx.callable.selfMode = nil
+                    ctx.callable.selfMode = def.isIsolated ? .initializing : nil
+                    ctx.callable.isInsideIsolatedObject = def.isIsolated
+                    ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolated
+                    ctx.callable.currentMethodVisibility = nil
                     ctx.flow.initState = nil
                     ctx.flow.activeLoopInitCheck = nil
                     ctx.callable.isInStructDeinit = false
@@ -294,6 +379,9 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = .initializing
+                ctx.callable.isInsideIsolatedObject = def.isIsolated
+                ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolated
+                ctx.callable.currentMethodVisibility = nil
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -301,6 +389,10 @@ extension LilaTypeChecker {
                 ctx.callable.isInComptimeBlockOrExpr = false
                 ctx.callable.isPure = initDef.annotations.isPure || objIsPure
                 ctx.callable.allowedEffects = ctx.callable.isPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
+                ctx.callable.usedEffects = .none
+                ctx.callable.violatesPurity = initDef.params.contains {
+                    $0.isMutable || ($0.type.pointerKind?.isMutable == true)
+                }
                 let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
                 let initStateVal = InitDefiniteState(
                     objectName: name,
@@ -320,6 +412,21 @@ extension LilaTypeChecker {
                     discardEmittedWhereDecls: !def.typeParams.isEmpty,
                     enforceReturn: false,
                     ctx: &ctx
+                )
+                combinedUsedEffects.formUnion(ctx.callable.usedEffects)
+                combinedViolatesPurity = combinedViolatesPurity || ctx.callable.violatesPurity
+                ctx.program.strictness.checkRedundantSideEffects(
+                    annotations: initDef.annotations,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
+                ctx.program.strictness.checkBroadOutsideWarning(
+                    name: "\(name).init",
+                    annotations: initDef.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
                 )
                 if !branchAlwaysExits(initDef.body), let missing = finalInitState?.firstUninitializedField() {
                     throw LilaCompileError.uninitializedField(type: name, field: missing)
@@ -346,6 +453,9 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = .deinitializing
+                ctx.callable.isInsideIsolatedObject = def.isIsolated
+                ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolated
+                ctx.callable.currentMethodVisibility = nil
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -354,6 +464,8 @@ extension LilaTypeChecker {
                 ctx.callable.isInComptimeBlockOrExpr = false
                 ctx.callable.isPure = deinitDef.annotations.isPure || objIsPure
                 ctx.callable.allowedEffects = ctx.callable.isPure ? .none : deinitDef.annotations.effectiveEffects(default: objDefault)
+                ctx.callable.usedEffects = .none
+                ctx.callable.violatesPurity = true
                 let (loweredDeinitBody, _) = try checkCallableBody(
                     body: deinitDef.body,
                     whereDecls: deinitDef.whereDecls,
@@ -364,6 +476,21 @@ extension LilaTypeChecker {
                     discardEmittedWhereDecls: !def.typeParams.isEmpty,
                     enforceReturn: false,
                     ctx: &ctx
+                )
+                combinedUsedEffects.formUnion(ctx.callable.usedEffects)
+                combinedViolatesPurity = true
+                ctx.program.strictness.checkRedundantSideEffects(
+                    annotations: deinitDef.annotations,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
+                ctx.program.strictness.checkBroadOutsideWarning(
+                    name: "\(name).deinit",
+                    annotations: deinitDef.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: true,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
                 )
                 loweredDeinit = LilaObjectDeinit(annotations: deinitDef.annotations, body: loweredDeinitBody)
             }
@@ -384,6 +511,9 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = methodDef.isMutating ? .mutating : .readOnly
+                ctx.callable.isInsideIsolatedObject = def.isIsolated
+                ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolated
+                ctx.callable.currentMethodVisibility = methodDef.visibility
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = effectiveLifetimeSources(
@@ -400,6 +530,10 @@ extension LilaTypeChecker {
                 ctx.callable.isPure = methodDef.annotations.isPure || objIsPure
                 ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: objDefault)
                 ctx.callable.methodMutatedSelf = false
+                ctx.callable.usedEffects = .none
+                ctx.callable.violatesPurity = methodDef.isMutating || methodDef.params.contains {
+                    $0.isMutable || ($0.type.pointerKind?.isMutable == true)
+                }
                 let (loweredBody, _) = try checkCallableBody(
                     body: methodDef.body,
                     whereDecls: methodDef.whereDecls,
@@ -409,6 +543,21 @@ extension LilaTypeChecker {
                     selfMode: ctx.callable.selfMode,
                     discardEmittedWhereDecls: !def.typeParams.isEmpty,
                     ctx: &ctx
+                )
+                combinedUsedEffects.formUnion(ctx.callable.usedEffects)
+                combinedViolatesPurity = combinedViolatesPurity || ctx.callable.violatesPurity
+                ctx.program.strictness.checkRedundantSideEffects(
+                    annotations: methodDef.annotations,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
+                ctx.program.strictness.checkBroadOutsideWarning(
+                    name: "\(name).\(methodDef.name)",
+                    annotations: methodDef.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
                 )
                 if methodDef.isMutating {
                     let reqMut = typespecRequiresMutatingMethod(
@@ -454,6 +603,9 @@ extension LilaTypeChecker {
                 ctx.callable.objectType = name
                 ctx.callable.selfType = selfType
                 ctx.callable.selfMode = nil
+                ctx.callable.isInsideIsolatedObject = def.isIsolated
+                ctx.callable.allowLinkInCurrentTypeDecl = def.isIsolated
+                ctx.callable.currentMethodVisibility = nil
                 ctx.flow.resetForCallable()
                 ctx.lastExprProvenance = .empty
                 ctx.callable.lifetime = nil
@@ -461,6 +613,10 @@ extension LilaTypeChecker {
                 ctx.callable.isInComptimeBlockOrExpr = false
                 ctx.callable.isPure = opDef.annotations.isPure || objIsPure
                 ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: objDefault)
+                ctx.callable.usedEffects = .none
+                ctx.callable.violatesPurity = opDef.params.contains {
+                    $0.isMutable || ($0.type.pointerKind?.isMutable == true)
+                }
                 let (loweredBody, _) = try checkCallableBody(
                     body: opDef.body,
                     whereDecls: opDef.whereDecls,
@@ -470,8 +626,48 @@ extension LilaTypeChecker {
                     discardEmittedWhereDecls: !def.typeParams.isEmpty,
                     ctx: &ctx
                 )
+                combinedUsedEffects.formUnion(ctx.callable.usedEffects)
+                combinedViolatesPurity = combinedViolatesPurity || ctx.callable.violatesPurity
+                ctx.program.strictness.checkRedundantSideEffects(
+                    annotations: opDef.annotations,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
+                ctx.program.strictness.checkBroadOutsideWarning(
+                    name: "\(name).operator \(opDef.op.rawValue)",
+                    annotations: opDef.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
                 if def.typeParams.isEmpty {
                     loweredOpMethods.append(lowerObjectOperatorToMethod(opDef, selfType: selfType, env: ctx.program.env, checkedBody: loweredBody))
+                }
+            }
+
+            let hasExecutableMembers = (def.initializer != nil) || (def.deinitDecl != nil) || !originalMethods.isEmpty || !originalOperators.isEmpty
+            if hasExecutableMembers {
+                if !annotations.hasExplicitEffectAnnotation {
+                    ctx.program.strictness.checkCallableSideEffectStrictness(
+                        name: name,
+                        annotations: annotations,
+                        usedEffects: combinedUsedEffects,
+                        violatesPurity: combinedViolatesPurity,
+                        isSingleExprBody: false,
+                        isExempt: isSynchronized,
+                        level: ctx.callable.strictness,
+                        suppress: ctx.callable.isCheckingMonomorphizedCopy
+                    )
+                } else {
+                    ctx.program.strictness.checkBroadOutsideWarning(
+                        name: name,
+                        annotations: annotations,
+                        usedEffects: combinedUsedEffects,
+                        violatesPurity: combinedViolatesPurity,
+                        level: ctx.callable.strictness,
+                        suppress: ctx.callable.isCheckingMonomorphizedCopy
+                    )
                 }
             }
 

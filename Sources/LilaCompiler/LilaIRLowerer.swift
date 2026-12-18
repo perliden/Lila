@@ -89,24 +89,45 @@ public final class LilaIRLowerer {
     }
 
     func registerBuiltInReflectUnions() {
-        guard module.unionIDByName["ReflectPointerAccess"] == nil else { return }
-        let id = module.unions.count
-        let variants = ["Single", "Multiple", "Sync", "Local", "NotAPointer"].map {
-            IRUnionVariantLayout(name: $0, fields: [])
+        if module.unionIDByName["ReflectPointerAccess"] == nil {
+            let id = module.unions.count
+            let variants = ["Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer"].map {
+                IRUnionVariantLayout(name: $0, fields: [])
+            }
+            module.unions.append(IRUnionLayout(
+                id: id,
+                name: "ReflectPointerAccess",
+                variants: variants,
+                needsDrop: false,
+                methods: [:]
+            ))
+            module.unionIDByName["ReflectPointerAccess"] = id
         }
-        module.unions.append(IRUnionLayout(
-            id: id,
-            name: "ReflectPointerAccess",
-            variants: variants,
-            needsDrop: false,
-            methods: [:]
-        ))
-        module.unionIDByName["ReflectPointerAccess"] = id
+        if module.unionIDByName["ReflectSideEffect"] == nil {
+            let id = module.unions.count
+            let variants = [
+                "Pure", "NoneEffect", "Outside",
+                "IO", "IOConsole", "IOFileSystem", "IONetwork",
+                "Environment", "Time", "Random",
+                "Globals", "GlobalsRead", "GlobalsWrite"
+            ].map {
+                IRUnionVariantLayout(name: $0, fields: [])
+            }
+            module.unions.append(IRUnionLayout(
+                id: id,
+                name: "ReflectSideEffect",
+                variants: variants,
+                needsDrop: false,
+                methods: [:]
+            ))
+            module.unionIDByName["ReflectSideEffect"] = id
+        }
     }
 
     func registerBuiltInReflectArrayLayouts() {
         let reflectArrayElementTypes: [LilaType] = [
             .string,
+            .custom("ReflectSideEffect"),
             .reflectDescriptor(.fieldInfo),
             .reflectDescriptor(.variantInfo),
             .reflectDescriptor(.paramInfo),
@@ -312,6 +333,7 @@ public final class LilaIRLowerer {
                     typeParams: [],
                     params: sig.params,
                     returnType: sig.returnType,
+                    isSingleExprBody: sig.isSingleExprBody,
                     body: body,
                     whereDecls: []
                 ))
@@ -438,7 +460,7 @@ public final class LilaIRLowerer {
                 switch stmt {
                 case .funcDecl(_, let annotations, let isComptime, let name, let params, let returnType, let body):
                     if module.funcIDByName[name] != nil { continue }
-                    let defaultEff: LilaEffectSet = (name == "main") ? .all : .none
+                    let defaultEff: LilaEffectSet = (name == "main") ? .all : .outside
                     let fid = allocateFunctionStub(
                         name: name,
                         displayName: name,
@@ -606,7 +628,7 @@ public final class LilaIRLowerer {
                     params: [selfParam] + lowerParams(method.params),
                     returnType: method.returnType,
                     returnIRType: module.lowerType(method.returnType),
-                    effects: method.annotations.effectiveEffects(default: .none),
+                    effects: method.annotations.effectiveEffects(default: .outside),
                     isPure: method.annotations.isPure,
                     annotations: method.annotations
                 )
@@ -686,10 +708,11 @@ public final class LilaIRLowerer {
                     params: [selfParam] + lowerParams(initDef.params),
                     returnType: .void,
                     returnIRType: .void,
-                    effects: initDef.annotations.effectiveEffects(default: .none),
+                    effects: initDef.annotations.effectiveEffects(default: def.isSynchronized ? .none : .outside),
                     isPure: initDef.annotations.isPure,
                     annotations: initDef.annotations,
-                    isSynchronizedMethod: def.isSynchronized
+                    isSynchronizedMethod: def.isSynchronized,
+                    isIsolatedObjectMethod: def.isIsolated
                 )
                 module.objects[oid].initFunc = fid
                 pendingFuncBodies.append(PendingFuncBody(
@@ -711,7 +734,8 @@ public final class LilaIRLowerer {
                     returnIRType: .void,
                     effects: .all,
                     isPure: false,
-                    isSynchronizedMethod: def.isSynchronized
+                    isSynchronizedMethod: def.isSynchronized,
+                    isIsolatedObjectMethod: def.isIsolated
                 )
                 module.objects[oid].deinitFunc = fid
                 pendingFuncBodies.append(PendingFuncBody(
@@ -734,10 +758,11 @@ public final class LilaIRLowerer {
                     params: [selfParam] + lowerParams(method.params),
                     returnType: method.returnType,
                     returnIRType: module.lowerType(method.returnType),
-                    effects: method.annotations.effectiveEffects(default: .none),
+                    effects: method.annotations.effectiveEffects(default: def.isSynchronized ? .none : .outside),
                     isPure: method.annotations.isPure,
                     annotations: method.annotations,
-                    isSynchronizedMethod: def.isSynchronized
+                    isSynchronizedMethod: def.isSynchronized,
+                    isIsolatedObjectMethod: def.isIsolated
                 )
                 module.objects[oid].methods[method.name] = IRMethodEntry(
                     name: method.name,
@@ -862,6 +887,7 @@ public final class LilaIRLowerer {
         annotations: LilaAnnotations = .empty,
         captureCount: Int = 0,
         isSynchronizedMethod: Bool = false,
+        isIsolatedObjectMethod: Bool = false,
         isComptimeOnly: Bool = false
     ) -> IRFuncID {
         let id = module.functions.count
@@ -877,6 +903,7 @@ public final class LilaIRLowerer {
             annotations: annotations,
             captureCount: captureCount,
             isSynchronizedMethod: isSynchronizedMethod,
+            isIsolatedObjectMethod: isIsolatedObjectMethod,
             isComptimeOnly: isComptimeOnly
         ))
         return id

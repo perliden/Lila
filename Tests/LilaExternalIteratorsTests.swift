@@ -394,16 +394,21 @@ final class LilaExternalIteratorsTests: XCTestCase {
 
         // Ambiguity guard: Contiguous<T> + Iterator<Item>
         await assertCompileError("""
+        @sideEffects(none)
         object DualContig implements Contiguous<Int>, Iterator<Int> {
             private var arr: Array<Int>
             private var cur: Int := 0
             public fn init(arr: Array<Int>) { self.arr := arr }
+            @pure
             public fn count() -> Int { return self.arr.count() }
             @lifetime(self)
+            @pure
             public fn asSlice() -> local Slice<Int> { return self.arr.asSlice() }
             @lifetime(self)
+            @pure
             public fn at(index: Int) -> view Int { return self.arr.at(index) }
             @lifetime(self)
+            @pure
             public fn splitAt(mid: Int) -> local SlicePair<Int> { return self.arr.splitAt(mid) }
             public mutating fn next() -> Optional<Int> {
                 if self.cur >= self.arr.count() { return None }
@@ -478,12 +483,14 @@ final class LilaExternalIteratorsTests: XCTestCase {
 
         // Escaping or mutating backing container during for item in guardIter (Iterator<Guard<view Int>>)
         await assertCompileError("""
+        @sideEffects(none)
         local object Guard<local? T> {
             private let target: view Int
             public fn init(target: view Int) { self.target := target }
             deinit {}
         }
 
+        @sideEffects(IO.Console)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let arr: local Slice<Int>
             private var idx: Int := 0
@@ -512,12 +519,14 @@ final class LilaExternalIteratorsTests: XCTestCase {
         """, matching: { if case .pointerError = $0 { return true }; return false })
 
         await assertCompileError("""
+        @sideEffects(none)
         local object Guard<local? T> {
             private let target: view Int
             public fn init(target: view Int) { self.target := target }
             deinit {}
         }
 
+        @sideEffects(IO.Console)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let arr: local Slice<Int>
             private var idx: Int := 0
@@ -590,12 +599,12 @@ final class LilaExternalIteratorsTests: XCTestCase {
         var globalArr: Array<Int> := [1, 2, 3]
         var writeLog: Int := 0
 
-        @sideEffects(State.Write)
+        @sideEffects(Globals.Write)
         fn touchWrite() {
             writeLog := 1
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bad() {
             for x in globalArr.iter() {
                 touchWrite()
@@ -607,12 +616,12 @@ final class LilaExternalIteratorsTests: XCTestCase {
         await assertCompileError("""
         var globalArr: Array<Int> := [1, 2, 3]
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn touchAll() {
             var tmp := 1
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bad() {
             for x in globalArr.iter() {
                 touchAll()
@@ -625,12 +634,12 @@ final class LilaExternalIteratorsTests: XCTestCase {
         await assertCompileError("""
         var globalArr: Array<Int> := [1, 2, 3]
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn readGlobal() -> Int {
             return globalArr.count()
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bad() {
             for x in globalArr.iterMut() {
                 let c := readGlobal()
@@ -1042,12 +1051,12 @@ final class LilaExternalIteratorsTests: XCTestCase {
         let out = try await run("""
         var globalArr: Array<Box> := [Box(4), Box(5), Box(6)]
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn readGlobalCount() -> Int {
             return globalArr.count()
         }
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn sumGlobalWithReadHelper() -> Int {
             var total := 0
             for item in globalArr.iter() {
@@ -1071,6 +1080,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
 
+        @sideEffects(IO.Console)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let slice: local Slice<Int>
             private var idx: Int := 0
@@ -1100,15 +1110,20 @@ final class LilaExternalIteratorsTests: XCTestCase {
 
         struct Box { val: Int }
 
+        @sideEffects(none)
         object CustomBox implements MutContiguous<Box> {
             private var data: Array<Box>
             public fn init(data: Array<Box>) { self.data := data }
+            @pure
             public fn count() -> Int { return self.data.count() }
             @lifetime(self)
+            @pure
             public fn asSlice() -> local Slice<Box> { return self.data.asSlice() }
             @lifetime(self)
+            @pure
             public fn at(index: Int) -> view Box { return self.data.at(index) }
             @lifetime(self)
+            @pure
             public fn splitAt(mid: Int) -> local SlicePair<Box> { return self.data.splitAt(mid) }
             @lifetime(mut self)
             public mutating fn asMutSlice() -> local MutSlice<Box> { return self.data.asMutSlice() }
@@ -1140,7 +1155,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
 
-        @sideEffects(State, IO.Console)
+        @sideEffects(Globals, IO.Console)
         fn main() {
             println(sumGlobalWithReadHelper())
 

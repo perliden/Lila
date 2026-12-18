@@ -22,7 +22,7 @@ extension ModuleResolutionContext {
             switch stmt {
             case .closureDecl(_, let name, _, _, _, _, _, _):
                 scopes[scopes.count - 1].valueLocals.insert(name)
-            case .funcDecl(_, _, _, let name, _, _, _, _, _):
+            case .funcDecl(_, _, _, let name, _, _, _, _, _, _):
                 scopes[scopes.count - 1].valueLocals.insert(name)
             case .structDecl(_, _, let name, _, _, _, _),
                  .unionDecl(_, _, let name, _, _, _, _, _, _),
@@ -191,7 +191,7 @@ extension ModuleResolutionContext {
                 }
                 out.append(.matchStmt(subject: resSub, arms: resArms))
 
-            case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let whereDecls):
+            case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let whereDecls):
                 try validateLocalVisibility(vis, kind: "function", name: name)
                 let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: scopes, outerTypeParams: activeTypeParams)
                 let resParams = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: [])
@@ -216,12 +216,12 @@ extension ModuleResolutionContext {
                         openScopeID: openScopeID,
                         enclosingStrictness: strictness
                     )
-                    out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere))
+                    out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resWhere))
                 } else {
                     var fnScopes = scopes
                     fnScopes.append(LocalScope(valueLocals: fnLocals))
                     let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: fnScopes, activeTypeParams: fnTypeParams, strictness: strictness)
-                    out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: []))
+                    out.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: name, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: []))
                 }
 
             case .aliasDecl(let vis, let name, let target):
@@ -335,7 +335,7 @@ extension ModuleResolutionContext {
                 for wd in whereDecls {
                     if case .closureDecl(_, let wName, _, _, _, _, _, _) = wd.unwrappingDoc.stmt {
                         whereNames.insert(wName)
-                    } else if case .funcDecl(_, _, _, let wName, _, _, _, _, _) = wd.unwrappingDoc.stmt {
+                    } else if case .funcDecl(_, _, _, let wName, _, _, _, _, _, _) = wd.unwrappingDoc.stmt {
                         whereNames.insert(wName)
                     }
                 }

@@ -11,6 +11,7 @@ public union FsError =
     | InvalidUtf8(path: String)
     | IoFailure(message: String)
 
+@pure
 fileprivate fn decodeFsError(code: String, detail: String, path: String) -> FsError {
     if code == "not_found" {
         return FsError.NotFound(path)

@@ -86,6 +86,7 @@ extension LilaTypeChecker {
         let typeParams: [LilaTypeParam]
         let params: [LilaParam]
         let returnType: LilaType
+        let isSingleExprBody: Bool
         let body: [LilaStmt]
         let whereDecls: [LilaStmt]
     }
@@ -276,7 +277,7 @@ extension LilaTypeChecker {
                 )
                 raw.objectOrder.append(name)
 
-            case .funcDecl(_, let annotations, let isComptime, let name, let typeParams, let params, let returnType, let body, let whereDecls):
+            case .funcDecl(_, let annotations, let isComptime, let name, let typeParams, let params, let returnType, let isSingleExprBody, let body, let whereDecls):
                 try registerSymbol(name)
                 raw.funcs[name] = RawFuncDecl(
                     annotations: annotations,
@@ -284,6 +285,7 @@ extension LilaTypeChecker {
                     typeParams: typeParams,
                     params: params,
                     returnType: returnType,
+                    isSingleExprBody: isSingleExprBody,
                     body: body,
                     whereDecls: whereDecls
                 )
@@ -439,7 +441,8 @@ extension LilaTypeChecker {
                 conformances: resolvedConformances,
                 fields: resolvedFields,
                 deinitBody: rawStruct.deinitBody,
-                definingScopeDepth: scopeIdx
+                definingScopeDepth: scopeIdx,
+                isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
             )
         }
 
@@ -447,7 +450,7 @@ extension LilaTypeChecker {
         for unionName in raw.unionOrder {
             let rawUnion = raw.unions[unionName]!
             try validateAnnotations(rawUnion.annotations, context: "union '\(unionName)'")
-            let unionDefault = rawUnion.annotations.effectiveEffects(default: .none)
+            let unionDefault = rawUnion.annotations.effectiveEffects(default: .outside)
             let resolvedTypeParams = try rawLookup.resolveTypeParams(rawUnion.typeParams, ctx: ctx)
             try ctx.withSavedState { ctx in
                 if ctx.program.env.stdlibCanonicalNames.contains(unionName) {
@@ -556,6 +559,7 @@ extension LilaTypeChecker {
                         name: method.name,
                         params: resolvedParams,
                         returnType: resolvedRet,
+                        isSingleExprBody: method.isSingleExprBody,
                         body: method.body,
                         whereDecls: method.whereDecls
                     )
@@ -642,7 +646,8 @@ extension LilaTypeChecker {
                     operators: operatorMap,
                     rawMethods: resolvedRawMethods,
                     rawOperators: resolvedRawOperators,
-                    definingScopeDepth: scopeIdx
+                    definingScopeDepth: scopeIdx,
+                    isIsolatedWhereType: ctx.whereCheckContext?.isInsideIsolatedObject ?? false
                 )
             }
         }
@@ -654,17 +659,12 @@ extension LilaTypeChecker {
             if rawObj.isSynchronized {
                 if rawObj.annotations.isPure {
                     throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' must declare '@sideEffects(none)' and cannot be marked '@pure'"
+                        "synchronized object '\(objectName)' cannot be marked '@pure'"
                     )
                 }
-                guard let se = rawObj.annotations.sideEffects else {
+                if let se = rawObj.annotations.sideEffects, se.hasAnyGlobals {
                     throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' requires explicit '@sideEffects(none)' annotation"
-                    )
-                }
-                guard se == .none else {
-                    throw LilaCompileError.synchronizedObjectError(
-                        "synchronized object '\(objectName)' must declare '@sideEffects(none)', found '@sideEffects(\(se.description))'"
+                        "synchronized object '\(objectName)' cannot declare 'Globals' side effects, found '@sideEffects(\(se.canonicalString))'"
                     )
                 }
                 if rawObj.deinitDecl != nil {
@@ -678,7 +678,7 @@ extension LilaTypeChecker {
                     )
                 }
             }
-            let objDefault = rawObj.annotations.effectiveEffects(default: .none)
+            let objDefault = rawObj.annotations.effectiveEffects(default: rawObj.isSynchronized ? .none : .outside)
             let resolvedTypeParams = try rawLookup.resolveTypeParams(rawObj.typeParams, ctx: ctx)
             try ctx.withSavedState { ctx in
                 if ctx.program.env.stdlibCanonicalNames.contains(objectName) {
@@ -693,7 +693,8 @@ extension LilaTypeChecker {
                     ctx.whereCheckContext = WhereCheckContext(
                         enclosingDisplayName: objectName,
                         enclosingAllowedEffects: objDefault,
-                        enclosingIsPure: rawObj.annotations.isPure
+                        enclosingIsPure: rawObj.annotations.isPure,
+                        isInsideIsolatedObject: rawObj.isIsolated
                     )
                     ctx.whereCaptureGuard = WhereCaptureGuard(
                         minAllowedScopeDepth: objWhereScopeIdx,
@@ -915,6 +916,7 @@ extension LilaTypeChecker {
                         name: method.name,
                         params: resolvedParams,
                         returnType: resolvedRet,
+                        isSingleExprBody: method.isSingleExprBody,
                         body: method.body,
                         whereDecls: method.whereDecls
                     )
@@ -986,6 +988,7 @@ extension LilaTypeChecker {
                         op: opDecl.op,
                         params: resolvedParams,
                         returnType: resolvedRet,
+                        isSingleExprBody: opDecl.isSingleExprBody,
                         body: opDecl.body,
                         whereDecls: opDecl.whereDecls
                     )
@@ -1171,11 +1174,15 @@ extension LilaTypeChecker {
             }
         }
         for (_, aliasType) in rawLookup.resolvedAliasTypes {
-            try ensureTypeReady(aliasType, ctx: &ctx)
+            try ctx.withSavedState { ctx in
+                ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
+                try ensureTypeReady(aliasType, ctx: &ctx)
+            }
         }
         for gaName in raw.genericAliasOrder {
             if let ga = ctx.program.env.scopes[scopeIdx].genericAliases[gaName] {
                 try ctx.withSavedState { ctx in
+                    ctx.callable.allowLinkInCurrentTypeDecl = ctx.whereCheckContext?.isInsideIsolatedObject ?? false
                     ctx.bindTypeParams(ga.typeParams)
                     try validateLocalTypeParamConstraints(ga.typeParams, env: ctx.program.env)
                     try validatePointerType(ga.target, position: .localGenericArg(container: gaName, param: gaName), isTake: false, ctx: ctx)
@@ -1197,6 +1204,7 @@ extension LilaTypeChecker {
         for structName in raw.structOrder {
             if let st = ctx.program.env.scopes[scopeIdx].structs[structName] {
                 try ctx.withSavedState { ctx in
+                    ctx.callable.allowLinkInCurrentTypeDecl = st.isIsolatedWhereType
                     ctx.bindTypeParams(st.typeParams)
                     try validateLocalTypeParamConstraints(st.typeParams, env: ctx.program.env)
                     for f in st.fields {
@@ -1228,6 +1236,9 @@ extension LilaTypeChecker {
                     try validateLocalTypeParamConstraints(u.typeParams, env: ctx.program.env)
                     for (_, assocT) in u.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for v in u.variants {
+                        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+                        ctx.callable.allowLinkInCurrentTypeDecl = u.isIsolatedWhereType
+                        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
                         for f in v.fields {
                             try validatePointerType(f.type, position: .field(owner: "\(unionName).\(v.name)", name: f.name), isTake: false, ctx: ctx)
                             if !u.isBuiltIn,
@@ -1308,6 +1319,7 @@ extension LilaTypeChecker {
                             ctx.popScope()
                         }
                     }
+                    ctx.callable.isInsideIsolatedObject = obj.isIsolated
                     ctx.bindTypeParams(obj.typeParams)
                     ctx.callable.selfType = obj.typeParams.isEmpty
                         ? .custom(objectName)
@@ -1315,6 +1327,9 @@ extension LilaTypeChecker {
                     try validateLocalTypeParamConstraints(obj.typeParams, env: ctx.program.env)
                     for (_, assocT) in obj.associatedTypes { try ensureTypeReady(assocT, ctx: &ctx) }
                     for f in obj.fields {
+                        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+                        ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated
+                        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
                         let pos: PointerTypePosition = obj.isLocal
                             ? .localField(owner: objectName, name: f.name)
                             : .field(owner: objectName, name: f.name)
@@ -1330,13 +1345,22 @@ extension LilaTypeChecker {
                             )
                         }
                         if f.visibility == .isolated {
-                            try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, ctx: ctx)
+                            try validateIsolatedFieldType(f.type, objectName: objectName, fieldName: f.name, isIsolatedObject: obj.isIsolated, ctx: ctx)
                         }
                         try ensureTypeReady(f.type, ctx: &ctx)
                     }
                     if obj.isSynchronized {
                         try validateSynchronizedObjectFields(objectName: objectName, fields: obj.fields, ctx: ctx)
                     } else if obj.isIsolated {
+                        try validateIsolatedObjectLinkRules(
+                            objectName: objectName,
+                            fields: obj.fields,
+                            initializer: obj.initializer,
+                            methods: obj.rawMethods,
+                            operators: obj.rawOperators,
+                            associatedTypes: obj.associatedTypes.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
+                            ctx: ctx
+                        )
                         try validateRestrictedObjectPublicLetFields(
                             objectName: objectName,
                             isIsolated: true,
@@ -1352,6 +1376,9 @@ extension LilaTypeChecker {
                         }
                     }
                     for m in obj.rawMethods {
+                        let savedAllowLink = ctx.callable.allowLinkInCurrentTypeDecl
+                        ctx.callable.allowLinkInCurrentTypeDecl = obj.isIsolated && m.visibility == .isolated
+                        defer { ctx.callable.allowLinkInCurrentTypeDecl = savedAllowLink }
                         for p in m.params {
                             try validatePointerType(p.type, position: .param(callable: "\(objectName).\(m.name)", name: p.name), isTake: p.isTake, isMutable: p.isMutable, ctx: ctx)
                             try ensureTypeReady(p.type, ctx: &ctx)
@@ -1412,6 +1439,7 @@ extension LilaTypeChecker {
             let rawFn = raw.funcs[funcName]!
             try validateAnnotations(rawFn.annotations, context: "fn '\(funcName)'", isComptime: rawFn.isComptime, allowLifetime: true)
             var effectiveAnnotations = rawFn.annotations
+            var isUnannotatedWhereHelper = false
             if let wCtx = ctx.whereCheckContext {
                 if rawFn.isComptime {
                     // comptime functions remain effect-free
@@ -1427,6 +1455,7 @@ extension LilaTypeChecker {
                         )
                     }
                 } else {
+                    isUnannotatedWhereHelper = true
                     effectiveAnnotations = LilaAnnotations(
                         sideEffects: wCtx.enclosingAllowedEffects,
                         isPure: wCtx.enclosingIsPure,
@@ -1523,6 +1552,8 @@ extension LilaTypeChecker {
                 typeParams: resolvedTypeParams,
                 params: resolvedParams,
                 returnType: resolvedRet,
+                isSingleExprBody: rawFn.isSingleExprBody,
+                isUnannotatedWhereHelper: isUnannotatedWhereHelper,
                 rawBody: needsSpecialization ? rawFn.body : nil,
                 rawWhereDecls: needsSpecialization ? rawFn.whereDecls : nil,
                 definingScopeDepth: scopeIdx

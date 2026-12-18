@@ -1,5 +1,6 @@
 module std.time
 
+@pure
 public object Duration implements Comparable, Equatable {
     private let nanos: Int64
 
@@ -66,6 +67,7 @@ public fn durationFromSeconds(s: Float) -> Duration {
     return Duration(Int64(s * 1000000000.0))
 }
 
+@pure
 public object Instant implements Comparable, Equatable {
     private let monoNanos: Int64
 

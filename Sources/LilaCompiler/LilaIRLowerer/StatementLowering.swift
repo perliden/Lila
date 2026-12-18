@@ -320,7 +320,7 @@ extension FunctionLowerer {
             params: lowerer.lowerParams(params),
             returnType: returnType,
             returnIRType: lowerer.module.lowerType(returnType),
-            effects: annotations.effectiveEffects(default: .none),
+            effects: annotations.effectiveEffects(default: .outside),
             isPure: annotations.isPure,
             annotations: annotations,
             captureCount: capList.count,
@@ -394,6 +394,11 @@ extension FunctionLowerer {
             if let borrowedType {
                 let borrowKind = borrowedType.pointerKind ?? .local(isMutable: false)
                 if case .pointer(.local(isMutable: true), let ptIR) = b.irType, borrowKind == .local(isMutable: false) {
+                    (boundReg, slotIRType) = emitConvertPointer(src: b.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
+                } else if case .pointer(.multiple(isMutable: true), let ptIR) = b.irType,
+                          borrowKind == .local(isMutable: false),
+                          case .pointer(.local(isMutable: false), let targetPt) = borrowedType,
+                          !targetPt.isPointer {
                     (boundReg, slotIRType) = emitConvertPointer(src: b.reg, pointeeIR: ptIR, kind: .local(isMutable: false))
                 } else {
                     (boundReg, slotIRType) = emitMakeLocalPtrFromValue(reg: b.reg, irType: b.irType, kind: borrowKind)

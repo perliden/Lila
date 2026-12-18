@@ -429,6 +429,8 @@ extension LilaVM {
         switch target {
         case .heapBox(let b):
             return b.value
+        case .regionSlot(let s):
+            return try s.region.readSlot(s.slotID)
         case .ref(let r):
             return try readRefStatic(r)
         }
@@ -438,6 +440,8 @@ extension LilaVM {
         switch target {
         case .heapBox(let b):
             b.value = value
+        case .regionSlot(let s):
+            try s.region.writeSlot(s.slotID, value: value)
         case .ref(let r):
             try writeRefStatic(r, value: value)
         }
@@ -453,12 +457,14 @@ extension LilaVM {
             return cell.value
         case .heapBox(let box):
             return box.value
+        case .regionSlot(let s):
+            return try s.region.readSlot(s.slotID)
         case .syncBoxField(let box, let idx):
             return box.getField(idx)
         case .field(let parent, let idx):
             let pVal = try readRefStatic(parent)
             switch pVal {
-            case .structVal(_, let fields), .objectVal(_, let fields):
+            case .structVal(_, let fields), .objectVal(_, let fields, _):
                 return fields[idx]
             case .syncObject(_, let box):
                 return box.getField(idx)
@@ -484,6 +490,8 @@ extension LilaVM {
             cell.value = value
         case .heapBox(let box):
             box.value = value
+        case .regionSlot(let s):
+            try s.region.writeSlot(s.slotID, value: value)
         case .syncBoxField(let box, let idx):
             box.setField(idx, value: value)
         case .field(let parent, let idx):
@@ -492,9 +500,9 @@ extension LilaVM {
             case .structVal(let tid, var fields):
                 fields[idx] = value
                 try writeRefStatic(parent, value: .structVal(typeID: tid, fields: fields))
-            case .objectVal(let tid, var fields):
+            case .objectVal(let tid, var fields, let region):
                 fields[idx] = value
-                try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields))
+                try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields, region: region))
             case .syncObject(_, let box):
                 box.setField(idx, value: value)
             default:

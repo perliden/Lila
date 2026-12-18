@@ -363,7 +363,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         // ComptimeVMHost evaluates reflection queries solely from ReflectMetadataTable + immutable BytecodeModule
         let host = ComptimeVMHost(reflectMetadata: snapshot)
         let fieldsVal = try host.evaluateReflect(method: "fields", targetType: .custom("Point"), args: [], module: bcModule)
-        guard case .objectVal(let fieldsOID, let fieldsObjFields) = fieldsVal else {
+        guard case .objectVal(let fieldsOID, let fieldsObjFields, _) = fieldsVal else {
             return XCTFail("Expected Array<ReflectFieldInfo> objectVal, got \(fieldsVal)")
         }
         let expectedFieldsName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.fieldInfo)]))
@@ -372,7 +372,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         XCTAssertEqual(fieldsObjFields[lenIdx], .int64(2))
 
         let variantsVal = try host.evaluateReflect(method: "variants", targetType: .custom("Choice"), args: [], module: bcModule)
-        guard case .objectVal(let varOID, _) = variantsVal else {
+        guard case .objectVal(let varOID, _, _) = variantsVal else {
             return XCTFail("Expected Array<ReflectVariantInfo> objectVal, got \(variantsVal)")
         }
         let expectedVariantsName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.variantInfo)]))

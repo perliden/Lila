@@ -196,6 +196,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
     public let name: String
     public let params: [LilaParam]
     public let returnType: LilaType
+    public let isSingleExprBody: Bool
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
     public let docComment: String?
@@ -207,6 +208,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         name: String,
         params: [LilaParam],
         returnType: LilaType,
+        isSingleExprBody: Bool = false,
         body: [LilaStmt],
         whereDecls: [LilaStmt] = [],
         docComment: String? = nil
@@ -217,6 +219,7 @@ public struct LilaObjectMethod: Equatable, Sendable {
         self.name = name
         self.params = params
         self.returnType = returnType
+        self.isSingleExprBody = isSingleExprBody
         self.body = body
         self.whereDecls = whereDecls
         self.docComment = docComment
@@ -347,6 +350,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
     public let op: LilaOperatorSymbol
     public let params: [LilaParam]
     public let returnType: LilaType
+    public let isSingleExprBody: Bool
     public let body: [LilaStmt]
     public let whereDecls: [LilaStmt]
     public let docComment: String?
@@ -357,6 +361,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
         op: LilaOperatorSymbol,
         params: [LilaParam],
         returnType: LilaType,
+        isSingleExprBody: Bool = false,
         body: [LilaStmt],
         whereDecls: [LilaStmt] = [],
         docComment: String? = nil
@@ -366,6 +371,7 @@ public struct LilaOperatorDecl: Equatable, Sendable {
         self.op = op
         self.params = params
         self.returnType = returnType
+        self.isSingleExprBody = isSingleExprBody
         self.body = body
         self.whereDecls = whereDecls
         self.docComment = docComment

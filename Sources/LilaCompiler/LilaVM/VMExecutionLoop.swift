@@ -150,7 +150,10 @@ extension LilaVM {
 
             case .constructObject(let dst, let typeID, let fieldRegs):
                 let vals = fieldRegs.map { frame.registers[$0] }
-                frame.registers[dst] = .objectVal(typeID: typeID, fields: vals)
+                let region: VMRegionHeap? = (typeID >= 0 && typeID < module.objects.count && module.objects[typeID].isIsolated)
+                    ? VMRegionHeap()
+                    : nil
+                frame.registers[dst] = .objectVal(typeID: typeID, fields: vals, region: region)
 
             case .constructSyncObject(let dst, let typeID, let fieldRegs):
                 if mode.isComptime {
@@ -173,7 +176,7 @@ extension LilaVM {
             case .getField(let dst, let target, let fieldIndex):
                 let targetVal = frame.registers[target]
                 switch targetVal {
-                case .structVal(_, let fields), .objectVal(_, let fields):
+                case .structVal(_, let fields), .objectVal(_, let fields, _):
                     let v = fields[fieldIndex]
                     if case .uninitialized = v {
                         throw LilaRuntimeError.uninitializedField(type: targetVal.typeName(in: module), field: "#\(fieldIndex)")
@@ -273,16 +276,46 @@ extension LilaVM {
                     throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
                 let inner = frame.registers[src]
-                frame.registers[dst] = .pointer(kind: kind, target: .heapBox(VMHeapBox(inner)))
+                if case .multiple(isMutable: true) = kind {
+                    guard let region = regionStack.last else {
+                        throw LilaRuntimeError.invalidControlFlow("cannot allocate internal 'link' outside an isolated object")
+                    }
+                    let slotID = region.allocate(inner)
+                    frame.registers[dst] = .pointer(kind: kind, target: .regionSlot(VMRegionSlotRef(region: region, slotID: slotID)))
+                    if region.allocationsSinceGC >= 256 {
+                        try collectRegion(region)
+                    }
+                } else {
+                    frame.registers[dst] = .pointer(kind: kind, target: .heapBox(VMHeapBox(inner)))
+                }
 
             case .convertPointer(let dst, let kind, let src):
                 if mode.isComptime {
                     throw LilaCompileError.comptimeUnsupportedOperation("pointers, 'take', and 'invocation' cannot be evaluated at compile time")
                 }
-                guard case .pointer(_, let target) = frame.registers[src] else {
+                guard case .pointer(let srcKind, let target) = frame.registers[src] else {
                     throw LilaRuntimeError.typeMismatch(expected: "pointer", actual: frame.registers[src].typeName(in: module))
                 }
-                frame.registers[dst] = .pointer(kind: kind, target: target)
+                if case .multiple(isMutable: true) = kind, case .single(isMutable: true) = srcKind {
+                    guard let region = regionStack.last else {
+                        throw LilaRuntimeError.invalidControlFlow("cannot absorb 'single mut ptr' into 'link' outside an isolated object")
+                    }
+                    guard case .heapBox(let box) = target else {
+                        throw LilaRuntimeError.invalidControlFlow("cannot absorb non-heap 'single mut ptr' into 'link'")
+                    }
+                    guard !box.isCleanedUp else {
+                        throw LilaRuntimeError.invalidControlFlow("use of moved 'single mut ptr' during absorption")
+                    }
+                    let inner = box.value
+                    box.isCleanedUp = true
+                    let slotID = region.allocate(inner)
+                    frame.registers[dst] = .pointer(kind: kind, target: .regionSlot(VMRegionSlotRef(region: region, slotID: slotID)))
+                    if region.allocationsSinceGC >= 256 {
+                        try collectRegion(region)
+                    }
+                } else {
+                    frame.registers[dst] = .pointer(kind: kind, target: target)
+                }
 
             case .derefPointer(let dst, let ptrReg):
                 guard case .pointer(_, let target) = frame.registers[ptrReg] else {
@@ -319,6 +352,18 @@ extension LilaVM {
                 let n = min(count, frame.guardedDropRegs.count)
                 if n > 0 {
                     frame.guardedDropRegs.removeLast(n)
+                }
+
+            case .pushRegion(let objReg):
+                if let region = try extractRegion(from: frame.registers[objReg]) {
+                    regionStack.append(region)
+                    frame.pushedRegionCount += 1
+                }
+
+            case .popRegion:
+                if frame.pushedRegionCount > 0 && !regionStack.isEmpty {
+                    regionStack.removeLast()
+                    frame.pushedRegionCount -= 1
                 }
 
             case .callDirect(let dst, let calleeID, let argRegs):
@@ -404,7 +449,7 @@ extension LilaVM {
             case .reflectMethod(let dst, let targetReg, let method, let argRegs):
                 let targetVal = frame.registers[targetReg]
                 let args = argRegs.map { frame.registers[$0] }
-                if case .objectVal(let tid, _) = targetVal,
+                if case .objectVal(let tid, _, _) = targetVal,
                    tid < module.objects.count,
                    let methodEntry = module.objects[tid].methods[method] {
                     try pushCallFrame(funcID: methodEntry.funcID, captures: [], args: [targetVal] + args, dstReg: dst)
@@ -484,6 +529,10 @@ extension LilaVM {
         for (idx, reg) in fn.paramRegisters.enumerated() {
             newFrame.registers[reg] = args[idx]
         }
+        if fn.isIsolatedObjectMethod, !args.isEmpty, let region = try extractRegion(from: args[0]) {
+            regionStack.append(region)
+            newFrame.pushedRegionCount += 1
+        }
         callStack.append(newFrame)
     }
 
@@ -501,6 +550,13 @@ extension LilaVM {
 
     func handleReturn(value: VMValue) throws -> VMValue? {
         let finished = callStack.removeLast()
+        if finished.pushedRegionCount > 0 {
+            let popCount = min(finished.pushedRegionCount, regionStack.count)
+            if popCount > 0 {
+                regionStack.removeLast(popCount)
+            }
+            finished.pushedRegionCount = 0
+        }
         let threadName = LilaTaskContext.threadName
         for mon in finished.heldMonitors.reversed() {
             mon.monitor.unlock(for: threadName)
@@ -563,10 +619,16 @@ extension LilaVM {
                 switch box.value {
                 case .structVal(_, let fields) where isStruct:
                     enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.type))
-                case .objectVal(_, let fields) where !isStruct:
+                case .objectVal(_, let fields, _) where !isStruct:
                     enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.type))
                 default:
                     break
+                }
+
+            case .disposeRegion(let region):
+                let evicted = region.disposeAll()
+                for val in evicted {
+                    dropStack.append(.dropValue(val))
                 }
 
             case .dropValue(let val):
@@ -586,8 +648,11 @@ extension LilaVM {
                     }
                     enqueueDroppableFields(fields, fieldTypes: layout.fields.map(\.type))
 
-                case .objectVal(let tid, let fields):
+                case .objectVal(let tid, let fields, let region):
                     let layout = module.objects[tid]
+                    if let region {
+                        dropStack.append(.disposeRegion(region))
+                    }
                     if let deinitFn = layout.deinitFunc {
                         try enqueueDeinitFrame(for: val, isStruct: false, typeID: tid, deinitFunc: deinitFn)
                         return
@@ -627,6 +692,162 @@ extension LilaVM {
                     break
                 }
             }
+        }
+    }
+
+    // MARK: - Per-Instance Isolated Object Region Heap & Mark-Sweep Collector
+
+    func extractRegion(from val: VMValue) throws -> VMRegionHeap? {
+        switch val {
+        case .objectVal(_, _, let region):
+            return region
+        case .ref(let r):
+            let deref = try Self.readRefStatic(r)
+            if case .objectVal(_, _, let region) = deref { return region }
+            return nil
+        case .pointer(_, let target):
+            let deref = try Self.readPointerTarget(target)
+            if case .objectVal(_, _, let region) = deref { return region }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func collectRegion(_ targetRegion: VMRegionHeap) throws {
+        targetRegion.resetGCCounter()
+
+        enum GCWorkItem {
+            case value(VMValue)
+            case ref(VMRef)
+        }
+        struct ForeignSlotKey: Hashable {
+            let regionID: ObjectIdentifier
+            let slotID: Int
+        }
+
+        var reachableSlots = Set<Int>()
+        var visitedForeignSlots = Set<ForeignSlotKey>()
+        var visitedBoxes = Set<ObjectIdentifier>()
+        var visitedCells = Set<ObjectIdentifier>()
+        var worklist: [GCWorkItem] = []
+
+        for frame in callStack {
+            for val in frame.registers {
+                worklist.append(.value(val))
+            }
+            for cell in frame.captures {
+                if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                    worklist.append(.value(cell.value))
+                }
+            }
+        }
+        for val in globals.snapshotValues() {
+            worklist.append(.value(val))
+        }
+        for action in dropStack {
+            switch action {
+            case .dropValue(let v):
+                worklist.append(.value(v))
+            case .dropFieldsAfterDeinit(let box, _, _):
+                if !box.isCleanedUp && visitedBoxes.insert(ObjectIdentifier(box)).inserted {
+                    worklist.append(.value(box.value))
+                }
+            case .disposeRegion:
+                break
+            }
+        }
+
+        func enqueueSlot(_ slotRef: VMRegionSlotRef) {
+            if slotRef.region === targetRegion {
+                if reachableSlots.insert(slotRef.slotID).inserted,
+                   let slotVal = slotRef.region.readSlotIfAlive(slotRef.slotID) {
+                    worklist.append(.value(slotVal))
+                }
+            } else {
+                let key = ForeignSlotKey(regionID: ObjectIdentifier(slotRef.region), slotID: slotRef.slotID)
+                if visitedForeignSlots.insert(key).inserted,
+                   let slotVal = slotRef.region.readSlotIfAlive(slotRef.slotID) {
+                    worklist.append(.value(slotVal))
+                }
+            }
+        }
+
+        while let item = worklist.popLast() {
+            switch item {
+            case .value(let val):
+                switch val {
+                case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
+                    for f in fields {
+                        worklist.append(.value(f))
+                    }
+                case .buffer(let elems, _):
+                    for elem in elems {
+                        if let elem {
+                            worklist.append(.value(elem))
+                        }
+                    }
+                case .closure(_, let captures):
+                    for cell in captures {
+                        if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                            worklist.append(.value(cell.value))
+                        }
+                    }
+                case .captureCell(let cell):
+                    if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                        worklist.append(.value(cell.value))
+                    }
+                case .pointer(_, let target):
+                    switch target {
+                    case .heapBox(let box):
+                        if !box.isCleanedUp && visitedBoxes.insert(ObjectIdentifier(box)).inserted {
+                            worklist.append(.value(box.value))
+                        }
+                    case .regionSlot(let slotRef):
+                        enqueueSlot(slotRef)
+                    case .ref(let r):
+                        worklist.append(.ref(r))
+                    }
+                case .ref(let r):
+                    worklist.append(.ref(r))
+                default:
+                    break
+                }
+
+            case .ref(let r):
+                switch r {
+                case .frameReg(let f, let reg):
+                    if reg >= 0 && reg < f.registers.count {
+                        worklist.append(.value(f.registers[reg]))
+                    }
+                case .global(let storage, let gid):
+                    if let v = storage.get(gid) {
+                        worklist.append(.value(v))
+                    }
+                case .captureCell(let cell):
+                    if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                        worklist.append(.value(cell.value))
+                    }
+                case .heapBox(let box):
+                    if !box.isCleanedUp && visitedBoxes.insert(ObjectIdentifier(box)).inserted {
+                        worklist.append(.value(box.value))
+                    }
+                case .regionSlot(let slotRef):
+                    enqueueSlot(slotRef)
+                case .syncBoxField:
+                    break
+                case .field(let parent, _), .bufferElement(let parent, _):
+                    worklist.append(.ref(parent))
+                }
+            }
+        }
+
+        let evicted = targetRegion.evictUnreachable(keeping: reachableSlots)
+        if !evicted.isEmpty {
+            for val in evicted {
+                dropStack.append(.dropValue(val))
+            }
+            try drainDrops()
         }
     }
 }

@@ -29,6 +29,7 @@ public enum LilaStdlibNames {
 
 /// Built-in compile-time side-effect categories in hierarchical order.
 public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
+    case outside = "Outside"
     case io = "IO"
     case ioConsole = "IO.Console"
     case ioFileSystem = "IO.FileSystem"
@@ -36,62 +37,151 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case environment = "Environment"
     case time = "Time"
     case random = "Random"
-    case state = "State"
-    case stateRead = "State.Read"
-    case stateWrite = "State.Write"
+    case globals = "Globals"
+    case globalsRead = "Globals.Read"
+    case globalsWrite = "Globals.Write"
 
     public init?(sourceName: String) {
         self.init(rawValue: sourceName)
     }
 
-    public var displayName: String { rawValue }
-}
-
-/// Set of permitted side-effect categories with hierarchical subset checks.
-public struct LilaEffectSet: Equatable, Hashable, Sendable {
-    public let effects: Set<LilaEffect>
-
-    public static let none = LilaEffectSet(effects: [])
-    public static let all = LilaEffectSet(effects: [.io, .environment, .time, .random, .state])
-
-    public init(effects: Set<LilaEffect> = []) {
-        self.effects = effects
-    }
-
-    public var isEmpty: Bool { effects.isEmpty }
-
-    public func permits(_ required: LilaEffect) -> Bool {
-        if effects.contains(required) { return true }
-        switch required {
-        case .ioConsole, .ioFileSystem, .ioNetwork:
-            return effects.contains(.io)
-        case .stateRead, .stateWrite:
-            return effects.contains(.state)
-        case .state:
-            return effects.contains(.stateRead) && effects.contains(.stateWrite)
-        case .io, .environment, .time, .random:
-            return false
+    public init?(reflectVariantName: String) {
+        switch reflectVariantName {
+        case "Outside": self = .outside
+        case "IO": self = .io
+        case "IOConsole": self = .ioConsole
+        case "IOFileSystem": self = .ioFileSystem
+        case "IONetwork": self = .ioNetwork
+        case "Environment": self = .environment
+        case "Time": self = .time
+        case "Random": self = .random
+        case "Globals": self = .globals
+        case "GlobalsRead": self = .globalsRead
+        case "GlobalsWrite": self = .globalsWrite
+        default: return nil
         }
     }
 
-    public var permitsStateRead: Bool { permits(.stateRead) }
-    public var permitsStateWrite: Bool { permits(.stateWrite) }
-    public var hasAnyState: Bool { permits(.stateRead) || permits(.stateWrite) }
+    public var displayName: String { rawValue }
 
-    public func isSubset(of allowed: LilaEffectSet) -> Bool {
-        effects.allSatisfy { allowed.permits($0) }
+    public var reflectVariantName: String {
+        switch self {
+        case .outside: return "Outside"
+        case .io: return "IO"
+        case .ioConsole: return "IOConsole"
+        case .ioFileSystem: return "IOFileSystem"
+        case .ioNetwork: return "IONetwork"
+        case .environment: return "Environment"
+        case .time: return "Time"
+        case .random: return "Random"
+        case .globals: return "Globals"
+        case .globalsRead: return "GlobalsRead"
+        case .globalsWrite: return "GlobalsWrite"
+        }
     }
 
-    public func union(_ other: LilaEffectSet) -> LilaEffectSet {
-        LilaEffectSet(effects: effects.union(other.effects))
+    public var effectSet: LilaEffectSet {
+        switch self {
+        case .outside: return .outside
+        case .io: return .io
+        case .ioConsole: return .ioConsole
+        case .ioFileSystem: return .ioFileSystem
+        case .ioNetwork: return .ioNetwork
+        case .environment: return .environment
+        case .time: return .time
+        case .random: return .random
+        case .globals: return .globals
+        case .globalsRead: return .globalsRead
+        case .globalsWrite: return .globalsWrite
+        }
+    }
+}
+
+public typealias SideEffectSet = LilaEffectSet
+
+/// Bitmask set of permitted side-effect categories with hierarchical subset checks
+/// and canonical formatting.
+public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
+    public let rawValue: UInt16
+
+    public init(rawValue: UInt16) {
+        self.rawValue = rawValue
+    }
+
+    public static let ioConsole    = LilaEffectSet(rawValue: 1 << 0)
+    public static let ioFileSystem = LilaEffectSet(rawValue: 1 << 1)
+    public static let ioNetwork    = LilaEffectSet(rawValue: 1 << 2)
+    public static let environment  = LilaEffectSet(rawValue: 1 << 3)
+    public static let time         = LilaEffectSet(rawValue: 1 << 4)
+    public static let random       = LilaEffectSet(rawValue: 1 << 5)
+    public static let globalsRead  = LilaEffectSet(rawValue: 1 << 6)
+    public static let globalsWrite = LilaEffectSet(rawValue: 1 << 7)
+
+    public static let none: LilaEffectSet    = []
+    public static let io: LilaEffectSet      = [.ioConsole, .ioFileSystem, .ioNetwork]
+    public static let outside: LilaEffectSet = [.io, .environment, .time, .random]
+    public static let globals: LilaEffectSet = [.globalsRead, .globalsWrite]
+    public static let all: LilaEffectSet     = [.outside, .globals]
+
+    public init(effects: some Sequence<LilaEffect>) {
+        var mask: LilaEffectSet = []
+        for eff in effects {
+            mask.formUnion(eff.effectSet)
+        }
+        self = mask
+    }
+
+    public func permits(_ required: LilaEffect) -> Bool {
+        isSuperset(of: required.effectSet)
+    }
+
+    public var permitsGlobalsRead: Bool { contains(.globalsRead) }
+    public var permitsGlobalsWrite: Bool { contains(.globalsWrite) }
+    public var hasAnyGlobals: Bool { !intersection(.globals).isEmpty }
+
+    public func isStrictSubset(of other: LilaEffectSet) -> Bool {
+        isSubset(of: other) && self != other
+    }
+
+    public var canonicalEffects: [LilaEffect] {
+        var result: [LilaEffect] = []
+        if isSuperset(of: .outside) {
+            result.append(.outside)
+        } else {
+            if isSuperset(of: .io) {
+                result.append(.io)
+            } else {
+                if contains(.ioConsole) { result.append(.ioConsole) }
+                if contains(.ioFileSystem) { result.append(.ioFileSystem) }
+                if contains(.ioNetwork) { result.append(.ioNetwork) }
+            }
+            if contains(.environment) { result.append(.environment) }
+            if contains(.time) { result.append(.time) }
+            if contains(.random) { result.append(.random) }
+        }
+        if isSuperset(of: .globals) {
+            result.append(.globals)
+        } else {
+            if contains(.globalsRead) { result.append(.globalsRead) }
+            if contains(.globalsWrite) { result.append(.globalsWrite) }
+        }
+        return result
+    }
+
+    public var canonicalString: String {
+        isEmpty ? "none" : canonicalEffects.map(\.displayName).joined(separator: ", ")
     }
 
     public var names: [String] {
-        effects.map(\.rawValue).sorted()
+        canonicalEffects.map(\.displayName)
     }
 
-    public var description: String {
-        effects.isEmpty ? "none" : names.joined(separator: ", ")
+    public var description: String { canonicalString }
+
+    public func reflectSideEffectVariantNames(isPure: Bool) -> [String] {
+        if isPure { return ["Pure"] }
+        if isEmpty { return ["NoneEffect"] }
+        return canonicalEffects.map(\.reflectVariantName)
     }
 }
 
@@ -126,6 +216,7 @@ public struct LilaLifetimeSource: Equatable, Hashable, Sendable {
 /// Annotations attached to a function, object, member, or function type.
 public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let sideEffects: LilaEffectSet?
+    public let rawSideEffectTokens: [LilaEffect]?
     public let isPure: Bool
     public let lifetime: [LilaLifetimeSource]?
     public let rawNames: [String]
@@ -134,11 +225,13 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
 
     public init(
         sideEffects: LilaEffectSet? = nil,
+        rawSideEffectTokens: [LilaEffect]? = nil,
         isPure: Bool = false,
         lifetime: [LilaLifetimeSource]? = nil,
         rawNames: [String] = []
     ) {
         self.sideEffects = sideEffects
+        self.rawSideEffectTokens = rawSideEffectTokens
         self.isPure = isPure
         self.lifetime = lifetime
         self.rawNames = rawNames
@@ -148,7 +241,15 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         sideEffects == nil && !isPure && lifetime == nil && rawNames.isEmpty
     }
 
-    public func effectiveEffects(default defaultSet: LilaEffectSet = .none) -> LilaEffectSet {
+    public var hasExplicitEffectAnnotation: Bool {
+        isPure || sideEffects != nil
+    }
+
+    public var declaredOutsideUmbrella: Bool {
+        rawSideEffectTokens?.contains(.outside) == true
+    }
+
+    public func effectiveEffects(default defaultSet: LilaEffectSet = .outside) -> LilaEffectSet {
         if isPure { return .none }
         return sideEffects ?? defaultSet
     }
@@ -243,6 +344,10 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         return false
     }
 
+    public var isLink: Bool {
+        self == .multiple(isMutable: true)
+    }
+
     public var isMutable: Bool {
         switch self {
         case .single(let m), .multiple(let m), .sync(let m), .local(let m): return m
@@ -254,7 +359,7 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
         case .single(false): return "single const ptr"
         case .single(true): return "single mut ptr"
         case .multiple(false): return "multiple const ptr"
-        case .multiple(true): return "multiple mut ptr"
+        case .multiple(true): return "link"
         case .sync(false): return "sync const ptr"
         case .sync(true): return "sync mut ptr"
         case .local(false): return "view"
@@ -300,11 +405,11 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case inferred
 
     public static func function(params: [LilaType], returnType: LilaType) -> LilaType {
-        .function(params: params, returnType: returnType, effects: .none, isPure: false)
+        .function(params: params, returnType: returnType, effects: .outside, isPure: false)
     }
 
     public static func invocation(returnType: LilaType) -> LilaType {
-        .invocation(returnType: returnType, effects: .none, isPure: false)
+        .invocation(returnType: returnType, effects: .outside, isPure: false)
     }
 
     public func anyChild(_ predicate: (LilaType) throws -> Bool) rethrows -> Bool {
@@ -396,7 +501,7 @@ extension LilaType {
         "UInt8", "UInt16", "UInt32", "UInt64",
         "Float", "Float32", "Float64",
         "String", "Bool", "Void", "Self",
-        "Invocation", "LiThreadHandle", "ReflectType", "ReflectPointerAccess",
+        "Invocation", "LiThreadHandle", "ReflectType", "ReflectPointerAccess", "ReflectSideEffect",
         "Result", "Optional",
     ]
 
@@ -487,10 +592,10 @@ extension LilaType {
         if isPure {
             return "@pure \(base)"
         }
-        if !effects.isEmpty {
-            return "@sideEffects(\(effects.description)) \(base)"
+        if effects == .outside {
+            return base
         }
-        return base
+        return "@sideEffects(\(effects.canonicalString)) \(base)"
     }
 
     public var isSignedInteger: Bool {

@@ -157,6 +157,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         let source = """
         open std.collections
 
+        @sideEffects(none)
         object CollidingKey implements Hashable, Equatable {
             public let id: Int
             public fn init(id: Int) { self.id := id }

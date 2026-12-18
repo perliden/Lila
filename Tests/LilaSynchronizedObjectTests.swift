@@ -114,23 +114,38 @@ final class LilaSynchronizedObjectTests: XCTestCase {
     // MARK: - 2. Mandatory @sideEffects(none) & Purity
 
     func testMandatorySideEffectsAndPurityBans() async throws {
-        let missingAnnotation = """
-        synchronized object Counter {
-            isolated var v: Int := 0
-        }
-        fn main() {}
-        """
-        await assertCompileError(missingAnnotation, containing: "@sideEffects(none)")
-
-        let nonEmptyEffects = """
-        @sideEffects(IO.Console)
+        // Unannotated synchronized object defaults to @sideEffects(none), so println is rejected.
+        let unannotatedSyncConsoleRejected = """
         synchronized object Counter {
             isolated var v: Int := 0
             public fn log() { println(self.v) }
         }
         fn main() {}
         """
-        await assertCompileError(nonEmptyEffects, containing: "@sideEffects(none)")
+        await assertCompileError(unannotatedSyncConsoleRejected, containing: "IO.Console")
+
+        // Synchronized object can opt in to Outside effects such as IO.Console, while Globals is still rejected.
+        let ioOptInAccepted = """
+        @sideEffects(IO.Console)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public fn log() { println(self.v) }
+        }
+        fn main() {
+            let c := Counter()
+            c.log()
+        }
+        """
+        try await assertEqualAsync(try await run(ioOptInAccepted), "0\n")
+
+        let globalsRejected = """
+        @sideEffects(Globals)
+        synchronized object Counter {
+            isolated var v: Int := 0
+        }
+        fn main() {}
+        """
+        await assertCompileError(globalsRejected, containing: "Globals")
 
         let pureHeader = """
         @pure
@@ -186,8 +201,8 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
         let transitiveStateRejected = """
         var globalCounter: Int := 0
-        @sideEffects(State) fn bumpGlobal() { globalCounter := globalCounter + 1 }
-        fn relay() { bumpGlobal() }
+        @sideEffects(Globals) fn bumpGlobal() { globalCounter := globalCounter + 1 }
+        @sideEffects(Globals) fn relay() { bumpGlobal() }
         @sideEffects(none)
         synchronized object Bad {
             isolated var v: Int := 0
@@ -195,7 +210,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         }
         fn main() {}
         """
-        await assertCompileError(transitiveStateRejected, containing: "State")
+        await assertCompileError(transitiveStateRejected, containing: "Globals")
 
         let immutableGlobalAndPureCallbackAllowed = """
         let SCALE: Int := 10
@@ -692,10 +707,12 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             public fn read() -> Int = self.x
         }
 
+        @sideEffects(none)
         object Relay {
             public fn forward(t: sync mut ptr Target) -> Int = t.read()
         }
 
+        @sideEffects(none)
         fn hop(r: Relay, t: sync mut ptr Target) -> Int = r.forward(t)
 
         @sideEffects(none)
@@ -728,7 +745,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         @sideEffects(none)
         synchronized object Runner {
             isolated var v: Int := 0
-            public fn run(cb: (Int) -> Int) -> Int {
+            public fn run(cb: @sideEffects(none) (Int) -> Int) -> Int {
                 return cb(self.v)
             }
         }
@@ -740,7 +757,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         @sideEffects(none)
         synchronized object Runner {
             isolated var v: Int := 0
-            public fn run(take inv: single const ptr Invocation<Int>) -> Int {
+            public fn run(take inv: single const ptr @sideEffects(none) Invocation<Int>) -> Int {
                 return execute(take inv)
             }
         }
@@ -1076,6 +1093,7 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
         // 3. NoDeinit isolated object allowed as isolated field in synchronized object; deinit-bearing rejected
         let validIsoInSync = """
+        @sideEffects(none)
         isolated object InnerState {
             var count: Int := 0
             public let tag: String

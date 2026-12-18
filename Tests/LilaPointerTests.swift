@@ -1046,6 +1046,7 @@ final class LilaPointerTests: XCTestCase {
 
         // Move inside early-return branch -> still alive after `if`!
         let earlyReturnMove = commonDecls + """
+        @sideEffects(none)
         fn eat(take r: single const ptr Resource) {}
         @sideEffects(IO.Console)
         fn test(flag: Bool) {
@@ -1258,6 +1259,7 @@ final class LilaPointerTests: XCTestCase {
     func testNov24SemanticsAndRegressions() async throws {
         // 1. `self` in init / object deinit / struct deinit: allowed as mut/view, error on escape
         let selfLocalAllowed = """
+        @sideEffects(none)
         fn bump(c: mut Counter) { c.n := c.n + 1 }
         @sideEffects(IO.Console)
         fn inspect(c: view Counter) { println(c.n) }
@@ -1292,7 +1294,7 @@ final class LilaPointerTests: XCTestCase {
 
         await assertPointerError("""
         var slot: single const ptr BadDeinit := BadDeinit(x: 0)
-        @sideEffects(State)
+        @sideEffects(Globals)
         object BadDeinit {
             public let x: Int
             deinit {
@@ -1339,6 +1341,7 @@ final class LilaPointerTests: XCTestCase {
 
         // 2. Object deinit effect bound enforcement
         let badDeinitEffect = """
+        @sideEffects(none)
         object Silent {
             let id: Int
             deinit { println(self.id) }
@@ -1348,6 +1351,7 @@ final class LilaPointerTests: XCTestCase {
         await assertThrowsAsync(try await run(badDeinitEffect))
 
         let badExplicitDeinitEffect = """
+        @sideEffects(none)
         object Bounded {
             let id: Int
             @sideEffects(IO.Console)

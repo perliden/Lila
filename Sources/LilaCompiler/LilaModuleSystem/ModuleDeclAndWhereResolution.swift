@@ -50,12 +50,12 @@ extension ModuleResolutionContext {
                     openScopeID: openScopeID,
                     enclosingStrictness: strictness
                 )
-                return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: m.docComment)
+                return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, isSingleExprBody: m.isSingleExprBody, body: resBody, whereDecls: resWhere, docComment: m.docComment)
             }
             var mScopes = baseScopes
             mScopes.append(LocalScope(valueLocals: Set(m.params.map(\.name))))
             let resBody = try resolveBlockStatements(m.body, in: moduleID, openScopeID: openScopeID, localScopes: mScopes, activeTypeParams: objTypeParams, strictness: strictness)
-            return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, body: resBody, docComment: m.docComment)
+            return LilaObjectMethod(annotations: m.annotations, visibility: m.visibility, isMutating: m.isMutating, name: m.name, params: resParams, returnType: resRet, isSingleExprBody: m.isSingleExprBody, body: resBody, docComment: m.docComment)
         }
         let resOps = try operators.map { op -> LilaOperatorDecl in
             let resParams = try resolveParams(op.params, in: moduleID, openScopeID: openScopeID, localScopes: signatureScopes, activeTypeParams: objTypeParams, assocNames: assocNames)
@@ -75,12 +75,12 @@ extension ModuleResolutionContext {
                     openScopeID: openScopeID,
                     enclosingStrictness: strictness
                 )
-                return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, whereDecls: resWhere, docComment: op.docComment)
+                return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, isSingleExprBody: op.isSingleExprBody, body: resBody, whereDecls: resWhere, docComment: op.docComment)
             }
             var opScopes = baseScopes
             opScopes.append(LocalScope(valueLocals: Set(op.params.map(\.name))))
             let resBody = try resolveBlockStatements(op.body, in: moduleID, openScopeID: openScopeID, localScopes: opScopes, activeTypeParams: objTypeParams, strictness: strictness)
-            return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, body: resBody, docComment: op.docComment)
+            return LilaOperatorDecl(annotations: op.annotations, visibility: op.visibility, op: op.op, params: resParams, returnType: resRet, isSingleExprBody: op.isSingleExprBody, body: resBody, docComment: op.docComment)
         }
         return (assocNames, resAssoc, resMethods, resOps)
     }
@@ -409,7 +409,7 @@ extension ModuleResolutionContext {
                     strictness: enclosingStrictness,
                     into: &whereOpenScope
                 )
-            case .funcDecl(_, _, let isCt, let name, _, _, _, _, _):
+            case .funcDecl(_, _, let isCt, let name, _, _, _, _, _, _):
                 try registerWhereDecl(name: name, kind: .funcDecl, isComptimeFunc: isCt)
             case .letDecl(_, let name, _, _):
                 try registerWhereDecl(name: name, kind: .letDecl)
@@ -492,7 +492,7 @@ extension ModuleResolutionContext {
                 }
                 whereConsts.append((canon, .letDecl(visibility: .private, name: canon, type: resType, value: wrappedVal)))
 
-            case .funcDecl(_, let ann, let isCt, let name, let tp, let params, let ret, let body, let nestedWhere):
+            case .funcDecl(_, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let nestedWhere):
                 let canon = whereEntries[name]!.canonicalName
                 let (resTp, fnTypeParams) = try resolveTypeParams(tp, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, outerTypeParams: enclosingTypeParamNames)
                 let resParams = try resolveParams(params, in: moduleID, openScopeID: openScopeID, localScopes: whereInnerScopes, activeTypeParams: fnTypeParams, assocNames: enclosingAssocNames)
@@ -527,7 +527,7 @@ extension ModuleResolutionContext {
                 LilaModuleSystem.collectExprReferences(in: resNestedWhere, into: &refs)
                 whereFuncRefs[canon] = refs
                 funcReferencesByCanonical[canon] = refs
-                whereOtherDecls.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, body: resBody, whereDecls: resNestedWhere))
+                whereOtherDecls.append(.funcDecl(visibility: .private, annotations: ann, isComptime: isCt, name: canon, typeParams: resTp, params: resParams, returnType: resRet, isSingleExprBody: isSingleExprBody, body: resBody, whereDecls: resNestedWhere))
 
             case .structDecl(_, let isLocal, let name, let tp, let conf, let fields, let deinitBody):
                 let canon = whereEntries[name]!.canonicalName

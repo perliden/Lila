@@ -62,6 +62,7 @@ final class LilaVMTests: XCTestCase {
             y: Int
         }
 
+        @sideEffects(none)
         object Counter {
             public var value: Int := 10
             public mutating fn add(delta: Int) {
@@ -149,6 +150,7 @@ final class LilaVMTests: XCTestCase {
         let source = """
         open std.collections
 
+        @sideEffects(none)
         fn sumEvens(arr: Array<Int>) -> Int {
             return sumFiltered(arr)
         }
@@ -187,6 +189,7 @@ final class LilaVMTests: XCTestCase {
             val: Int
         }
 
+        @sideEffects(none)
         fn makeCounter(start: Int) -> single const ptr @sideEffects(none) () -> Int {
             let box: single mut ptr CounterBox := CounterBox(val: start)
             return @sideEffects(none) fn [take box] () -> Int {
@@ -195,6 +198,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
+        @pure
         fn testSiblingAndWhere(limit: Int) -> Int {
             return loopRec(0, limit, 0)
         }
@@ -289,7 +293,7 @@ final class LilaVMTests: XCTestCase {
             session: env
         )
         let t2 = try await LilaRunner.runInteractiveAndCaptureOutput(
-            source: "@sideEffects(State) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
+            source: "@sideEffects(Globals) fn bump(d: Int) -> Int { counter := counter + d; return counter }",
             session: env
         )
         let t3 = try await LilaRunner.runInteractiveAndCaptureOutput(
@@ -323,6 +327,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
+        @pure
         fn makeAdder(base: Int) -> @pure (Int) -> Int {
             return @pure fn [base] (x: Int) -> Int {
                 return base + x

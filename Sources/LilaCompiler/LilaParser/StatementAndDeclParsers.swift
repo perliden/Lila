@@ -661,7 +661,7 @@ struct FuncDeclarationParser: Parser {
         let allowInference = inWhereModule && typeParams.isEmpty
         let params = try ParamListParser(allowInferredTypes: allowInference).parse(&input)
         let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input, defaultInferred: allowInference)
-        let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType, allowInferredReturnType: allowInference)
+        let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType, allowInferredReturnType: allowInference)
         let whereDecls = try parseOptionalWhereClause(&input)
         return .funcDecl(
             visibility: visibility,
@@ -671,6 +671,7 @@ struct FuncDeclarationParser: Parser {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
+            isSingleExprBody: isSingleExprBody,
             body: body,
             whereDecls: whereDecls
         )
@@ -993,7 +994,7 @@ struct ObjectDeclarationParser: Parser {
                     let methodVis = explicitVisibility ?? ((isIsolated || isSynchronized) ? .isolated : .private)
                     let params = try ParamListParser().parse(&input)
                     let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
-                    let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
+                    let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
                     let whereDecls = try parseOptionalWhereClause(&input)
                     methods.append(LilaObjectMethod(
                         annotations: memberAnnotations,
@@ -1002,6 +1003,7 @@ struct ObjectDeclarationParser: Parser {
                         name: methodName,
                         params: params,
                         returnType: returnType,
+                        isSingleExprBody: isSingleExprBody,
                         body: body,
                         whereDecls: whereDecls,
                         docComment: pendingDoc
@@ -1049,7 +1051,7 @@ struct ObjectDeclarationParser: Parser {
                     &input,
                     missingArrowMessage: "expected '->' and return type in operator declaration"
                 )
-                let body = try parseFunctionBody(&input, hasExplicitReturnType: true)
+                let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: true)
                 let whereDecls = try parseOptionalWhereClause(&input)
                 operators.append(LilaOperatorDecl(
                     annotations: memberAnnotations,
@@ -1057,6 +1059,7 @@ struct ObjectDeclarationParser: Parser {
                     op: op,
                     params: params,
                     returnType: returnType,
+                    isSingleExprBody: isSingleExprBody,
                     body: body,
                     whereDecls: whereDecls,
                     docComment: pendingDoc
@@ -1462,7 +1465,7 @@ struct UnionDeclarationParser: Parser {
                 seenMembers.insert(methodName)
                 let params = try ParamListParser().parse(&input)
                 let (returnType, hasExplicitReturnType) = try parseOptionalReturnTypeWithFlag(&input)
-                let body = try parseFunctionBody(&input, hasExplicitReturnType: hasExplicitReturnType)
+                let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: hasExplicitReturnType)
                 let whereDecls = try parseOptionalWhereClause(&input)
                 methods.append(LilaObjectMethod(
                     annotations: memberAnnotations,
@@ -1471,6 +1474,7 @@ struct UnionDeclarationParser: Parser {
                     name: methodName,
                     params: params,
                     returnType: returnType,
+                    isSingleExprBody: isSingleExprBody,
                     body: body,
                     whereDecls: whereDecls,
                     docComment: pendingDoc
@@ -1492,7 +1496,7 @@ struct UnionDeclarationParser: Parser {
                     &input,
                     missingArrowMessage: "expected '->' and return type in operator declaration"
                 )
-                let body = try parseFunctionBody(&input, hasExplicitReturnType: true)
+                let (body, isSingleExprBody) = try parseFunctionBodyWithFlag(&input, hasExplicitReturnType: true)
                 let whereDecls = try parseOptionalWhereClause(&input)
                 operators.append(LilaOperatorDecl(
                     annotations: memberAnnotations,
@@ -1500,6 +1504,7 @@ struct UnionDeclarationParser: Parser {
                     op: op,
                     params: params,
                     returnType: returnType,
+                    isSingleExprBody: isSingleExprBody,
                     body: body,
                     whereDecls: whereDecls,
                     docComment: pendingDoc
@@ -1736,8 +1741,7 @@ private func parseObjectModifierKeyword(
         throw LilaSyntaxError(invalidTargetMessage, at: input)
     }
     if nextWord == "public" || nextWord == "private" || nextWord == "fileprivate" {
-        let annPrefix = isIsolated ? "" : "@sideEffects(none) "
-        throw LilaSyntaxError("'\(nextWord)' must appear before '\(keyword)' (e.g. '\(annPrefix)\(nextWord) \(keyword) object ...')", at: input)
+        throw LilaSyntaxError("'\(nextWord)' must appear before '\(keyword)' (e.g. '\(nextWord) \(keyword) object ...')", at: input)
     }
     for (forbidden, message) in disallowedCombinations where nextWord == forbidden {
         throw LilaSyntaxError(message, at: input)

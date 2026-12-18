@@ -911,7 +911,7 @@ final class LilaParserTests: XCTestCase {
         } else {
             XCTFail("expected aliasTypeDecl")
         }
-        if case .funcDecl(_, _, _, let name, let tp, let params, _, let body, _) = parsed[4] {
+        if case .funcDecl(_, _, _, let name, let tp, let params, _, _, let body, _) = parsed[4] {
             XCTAssertEqual(name, "id")
             XCTAssertEqual(tp.count, 1)
             XCTAssertEqual(params[0].type, .generic(name: "Box", args: [.generic(name: "Pair", args: [.custom("T"), .string])]))
@@ -996,7 +996,7 @@ final class LilaParserTests: XCTestCase {
 
         // 3. CRLF after `comptime` and valid comptime generic params
         let crlfComptime = try parseLila(source: "fn f<T, comptime\r\nN: Int, comptime cmp: (T, T) -> Bool>() {}")
-        if case .funcDecl(_, _, _, _, let tp, _, _, _, _) = crlfComptime.first {
+        if case .funcDecl(_, _, _, _, let tp, _, _, _, _, _) = crlfComptime.first {
             XCTAssertEqual(tp, [
                 LilaTypeParam(name: "T"),
                 .comptime(name: "N", type: .int64),
@@ -1121,7 +1121,26 @@ final class LilaParserTests: XCTestCase {
             return x
         }
         """
-        XCTAssertEqual(try parseLila(source: singleExpr), try parseLila(source: blockEquiv))
+        func stripSingleExprFlag(_ stmts: [LilaStmt]) -> [LilaStmt] {
+            stmts.map { s in
+                switch s {
+                case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, _, let body, let whereDecls):
+                    return .funcDecl(visibility: vis, annotations: ann, isComptime: isCt, name: name, typeParams: tp, params: params, returnType: ret, isSingleExprBody: false, body: body, whereDecls: whereDecls)
+                case .objectDecl(let vis, let ann, let isSync, let isIso, let isLoc, let name, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
+                    let m2 = methods.map { LilaObjectMethod(annotations: $0.annotations, visibility: $0.visibility, isMutating: $0.isMutating, name: $0.name, params: $0.params, returnType: $0.returnType, isSingleExprBody: false, body: $0.body, whereDecls: $0.whereDecls, docComment: $0.docComment) }
+                    let o2 = ops.map { LilaOperatorDecl(annotations: $0.annotations, visibility: $0.visibility, op: $0.op, params: $0.params, returnType: $0.returnType, isSingleExprBody: false, body: $0.body, whereDecls: $0.whereDecls, docComment: $0.docComment) }
+                    return .objectDecl(visibility: vis, annotations: ann, isSynchronized: isSync, isIsolated: isIso, isLocal: isLoc, name: name, typeParams: tp, conformances: conf, associatedTypes: assoc, fields: fields, initializer: initDecl, deinitDecl: deinitDecl, methods: m2, operators: o2, whereDecls: whereDecls)
+                default:
+                    return s
+                }
+            }
+        }
+        let parsedSingleExpr = try parseLila(source: singleExpr)
+        XCTAssertTrue(parsedSingleExpr.allSatisfy {
+            if case .funcDecl(_, _, _, _, _, _, _, let isSingle, _, _) = $0 { return isSingle }
+            return false
+        })
+        XCTAssertEqual(stripSingleExprFlag(parsedSingleExpr), try parseLila(source: blockEquiv))
 
         // Object methods and operators also support `= expr`.
         let objSingle = """
@@ -1140,7 +1159,7 @@ final class LilaParserTests: XCTestCase {
             public operator +(lhs: Vec2, rhs: Vec2) -> Vec2 { return Vec2(x: lhs.x + rhs.x, y: lhs.y + rhs.y) }
         }
         """
-        XCTAssertEqual(try parseLila(source: objSingle), try parseLila(source: objBlock))
+        XCTAssertEqual(stripSingleExprFlag(try parseLila(source: objSingle)), try parseLila(source: objBlock))
 
         // Explicit return type is required (even for Void).
         XCTAssertThrowsError(try parseLila(source: "fn square(n: Int32) = n * n")) { err in
@@ -1164,8 +1183,10 @@ final class LilaParserTests: XCTestCase {
         XCTAssertEqual(try parseLila(source: "fn f() -> (Int) -> Void = println"), [
             .funcDecl(
                 name: "f",
+                typeParams: [],
                 params: [],
-                returnType: .function(params: [.int64], returnType: .void, effects: .none, isPure: false),
+                returnType: .function(params: [.int64], returnType: .void, effects: .outside, isPure: false),
+                isSingleExprBody: true,
                 body: [.returnStmt(.variable("println"))]
             ),
         ])

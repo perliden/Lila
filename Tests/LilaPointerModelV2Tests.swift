@@ -176,6 +176,7 @@ final class LilaPointerModelV2Tests: XCTestCase {
                 ReflectPointerAccess.Single => { return "Single" }
                 ReflectPointerAccess.Multiple => { return "Multiple" }
                 ReflectPointerAccess.Sync => { return "Sync" }
+                ReflectPointerAccess.Isolated => { return "Isolated" }
                 ReflectPointerAccess.Local => { return "Local" }
                 ReflectPointerAccess.NotAPointer => { return "NotAPointer" }
             }

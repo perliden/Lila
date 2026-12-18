@@ -100,6 +100,131 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
+    public static func missingSideEffectsSeverity(for level: LilaStrictnessLevel) -> Severity {
+        switch level {
+        case .easy: return .off
+        case .moderate: return .warning
+        case .laborious: return .error
+        }
+    }
+
+    public mutating func checkRedundantSideEffects(
+        annotations: LilaAnnotations,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        guard !suppress, level != .easy, let tokens = annotations.rawSideEffectTokens else { return }
+        var seen = Set<LilaEffect>()
+        var uniqueTokens: [LilaEffect] = []
+        for token in tokens {
+            if seen.contains(token) {
+                warnings.append(LilaCompileWarning(
+                    message: "[redundantSideEffects] duplicate side effect '\(token.displayName)' in '@sideEffects(...)'"
+                ))
+            } else {
+                seen.insert(token)
+                uniqueTokens.append(token)
+            }
+        }
+        for token in uniqueTokens {
+            let coveringParent: LilaEffect? = {
+                switch token {
+                case .io, .environment, .time, .random:
+                    return seen.contains(.outside) ? .outside : nil
+                case .ioConsole, .ioFileSystem, .ioNetwork:
+                    if seen.contains(.outside) { return .outside }
+                    if seen.contains(.io) { return .io }
+                    return nil
+                case .globalsRead, .globalsWrite:
+                    return seen.contains(.globals) ? .globals : nil
+                case .outside, .globals:
+                    return nil
+                }
+            }()
+            if let parent = coveringParent {
+                warnings.append(LilaCompileWarning(
+                    message: "[redundantSideEffects] redundant side effect '\(token.displayName)' is already covered by '\(parent.displayName)'"
+                ))
+            }
+        }
+    }
+
+    public mutating func checkBroadOutsideWarning(
+        name: String,
+        annotations: LilaAnnotations,
+        usedEffects: LilaEffectSet,
+        violatesPurity: Bool,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        guard !suppress,
+              level == .laborious,
+              annotations.declaredOutsideUmbrella,
+              usedEffects.isStrictSubset(of: .outside) else {
+            return
+        }
+        let message: String
+        if usedEffects == .none {
+            if !violatesPurity {
+                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(Outside)' (satisfies purity requirements); replace with '@pure' to make it callable from pure functions, or '@sideEffects(none)' for an effect-free signature only"
+            } else {
+                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(Outside)' (body uses no external effects); narrow to '@sideEffects(none)'"
+            }
+        } else {
+            message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(Outside)' (body uses \(usedEffects.canonicalString)); narrow to '@sideEffects(\(usedEffects.canonicalString))'"
+        }
+        warnings.append(LilaCompileWarning(message: message))
+    }
+
+    public mutating func checkCallableSideEffectStrictness(
+        name: String,
+        annotations: LilaAnnotations,
+        usedEffects: LilaEffectSet,
+        violatesPurity: Bool,
+        isSingleExprBody: Bool,
+        isExempt: Bool,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        checkRedundantSideEffects(annotations: annotations, level: level, suppress: suppress)
+        guard !suppress, level != .easy else { return }
+
+        if !annotations.hasExplicitEffectAnnotation {
+            if isExempt || (isSingleExprBody && level == .moderate) {
+                return
+            }
+            let detail: String
+            if usedEffects == .none {
+                if !violatesPurity {
+                    detail = "does not declare side effects (satisfies purity requirements); add '@pure' to make it callable from pure functions, or '@sideEffects(none)' for an effect-free signature only"
+                } else {
+                    detail = "does not declare side effects (body uses no external effects); add '@sideEffects(none)'"
+                }
+            } else if usedEffects == .outside {
+                detail = "does not declare side effects (body uses Outside); add '@sideEffects(Outside)'"
+            } else if usedEffects.isSubset(of: .outside) {
+                detail = "does not declare side effects (body uses \(usedEffects.canonicalString)); add '@sideEffects(\(usedEffects.canonicalString))' or '@sideEffects(Outside)'"
+            } else {
+                detail = "does not declare side effects (body uses \(usedEffects.canonicalString)); add '@sideEffects(\(usedEffects.canonicalString))'"
+            }
+            emit(
+                severity: Self.missingSideEffectsSeverity(for: level),
+                suppress: suppress,
+                warningMessage: { "[missingSideEffects] '\(name)' \(detail)" },
+                error: { .strictnessMissingSideEffects(target: name, detail: detail) }
+            )
+        } else {
+            checkBroadOutsideWarning(
+                name: name,
+                annotations: annotations,
+                usedEffects: usedEffects,
+                violatesPurity: violatesPurity,
+                level: level,
+                suppress: suppress
+            )
+        }
+    }
+
     public mutating func recordImplicitNewtypeConversionWarning(
         from sourceType: String,
         to targetType: String,
@@ -120,6 +245,8 @@ public struct LilaStrictnessTracker: Sendable {
         suppress: Bool
     ) {
         let severity = Self.nestedNonCapturingFunctionSeverity(for: level)
+        // This rule never escalates to `.error`, so the error closure is unreachable; it exists
+        // only to satisfy the shared `emit` signature.
         emit(
             severity: severity,
             suppress: suppress,
@@ -137,8 +264,22 @@ public struct LilaStrictnessTracker: Sendable {
         return false
     }
 
+    private static func varKey(scopeDepth: Int, name: String) -> LilaTypeChecker.VarKey {
+        LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
+    }
+
+    /// Stable diagnostic order: outermost scope first, then lexical name.
+    /// Every emission loop uses this so warnings/errors are deterministic across runs.
+    private static func orderedKeys(
+        _ keys: some Sequence<LilaTypeChecker.VarKey>
+    ) -> [LilaTypeChecker.VarKey] {
+        keys.sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
+    }
+
     // MARK: - Diagnostic Emission
 
+    /// Single emission point that applies the severity matrix and the monomorphized-copy
+    /// suppression flag. Severities are resolved by the caller so each rule keeps its own matrix.
     private mutating func emit(
         severity: Severity,
         suppress: Bool,
@@ -171,7 +312,7 @@ public struct LilaStrictnessTracker: Sendable {
         level: LilaStrictnessLevel,
         trackUnexaminedResult: Bool
     ) {
-        let key = LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
+        let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         let isResult = Self.isResultType(type)
         trackedVariables[key] = TrackedVariable(
             key: key,
@@ -179,6 +320,7 @@ public struct LilaStrictnessTracker: Sendable {
             level: level,
             isResultType: isResult
         )
+        // Only `.laborious` requires explicit examination of Result values.
         if trackUnexaminedResult && isResult && level == .laborious {
             unexaminedResults.insert(key)
         }
@@ -191,7 +333,7 @@ public struct LilaStrictnessTracker: Sendable {
         type: LilaType,
         level: LilaStrictnessLevel
     ) {
-        let key = LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
+        let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         trackedVariables[key] = TrackedVariable(
             key: key,
             kind: .parameter(callable: callable),
@@ -201,24 +343,18 @@ public struct LilaStrictnessTracker: Sendable {
     }
 
     public mutating func markVariableRead(scopeDepth: Int, name: String) {
-        let key = LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
-        if trackedVariables[key] != nil {
-            trackedVariables[key]?.wasRead = true
-        }
+        // Optional-chain assignment is a no-op when the key is not tracked.
+        trackedVariables[Self.varKey(scopeDepth: scopeDepth, name: name)]?.wasRead = true
     }
 
     public mutating func markVariableMutated(scopeDepth: Int, name: String) {
-        let key = LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
-        if trackedVariables[key] != nil {
-            trackedVariables[key]?.wasMutated = true
-        }
+        trackedVariables[Self.varKey(scopeDepth: scopeDepth, name: name)]?.wasMutated = true
     }
 
     // MARK: - Result Consumption & Overwriting
 
     public mutating func markResultConsumed(scopeDepth: Int, name: String) {
-        let key = LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
-        unexaminedResults.remove(key)
+        unexaminedResults.remove(Self.varKey(scopeDepth: scopeDepth, name: name))
     }
 
     /// Consumes a Result value when it is stored/forwarded/passed/matched/returned.
@@ -246,27 +382,55 @@ public struct LilaStrictnessTracker: Sendable {
         suppress: Bool,
         env: LilaTypeEnv
     ) {
-        let key = LilaTypeChecker.VarKey(scopeDepth: scopeDepth, name: name)
-        if unexaminedResults.contains(key) {
-            // Reassigning a mutable Result binding from a self-transform? Even `r = f(r)` passes `r`
-            // as an arg, which already consumed the old `r` before checking RHS / overwrite.
-            // If `r` is still unexamined here, it was overwritten without ever examining the prior Result.
-            emitUnexaminedResultIfNeeded(key: key, level: level, reason: "Result variable '\(name)' overwritten before being examined", suppress: suppress)
-            unexaminedResults.remove(key)
-        }
+        let key = Self.varKey(scopeDepth: scopeDepth, name: name)
+        reportOverwrittenUnexaminedResultIfNeeded(key: key, name: name, level: level, suppress: suppress)
+        // The RHS is evaluated before the store, so forwarding a Result through `r = f(r)`
+        // consumes the old value here even though it is also overwritten.
         if rhsIsVariableTransfer {
             consumeResultValueIfVariable(rhsExpr, env: env)
         }
-        if level == .laborious && Self.isResultType(newType) {
-            if name == "_" {
-                recordUnexaminedResult(
-                    reason: "cannot discard 'Result' with '_'",
-                    level: level,
-                    suppress: suppress
-                )
-            } else {
-                unexaminedResults.insert(key)
-            }
+        beginTrackingAssignedResult(key: key, name: name, newType: newType, level: level, suppress: suppress)
+    }
+
+    /// Reports (once) a Result that is overwritten before any examination. The caller then
+    /// removes the key from `unexaminedResults` and optionally starts tracking the new RHS value.
+    private mutating func reportOverwrittenUnexaminedResultIfNeeded(
+        key: LilaTypeChecker.VarKey,
+        name: String,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        guard unexaminedResults.contains(key) else { return }
+        // Reassigning a mutable Result binding from a self-transform? Even `r = f(r)` passes `r`
+        // as an arg, which already consumed the old `r` before checking RHS / overwrite.
+        // If `r` is still unexamined here, it was overwritten without ever examining the prior Result.
+        emitUnexaminedResultIfNeeded(
+            key: key,
+            level: level,
+            reason: "Result variable '\(name)' overwritten before being examined",
+            suppress: suppress
+        )
+        unexaminedResults.remove(key)
+    }
+
+    /// Starts tracking a newly assigned Result value in `.laborious`; lower levels and
+    /// non-Result types need no follow-up. A `_` target is an explicit discard, not a variable.
+    private mutating func beginTrackingAssignedResult(
+        key: LilaTypeChecker.VarKey,
+        name: String,
+        newType: LilaType,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        guard level == .laborious && Self.isResultType(newType) else { return }
+        if name == "_" {
+            recordUnexaminedResult(
+                reason: "cannot discard 'Result' with '_'",
+                level: level,
+                suppress: suppress
+            )
+        } else {
+            unexaminedResults.insert(key)
         }
     }
 
@@ -275,6 +439,7 @@ public struct LilaStrictnessTracker: Sendable {
         level: LilaStrictnessLevel,
         suppress: Bool
     ) {
+        // Below `.laborious` this rule is `.off`; `discardedResult` owns the warning path.
         guard Self.unexaminedResultSeverity(for: level) == .error else { return }
         recordUnexaminedResult(
             reason: "cannot discard 'Result' into '\(bindingName)'",
@@ -331,6 +496,8 @@ public struct LilaStrictnessTracker: Sendable {
         suppress: Bool
     ) {
         guard !suppress, level == .laborious else { return }
+        // One report per `(scopeDepth, name)` binding lifecycle. The marker is cleared when the
+        // binding leaves scope (or is otherwise finalized) so a re-bound value can report again.
         guard !reportedUnexaminedResults.contains(key) else { return }
         reportedUnexaminedResults.insert(key)
         errors.append(.strictnessUnexaminedResult(reason: reason))
@@ -345,10 +512,12 @@ public struct LilaStrictnessTracker: Sendable {
         if let ret = excludingReturnedExpr {
             consumeResultValueIfVariable(ret, env: env)
         }
-        let candidates = unexaminedResults
-            .filter { $0.scopeDepth >= minScopeDepth }
-            .sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
+        let candidates = Self.orderedKeys(
+            unexaminedResults.filter { $0.scopeDepth >= minScopeDepth }
+        )
         for key in candidates {
+            // Unexamined keys only originate from `.laborious` bindings. Orphaned keys (entry
+            // already finalized) fall back to `.laborious` to preserve that invariant.
             let level = trackedVariables[key]?.level ?? .laborious
             emitUnexaminedResultIfNeeded(
                 key: key,
@@ -369,12 +538,13 @@ public struct LilaStrictnessTracker: Sendable {
         level: LilaStrictnessLevel,
         suppress: Bool
     ) {
+        // A typespec may require `mutating` even when this particular body does not mutate
+        // `self`, so only report when neither condition holds.
         guard !didMutateSelf && !requiresMutatingViaTypespec else { return }
-        let severity = Self.unnecessaryMutabilitySeverity(for: level)
         let target = "\(objectName).\(methodName)"
         let reason = "method is marked 'mutating' but does not mutate 'self'"
         emit(
-            severity: severity,
+            severity: Self.unnecessaryMutabilitySeverity(for: level),
             suppress: suppress,
             warningMessage: { "[unnecessaryMutability] '\(target)': \(reason)" },
             error: { .strictnessUnnecessaryMutability(target: target, reason: reason) }
@@ -384,13 +554,15 @@ public struct LilaStrictnessTracker: Sendable {
     // MARK: - Scope Finalization (`popScope`)
 
     public mutating func finalizeScopes(atOrAbove minDepth: Int, suppress: Bool) {
-        let keysToFinalize = trackedVariables.keys
-            .filter { $0.scopeDepth >= minDepth }
-            .sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
+        let keysToFinalize = Self.orderedKeys(
+            trackedVariables.keys.filter { $0.scopeDepth >= minDepth }
+        )
 
         for key in keysToFinalize {
             guard let entry = trackedVariables.removeValue(forKey: key) else { continue }
             let unexamined = unexaminedResults.remove(key) != nil
+            // Report markers are scoped to one binding lifecycle. Clear the marker as the
+            // binding is finalized so a later binding at the same (depth, name) can report.
             reportedUnexaminedResults.remove(key)
 
             if unexamined {
@@ -402,69 +574,121 @@ public struct LilaStrictnessTracker: Sendable {
                 )
             }
 
-            if key.name.hasPrefix("_") {
-                continue
-            }
-
-            switch entry.kind {
-            case .parameter(let callable):
-                if !entry.wasRead && !entry.wasMutated {
-                    let severity = Self.unusedParameterSeverity(for: entry.level)
-                    emit(
-                        severity: severity,
-                        suppress: suppress,
-                        warningMessage: { "[unusedParameter] Unused parameter '\(key.name)' in '\(callable)'" },
-                        error: { .strictnessUnusedParameter(name: key.name, callable: callable) }
-                    )
-                }
-
-            case .local(let isMutable, let isEntryGlobal):
-                if isEntryGlobal {
-                    if isMutable && !entry.wasMutated {
-                        let severity = Self.unnecessaryMutabilitySeverity(for: entry.level)
-                        let reason = "variable is never mutated; consider 'let'"
-                        emit(
-                            severity: severity,
-                            suppress: suppress,
-                            warningMessage: { "[unnecessaryMutability] '\(key.name)': \(reason)" },
-                            error: { .strictnessUnnecessaryMutability(target: key.name, reason: reason) }
-                        )
-                    }
-                    continue
-                }
-                // If an unexamined Result error was already emitted for this variable in `laborious`,
-                // skip emitting `unusedLocal` on the same binding so diagnostics remain focused.
-                if !entry.wasRead {
-                    if !unexamined {
-                        let severity = Self.unusedLocalSeverity(for: entry.level)
-                        emit(
-                            severity: severity,
-                            suppress: suppress,
-                            warningMessage: { "[unusedLocal] Unused variable '\(key.name)'" },
-                            error: { .strictnessUnusedLocal(name: key.name) }
-                        )
-                    }
-                    // Unused variables do not additionally trigger unnecessaryMutability.
-                    continue
-                }
-
-                if isMutable && !entry.wasMutated {
-                    let severity = Self.unnecessaryMutabilitySeverity(for: entry.level)
-                    let reason = "variable is never mutated; consider 'let'"
-                    emit(
-                        severity: severity,
-                        suppress: suppress,
-                        warningMessage: { "[unnecessaryMutability] '\(key.name)': \(reason)" },
-                        error: { .strictnessUnnecessaryMutability(target: key.name, reason: reason) }
-                    )
-                }
-            }
+            emitScopeExitUsageDiagnostics(
+                key: key,
+                entry: entry,
+                unexamined: unexamined,
+                suppress: suppress
+            )
         }
 
-        // Clean up any leftover unexamined keys at or above minDepth that weren't in trackedVariables.
-        let orphanKeys = unexaminedResults
-            .filter { $0.scopeDepth >= minDepth }
-            .sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
+        finalizeOrphanedUnexaminedResults(atOrAbove: minDepth, suppress: suppress)
+    }
+
+    /// Emits unused-parameter / unused-local / unnecessary-mutability diagnostics for a
+    /// binding whose tracked entry has already been removed from `trackedVariables`.
+    private mutating func emitScopeExitUsageDiagnostics(
+        key: LilaTypeChecker.VarKey,
+        entry: TrackedVariable,
+        unexamined: Bool,
+        suppress: Bool
+    ) {
+        // `_` and `_prefix` are the language's explicit "intentionally ignored" convention.
+        guard !key.name.hasPrefix("_") else { return }
+
+        switch entry.kind {
+        case .parameter(let callable):
+            emitUnusedParameterDiagnosticIfNeeded(
+                key: key,
+                entry: entry,
+                callable: callable,
+                suppress: suppress
+            )
+
+        case .local(let isMutable, let isEntryGlobal):
+            emitLocalUsageDiagnostic(
+                key: key,
+                entry: entry,
+                isMutable: isMutable,
+                isEntryGlobal: isEntryGlobal,
+                unexamined: unexamined,
+                suppress: suppress
+            )
+        }
+    }
+
+    private mutating func emitUnusedParameterDiagnosticIfNeeded(
+        key: LilaTypeChecker.VarKey,
+        entry: TrackedVariable,
+        callable: String,
+        suppress: Bool
+    ) {
+        guard !entry.wasRead && !entry.wasMutated else { return }
+        emit(
+            severity: Self.unusedParameterSeverity(for: entry.level),
+            suppress: suppress,
+            warningMessage: { "[unusedParameter] Unused parameter '\(key.name)' in '\(callable)'" },
+            error: { .strictnessUnusedParameter(name: key.name, callable: callable) }
+        )
+    }
+
+    private mutating func emitLocalUsageDiagnostic(
+        key: LilaTypeChecker.VarKey,
+        entry: TrackedVariable,
+        isMutable: Bool,
+        isEntryGlobal: Bool,
+        unexamined: Bool,
+        suppress: Bool
+    ) {
+        if isEntryGlobal {
+            if isMutable && !entry.wasMutated {
+                emitUnnecessaryMutability(target: key.name, level: entry.level, suppress: suppress)
+            }
+            // Entry globals are never reported as unused locals.
+            return
+        }
+
+        if !entry.wasRead {
+            // If an unexamined Result error was already emitted for this variable in `laborious`,
+            // skip `unusedLocal` on the same binding so diagnostics remain focused.
+            if !unexamined {
+                emit(
+                    severity: Self.unusedLocalSeverity(for: entry.level),
+                    suppress: suppress,
+                    warningMessage: { "[unusedLocal] Unused variable '\(key.name)'" },
+                    error: { .strictnessUnusedLocal(name: key.name) }
+                )
+            }
+            // Unused variables do not additionally trigger unnecessaryMutability.
+            return
+        }
+
+        if isMutable && !entry.wasMutated {
+            emitUnnecessaryMutability(target: key.name, level: entry.level, suppress: suppress)
+        }
+    }
+
+    private mutating func emitUnnecessaryMutability(
+        target: String,
+        level: LilaStrictnessLevel,
+        suppress: Bool
+    ) {
+        let reason = "variable is never mutated; consider 'let'"
+        emit(
+            severity: Self.unnecessaryMutabilitySeverity(for: level),
+            suppress: suppress,
+            warningMessage: { "[unnecessaryMutability] '\(target)': \(reason)" },
+            error: { .strictnessUnnecessaryMutability(target: target, reason: reason) }
+        )
+    }
+
+    /// Defensive cleanup for unexamined keys with no tracked entry (for example a key whose
+    /// entry was finalized in an earlier pass). Such keys can only originate in `.laborious`,
+    /// so `.laborious` is the correct fallback severity.
+    private mutating func finalizeOrphanedUnexaminedResults(atOrAbove minDepth: Int, suppress: Bool) {
+        let orphanKeys = Self.orderedKeys(
+            unexaminedResults.filter { $0.scopeDepth >= minDepth }
+        )
         for key in orphanKeys {
             unexaminedResults.remove(key)
             reportedUnexaminedResults.remove(key)

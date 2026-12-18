@@ -179,13 +179,14 @@ extension LilaTypeChecker {
         case other(context: String)
     }
 
-    enum PointerSourceKind {
+    enum PointerSourceKind: Equatable {
         case ordinaryVar
         case ordinaryLet
         case temporary
         case singleConstPtr
         case singleMutPtr
         case multipleConstPtr
+        case linkPtr(isReadOnly: Bool)
         case syncMutPtr
         case view
         case mut
@@ -282,6 +283,7 @@ extension LilaTypeChecker {
         case mut
         case localMutableView
         case multipleConstPtr
+        case linkPtr
         case syncMutPtr
         case takeSingleConstPtr
         case takeSingleMutPtr
@@ -294,6 +296,7 @@ extension LilaTypeChecker {
             case .view: return .sharedBorrow(isExplicitLocal: true)
             case .mut, .localMutableView: return .exclusiveBorrow
             case .multipleConstPtr, .syncMutPtr: return .persistentShared(isMutable: false)
+            case .linkPtr: return .valueCopy
             case .takeSingleConstPtr, .takeOptionalSinglePtr: return .ownedTransfer(isMutable: false)
             case .takeSingleMutPtr: return .ownedTransfer(isMutable: true)
             case .borrowed: return .sharedBorrow(isExplicitLocal: false)
@@ -318,6 +321,7 @@ extension LilaTypeChecker {
             case .view: return { .pointer(.local(isMutable: false), $0) }
             case .mut: return { .pointer(.local(isMutable: true), $0) }
             case .multipleConstPtr: return { .pointer(.multiple(isMutable: false), $0) }
+            case .linkPtr: return { .pointer(.multiple(isMutable: true), $0) }
             case .syncMutPtr: return { .pointer(.sync(isMutable: true), $0) }
             case .takeSingleConstPtr: return { .pointer(.single(isMutable: false), $0) }
             case .takeSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
@@ -912,6 +916,123 @@ extension LilaTypeChecker {
         return false
     }
 
+    static func containsLinkPtr(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> String? {
+        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
+        return walker.search(type) { current, info in
+            switch current {
+            case .pointer(let kind, let inner):
+                return kind.isLink ? .stop(current.descriptionName) : .descend([inner])
+            case .buffer(let elem), .localComposite(let elem):
+                return .descend([elem])
+            case .invocation(let ret, _, _), .threadHandle(let ret):
+                return .descend([ret])
+            case .function(let params, let ret, _, _):
+                return .descend(params + [ret])
+            case .custom, .generic:
+                if case .activeTypeParam = info { return .skip }
+                var children: [LilaType] = []
+                if case .generic(_, let args) = current {
+                    children.append(contentsOf: args)
+                }
+                switch info {
+                case .activeTypeParam, .none:
+                    break
+                case .alias(let aliasT):
+                    children.append(aliasT)
+                case .newtype(_, let baseRuntimeType):
+                    children.append(baseRuntimeType)
+                case .nominal(let flags, let fieldTypes):
+                    if !flags.isSynchronized && !flags.isIsolated {
+                        children.append(contentsOf: fieldTypes)
+                    }
+                }
+                return .descend(children)
+            default:
+                return .skip
+            }
+        }
+    }
+
+    static func isIdentityComparableLinkType(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        var visited = Set<LilaType>()
+        var current = type
+        while visited.insert(current).inserted {
+            switch current {
+            case .custom(let name):
+                if let aliasT = env.lookupTypeAlias(name) {
+                    current = aliasT
+                    continue
+                }
+                if let nt = env.lookupNewtype(name) {
+                    current = nt.baseRuntimeType
+                    continue
+                }
+                return false
+            case .pointer(.multiple(isMutable: true), _):
+                return true
+            case .pointer(.local(isMutable: false), let inner):
+                current = inner
+            case .generic("Optional", let args) where args.count == 1:
+                current = args[0]
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    static func containsNonComparableLinkType(
+        _ type: LilaType,
+        env: LilaTypeEnv,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:]
+    ) -> Bool {
+        if isIdentityComparableLinkType(type, env: env) {
+            return false
+        }
+        return containsLinkPtr(type, env: env, activeTypeParams: activeTypeParams) != nil
+    }
+
+    static func validateLinkPtrPointee(
+        pointee: LilaType,
+        pointerType: LilaType,
+        ctx: CheckContext
+    ) throws {
+        if case .pointer = pointee {
+            throw LilaCompileError.pointerError(
+                "pointer-to-pointer types ('\(pointerType.descriptionName)') are not permitted"
+            )
+        }
+        if isSynchronizedObjectType(pointee, env: ctx.program.env) {
+            throw LilaCompileError.pointerError(
+                "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') cannot wrap synchronized object '\(pointee.descriptionName)'"
+            )
+        }
+        if let syncHit = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            throw LilaCompileError.pointerError(
+                "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') cannot contain synchronized pointer '\(syncHit)'"
+            )
+        }
+        if containsIsolatedObject(pointee, env: ctx.program.env) {
+            throw LilaCompileError.isolationError(
+                "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') cannot contain nested 'isolated object'"
+            )
+        }
+        if !satisfiesNoDeinit(
+            pointee,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) {
+            throw LilaCompileError.pointerError(
+                "'\(pointerType.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') requires '\(pointee.descriptionName): NoDeinit'"
+            )
+        }
+    }
+
     static func containsSyncPtr(
         _ type: LilaType,
         env: LilaTypeEnv,
@@ -1052,7 +1173,9 @@ extension LilaTypeChecker {
                     )
                 }
                 if case .multiple(isMutable: true) = kind {
-                    throw LilaCompileError.pointerError("'multiple mut ptr' is not permitted")
+                    throw LilaCompileError.pointerError(
+                        "'take' is not allowed on '\(type.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)')"
+                    )
                 }
                 if case .sync(isMutable: false) = kind {
                     throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
@@ -1083,13 +1206,18 @@ extension LilaTypeChecker {
         switch type {
         case .pointer(let kind, let pointee):
             if case .multiple(isMutable: true) = kind {
-                throw LilaCompileError.pointerError("'multiple mut ptr' is not permitted")
+                guard ctx.callable.allowLinkInCurrentTypeDecl else {
+                    throw LilaCompileError.pointerError(
+                        "'\(type.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)') is only permitted inside an 'isolated object'"
+                    )
+                }
+                try validateLinkPtrPointee(pointee: pointee, pointerType: type, ctx: ctx)
             }
             if case .sync(isMutable: false) = kind {
                 throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
             }
             if case .pointer(let innerKind, _) = pointee {
-                let allowedNested = kind.isLocal && (innerKind.isSingle || innerKind == .multiple(isMutable: false))
+                let allowedNested = kind.isLocal && (innerKind.isSingle || innerKind.isMultiple)
                 if !allowedNested {
                     throw LilaCompileError.pointerError(
                         "pointer-to-pointer types ('\(type.descriptionName)') are not permitted"
@@ -1421,21 +1549,26 @@ extension LilaTypeChecker {
         _ type: LilaType,
         objectName: String,
         fieldName: String,
+        isIsolatedObject: Bool = false,
         ctx: CheckContext
     ) throws {
-        if let offending = containsDisallowedIsolatedFieldPtr(type, ctx: ctx) {
+        if let offending = containsDisallowedIsolatedFieldPtr(type, allowLink: isIsolatedObject, ctx: ctx) {
             throw LilaCompileError.isolationError(
                 "Field '\(objectName).\(fieldName)' cannot be 'isolated' because it reaches '\(offending)'."
             )
         }
     }
 
-    static func containsDisallowedIsolatedFieldPtr(_ type: LilaType, ctx: CheckContext) -> String? {
+    static func containsDisallowedIsolatedFieldPtr(
+        _ type: LilaType,
+        allowLink: Bool = false,
+        ctx: CheckContext
+    ) -> String? {
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
-                if kind == .multiple(isMutable: true) || kind.isSync {
+                if kind.isSync || (kind == .multiple(isMutable: true) && !allowLink) {
                     return .stop(current.descriptionName)
                 }
                 if case .local = kind {

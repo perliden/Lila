@@ -245,8 +245,16 @@ final class LilaStep6Tests: XCTestCase {
     }
 
     func testAnonymousFunctionNotSupported() async throws {
+        // Standalone closures without effect annotations now default to Outside and run cleanly.
+        try await assertEqualAsync(try await run("""
+        fn main() {
+            let f := fn(a: Int) -> Int { return a + 1 }
+            println(f(4))
+        }
+        """), "5\n")
+        // Omitting parameter type on standalone closure is rejected.
         await assertThrowsAsync(try await run("""
-        fn main() { var f := fn(a: Int) -> Int { return a } }
+        fn main() { var f := fn(a) -> Int { return a } }
         """))
     }
 

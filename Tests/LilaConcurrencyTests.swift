@@ -304,12 +304,13 @@ final class LilaConcurrencyTests: XCTestCase {
         @pure fn add(a: Int, b: Int) -> Int { return a + b }
         @pure fn square(n: Int) -> Int { return n * n }
 
-        fn forwardExec<R>(take comptime job: single const ptr Invocation<R>) -> R {
+        @sideEffects(none)
+        fn forwardExec<R>(take comptime job: single const ptr @pure Invocation<R>) -> R {
             return execute(take job)
         }
 
         @sideEffects(IO.Console)
-        fn logAndExec<R>(take comptime job: single const ptr Invocation<R>) -> R {
+        fn logAndExec<R>(take comptime job: single const ptr @pure Invocation<R>) -> R {
             comptime {
                 let args := reflect.args(job)
                 let retName := reflect.returnType(job).name()
@@ -551,12 +552,12 @@ final class LilaConcurrencyTests: XCTestCase {
     func testLiThreadTransferabilityAndEffectRejections() async throws {
         let stateRejected = """
         var counter := 0
-        @sideEffects(State) fn bump() { counter := counter + 1 }
+        @sideEffects(Globals) fn bump() { counter := counter + 1 }
         fn main() {
             let _ := std.threads.launch(invocation bump())
         }
         """
-        await assertCompileError(stateRejected)
+        await assertCompileError(stateRejected, containing: "Globals")
 
         let localRejected = """
         struct Box { val: Int }
@@ -879,13 +880,13 @@ final class LilaConcurrencyTests: XCTestCase {
         fn ioCaller() -> String {
             comptime {
                 let effs := reflect.callerSideEffects()
-                if effs.count() != 1 or effs[0] != "IO" {
+                if effs.count() != 1 or effs[0] != ReflectSideEffect.IO {
                     compileError("expected IO in callerSideEffects")
                 }
-                if not reflect.callerPermitsSideEffect("IO.Console") {
+                if not reflect.callerPermitsSideEffect(ReflectSideEffect.IOConsole) {
                     compileError("expected IO to permit IO.Console")
                 }
-                if reflect.callerPermitsSideEffect("Time") {
+                if reflect.callerPermitsSideEffect(ReflectSideEffect.Time) {
                     compileError("expected IO not to permit Time")
                 }
             }

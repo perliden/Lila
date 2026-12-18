@@ -3,22 +3,30 @@ module std.collections
 open std.ranges { Range, ClosedRange }
 
 public typespec Contiguous<T> = object {
+    @pure
     fn count() -> Int
     @lifetime(self)
+    @pure
     fn asSlice() -> local Slice<T>
     @lifetime(self)
+    @pure
     fn at(index: Int) -> view T
     @lifetime(self)
+    @pure
     fn splitAt(mid: Int) -> local SlicePair<T>
 }
 
 public typespec MutContiguous<T> = Contiguous<T> & object {
     @lifetime(mut self)
+    @sideEffects(none)
     mutating fn asMutSlice() -> local MutSlice<T>
     @lifetime(mut self)
+    @sideEffects(none)
     mutating fn atMut(index: Int) -> mut T
+    @sideEffects(none)
     mutating fn swap(i: Int, j: Int)
     @lifetime(mut self)
+    @sideEffects(none)
     mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>
 }
 
@@ -32,6 +40,7 @@ public local struct MutSlicePair<T> {
     right: local MutSlice<T>
 }
 
+@sideEffects(none)
 public local object Slice<T> implements Contiguous<T> {
     isolated let buf: view __Buffer<T>
     isolated let offset: Int
@@ -153,6 +162,7 @@ public local object Slice<T> implements Contiguous<T> {
     }
 }
 
+@sideEffects(none)
 public local object MutSlice<T> implements MutContiguous<T> {
     isolated let buf: mut __Buffer<T>
     isolated let offset: Int

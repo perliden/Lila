@@ -256,6 +256,7 @@ extension LilaTypeChecker {
                 name: m.name,
                 params: subParams,
                 returnType: subRet,
+                isSingleExprBody: m.isSingleExprBody,
                 body: subBody,
                 whereDecls: subWhere
             )
@@ -273,6 +274,7 @@ extension LilaTypeChecker {
                 op: op.op,
                 params: subParams,
                 returnType: subRet,
+                isSingleExprBody: op.isSingleExprBody,
                 body: subBody,
                 whereDecls: subWhere
             )
@@ -362,7 +364,7 @@ extension LilaTypeChecker {
         case .returnStmt(let expr):
             return .returnStmt(try expr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
 
-        case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let body, let whereDecls):
+        case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let isSingleExprBody, let body, let whereDecls):
             let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
             let subParams = try params.map {
                 LilaParam(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: selfType, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
@@ -378,6 +380,7 @@ extension LilaTypeChecker {
                 typeParams: subTypeParams,
                 params: subParams,
                 returnType: subRet,
+                isSingleExprBody: isSingleExprBody,
                 body: subBody,
                 whereDecls: subWhere
             )

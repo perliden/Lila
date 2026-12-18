@@ -23,7 +23,7 @@ enum LilaLexicon {
     /// Contextual keywords valid as value/parameter/field/method identifiers,
     /// but disallowed as user-defined type names (`struct view`, `alias const`, etc.).
     static let contextualTypeKeywords: Set<String> = [
-        "take", "view", "const", "sync",
+        "take", "view", "const", "sync", "link",
     ]
 
     static let blockOpen: Character = "{"
@@ -975,6 +975,7 @@ struct AnnotationListParser: Parser {
     func parse(_ input: inout Substring) throws -> LilaAnnotations {
         let firstPos = input
         var sideEffects: LilaEffectSet? = nil
+        var rawSideEffectTokens: [LilaEffect]? = nil
         var isPure = false
         var lifetime: [LilaLifetimeSource]? = nil
         var rawNames: [String] = []
@@ -1023,26 +1024,39 @@ struct AnnotationListParser: Parser {
                 }
 
                 var sawNone = false
-                var effects = Set<LilaEffect>()
+                var rawTokens: [LilaEffect] = []
                 while true {
                     try Spaces(includesLineBreaks: true).parse(&cursor)
                     let itemPos = cursor
                     let head = try Name(role: "side-effect category").parse(&cursor)
-                    var fullName = head
+                    var segments = [head]
                     var dotProbe = cursor
-                    try Spaces(includesLineBreaks: false).parse(&dotProbe)
-                    if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
-                        dotProbe = dotProbe.dropFirst()
+                    while true {
                         try Spaces(includesLineBreaks: false).parse(&dotProbe)
-                        let sub = try Name(role: "side-effect subcategory").parse(&dotProbe)
-                        fullName += ".\(sub)"
-                        cursor = dotProbe
+                        if dotProbe.first == "." && !dotProbe.hasPrefix("..") {
+                            dotProbe = dotProbe.dropFirst()
+                            try Spaces(includesLineBreaks: false).parse(&dotProbe)
+                            let sub = try Name(role: "side-effect subcategory").parse(&dotProbe)
+                            segments.append(sub)
+                            cursor = dotProbe
+                        } else {
+                            break
+                        }
+                    }
+                    let fullName = segments.joined(separator: ".")
+
+                    if segments.first == "Outside" && segments.count > 1 {
+                        let childName = segments.dropFirst().joined(separator: ".")
+                        throw LilaSyntaxError("write '\(childName)' directly without the 'Outside.' prefix", at: itemPos)
+                    }
+                    if fullName == "State" || fullName == "State.Read" || fullName == "State.Write" {
+                        throw LilaSyntaxError("'State' side effect was renamed to 'Globals'; use 'Globals', 'Globals.Read', or 'Globals.Write'", at: itemPos)
                     }
 
                     if fullName == "none" {
                         sawNone = true
                     } else if let effect = LilaEffect(sourceName: fullName) {
-                        effects.insert(effect)
+                        rawTokens.append(effect)
                     } else {
                         throw LilaSyntaxError("unknown side-effect category '\(fullName)'", at: itemPos)
                     }
@@ -1062,10 +1076,11 @@ struct AnnotationListParser: Parser {
                     }
                 }
 
-                guard !(sawNone && !effects.isEmpty) else {
+                guard !(sawNone && !rawTokens.isEmpty) else {
                     throw LilaSyntaxError("'none' cannot be combined with other side-effect categories", at: annPos)
                 }
-                sideEffects = sawNone ? .none : LilaEffectSet(effects: effects)
+                sideEffects = sawNone ? .none : LilaEffectSet(effects: rawTokens)
+                rawSideEffectTokens = sawNone ? [] : rawTokens
                 rawNames.append("sideEffects")
                 input = cursor
 
@@ -1155,17 +1170,23 @@ struct AnnotationListParser: Parser {
         }
 
         if isPure, let explicit = sideEffects, !explicit.isEmpty {
-            throw LilaSyntaxError("'@pure' cannot be combined with non-empty '@sideEffects(\(explicit.description))'", at: firstPos)
+            throw LilaSyntaxError("'@pure' cannot be combined with non-empty '@sideEffects(\(explicit.canonicalString))'", at: firstPos)
         }
 
-        return LilaAnnotations(sideEffects: sideEffects, isPure: isPure, lifetime: lifetime, rawNames: rawNames)
+        return LilaAnnotations(
+            sideEffects: sideEffects,
+            rawSideEffectTokens: rawSideEffectTokens,
+            isPure: isPure,
+            lifetime: lifetime,
+            rawNames: rawNames
+        )
     }
 }
 
 /// Parses concrete, generic, pointer, `Self`, and associated type projections (`T.Element`, `Box<Int>.Element`).
 struct TypeAnnotation: Parser {
     static let pointerModifierWords: Set<String> = [
-        "local", "single", "multiple", "sync", "const", "mut", "view", "isolated", "ptr"
+        "local", "single", "multiple", "sync", "const", "mut", "view", "link", "isolated", "ptr"
     ]
 
     private static func isFunctionTypeAfterParen(_ input: Substring) -> Bool {
@@ -1260,7 +1281,7 @@ struct TypeAnnotation: Parser {
                 input = probe
                 return .invocation(
                     returnType: args[0],
-                    effects: annotations.effectiveEffects(default: .none),
+                    effects: annotations.effectiveEffects(default: .outside),
                     isPure: annotations.isPure
                 )
             }
@@ -1270,7 +1291,7 @@ struct TypeAnnotation: Parser {
             return try parseFunctionType(&input, annotations: .empty)
         }
         if let (firstWord, _) = LilaLexicon.peekWord(input), Self.pointerModifierWords.contains(String(firstWord)) {
-            if (firstWord == "view" || firstWord == "mut"),
+            if (firstWord == "view" || firstWord == "mut" || firstWord == "link"),
                LilaLexicon.matchContextualKeyword(
                    String(firstWord),
                    in: &input,
@@ -1282,12 +1303,30 @@ struct TypeAnnotation: Parser {
                         at: input
                     )
                 }
-                let isMut = (firstWord == "mut")
+                if firstWord == "link", let (secondWord, _) = LilaLexicon.peekWord(input), secondWord == "ptr" {
+                    throw LilaSyntaxError(
+                        "'link ptr' is not allowed; write 'link T' (or 'multiple mut ptr T')",
+                        at: input
+                    )
+                }
+                let ptrKind: LilaPointerKind = {
+                    switch firstWord {
+                    case "link": return .multiple(isMutable: true)
+                    case "mut": return .local(isMutable: true)
+                    default: return .local(isMutable: false)
+                    }
+                }()
                 if input.first == "(" {
                     if Self.isFunctionTypeAfterParen(input) {
-                        if isMut {
+                        if firstWord == "mut" {
                             throw LilaSyntaxError(
                                 "'mut' cannot be applied to a local closure type; use 'view (...) -> R'",
+                                at: input
+                            )
+                        }
+                        if firstWord == "link" {
+                            throw LilaSyntaxError(
+                                "'link' cannot be applied to a function type",
                                 at: input
                             )
                         }
@@ -1299,10 +1338,10 @@ struct TypeAnnotation: Parser {
                     let inner = try TypeAnnotation().parse(&input)
                     try Spaces(includesLineBreaks: true).parse(&input)
                     try Symbol(")").parse(&input)
-                    return .pointer(.local(isMutable: isMut), inner)
+                    return .pointer(ptrKind, inner)
                 }
                 let pointee = try TypeAnnotation().parse(&input)
-                return .pointer(.local(isMutable: isMut), pointee)
+                return .pointer(ptrKind, pointee)
             }
 
             var scan = input
@@ -1350,7 +1389,7 @@ struct TypeAnnotation: Parser {
             }
             input = probe
             current = (baseName == "Invocation")
-                ? .invocation(returnType: args[0], effects: .none, isPure: false)
+                ? .invocation(returnType: args[0], effects: .outside, isPure: false)
                 : .threadHandle(returnType: args[0])
             hasSeenGenericArgs = true
         } else if probe.first == "<" {
@@ -1437,7 +1476,7 @@ extension TypeAnnotation {
         return .function(
             params: params,
             returnType: returnType,
-            effects: annotations.effectiveEffects(default: .none),
+            effects: annotations.effectiveEffects(default: .outside),
             isPure: annotations.isPure
         )
     }

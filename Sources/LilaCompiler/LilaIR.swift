@@ -550,6 +550,8 @@ public enum IRInst: Equatable, Sendable {
     case dropIfLive(src: IRReg, flag: IRReg)
     case pushDropGuard(reg: IRReg)
     case popDropGuard(count: Int)
+    case pushRegion(obj: IRReg)
+    case popRegion
 
     // Calls, IO, Monitors & Intrinsics
     case callDirect(dst: IRReg, funcID: IRFuncID, args: [IRReg])
@@ -614,6 +616,7 @@ public struct IRFunction: Equatable, Sendable {
     public let annotations: LilaAnnotations
     public let captureCount: Int
     public let isSynchronizedMethod: Bool
+    public let isIsolatedObjectMethod: Bool
     public let isComptimeOnly: Bool
     public var paramRegs: [IRReg]
     public var locals: [IRLocal]
@@ -631,6 +634,7 @@ public struct IRFunction: Equatable, Sendable {
         annotations: LilaAnnotations = .empty,
         captureCount: Int = 0,
         isSynchronizedMethod: Bool = false,
+        isIsolatedObjectMethod: Bool = false,
         isComptimeOnly: Bool = false,
         paramRegs: [IRReg] = [],
         locals: [IRLocal] = [],
@@ -647,6 +651,7 @@ public struct IRFunction: Equatable, Sendable {
         self.annotations = annotations
         self.captureCount = captureCount
         self.isSynchronizedMethod = isSynchronizedMethod
+        self.isIsolatedObjectMethod = isIsolatedObjectMethod
         self.isComptimeOnly = isComptimeOnly
         self.paramRegs = paramRegs
         self.locals = locals
@@ -1075,6 +1080,10 @@ extension IRInst {
             return "push_drop_guard %r\(reg)"
         case .popDropGuard(let count):
             return "pop_drop_guard #\(count)"
+        case .pushRegion(let obj):
+            return "push_region %r\(obj)"
+        case .popRegion:
+            return "pop_region"
         case .callDirect(let dst, let funcID, let args):
             let fnName = funcID < module.functions.count ? module.functions[funcID].name : "fn#\(funcID)"
             return "%r\(dst) = call @\(fnName) (#\(funcID))(\(regs(args)))"

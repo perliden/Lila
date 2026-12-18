@@ -107,7 +107,7 @@ final class LilaPhase4ArchitectureTests: XCTestCase {
         )
         raw.structOrder = ["RawLocal"]
         raw.funcs["rawCmp"] = LilaTypeChecker.RawFuncDecl(
-            annotations: .empty, isComptime: false, typeParams: [], params: [], returnType: .bool, body: [], whereDecls: []
+            annotations: .empty, isComptime: false, typeParams: [], params: [], returnType: .bool, isSingleExprBody: false, body: [], whereDecls: []
         )
         raw.funcOrder = ["rawCmp"]
 

@@ -462,7 +462,7 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
             return false
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn xorHitFalse() -> Bool {
             evalCount := evalCount + 10
             return false

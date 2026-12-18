@@ -810,7 +810,7 @@ extension FunctionLowerer {
             params: lowerer.lowerParams(params),
             returnType: returnType,
             returnIRType: lowerer.module.lowerType(returnType),
-            effects: annotations.effectiveEffects(default: .none),
+            effects: annotations.effectiveEffects(default: .outside),
             isPure: annotations.isPure,
             annotations: annotations,
             captureCount: captures.count,
@@ -958,8 +958,10 @@ extension FunctionLowerer {
             resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.variantInfo)]))
         case "params", "args":
             resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.paramInfo)]))
-        case "getFuncSideEffects", "getObjSideEffects", "annotations", "sideEffects", "callerSideEffects":
+        case "annotations":
             resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.string]))
+        case "getFuncSideEffects", "getObjSideEffects", "sideEffects", "callerSideEffects":
+            resType = lowerer.module.lowerType(.generic(name: LilaStdlibNames.array, args: [.custom("ReflectSideEffect")]))
         default:
             // Intentional fallback to `.any` for extensible comptime reflection queries.
             resType = .any
@@ -1122,6 +1124,29 @@ extension FunctionLowerer {
         args: [LoweredCallArg],
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
+        if obj.isIsolated && obj.fields.contains(where: { $0.defaultFunc != nil }) {
+            let uninitRegs = obj.fields.map { _ in emitConst(.uninitialized, type: .any) }
+            let objReg = allocReg(type: objIRType)
+            emit(.constructObject(dst: objReg, typeID: oid, fields: uninitRegs))
+            let selfRef = allocReg(type: .ref(objIRType))
+            emit(.refLocal(dst: selfRef, target: objReg))
+            emit(.pushRegion(obj: objReg))
+            for (idx, f) in obj.fields.enumerated() {
+                if let defFn = f.defaultFunc {
+                    let valReg = allocReg(type: f.irType)
+                    emit(.callDirect(dst: valReg, funcID: defFn, args: []))
+                    let fRef = allocReg(type: .ref(f.irType))
+                    emit(.refField(dst: fRef, baseRef: selfRef, fieldIndex: idx, autoDerefPointer: false))
+                    emit(.storeRef(ref: fRef, src: valReg, dropOld: false))
+                }
+            }
+            emit(.popRegion)
+            let argRegs = try lowerCallArgs(args, paramTypes: obj.initParams.map(\.type))
+            let dummyRet = allocReg(type: .void)
+            emit(.callDirect(dst: dummyRet, funcID: initFuncID, args: [selfRef] + argRegs))
+            if recordIfTemp && obj.needsDrop { recordTemp(objReg, needsDrop: true) }
+            return (objReg, objIRType)
+        }
         var initFieldRegs: [IRReg] = []
         initFieldRegs.reserveCapacity(obj.fields.count)
         for f in obj.fields {

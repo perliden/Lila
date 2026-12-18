@@ -309,7 +309,9 @@ final class LilaClosureTests: XCTestCase {
 
     func testNestedNonCapturingFunctionWarningByStrictness() async throws {
         let source = """
+        @pure
         fn outer(x: Int) -> Int {
+            @pure
             fn nested(n: Int) -> Int = n + 1
             return nested(x)
         }
@@ -333,10 +335,12 @@ final class LilaClosureTests: XCTestCase {
 
         // No warning when placed in a function-level `where` clause
         let whereSource = """
+        @pure
         fn outer(x: Int) -> Int {
             return nested(x)
         }
         where
+            @pure
             fn nested(n: Int) -> Int = n + 1
 
         fn main() {
@@ -532,18 +536,15 @@ final class LilaClosureTests: XCTestCase {
         }
     }
 
-    func testEffectViolationsStandaloneRulesAndInvocationRejection() async {
-        // Standalone closure missing effect annotation
-        let noEffectSrc = """
+    func testEffectViolationsStandaloneRulesAndInvocationRejection() async throws {
+        // Standalone unannotated closure defaults to Outside (allowed)
+        let unannotatedOk = """
         fn main() {
             let f := fn (x: Int) -> Int = x + 1
+            println(f(5))
         }
         """
-        await assertCompileFails(noEffectSrc) { err in
-            guard case LilaCompileError.closureError = err else {
-                return XCTFail("Expected closureError, got \(err)")
-            }
-        }
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: unannotatedOk), "6\n")
 
         // Standalone single-expr closure missing `-> ReturnType`
         let noRetSrc = """
@@ -557,18 +558,29 @@ final class LilaClosureTests: XCTestCase {
             }
         }
 
-        // `@sideEffects(IO.Console)` disallowed in v1 closures
-        let ioSrc = """
+        // `@sideEffects(IO.Console)` is allowed on v1 closures; `@sideEffects(Globals)` / `Globals.Read` / `Globals.Write` are disallowed
+        let ioOkSrc = """
         @sideEffects(IO.Console)
         fn main() {
             let f := @sideEffects(IO.Console) fn () {
                 println(1)
             }
+            f()
         }
         """
-        await assertCompileFails(ioSrc) { err in
-            guard case LilaCompileError.closureError = err else {
-                return XCTFail("Expected closureError for IO annotation on closure, got \(err)")
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: ioOkSrc), "1\n")
+
+        for globalsEff in ["Globals", "Globals.Read", "Globals.Write"] {
+            let globalsSrc = """
+            var g: Int := 0
+            fn main() {
+                let f := @sideEffects(\(globalsEff)) fn () -> Int = 1
+            }
+            """
+            await assertCompileFails(globalsSrc) { err in
+                guard case LilaCompileError.closureError = err else {
+                    return XCTFail("Expected closureError for \(globalsEff) annotation on closure, got \(err)")
+                }
             }
         }
 
@@ -652,6 +664,29 @@ final class LilaClosureTests: XCTestCase {
         await assertCompileFails(localEscapeSrc) { err in
             guard case LilaCompileError.pointerError = err else {
                 return XCTFail("Expected pointerError for view closure passed by value, got \(err)")
+            }
+        }
+
+        // Unannotated local closure inside `withSlice` can perform `println(...)` under Outside default
+        let withSlicePrintSrc = """
+        fn main() {
+            let nums := [1, 2, 3]
+            nums.withSlice(0, 2, fn (s) {
+                println(s.count())
+            })
+        }
+        """
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: withSlicePrintSrc), "2\n")
+
+        // `@pure` function cannot call unannotated helper (now defaults to Outside)
+        let pureCallsUnannotatedSrc = """
+        fn helper(x: Int) -> Int = x + 1
+        @pure fn f(x: Int) -> Int = helper(x)
+        fn main() {}
+        """
+        await assertCompileFails(pureCallsUnannotatedSrc) { err in
+            guard case LilaCompileError.pureViolation = err else {
+                return XCTFail("Expected pureViolation when @pure calls unannotated helper, got \(err)")
             }
         }
     }

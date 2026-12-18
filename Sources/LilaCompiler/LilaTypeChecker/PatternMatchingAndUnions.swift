@@ -314,6 +314,12 @@ extension LilaTypeChecker {
                     actual: explicit.count
                 )
             }
+            if !ctx.callable.isInsideIsolatedObject,
+               unionDef.isIsolatedWhereType || variant.fields.contains(where: { containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
+                throw LilaCompileError.isolationError(
+                    "cannot construct 'link'-bearing union '\(unionDef.name)' outside an 'isolated object'"
+                )
+            }
             var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
             var argPaths: [(path: AccessPath?, isExclusive: Bool)] = []
             var argProvenances: [TwoComponentProvenance] = []
@@ -376,6 +382,12 @@ extension LilaTypeChecker {
         let typeArgs = unionDef.typeParams.map { bindings[$0.name]! }
         try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
         let instantiatedType = LilaType.generic(name: unionDef.name, args: typeArgs)
+        if !ctx.callable.isInsideIsolatedObject,
+           unionDef.isIsolatedWhereType || containsLinkPtr(instantiatedType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil {
+            throw LilaCompileError.isolationError(
+                "cannot construct 'link'-bearing union '\(unionDef.name)' outside an 'isolated object'"
+            )
+        }
         try verifyTypeArgsAgainstParams(
             name: unionDef.name,
             typeParams: unionDef.typeParams,
@@ -465,12 +477,33 @@ extension LilaTypeChecker {
         )
     }
 
+    private static func findBorrowScrutineeRoot(
+        for expr: LilaExpr,
+        subjectType: LilaType,
+        ctx: CheckContext
+    ) -> (path: AccessPath?, isMutable: Bool)? {
+        if let pk = subjectType.pointerKind, pk.isLocal {
+            return (resolveAccessPath(for: expr, ctx: ctx), pk.isMutable)
+        }
+        var curr = expr
+        while case .memberAccess(let base, _) = curr {
+            var probe = ctx
+            if let (_, baseT) = try? checkExpr(base, expectedType: nil, ctx: &probe),
+               let pk = baseT.pointerKind, pk.isLocal {
+                return (resolveAccessPath(for: base, ctx: ctx), pk.isMutable)
+            }
+            curr = base
+        }
+        return nil
+    }
+
     static func prepareMatchArmBindings(
         bindings: [(name: String, type: LilaType, isMutable: Bool)],
         subjectExpr: LilaExpr,
         subjectType: LilaType,
         subjectIso: IsolationOrigin?,
         subjectProvenance: TwoComponentProvenance,
+        subjectDerivedThroughLink: Bool = false,
         effectiveSubjectType: LilaType,
         hasGuard: Bool,
         armScopeIdx: Int,
@@ -503,14 +536,32 @@ extension LilaTypeChecker {
         let anyNonCopyableBinding = bindings.contains(where: { isNonCopyable($0.type, ctx: ctx) })
         let anyLocalBinding = bindings.contains(where: { containsLocalType($0.type, ctx: ctx) })
 
+        let borrowRoot = findBorrowScrutineeRoot(for: subjectExpr, subjectType: subjectType, ctx: ctx)
+        let isThroughBorrow = (borrowRoot != nil)
+        let anyLinkBinding = bindings.contains(where: {
+            containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+        })
+        let isReadOnlyLinkContext = (ctx.callable.selfMode == .readOnly)
+            || (ctx.callable.selfMode == nil && subjectDerivedThroughLink)
+        let isThroughReadOnlySelfOrLink = isReadOnlyLinkContext && (
+            subjectType.pointerKind?.isLink == true
+            || pathTraversesLinkPtr(subjectExpr, ctx: ctx) != nil
+            || isPathRootedAtIsolatedSelfField(subjectExpr, ctx: ctx)
+            || subjectDerivedThroughLink
+        )
+        let isReadOnlyLinkMatch = !isTakeScrutinee && anyLinkBinding && (
+            isThroughBorrow || isThroughReadOnlySelfOrLink || isReadOnlyViewScrutinee
+        )
+
         let isPointerScrutinee = subjectType.isPointer
         let isConsumingMatch = anyOwnershipOrDeinit && (!isAddressable || isTakeScrutinee) && !isPointerScrutinee
         let isReadOnlyBorrowMatch: Bool = {
+            if isReadOnlyLinkMatch { return true }
             if anyOwnershipOrDeinit && (isAddressable || isPointerScrutinee) && !isTakeScrutinee { return true }
             if isReadOnlyViewScrutinee && (anyBorrowOnlyMutable || anyNonCopyableBinding) { return true }
             return false
         }()
-        let isExclusiveReborrowMatch = !anyOwnershipOrDeinit && !isReadOnlyViewScrutinee && anyBorrowOnlyMutable
+        let isExclusiveReborrowMatch = !anyOwnershipOrDeinit && !isReadOnlyViewScrutinee && !isReadOnlyLinkMatch && anyBorrowOnlyMutable
 
         if isConsumingMatch, let origin = subjectIso,
            bindings.contains(where: { !isCopyableAndPointerFree($0.type, ctx: ctx) }) {
@@ -525,7 +576,7 @@ extension LilaTypeChecker {
         }
 
         for (bName, bType, bIsMutable) in bindings where bIsMutable {
-            if isReadOnlyViewScrutinee {
+            if isReadOnlyViewScrutinee || isReadOnlyLinkMatch {
                 throw LilaCompileError.pointerError(
                     "cannot bind mutable 'var' pattern '\(bName)' when matching read-only '\(subjectType.descriptionName)'"
                 )
@@ -550,7 +601,15 @@ extension LilaTypeChecker {
             return .read
         }()
 
-        let subjPath = isAddressable ? resolveAccessPath(for: subjectExpr, ctx: ctx) : nil
+        let subjPath: AccessPath? = {
+            if isReadOnlyLinkMatch {
+                if let bRoot = borrowRoot {
+                    return bRoot.path
+                }
+                return AccessPath(rootScopeDepth: -1, rootName: "self", fields: [])
+            }
+            return isAddressable ? resolveAccessPath(for: subjectExpr, ctx: ctx) : nil
+        }()
         if let subjPath, !bindings.isEmpty, (isReadOnlyBorrowMatch || isExclusiveReborrowMatch || anyLocalBinding) {
             try checkBorrowLocks(accessing: subjPath, through: subjectExpr, isWrite: armLockMode == .exclusive, ctx: ctx)
         }
@@ -560,11 +619,15 @@ extension LilaTypeChecker {
                   (isReadOnlyBorrowMatch || isExclusiveReborrowMatch || anyLocalBinding || isConsumingMatch) else {
                 return .empty
             }
+            let useCursor = anyBorrowOnlyMutable
+                || isExclusiveReborrowMatch
+                || !subjectProvenance.inherited.isEmpty
+                || (isReadOnlyLinkMatch && borrowRoot?.isMutable == true)
             return makeArmProvenance(
                 from: subjectProvenance,
                 subjectPath: subjPath,
                 lockMode: armLockMode,
-                addSubjectAsCursorLock: anyBorrowOnlyMutable || isExclusiveReborrowMatch || !subjectProvenance.inherited.isEmpty
+                addSubjectAsCursorLock: useCursor
             )
         }()
 
@@ -580,7 +643,19 @@ extension LilaTypeChecker {
             let bindType: LilaType
             let bindIso: IsolationOrigin?
             let isBorrowed: Bool
-            if isReadOnlyBorrowMatch && (isNonCopyable(bType, ctx: ctx) || containsMutableLocal(bType, ctx: ctx)) {
+            let bHasLink = containsLinkPtr(bType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+            if isReadOnlyLinkMatch && bHasLink {
+                if case .pointer(.multiple(isMutable: true), let linkPointee) = bType {
+                    bindType = .pointer(.local(isMutable: false), linkPointee)
+                } else if case .pointer(.local(isMutable: true), let pt) = bType {
+                    bindType = .pointer(.local(isMutable: false), pt)
+                } else {
+                    bindType = .pointer(.local(isMutable: false), bType)
+                }
+                bindIso = subjectIso
+                isBorrowed = true
+                borrowedMap[bName] = bindType
+            } else if isReadOnlyBorrowMatch && (isNonCopyable(bType, ctx: ctx) || containsMutableLocal(bType, ctx: ctx)) {
                 if let syncHit = containsSyncPtr(bType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                     throw LilaCompileError.pointerError(
                         "cannot borrow '\(syncHit)' as 'view' in 'match'"
@@ -600,12 +675,14 @@ extension LilaTypeChecker {
                 isBorrowed = containsLocalType(bType, ctx: ctx)
             }
             let bindProv = containsLocalType(bindType, ctx: ctx) ? armLockProv : .empty
+            let bindDerivedLink = bHasLink || subjectDerivedThroughLink
             ctx.program.env.scopes[armScopeIdx].variables[bName] = CheckedVarBinding(
                 type: bindType,
                 isMutable: bIsMutable,
                 localProvenance: bindProv,
                 isolationOrigin: bindIso,
-                containsLocalAccess: isBorrowed
+                containsLocalAccess: isBorrowed,
+                derivedThroughLink: bindDerivedLink
             )
             ctx.program.strictness.registerLocal(
                 scopeDepth: armScopeIdx,
@@ -628,8 +705,12 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LilaStmt {
         ctx.lastExprProvenance = .empty
+        ctx.lastExprDerivedThroughLink = false
         let (loweredSubject, subjectType, subjectIso) = try checkExprFull(subjectExpr, expectedType: nil, ctx: &ctx)
         let subjectProvenance = ctx.lastExprProvenance
+        let subjectDerivedThroughLink = ctx.lastExprDerivedThroughLink
+            || (subjectType.pointerKind?.isLink == true)
+            || (pathTraversesLinkPtr(subjectExpr, ctx: ctx) != nil)
         let effectiveSubjectType: LilaType = {
             if case .pointer(let pk, let pt) = subjectType, !pk.isSync {
                 return pt
@@ -694,6 +775,7 @@ extension LilaTypeChecker {
                     subjectType: subjectType,
                     subjectIso: subjectIso,
                     subjectProvenance: subjectProvenance,
+                    subjectDerivedThroughLink: subjectDerivedThroughLink,
                     effectiveSubjectType: effectiveSubjectType,
                     hasGuard: arm.guardExpr != nil,
                     armScopeIdx: armScopeIdx,

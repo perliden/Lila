@@ -174,6 +174,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     case strictnessDiscardedResult(type: String)
     case strictnessUnexaminedResult(reason: String)
     case strictnessImplicitNewtypeConversion(from: String, to: String)
+    case strictnessMissingSideEffects(target: String, detail: String)
 
     // Closures
     case closureError(String)
@@ -496,6 +497,8 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
         case .strictnessImplicitNewtypeConversion(let from, let to):
             return
                 "compile error: [implicitNewtypeConversion] implicit conversion from '\(from)' to '\(to)' is not permitted in 'laborious' strictness mode; use explicit '\(to)(...)' conversion"
+        case .strictnessMissingSideEffects(let target, let detail):
+            return "compile error: [missingSideEffects] '\(target)' \(detail)"
         case .closureError(let message):
             return "compile error: \(message)"
         case .pureReadConditionViolation(let message):
@@ -563,7 +566,7 @@ public enum DiagnosticBuilder {
         .pureReadConditionViolation("cannot call mutating method '\(methodName)' inside \(context); \(fixHint)")
     }
 
-    public static func pureReadConditionStateWrite(operation: String, required: String, context: String, fixHint: String) -> LilaCompileError {
+    public static func pureReadConditionGlobalsWrite(operation: String, required: String, context: String, fixHint: String) -> LilaCompileError {
         .pureReadConditionViolation("cannot perform \(operation) (requires '@sideEffects(\(required))') inside \(context); \(fixHint)")
     }
 

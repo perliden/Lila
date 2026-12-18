@@ -129,6 +129,7 @@ public indirect enum LilaStmt: Equatable, Sendable {
         typeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
+        isSingleExprBody: Bool,
         body: [LilaStmt],
         whereDecls: [LilaStmt]
     )
@@ -241,6 +242,7 @@ extension LilaStmt {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
+            isSingleExprBody: false,
             body: body,
             whereDecls: []
         )
@@ -253,6 +255,7 @@ extension LilaStmt {
         typeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
+        isSingleExprBody: Bool = false,
         body: [LilaStmt],
         whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
@@ -264,6 +267,7 @@ extension LilaStmt {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
+            isSingleExprBody: isSingleExprBody,
             body: body,
             whereDecls: whereDecls
         )
@@ -274,6 +278,7 @@ extension LilaStmt {
         typeParams: [LilaTypeParam],
         params: [LilaParam],
         returnType: LilaType,
+        isSingleExprBody: Bool = false,
         body: [LilaStmt],
         whereDecls: [LilaStmt] = []
     ) -> LilaStmt {
@@ -285,6 +290,7 @@ extension LilaStmt {
             typeParams: typeParams,
             params: params,
             returnType: returnType,
+            isSingleExprBody: isSingleExprBody,
             body: body,
             whereDecls: whereDecls
         )
@@ -304,6 +310,7 @@ extension LilaStmt {
             typeParams: [],
             params: params,
             returnType: returnType,
+            isSingleExprBody: false,
             body: body,
             whereDecls: []
         )

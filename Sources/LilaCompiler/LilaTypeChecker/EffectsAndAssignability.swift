@@ -436,26 +436,39 @@ extension LilaTypeChecker {
         _ required: LilaEffectSet,
         operation: String,
         enforceGlobalBorrowLocks: Bool = true,
-        ctx: CheckContext
+        recordUsage: Bool = true,
+        ctx: inout CheckContext
     ) throws {
         try EffectContractValidator.requireEffects(
             required,
             operation: operation,
             enforceGlobalBorrowLocks: enforceGlobalBorrowLocks,
-            ctx: ctx
+            recordUsage: recordUsage,
+            ctx: &ctx
         )
     }
 
-    static func requirePureCall(calleeIsPure: Bool, operation: String, ctx: inout CheckContext) throws {
-        try EffectContractValidator.requirePureCall(calleeIsPure: calleeIsPure, operation: operation, ctx: &ctx)
+    static func requirePureCall(
+        calleeIsPure: Bool,
+        operation: String,
+        recordUsage: Bool = true,
+        ctx: inout CheckContext
+    ) throws {
+        try EffectContractValidator.requirePureCall(
+            calleeIsPure: calleeIsPure,
+            operation: operation,
+            recordUsage: recordUsage,
+            ctx: &ctx
+        )
     }
 
     static func noteCapturedPointerMutation(name: String, ctx: inout CheckContext) throws {
         if ctx.closureCapturedVarNames.contains(name) {
+            ctx.callable.violatesPurity = true
+            ctx.closureInferredImpure = true
             if ctx.callable.isPure {
                 throw LilaCompileError.pureViolation(reason: "pure closure cannot mutate captured '\(name)'")
             }
-            ctx.closureInferredImpure = true
         }
     }
 
@@ -464,15 +477,42 @@ extension LilaTypeChecker {
         depth: Int,
         binding: CheckedVarBinding,
         access: VariableAccessKind,
-        ctx: CheckContext
+        ctx: inout CheckContext
     ) throws {
         try EffectContractValidator.checkVariableAccess(
             name: name,
             depth: depth,
             binding: binding,
             access: access,
-            ctx: ctx
+            ctx: &ctx
         )
+    }
+
+    static func checkDirectCallableEffects(
+        sig: CheckedFunctionSig,
+        operation: String,
+        pureOperation: String? = nil,
+        ctx: inout CheckContext
+    ) throws {
+        let fnEff = effectiveEffects(for: sig)
+        let fnKey = "func:\(sig.callGraphID)"
+        let calleeIsPure = sig.annotations.isPure || sig.isComptime
+        if fnKey == ctx.callable.key {
+            try requireEffects(fnEff, operation: operation, recordUsage: false, ctx: &ctx)
+            try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, recordUsage: false, ctx: &ctx)
+            return
+        }
+        if sig.isUnannotatedWhereHelper, let helperUsage = ctx.program.unannotatedWhereHelperUsage[sig.callGraphID] {
+            try requireEffects(fnEff, operation: operation, recordUsage: false, ctx: &ctx)
+            try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, recordUsage: false, ctx: &ctx)
+            ctx.callable.usedEffects.formUnion(helperUsage.usedEffects)
+            if helperUsage.violatesPurity {
+                ctx.callable.violatesPurity = true
+            }
+            return
+        }
+        try requireEffects(fnEff, operation: operation, ctx: &ctx)
+        try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, ctx: &ctx)
     }
 
     // MARK: Multi-Pass Scope Resolution
@@ -610,6 +650,56 @@ extension LilaTypeChecker {
                 try checkNonIsolatedSig(p.type, memberDesc: "operator \(op.op.rawValue)(\(p.name))")
             }
             try checkNonIsolatedSig(op.returnType, memberDesc: "operator \(op.op.rawValue) return type")
+        }
+    }
+
+    static func validateIsolatedObjectLinkRules(
+        objectName: String,
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        associatedTypes: [(name: String, type: LilaType)],
+        ctx: CheckContext
+    ) throws {
+        func checkNoLink(_ t: LilaType, memberDesc: String) throws {
+            if let hit = containsLinkPtr(t, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                throw LilaCompileError.pointerError(
+                    "signature '\(memberDesc)' of isolated object '\(objectName)' cannot expose '\(hit)' ('multiple mut ptr')"
+                )
+            }
+        }
+        for (assocName, assocType) in associatedTypes {
+            try checkNoLink(assocType, memberDesc: "type \(assocName)")
+        }
+        for f in fields where f.visibility == .public {
+            try checkNoLink(f.type, memberDesc: "field \(f.name)")
+        }
+        if initializer == nil {
+            for f in fields {
+                if let hit = containsLinkPtr(f.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+                    throw LilaCompileError.pointerError(
+                        "isolated object '\(objectName)' declares field '\(f.name)' containing '\(hit)' and must declare an explicit 'fn init'"
+                    )
+                }
+            }
+        }
+        if let initDef = initializer {
+            for p in initDef.params {
+                try checkNoLink(p.type, memberDesc: "init(\(p.name))")
+            }
+        }
+        for m in methods where m.visibility != .isolated {
+            for p in m.params {
+                try checkNoLink(p.type, memberDesc: "fn \(m.name)(\(p.name))")
+            }
+            try checkNoLink(m.returnType, memberDesc: "fn \(m.name) return type")
+        }
+        for op in operators {
+            for p in op.params {
+                try checkNoLink(p.type, memberDesc: "operator \(op.op.rawValue)(\(p.name))")
+            }
+            try checkNoLink(op.returnType, memberDesc: "operator \(op.op.rawValue) return type")
         }
     }
 

@@ -45,6 +45,12 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, behindSinglePtr: B
             ReflectPointerAccess.Sync => {
                 return
             }
+            ReflectPointerAccess.Isolated => {
+                if not behindSinglePtr {
+                    compileError("type '" ++ tName ++ "' cannot cross threads: internal 'link' pointer cannot cross threads")
+                }
+                nextBehindSingle := true
+            }
             ReflectPointerAccess.Single => {
                 nextBehindSingle := true
             }
@@ -100,16 +106,38 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, behindSinglePtr: B
     }
 }
 
+fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String {
+    match eff {
+        ReflectSideEffect.Pure => { return "Pure" }
+        ReflectSideEffect.NoneEffect => { return "none" }
+        ReflectSideEffect.Outside => { return "Outside" }
+        ReflectSideEffect.IO => { return "IO" }
+        ReflectSideEffect.IOConsole => { return "IO.Console" }
+        ReflectSideEffect.IOFileSystem => { return "IO.FileSystem" }
+        ReflectSideEffect.IONetwork => { return "IO.Network" }
+        ReflectSideEffect.Environment => { return "Environment" }
+        ReflectSideEffect.Time => { return "Time" }
+        ReflectSideEffect.Random => { return "Random" }
+        ReflectSideEffect.Globals => { return "Globals" }
+        ReflectSideEffect.GlobalsRead => { return "Globals.Read" }
+        ReflectSideEffect.GlobalsWrite => { return "Globals.Write" }
+    }
+}
+
+@sideEffects(none)
 public fn launch<R>(
-    take comptime function: single const ptr @sideEffects(IO, Environment, Time, Random) Invocation<R>
+    take comptime function: single const ptr @sideEffects(Outside) Invocation<R>
 ) -> single const ptr LiThreadHandle<R> {
     comptime {
         let effs := reflect.sideEffects(function)
         var i := 0
         while i < effs.count() {
             let eff := effs[i]
+            if eff == ReflectSideEffect.Globals or eff == ReflectSideEffect.GlobalsRead or eff == ReflectSideEffect.GlobalsWrite {
+                compileError("thread worker cannot access global state ('" ++ reflectSideEffectName(eff) ++ "')")
+            }
             if not reflect.callerPermitsSideEffect(eff) {
-                compileError("thread worker requires side effect '" ++ eff ++ "' not permitted by caller")
+                compileError("thread worker requires side effect '" ++ reflectSideEffectName(eff) ++ "' not permitted by caller")
             }
             i := i + 1
         }
@@ -124,6 +152,7 @@ public fn launch<R>(
     return __spawnUnchecked(take function)
 }
 
+@sideEffects(none)
 public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R {
     return __joinThread(take handle)
 }

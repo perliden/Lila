@@ -53,11 +53,14 @@ extension LilaTypeChecker {
     }
 
     private struct SavedWhereCallableState {
+        let key: String?
         let selfMode: LilaSelfMode?
         let activeLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)?
         let returnType: LilaType?
         let allowedEffects: LilaEffectSet
         let isPure: Bool
+        let usedEffects: LilaEffectSet
+        let violatesPurity: Bool
         let paramNames: Set<String>
         let params: [LilaParam]
         let paramScopeDepth: Int?
@@ -65,13 +68,19 @@ extension LilaTypeChecker {
         let whereCaptureGuard: WhereCaptureGuard?
         let whereCheckContext: WhereCheckContext?
         let syncObjectName: String?
+        let isInsideIsolatedObject: Bool
+        let allowLinkInCurrentTypeDecl: Bool
+        let currentMethodVisibility: LilaVisibility?
 
         init(from ctx: CheckContext) {
+            self.key = ctx.callable.key
             self.selfMode = ctx.callable.selfMode
             self.activeLoopInitCheck = ctx.flow.activeLoopInitCheck
             self.returnType = ctx.callable.returnType
             self.allowedEffects = ctx.callable.allowedEffects
             self.isPure = ctx.callable.isPure
+            self.usedEffects = ctx.callable.usedEffects
+            self.violatesPurity = ctx.callable.violatesPurity
             self.paramNames = ctx.callable.paramNames
             self.params = ctx.callable.params
             self.paramScopeDepth = ctx.callable.paramScopeDepth
@@ -79,6 +88,9 @@ extension LilaTypeChecker {
             self.whereCaptureGuard = ctx.whereCaptureGuard
             self.whereCheckContext = ctx.whereCheckContext
             self.syncObjectName = ctx.callable.syncObjectName
+            self.isInsideIsolatedObject = ctx.callable.isInsideIsolatedObject
+            self.allowLinkInCurrentTypeDecl = ctx.callable.allowLinkInCurrentTypeDecl
+            self.currentMethodVisibility = ctx.callable.currentMethodVisibility
         }
 
         func restore(
@@ -86,15 +98,21 @@ extension LilaTypeChecker {
             selfModeOverride: LilaSelfMode?,
             initState: InitDefiniteState?
         ) {
+            ctx.callable.key = key
             ctx.whereCheckContext = whereCheckContext
             ctx.whereCaptureGuard = whereCaptureGuard
             ctx.callable.syncObjectName = syncObjectName
+            ctx.callable.isInsideIsolatedObject = isInsideIsolatedObject
+            ctx.callable.allowLinkInCurrentTypeDecl = allowLinkInCurrentTypeDecl
+            ctx.callable.currentMethodVisibility = currentMethodVisibility
             ctx.callable.selfMode = selfModeOverride ?? selfMode
             ctx.flow.initState = initState
             ctx.flow.activeLoopInitCheck = activeLoopInitCheck
             ctx.callable.returnType = returnType
             ctx.callable.allowedEffects = allowedEffects
             ctx.callable.isPure = isPure
+            ctx.callable.usedEffects = usedEffects
+            ctx.callable.violatesPurity = violatesPurity
             ctx.callable.paramNames = paramNames
             ctx.callable.params = params
             ctx.callable.paramScopeDepth = paramScopeDepth
@@ -142,14 +160,19 @@ extension LilaTypeChecker {
         // and outer loop/monitor state (enforcing no-capture of enclosing locals/parameters).
         let savedState = SavedWhereCallableState(from: ctx)
 
+        let enclosingIsIsolated = ctx.callable.isInsideIsolatedObject
         ctx.callable.selfMode = nil
+        ctx.callable.isInsideIsolatedObject = false
+        ctx.callable.allowLinkInCurrentTypeDecl = false
+        ctx.callable.currentMethodVisibility = nil
         ctx.flow.initState = nil
         ctx.flow.activeLoopInitCheck = nil
         ctx.callable.syncObjectName = nil
         ctx.whereCheckContext = WhereCheckContext(
             enclosingDisplayName: enclosingDisplayName,
             enclosingAllowedEffects: enclosingAllowedEffects,
-            enclosingIsPure: enclosingIsPure
+            enclosingIsPure: enclosingIsPure,
+            isInsideIsolatedObject: enclosingIsIsolated
         )
         ctx.whereCaptureGuard = WhereCaptureGuard(
             minAllowedScopeDepth: whereScopeIdx,
@@ -478,7 +501,7 @@ extension LilaTypeChecker {
                 if isDirectScope {
                     whereLetDecls.append(WhereLetDecl(name: name, rawType: rawType, value: value))
                 }
-            case .funcDecl(_, let ann, let isComptime, let name, let typeParams, let params, let ret, let body, let nestedWhere):
+            case .funcDecl(_, let ann, let isComptime, let name, let typeParams, let params, let ret, _, let body, let nestedWhere):
                 if typeParams.isEmpty {
                     let resolvedSig = isDirectScope ? ctx.program.env.scopes[whereScopeIdx].functions[name] : nil
                     let effectiveParams = resolvedSig?.params ?? params
@@ -609,6 +632,8 @@ extension LilaTypeChecker {
                     typeParams: existing.typeParams,
                     params: resolvedSig.params,
                     returnType: resolvedSig.returnType,
+                    isSingleExprBody: existing.isSingleExprBody,
+                    isUnannotatedWhereHelper: existing.isUnannotatedWhereHelper,
                     rawBody: existing.rawBody,
                     rawWhereDecls: existing.rawWhereDecls,
                     comptimeBody: existing.comptimeBody,
@@ -628,7 +653,7 @@ extension LilaTypeChecker {
         resolved: [String: ResolvedWhereSignature]
     ) -> [LilaStmt] {
         stmts.map { stmt in
-            guard case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let body, let nestedWhere) = stmt else {
+            guard case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let nestedWhere) = stmt else {
                 return stmt
             }
             let updatedNested = nestedWhere.isEmpty ? [] : rewriteInferredFuncDecls(nestedWhere, resolved: resolved)
@@ -642,6 +667,7 @@ extension LilaTypeChecker {
                 typeParams: tp,
                 params: updatedParams,
                 returnType: updatedRet,
+                isSingleExprBody: isSingleExprBody,
                 body: body,
                 whereDecls: updatedNested
             )
@@ -1449,7 +1475,7 @@ extension LilaTypeChecker {
             }
             let pTypes = targetEntry.paramSlots.compactMap(\.concreteType)
             if pTypes.count == targetEntry.paramSlots.count, let rType = targetEntry.returnSlot.concreteType {
-                let eff = targetEntry.isComptime ? .none : targetEntry.annotations.effectiveEffects(default: .none)
+                let eff = targetEntry.isComptime ? .none : targetEntry.annotations.effectiveEffects(default: .outside)
                 return .concrete(.function(params: pTypes, returnType: rType, effects: eff, isPure: targetEntry.annotations.isPure))
             }
             return .unknown

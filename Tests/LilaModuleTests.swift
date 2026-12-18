@@ -724,6 +724,7 @@ final class LilaModuleTests: XCTestCase {
         let a = ("a.lila", """
         module ConstA
         public let first := ConstB.second + helper(3)
+        @pure
         fn helper(n: Int) -> Int = n * 2
         """)
         let b = ("b.lila", """
@@ -733,7 +734,7 @@ final class LilaModuleTests: XCTestCase {
         let main = ("main.lila", """
         var entryMutable := 100
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn bump() -> Int {
             entryMutable := entryMutable + ConstA.first
             return entryMutable

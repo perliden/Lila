@@ -781,16 +781,20 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
 
         struct Item { score: Int }
         struct Cell { v: Int }
+        @sideEffects(none)
         object CustomBox implements MutContiguous<Cell> {
             public var a: Cell
             public var b: Cell
             public fn init(a: Cell, b: Cell) { self.a := a; self.b := b }
+            @pure
             public fn count() -> Int = 2
             @lifetime(self)
+            @pure
             public fn asSlice() -> local Slice<Cell> {
                 panic("unused")
             }
             @lifetime(self)
+            @pure
             public fn at(index: Int) -> view Cell {
                 if index == 0 {
                     let v: view Cell := self.a
@@ -800,6 +804,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 return v
             }
             @lifetime(self)
+            @pure
             public fn splitAt(mid: Int) -> local SlicePair<Cell> {
                 panic("unused")
             }

@@ -666,7 +666,7 @@ final class LilaStep5Tests: XCTestCase {
             switch stmt {
             case .typespecDecl, .aliasDecl, .aliasTypeDecl, .newtypeDecl:
                 XCTFail("Expected compile-time declaration to be erased, found \(stmt)")
-            case .funcDecl(_, _, _, _, let tp, _, _, _, _):
+            case .funcDecl(_, _, _, _, let tp, _, _, _, _, _):
                 XCTAssertTrue(tp.isEmpty)
             case .objectDecl(_, _, _, _, _, _, let tp, _, _, _, _, _, _, let ops, _):
                 XCTAssertTrue(tp.isEmpty)
@@ -786,11 +786,12 @@ final class LilaStep5Tests: XCTestCase {
         let intersectionCaps = """
         typespec HasXRead = object { let x: Int }
         typespec HasXWrite = object { var x: Int }
-        typespec HasElem = object { type Element; fn get() -> Element }
+        typespec HasElem = object { type Element; @sideEffects(none) fn get() -> Element }
         typespec NumElem = object { type Element: Number }
-        typespec PingMut = object { mutating fn ping() -> Int }
-        typespec PingConst = object { fn ping() -> Int }
+        typespec PingMut = object { @sideEffects(none) mutating fn ping() -> Int }
+        typespec PingConst = object { @sideEffects(none) fn ping() -> Int }
 
+        @sideEffects(none)
         object Item implements HasXRead, HasXWrite, HasElem, NumElem, PingMut, PingConst {
             type Element = Int32
             public var x: Int := 1
@@ -874,6 +875,7 @@ final class LilaStep5Tests: XCTestCase {
             return v.hash()
         }
 
+        @sideEffects(none)
         object UserId implements Comparable, Hashable {
             public let value: UInt64
 
@@ -1032,6 +1034,7 @@ final class LilaStep5Tests: XCTestCase {
             union MaybeBox =
                 | Empty
                 | Present(box: Box)
+            @sideEffects(none)
             object Formatter {
                 public let prefix: String
                 public fn format(v: ValueType) -> String {

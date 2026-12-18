@@ -5,6 +5,7 @@ public typespec Iterator<local? Item> = object {
     mutating fn next() -> Optional<Item>
 }
 
+@sideEffects(none)
 public local object SliceIter<T> implements Iterator<view T> {
     private let slice: local Slice<T>
     private var index: Int := 0
@@ -24,6 +25,7 @@ public local object SliceIter<T> implements Iterator<view T> {
     }
 }
 
+@sideEffects(none)
 public local object MutSliceIter<T> implements Iterator<mut T> {
     private var slice: local MutSlice<T>
     private var index: Int := 0

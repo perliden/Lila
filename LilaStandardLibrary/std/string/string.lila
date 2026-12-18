@@ -226,6 +226,7 @@ public fn join(parts: Array<String>, sep: String) -> String {
     return sb.toString()
 }
 
+@pure
 public local object StringSlice {
     isolated let base: view String
     isolated let byteOffset: Int

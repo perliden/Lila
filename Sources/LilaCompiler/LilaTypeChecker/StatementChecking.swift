@@ -340,7 +340,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.pointerError("cannot assign to '\(name)' while iterating over it in 'for..in'"
                 )
             }
-            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: ctx)
+            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: &ctx)
             let expectedExprType = binding.type.pointeeType ?? binding.type
             ctx.lastExprProvenance = .empty
             let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
@@ -884,10 +884,21 @@ extension LilaTypeChecker {
                 let isInferringRet = (expectedRet == .inferred)
                 let expectedExprType: LilaType? = isInferringRet ? nil : (expectedRet.pointeeType ?? expectedRet)
                 ctx.lastExprProvenance = .empty
+                ctx.lastExprDerivedThroughLink = false
                 let (checkedExpr, exprType, exprIsolation) = try checkExprFull(expr, expectedType: expectedExprType, ctx: &ctx)
                 let retProvenance = ctx.lastExprProvenance
+                let retDerivedThroughLink = ctx.lastExprDerivedThroughLink
+                    || (pathTraversesLinkPtr(expr, ctx: ctx) != nil)
                 if case .selfRef = expr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
                     throw LilaCompileError.pointerError("'self' cannot escape '\(ctx.callable.selfMode == .initializing ? "init" : "deinit")'"
+                    )
+                }
+                if ctx.callable.isInsideIsolatedObject,
+                   ctx.callable.currentMethodVisibility == .public,
+                   containsLocalType(expectedRet, ctx: ctx),
+                   retDerivedThroughLink {
+                    throw LilaCompileError.isolationError(
+                        "returning a borrow derived through internal 'link' from public method '\(ctx.callable.key ?? "")' is not yet supported; keep 'link'-derived borrows inside the 'isolated object'"
                     )
                 }
                 if let origin = exprIsolation {
@@ -1000,7 +1011,7 @@ extension LilaTypeChecker {
                 return .returnStmt(nil)
             }
 
-        case .funcDecl(let vis, _, let isComptime, let name, _, _, _, let body, let whereDecls):
+        case .funcDecl(let vis, _, let isComptime, let name, _, _, _, _, let body, let whereDecls):
             return try checkFuncDeclStmt(visibility: vis, isComptime: isComptime, name: name, body: body, whereDecls: whereDecls, ctx: &ctx)
 
         case .structDecl(let vis, let isLocal, let name, _, _, _, _):
@@ -1176,7 +1187,7 @@ extension LilaTypeChecker {
                 ctx.program.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
             }
             let isTopLevelMain = (name == "main" && scopeIdx == 0)
-            let defaultEffects: LilaEffectSet = isTopLevelMain ? .all : .none
+            let defaultEffects: LilaEffectSet = isTopLevelMain ? .all : .outside
             let hadLocalSelf = (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing || ctx.callable.enclosingLocalSelfContext)
             ctx.callable.returnType = sig.returnType
             if ctx.whereCaptureGuard == nil {
@@ -1193,6 +1204,11 @@ extension LilaTypeChecker {
             ctx.callable.isInComptimeBlockOrExpr = false
             ctx.callable.allowedEffects = isComptime ? .none : sig.annotations.effectiveEffects(default: defaultEffects)
             ctx.callable.isPure = sig.annotations.isPure
+            ctx.callable.usedEffects = .none
+            ctx.callable.violatesPurity = sig.params.contains {
+                $0.isMutable || ($0.type.pointerKind?.isMutable == true)
+            }
+            let isWhereHelper = (ctx.whereCheckContext != nil)
             if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                 ctx.callable.isInsideStdlib = true
             }
@@ -1223,6 +1239,22 @@ extension LilaTypeChecker {
                     discardEmittedWhereDecls: true,
                     ctx: &ctx
                 )
+                if sig.isUnannotatedWhereHelper && !ctx.callable.isCheckingMonomorphizedCopy {
+                    ctx.program.unannotatedWhereHelperUsage[sig.callGraphID] = (
+                        usedEffects: ctx.callable.usedEffects,
+                        violatesPurity: ctx.callable.violatesPurity
+                    )
+                }
+                ctx.program.strictness.checkCallableSideEffectStrictness(
+                    name: name,
+                    annotations: sig.annotations,
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity,
+                    isSingleExprBody: sig.isSingleExprBody,
+                    isExempt: isComptime || isTopLevelMain || isWhereHelper,
+                    level: ctx.callable.strictness,
+                    suppress: ctx.callable.isCheckingMonomorphizedCopy
+                )
                 return nil
             }
 
@@ -1242,6 +1274,22 @@ extension LilaTypeChecker {
                 params: sig.params,
                 returnType: sig.returnType,
                 ctx: &ctx
+            )
+            if sig.isUnannotatedWhereHelper && !ctx.callable.isCheckingMonomorphizedCopy {
+                ctx.program.unannotatedWhereHelperUsage[sig.callGraphID] = (
+                    usedEffects: ctx.callable.usedEffects,
+                    violatesPurity: ctx.callable.violatesPurity
+                )
+            }
+            ctx.program.strictness.checkCallableSideEffectStrictness(
+                name: name,
+                annotations: sig.annotations,
+                usedEffects: ctx.callable.usedEffects,
+                violatesPurity: ctx.callable.violatesPurity,
+                isSingleExprBody: sig.isSingleExprBody,
+                isExempt: isComptime || isTopLevelMain || isWhereHelper,
+                level: ctx.callable.strictness,
+                suppress: ctx.callable.isCheckingMonomorphizedCopy
             )
             if isComptime {
                 let storedSig = CheckedFunctionSig(
@@ -1271,7 +1319,9 @@ extension LilaTypeChecker {
                 typeParams: [],
                 params: erasedParams,
                 returnType: erasedRet,
-                body: loweredBody
+                isSingleExprBody: sig.isSingleExprBody,
+                body: loweredBody,
+                whereDecls: []
             )
         }
     }
@@ -1362,7 +1412,14 @@ extension LilaTypeChecker {
             )
         }
         _ = try checkMutableLValue(inner, operation: .mutatingMethod("mut"), ctx: &ctx)
-        if let path = resolveAccessPath(for: inner, ctx: ctx) {
+        ctx.lastExprProvenance = .empty
+        ctx.lastExprDerivedThroughLink = false
+        let (checkedInner, innerType, innerIso) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
+        var prov = ctx.lastExprProvenance
+        let innerDerivedThroughLink = ctx.lastExprDerivedThroughLink
+            || (innerType.pointerKind?.isLink == true)
+            || (pathTraversesLinkPtr(inner, ctx: ctx) != nil)
+        if let path = borrowLockPath(for: inner, exprType: innerType, isDirectSlotBorrow: targetPointee.isPointer, ctx: ctx) {
             try checkBorrowLocks(accessing: path, through: inner, isWrite: true, ctx: ctx)
             if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(path) }) {
                 throw LilaCompileError.pointerError(
@@ -1370,9 +1427,6 @@ extension LilaTypeChecker {
                 )
             }
         }
-        ctx.lastExprProvenance = .empty
-        let (checkedInner, innerType, innerIso) = try checkExprFull(inner, expectedType: nil, ctx: &ctx)
-        var prov = ctx.lastExprProvenance
         if let syncHit = containsSyncPtr(innerType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             throw LilaCompileError.pointerError(
                 "cannot create 'mut' borrow of type containing '\(syncHit)'"
@@ -1391,13 +1445,14 @@ extension LilaTypeChecker {
         if let origin = innerIso {
             throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be bound to 'mut' alias '\(varName)'")
         }
-        if let p = resolveAccessPath(for: inner, ctx: ctx) {
-            if prov.inherited.isEmpty {
+        if let p = borrowLockPath(for: inner, exprType: innerType, isDirectSlotBorrow: targetPointee.isPointer, ctx: ctx) {
+            if prov.isEmpty {
                 prov.inherited = mergeProvenanceRoots(prov.inherited + [ProvenanceRoot(path: p, mode: .exclusive)])
             } else {
                 prov.cursorLocks = mergeProvenanceRoots(prov.cursorLocks + [ProvenanceRoot(path: p, mode: .exclusive)])
             }
         }
+        ctx.lastExprDerivedThroughLink = innerDerivedThroughLink
         return (.mutBorrow(checkedInner), targetType, prov, nil)
     }
 
@@ -1420,6 +1475,7 @@ extension LilaTypeChecker {
             }
             throw LilaCompileError.pointerError("'take' cannot extract from 'self'")
         }
+        ctx.callable.violatesPurity = true
         if ctx.callable.isPure {
             throw LilaCompileError.pureViolation(reason: "pure function cannot extract via destructive 'take'")
         }
@@ -1459,13 +1515,18 @@ extension LilaTypeChecker {
                     "'\(varName)' is used in the closure or nested function but not in its capture list"
                 )
             }
-            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
             validatedViaTakeParam = true
         }
         if !validatedViaTakeParam {
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod("take"), ctx: &ctx)
         }
 
+        if let linkHit = pathTraversesLinkPtr(targetExpr, ctx: ctx) {
+            throw LilaCompileError.pointerError(
+                "destructive 'take' is forbidden on paths traversing internally aliased '\(linkHit)'"
+            )
+        }
         if let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx) {
             try checkBorrowLocks(accessing: recvPath, through: targetExpr, isWrite: true, ctx: ctx)
             if ctx.flow.iteratedPaths.contains(where: { $0.overlaps(recvPath) }) {
@@ -1523,6 +1584,7 @@ extension LilaTypeChecker {
         let valInvOrigin: InvocationOrigin?
         let valContainsLocal: Bool
         let valIsAbstractComptime: Bool
+        let valDerivedThroughLink: Bool
 
         if case .mutBorrow(let innerExpr) = valueExpr {
             guard let mutTargetType = resolvedAnnotation, mutTargetType.pointerKind == .local(isMutable: true) else {
@@ -1541,7 +1603,13 @@ extension LilaTypeChecker {
             )
             loweredVal = mutRes.loweredVal
             finalType = mutRes.targetType
-            localOrigin = resolveAccessPath(for: innerExpr, ctx: ctx)
+            valDerivedThroughLink = ctx.lastExprDerivedThroughLink
+            localOrigin = borrowLockPath(
+                for: innerExpr,
+                exprType: mutTargetType.pointeeType ?? mutTargetType,
+                isDirectSlotBorrow: mutTargetType.pointeeType?.isPointer == true,
+                ctx: ctx
+            ) ?? resolveAccessPath(for: innerExpr, ctx: ctx)
             valProvenance = mutRes.provenance
             valIsolation = mutRes.isolation
             valInvOrigin = nil
@@ -1556,9 +1624,13 @@ extension LilaTypeChecker {
                 return ann.pointeeType ?? ann
             }()
             ctx.lastExprProvenance = .empty
+            ctx.lastExprDerivedThroughLink = false
             let (checkedVal, inferredType, checkedIso) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
             valProvenance = ctx.lastExprProvenance
             valIsolation = checkedIso
+            valDerivedThroughLink = ctx.lastExprDerivedThroughLink
+                || (inferredType.pointerKind?.isLink == true)
+                || (pathTraversesLinkPtr(valueExpr, ctx: ctx) != nil)
             let valIsInv = isInvocationType(inferredType)
             valInvOrigin = valIsInv ? ctx.lastExprInvocationOrigin : nil
             valContainsLocal = valIsInv ? ctx.lastExprContainsLocalAccess : false
@@ -1596,8 +1668,9 @@ extension LilaTypeChecker {
             finalType = transferredType
             localOrigin = transferredOrigin
             if let pk = finalType.pointerKind, pk.isLocal {
-                if let originPath = localOrigin ?? resolveAccessPath(for: valueExpr, ctx: ctx) {
-                    if valProvenance.inherited.isEmpty {
+                let isDirectSlot = finalType.pointeeType?.isPointer == true
+                if let originPath = borrowLockPath(for: valueExpr, exprType: inferredType, isDirectSlotBorrow: isDirectSlot, ctx: ctx) ?? localOrigin {
+                    if valProvenance.isEmpty {
                         valProvenance.inherited = mergeProvenanceRoots(
                             valProvenance.inherited + [ProvenanceRoot(path: originPath, mode: pk.isMutable ? .exclusive : .read)]
                         )
@@ -1648,6 +1721,7 @@ extension LilaTypeChecker {
                 isolationOrigin: valIsolation,
                 invocationOrigin: storedInvOrigin,
                 containsLocalAccess: valContainsLocal,
+                derivedThroughLink: valDerivedThroughLink,
                 isAbstractComptimeInvocation: valIsAbstractComptime
             )
             BorrowLockValidator.recordLock(
@@ -1690,9 +1764,46 @@ extension LilaTypeChecker {
 
     // MARK: Mutability Verification
 
+    static func pathTraversesLinkPtr(_ expr: LilaExpr, ctx: CheckContext) -> String? {
+        var curr = expr
+        while true {
+            let innerExpr: LilaExpr
+            switch curr {
+            case .memberAccess(let base, _), .subscriptAccess(let base, _), .rangeSlice(let base, _, _, _):
+                innerExpr = base
+            case .variable(let name):
+                if let binding = ctx.program.env.lookupVariable(name), binding.derivedThroughLink {
+                    return binding.type.descriptionName
+                }
+                return nil
+            default:
+                return nil
+            }
+            var probeCtx = ctx
+            if let (_, baseType) = try? checkExpr(innerExpr, expectedType: nil, ctx: &probeCtx) {
+                if case .pointer(let pk, let pt) = baseType {
+                    if pk.isLink {
+                        return baseType.descriptionName
+                    }
+                    if pk.isLocal, case .pointer(let innerK, _) = pt, innerK.isLink {
+                        return baseType.descriptionName
+                    }
+                }
+            }
+            curr = innerExpr
+        }
+    }
+
     enum LValueOperation {
         case fieldAssignment(String)
         case mutatingMethod(String)
+
+        var memberName: String {
+            switch self {
+            case .fieldAssignment(let name), .mutatingMethod(let name):
+                return name
+            }
+        }
     }
 
     static func checkMutableLValue(
@@ -1726,8 +1837,11 @@ extension LilaTypeChecker {
                 guard selfMode != .readOnly else {
                     throw LilaCompileError.mutatingInNonMutatingMethod(member: member)
                 }
-                if ctx.callable.isPure && selfMode != .initializing {
-                    throw LilaCompileError.pureViolation(reason: "pure function cannot mutate 'self' field '\(member)'")
+                if selfMode != .initializing {
+                    ctx.callable.violatesPurity = true
+                    if ctx.callable.isPure {
+                        throw LilaCompileError.pureViolation(reason: "pure function cannot mutate 'self' field '\(member)'")
+                    }
                 }
                 if selfMode == .mutating {
                     ctx.callable.methodMutatedSelf = true
@@ -1737,6 +1851,7 @@ extension LilaTypeChecker {
                 guard selfMode != .readOnly else {
                     throw LilaCompileError.mutatingInNonMutatingMethod(member: method)
                 }
+                ctx.callable.violatesPurity = true
                 if ctx.callable.isPure {
                     throw LilaCompileError.pureViolation(reason: "pure function cannot call mutating method '\(method)' on 'self'")
                 }
@@ -1771,9 +1886,35 @@ extension LilaTypeChecker {
                     throw LilaCompileError.pointerError("cannot mutate through read-only pointer '\(name)' ('\(ptrKind.modifierDescription)')"
                     )
                 }
-                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
+                if ptrKind.isLink {
+                    if ctx.closureCapturedVarNames.contains(name) {
+                        throw LilaCompileError.closureError(
+                            "cannot mutate through captured 'link' pointer '\(name)'; local closures only read 'link' pointers"
+                        )
+                    }
+                    guard ctx.callable.selfMode != .readOnly else {
+                        throw LilaCompileError.mutatingInNonMutatingMethod(member: operation.memberName)
+                    }
+                    if ctx.callable.selfMode != .initializing {
+                        ctx.callable.violatesPurity = true
+                        if ctx.callable.isPure {
+                            throw LilaCompileError.pureViolation(reason: "pure function cannot mutate through 'link' pointer '\(name)'")
+                        }
+                    }
+                    try checkBorrowLocks(accessing: AccessPath(rootScopeDepth: -1, rootName: "self", fields: []), through: target, isWrite: true, ctx: ctx)
+                    if ctx.callable.selfMode == .mutating {
+                        ctx.callable.methodMutatedSelf = true
+                    }
+                    return LValueInfo(type: pointee, canAssignLetField: false)
+                }
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
                 try noteCapturedPointerMutation(name: name, ctx: &ctx)
                 if case .pointer(let innerK, let innerPt) = pointee {
+                    if innerK.isLink {
+                        throw LilaCompileError.pointerError(
+                            "cannot mutate through '\(binding.type.descriptionName)'; traversing an internal 'link' through a 'mut' borrow is read-only"
+                        )
+                    }
                     guard innerK.isMutable else {
                         throw LilaCompileError.pointerError("cannot mutate through read-only nested pointer '\(name)' ('\(innerK.modifierDescription)')"
                         )
@@ -1791,7 +1932,7 @@ extension LilaTypeChecker {
                 throw LilaCompileError.cannotAssignToImmutableVariable(name)
             }
             ctx.program.strictness.markVariableMutated(scopeDepth: depth, name: name)
-            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: ctx)
+            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
             return LValueInfo(type: binding.type, canAssignLetField: false)
 
         case .memberAccess(let innerTarget, let member):
@@ -1875,6 +2016,16 @@ extension LilaTypeChecker {
                     throw LilaCompileError.undefinedMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
+                    if pKind.isLink {
+                        var probe = ctx
+                        if let (_, baseT) = try? checkExpr(innerTarget, expectedType: nil, ctx: &probe),
+                           baseT.pointerKind?.isLocal == true {
+                            throw LilaCompileError.pointerError(
+                                "cannot mutate through 'link' field '\(member)' accessed via '\(baseT.descriptionName)'; traversing internal 'link' through a borrow is read-only"
+                            )
+                        }
+                        try checkBorrowLocks(accessing: AccessPath(rootScopeDepth: -1, rootName: "self", fields: []), through: target, isWrite: true, ctx: ctx)
+                    }
                     if !pKind.isMutable {
                         throw LilaCompileError.pointerError("cannot mutate through read-only pointer field '\(member)'"
                         )
@@ -1896,6 +2047,16 @@ extension LilaTypeChecker {
                     throw LilaCompileError.inaccessibleMember(type: innerInfo.type.descriptionName, member: member)
                 }
                 if case .pointer(let pKind, let pointee) = fieldDef.type {
+                    if pKind.isLink {
+                        var probe = ctx
+                        if let (_, baseT) = try? checkExpr(innerTarget, expectedType: nil, ctx: &probe),
+                           baseT.pointerKind?.isLocal == true {
+                            throw LilaCompileError.pointerError(
+                                "cannot mutate through 'link' field '\(member)' accessed via '\(baseT.descriptionName)'; traversing internal 'link' through a borrow is read-only"
+                            )
+                        }
+                        try checkBorrowLocks(accessing: AccessPath(rootScopeDepth: -1, rootName: "self", fields: []), through: target, isWrite: true, ctx: ctx)
+                    }
                     if !pKind.isMutable {
                         throw LilaCompileError.pointerError("cannot mutate through read-only pointer field '\(member)'"
                         )

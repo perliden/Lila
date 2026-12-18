@@ -73,6 +73,8 @@ public enum BytecodeOp: Equatable, Sendable {
     case dropIfLive(src: IRReg, flag: IRReg)
     case pushDropGuard(reg: IRReg)
     case popDropGuard(count: Int)
+    case pushRegion(obj: IRReg)
+    case popRegion
 
     // Calls, IO, Monitors & Intrinsics
     case callDirect(dst: IRReg, funcID: IRFuncID, args: [IRReg])
@@ -111,6 +113,7 @@ public struct BytecodeFunction: Equatable, Sendable {
     public let isPure: Bool
     public let annotations: LilaAnnotations
     public let isSynchronizedMethod: Bool
+    public let isIsolatedObjectMethod: Bool
     public let isComptimeOnly: Bool
     public let instructions: [BytecodeOp]
 
@@ -130,6 +133,7 @@ public struct BytecodeFunction: Equatable, Sendable {
         isPure: Bool,
         annotations: LilaAnnotations,
         isSynchronizedMethod: Bool,
+        isIsolatedObjectMethod: Bool = false,
         isComptimeOnly: Bool,
         instructions: [BytecodeOp]
     ) {
@@ -148,6 +152,7 @@ public struct BytecodeFunction: Equatable, Sendable {
         self.isPure = isPure
         self.annotations = annotations
         self.isSynchronizedMethod = isSynchronizedMethod
+        self.isIsolatedObjectMethod = isIsolatedObjectMethod
         self.isComptimeOnly = isComptimeOnly
         self.instructions = instructions
     }
@@ -320,6 +325,7 @@ public enum LilaBytecodeCompiler {
             isPure: irFunc.isPure,
             annotations: irFunc.annotations,
             isSynchronizedMethod: irFunc.isSynchronizedMethod,
+            isIsolatedObjectMethod: irFunc.isIsolatedObjectMethod,
             isComptimeOnly: irFunc.isComptimeOnly,
             instructions: ops
         )
@@ -412,6 +418,10 @@ public enum LilaBytecodeCompiler {
             return .pushDropGuard(reg: reg)
         case .popDropGuard(let count):
             return .popDropGuard(count: count)
+        case .pushRegion(let obj):
+            return .pushRegion(obj: obj)
+        case .popRegion:
+            return .popRegion
         case .callDirect(let dst, let funcID, let args):
             return .callDirect(dst: dst, funcID: funcID, args: args)
         case .callIndirect(let dst, let callee, let args):
@@ -548,6 +558,10 @@ extension BytecodeOp {
             return "PUSH_DROP_GUARD r\(reg)"
         case .popDropGuard(let count):
             return "POP_DROP_GUARD #\(count)"
+        case .pushRegion(let obj):
+            return "PUSH_REGION r\(obj)"
+        case .popRegion:
+            return "POP_REGION"
         case .callDirect(let dst, let funcID, let args):
             return "CALL r\(dst), fn#\(funcID)(\(regs(args)))"
         case .callIndirect(let dst, let callee, let args):

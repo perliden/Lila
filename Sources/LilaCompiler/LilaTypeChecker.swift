@@ -81,6 +81,7 @@ public enum LilaTypeChecker {
         let enclosingDisplayName: String
         let enclosingAllowedEffects: LilaEffectSet
         let enclosingIsPure: Bool
+        var isInsideIsolatedObject: Bool = false
     }
 
     typealias SavedContextState = CheckContext
@@ -109,6 +110,7 @@ public enum LilaTypeChecker {
         var didDeferInstantiation: Bool = false
         var capabilitiesCache = CapabilitiesCache()
         var closureCounter: Int = 0
+        var unannotatedWhereHelperUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)] = [:]
 
         init(env: LilaTypeEnv) {
             self.env = env
@@ -125,6 +127,9 @@ public enum LilaTypeChecker {
         var associatedTypes: [String: LilaType] = [:]
         var allowedEffects: LilaEffectSet = .all
         var isPure: Bool = false
+        var usedEffects: LilaEffectSet = .none
+        var violatesPurity: Bool = false
+        var whereHelperEffectUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)] = [:]
         var paramNames: Set<String> = []
         var params: [LilaParam] = []
         var paramScopeDepth: Int? = nil
@@ -140,6 +145,9 @@ public enum LilaTypeChecker {
         var enclosingLocalSelfContext: Bool = false
         var syncObjectName: String? = nil
         var isInsideSyncContext: Bool = false
+        var isInsideIsolatedObject: Bool = false
+        var allowLinkInCurrentTypeDecl: Bool = false
+        var currentMethodVisibility: LilaVisibility? = nil
         var isInsideStdlib: Bool = false
         var isInsideStdThreadsModule: Bool = false
         var strictness: LilaStrictnessLevel = .easy
@@ -206,6 +214,7 @@ public enum LilaTypeChecker {
         var emittedStatementWhereStmts: [LilaStmt] = []
         var pendingWhereMovedVars: Set<String> = []
         var lastExprProvenance: TwoComponentProvenance = .empty
+        var lastExprDerivedThroughLink: Bool = false
         var isCheckingMemberAccessBase: Bool = false
         var readOnlyConditionContext: ConditionRestrictionContext? = nil
 
@@ -619,7 +628,7 @@ public enum LilaTypeChecker {
         )
         lowered = preludeLowered + lowered
         for stmt in lowered {
-            if case .funcDecl(_, _, isComptime: true, _, _, _, _, _, _) = stmt {
+            if case .funcDecl(_, _, isComptime: true, _, _, _, _, _, _, _) = stmt {
                 ctx.program.env.cachedComptimeDecls.append(stmt)
             }
         }

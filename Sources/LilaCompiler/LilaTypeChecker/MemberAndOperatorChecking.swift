@@ -76,15 +76,20 @@ extension LilaTypeChecker {
                 if let initState = ctx.flow.initState, !initState.definitelyInitialized.contains(member) {
                     throw LilaCompileError.uninitializedField(type: initState.objectName, field: member)
                 }
-                let origin: IsolationOrigin? = (fieldDef.visibility == .isolated && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx))
+                let needsIsoOrigin = fieldDef.visibility == .isolated
+                    && !isCopyableAndPointerFree(fieldDef.type, ctx: ctx)
+                    && !(objDef.isIsolated && !isNonCopyable(fieldDef.type, ctx: ctx) && containsLinkPtr(fieldDef.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil)
+                let origin: IsolationOrigin? = needsIsoOrigin
                     ? IsolationOrigin(objectName: objDef.name, fieldName: member, pathDescription: "self.\(member)")
                     : nil
+                ctx.lastExprDerivedThroughLink = containsLinkPtr(fieldDef.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
                 return (.memberAccess(target: .selfRef, member: member), fieldDef.type, origin)
             } else {
                 throw LilaCompileError.typeMismatch(expected: "struct or object", actual: selfType.descriptionName)
             }
         }
         ctx.lastExprProvenance = .empty
+        ctx.lastExprDerivedThroughLink = false
         let targetIsPathSegment: Bool = {
             switch targetExpr {
             case .variable, .memberAccess: return true
@@ -104,8 +109,14 @@ extension LilaTypeChecker {
             throw error
         }
         let targetProvenance = ctx.lastExprProvenance
-        if !ctx.isCheckingMemberAccessBase, let accessPath = resolveAccessPath(for: fullExpr, ctx: ctx) {
-            try checkBorrowLocks(accessing: accessPath, through: fullExpr, isWrite: false, ctx: ctx)
+        let targetDerivedThroughLink = ctx.lastExprDerivedThroughLink
+        if !ctx.isCheckingMemberAccessBase {
+            if let accessPath = resolveAccessPath(for: fullExpr, ctx: ctx) {
+                try checkBorrowLocks(accessing: accessPath, through: fullExpr, isWrite: false, ctx: ctx)
+            }
+            if rawTargetType.pointerKind?.isLink == true || pathTraversesLinkPtr(fullExpr, ctx: ctx) != nil {
+                try checkBorrowLocks(accessing: AccessPath(rootScopeDepth: -1, rootName: "self", fields: []), through: fullExpr, isWrite: false, ctx: ctx)
+            }
         }
         let targetType = unwrapPointerPointee(rawTargetType)
         let readOnlyBase: Bool = {
@@ -114,13 +125,39 @@ extension LilaTypeChecker {
             }
             return isPathThroughDeeplyImmutablePointer(targetExpr, ctx: ctx)
         }()
-        func projectedFieldType(_ rawFieldType: LilaType) -> LilaType {
-            if readOnlyBase, case .pointer(.local(isMutable: true), let pointee) = rawFieldType {
-                return .pointer(.local(isMutable: false), pointee)
+        let isBorrowBase: Bool = {
+            if case .pointer(let pk, _) = rawTargetType, pk.isLocal {
+                return true
             }
-            return rawFieldType
+            return readOnlyBase
+        }()
+        func projectedFieldType(_ rawFieldType: LilaType) -> (type: LilaType, downgradedFromLink: Bool) {
+            if readOnlyBase, case .pointer(.local(isMutable: true), let pointee) = rawFieldType {
+                return (.pointer(.local(isMutable: false), pointee), false)
+            }
+            if isBorrowBase, case .pointer(.multiple(isMutable: true), let pointee) = rawFieldType {
+                return (.pointer(.local(isMutable: false), pointee), true)
+            }
+            return (rawFieldType, false)
         }
-        func setMemberProvenance(for fieldType: LilaType) {
+        func setMemberProvenance(for fieldType: LilaType, downgradedFromLink: Bool) {
+            let fieldHasLink = containsLinkPtr(fieldType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+            ctx.lastExprDerivedThroughLink = downgradedFromLink
+                || targetDerivedThroughLink
+                || (rawTargetType.pointerKind?.isLink == true)
+                || fieldHasLink
+            if downgradedFromLink {
+                var prov = targetProvenance.downgradedToRead()
+                if let p = resolveAccessPath(for: targetExpr, ctx: ctx) {
+                    if case .pointer(.local(isMutable: true), _) = rawTargetType {
+                        prov.cursorLocks = mergeProvenanceRoots(prov.cursorLocks + [ProvenanceRoot(path: p, mode: .read)])
+                    } else if prov.isEmpty {
+                        prov.inherited = mergeProvenanceRoots(prov.inherited + [ProvenanceRoot(path: p, mode: .read)])
+                    }
+                }
+                ctx.lastExprProvenance = prov
+                return
+            }
             if containsLocalType(fieldType, ctx: ctx) {
                 if !targetProvenance.isEmpty {
                     ctx.lastExprProvenance = targetProvenance
@@ -134,28 +171,34 @@ extension LilaTypeChecker {
                 ctx.lastExprProvenance = .empty
             }
         }
+        func buildMemberExpr(downgradedFromLink: Bool) -> LilaExpr {
+            let accessExpr: LilaExpr = .memberAccess(target: loweredTarget, member: member)
+            return downgradedFromLink
+                ? .convertPointer(kind: .local(isMutable: false), expr: accessExpr)
+                : accessExpr
+        }
         if isAbstractType(targetType, ctx: ctx) {
             let caps = capabilities(for: targetType, ctx: ctx)
             guard let fieldCap = caps.fields[member] else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
             }
-            let effectiveFieldType = projectedFieldType(fieldCap.type)
+            let (effectiveFieldType, downgradedFromLink) = projectedFieldType(fieldCap.type)
             let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(effectiveFieldType, ctx: ctx)
                 ? nil
                 : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
-            setMemberProvenance(for: effectiveFieldType)
-            return (.memberAccess(target: loweredTarget, member: member), effectiveFieldType, fieldIso)
+            setMemberProvenance(for: effectiveFieldType, downgradedFromLink: downgradedFromLink)
+            return (buildMemberExpr(downgradedFromLink: downgradedFromLink), effectiveFieldType, fieldIso)
         }
         if let structDef = try lookupCheckedStruct(for: targetType, ctx: &ctx) {
             guard let fieldDef = structDef.fields.first(where: { $0.name == member }) else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
             }
-            let effectiveFieldType = projectedFieldType(fieldDef.type)
+            let (effectiveFieldType, downgradedFromLink) = projectedFieldType(fieldDef.type)
             let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(effectiveFieldType, ctx: ctx)
                 ? nil
                 : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
-            setMemberProvenance(for: effectiveFieldType)
-            return (.memberAccess(target: loweredTarget, member: member), effectiveFieldType, fieldIso)
+            setMemberProvenance(for: effectiveFieldType, downgradedFromLink: downgradedFromLink)
+            return (buildMemberExpr(downgradedFromLink: downgradedFromLink), effectiveFieldType, fieldIso)
         } else if let objDef = try lookupCheckedObject(for: targetType, ctx: &ctx) {
             guard let fieldDef = objDef.fields.first(where: { $0.name == member }) else {
                 throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: member)
@@ -165,12 +208,12 @@ extension LilaTypeChecker {
             } else if fieldDef.visibility == .private && ctx.callable.objectType != objDef.name {
                 throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: member)
             }
-            let effectiveFieldType = projectedFieldType(fieldDef.type)
+            let (effectiveFieldType, downgradedFromLink) = projectedFieldType(fieldDef.type)
             let fieldIso: IsolationOrigin? = isCopyableAndPointerFree(effectiveFieldType, ctx: ctx)
                 ? nil
                 : targetIsolation.map { IsolationOrigin(objectName: $0.objectName, fieldName: $0.fieldName, pathDescription: "\($0.pathDescription).\(member)") }
-            setMemberProvenance(for: effectiveFieldType)
-            return (.memberAccess(target: loweredTarget, member: member), effectiveFieldType, fieldIso)
+            setMemberProvenance(for: effectiveFieldType, downgradedFromLink: downgradedFromLink)
+            return (buildMemberExpr(downgradedFromLink: downgradedFromLink), effectiveFieldType, fieldIso)
         } else {
             throw LilaCompileError.typeMismatch(expected: "struct or object", actual: targetType.descriptionName)
         }
@@ -335,7 +378,7 @@ extension LilaTypeChecker {
                     actual: bodyFnType.descriptionName
                 )
             }
-            try requireEffects(bEffects, operation: "calling '\(methodName)' callback", ctx: ctx)
+            try requireEffects(bEffects, operation: "calling '\(methodName)' callback", ctx: &ctx)
             try requirePureCall(calleeIsPure: bPure, operation: "'\(methodName)' callback", ctx: &ctx)
             if containsLocalType(bRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
                 throw LilaCompileError.pointerError("'\(methodName)' callback cannot return local view '\(bRet.descriptionName)'"
@@ -361,8 +404,8 @@ extension LilaTypeChecker {
             if method.isMutating {
                 try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
             }
-            let reqEffects = method.annotations.effectiveEffects(default: .none)
-            try requireEffects(reqEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
+            let reqEffects = method.annotations.effectiveEffects(default: .outside)
+            try requireEffects(reqEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
             try requirePureCall(calleeIsPure: method.annotations.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
             if method.isMutating {
                 _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
@@ -464,8 +507,10 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
             let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: objDef)
-            try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+            let methodKey = "method:\(objDef.callGraphID).\(methodName)"
+            let isSelfRecursion = (methodKey == ctx.callable.key)
+            try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
+            try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
             let isLiteralSelf: Bool
             if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
             if method.visibility == .isolated {
@@ -613,8 +658,10 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
             let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: uInfo.def)
-            try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: ctx)
-            try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+            let unionMethodKey = "method:\(uInfo.def.callGraphID).\(methodName)"
+            let isSelfRecursion = (unionMethodKey == ctx.callable.key)
+            try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
+            try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
             if LilaStrictnessTracker.isResultType(targetType) {
                 ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
             }
@@ -680,7 +727,7 @@ extension LilaTypeChecker {
         if targetType.isBuiltInValueType {
             switch methodName {
             case "compare":
-                try requireEffects(.none, operation: "method '\(targetType.descriptionName).compare'", ctx: ctx)
+                try requireEffects(.none, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
                 let loweredArgs = try checkCallArguments(
                     args,
@@ -690,7 +737,7 @@ extension LilaTypeChecker {
                 )
                 return (.intrinsicCall(name: "__builtinCompare", typeArgs: [targetType], args: [loweredTarget, loweredArgs[0].expr]), .int64, nil)
             case "hash":
-                try requireEffects(.none, operation: "method '\(targetType.descriptionName).hash'", ctx: ctx)
+                try requireEffects(.none, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
                 _ = try checkCallArguments(args, params: [], ctx: &ctx)
                 return (.intrinsicCall(name: "__builtinHash", typeArgs: [targetType], args: [loweredTarget]), .uint64, nil)
@@ -714,7 +761,7 @@ extension LilaTypeChecker {
 
     static func effectiveEffects(for sig: CheckedFunctionSig) -> LilaEffectSet {
         if sig.isComptime { return .none }
-        let defaultEff: LilaEffectSet = (sig.canonicalName == "main" && sig.definingScopeDepth == 0) ? .all : .none
+        let defaultEff: LilaEffectSet = (sig.canonicalName == "main" && sig.definingScopeDepth == 0) ? .all : .outside
         return sig.annotations.effectiveEffects(default: defaultEff)
     }
 
@@ -722,7 +769,7 @@ extension LilaTypeChecker {
         if ann.isPure || obj.annotations.isPure {
             return (.none, true)
         }
-        let objDefault = obj.annotations.effectiveEffects(default: .none)
+        let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
         return (ann.effectiveEffects(default: objDefault), false)
     }
 
@@ -730,7 +777,7 @@ extension LilaTypeChecker {
         if ann.isPure || unionDef.annotations.isPure {
             return (.none, true)
         }
-        let uDefault = unionDef.annotations.effectiveEffects(default: .none)
+        let uDefault = unionDef.annotations.effectiveEffects(default: .outside)
         return (ann.effectiveEffects(default: uDefault), false)
     }
 
@@ -951,7 +998,7 @@ extension LilaTypeChecker {
             guard case .custom(let name) = t, ctx.callable.activeTypeParams[name] == nil else { return nil }
             if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name),
                binding.type == .reflectDescriptor(.typeInfo) {
-                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: &ctx)
                 return .variable(name)
             }
             return nil
@@ -991,11 +1038,11 @@ extension LilaTypeChecker {
             if ctx.callable.activeTypeParams[name] == nil {
                 if let (binding, depth) = ctx.program.env.lookupVariableWithDepth(name) {
                     if case .function = binding.type {
-                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
+                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: &ctx)
                         return (.variable(name), binding.type)
                     }
                     if case .pointer(_, .invocation) = binding.type {
-                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: ctx)
+                        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .read, ctx: &ctx)
                         let metaExpr = try registerInvocationMetaIfUnique(
                             origin: binding.invocationOrigin,
                             isAbstract: binding.isAbstractComptimeInvocation,
@@ -1063,7 +1110,7 @@ extension LilaTypeChecker {
             case "pointee", "elementType", "underlyingType", "typeOf": retType = .reflectDescriptor(.typeInfo)
             case "fields": retType = try makeReflectArrayType(.reflectDescriptor(.fieldInfo))
             case "variants": retType = try makeReflectArrayType(.reflectDescriptor(.variantInfo))
-            case "getObjSideEffects": retType = try makeReflectArrayType(.string)
+            case "getObjSideEffects": retType = try makeReflectArrayType(.custom("ReflectSideEffect"))
             default: retType = .void
             }
             return (.reflectCall(method: method, targetType: resolvedTargetType, args: outArgs), retType)
@@ -1104,13 +1151,14 @@ extension LilaTypeChecker {
             switch method {
             case "params", "args": retType = try makeReflectArrayType(.reflectDescriptor(.paramInfo))
             case "returnType": retType = .reflectDescriptor(.typeInfo)
-            case "getFuncSideEffects": retType = try makeReflectArrayType(.string)
+            case "getFuncSideEffects": retType = try makeReflectArrayType(.custom("ReflectSideEffect"))
             default: retType = .void
             }
             return (.reflectCall(method: method, targetType: nil, args: [fnExpr]), retType)
 
         case "annotations", "sideEffects", "isPure", "hasAnnotation", "hasSideEffect":
             let expectedExtra = (method == "hasAnnotation" || method == "hasSideEffect") ? 1 : 0
+            let expectedExtraType: LilaType = (method == "hasSideEffect") ? .custom("ReflectSideEffect") : .string
             let resolvedTargetType: LilaType?
             var outArgs: [LilaExpr] = []
             if let fnPair = try resolveTargetAsFunctionOrInvocationExpr(rawTargetType) {
@@ -1120,11 +1168,11 @@ extension LilaTypeChecker {
                 resolvedTargetType = nil
                 outArgs.append(fnPair.0)
                 if expectedExtra == 1 {
-                    let (strExpr, strType) = try checkExpr(rawArgs[0], expectedType: .string, ctx: &ctx)
-                    guard strType == .string else {
-                        throw LilaCompileError.typeMismatch(expected: "String", actual: strType.descriptionName)
+                    let (effExpr, effType) = try checkExpr(rawArgs[0], expectedType: expectedExtraType, ctx: &ctx)
+                    guard effType == expectedExtraType else {
+                        throw LilaCompileError.typeMismatch(expected: expectedExtraType.descriptionName, actual: effType.descriptionName)
                     }
-                    outArgs.append(strExpr)
+                    outArgs.append(effExpr)
                 }
             } else if let handleExpr = try resolveTargetAsTypeHandleExpr(rawTargetType) {
                 guard rawArgs.count == expectedExtra else {
@@ -1133,11 +1181,11 @@ extension LilaTypeChecker {
                 resolvedTargetType = nil
                 outArgs.append(handleExpr)
                 if expectedExtra == 1 {
-                    let (strExpr, strType) = try checkExpr(rawArgs[0], expectedType: .string, ctx: &ctx)
-                    guard strType == .string else {
-                        throw LilaCompileError.typeMismatch(expected: "String", actual: strType.descriptionName)
+                    let (effExpr, effType) = try checkExpr(rawArgs[0], expectedType: expectedExtraType, ctx: &ctx)
+                    guard effType == expectedExtraType else {
+                        throw LilaCompileError.typeMismatch(expected: expectedExtraType.descriptionName, actual: effType.descriptionName)
                     }
-                    outArgs.append(strExpr)
+                    outArgs.append(effExpr)
                 }
             } else if let rawT = rawTargetType {
                 guard rawArgs.count == expectedExtra else {
@@ -1145,11 +1193,11 @@ extension LilaTypeChecker {
                 }
                 resolvedTargetType = try resolveTargetType(rawT)
                 if expectedExtra == 1 {
-                    let (strExpr, strType) = try checkExpr(rawArgs[0], expectedType: .string, ctx: &ctx)
-                    guard strType == .string else {
-                        throw LilaCompileError.typeMismatch(expected: "String", actual: strType.descriptionName)
+                    let (effExpr, effType) = try checkExpr(rawArgs[0], expectedType: expectedExtraType, ctx: &ctx)
+                    guard effType == expectedExtraType else {
+                        throw LilaCompileError.typeMismatch(expected: expectedExtraType.descriptionName, actual: effType.descriptionName)
                     }
-                    outArgs.append(strExpr)
+                    outArgs.append(effExpr)
                 }
             } else {
                 guard rawArgs.count == 1 + expectedExtra else {
@@ -1171,17 +1219,19 @@ extension LilaTypeChecker {
                     throw LilaCompileError.typeMismatch(expected: "function, Invocation, or ReflectType", actual: firstType.descriptionName)
                 }
                 if expectedExtra == 1 {
-                    let (strExpr, strType) = try checkExpr(rawArgs[1], expectedType: .string, ctx: &ctx)
-                    guard strType == .string else {
-                        throw LilaCompileError.typeMismatch(expected: "String", actual: strType.descriptionName)
+                    let (effExpr, effType) = try checkExpr(rawArgs[1], expectedType: expectedExtraType, ctx: &ctx)
+                    guard effType == expectedExtraType else {
+                        throw LilaCompileError.typeMismatch(expected: expectedExtraType.descriptionName, actual: effType.descriptionName)
                     }
-                    outArgs.append(strExpr)
+                    outArgs.append(effExpr)
                 }
             }
             let retType: LilaType
             switch method {
-            case "annotations", "sideEffects":
+            case "annotations":
                 retType = try makeReflectArrayType(.string)
+            case "sideEffects":
+                retType = try makeReflectArrayType(.custom("ReflectSideEffect"))
             case "isPure", "hasAnnotation", "hasSideEffect":
                 retType = .bool
             default:
@@ -1196,7 +1246,7 @@ extension LilaTypeChecker {
                     actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
                 )
             }
-            return (.reflectCall(method: "callerSideEffects", targetType: nil, args: []), try makeReflectArrayType(.string))
+            return (.reflectCall(method: "callerSideEffects", targetType: nil, args: []), try makeReflectArrayType(.custom("ReflectSideEffect")))
 
         case "callerPermitsSideEffect":
             if rawTargetType != nil || rawArgs.count != 1 {
@@ -1205,11 +1255,11 @@ extension LilaTypeChecker {
                     actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
                 )
             }
-            let (strExpr, strType) = try checkExpr(rawArgs[0], expectedType: .string, ctx: &ctx)
-            guard strType == .string else {
-                throw LilaCompileError.typeMismatch(expected: "String", actual: strType.descriptionName)
+            let (effExpr, effType) = try checkExpr(rawArgs[0], expectedType: .custom("ReflectSideEffect"), ctx: &ctx)
+            guard effType == .custom("ReflectSideEffect") else {
+                throw LilaCompileError.typeMismatch(expected: "ReflectSideEffect", actual: effType.descriptionName)
             }
-            return (.reflectCall(method: "callerPermitsSideEffect", targetType: nil, args: [strExpr]), .bool)
+            return (.reflectCall(method: "callerPermitsSideEffect", targetType: nil, args: [effExpr]), .bool)
 
         default:
             throw LilaCompileError.undefinedMember(type: "reflect", member: method)

@@ -13,8 +13,16 @@ extension ModuleResolutionContext {
         if (name == "Some" || name == "None") && !unionNames.contains("Optional") {
             unionNames.append("Optional")
         }
-        if ["Single", "Multiple", "Sync", "Local", "NotAPointer"].contains(name) && !unionNames.contains("ReflectPointerAccess") {
+        if ["Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer"].contains(name) && !unionNames.contains("ReflectPointerAccess") {
             unionNames.append("ReflectPointerAccess")
+        }
+        if [
+            "Pure", "NoneEffect", "Outside",
+            "IO", "IOConsole", "IOFileSystem", "IONetwork",
+            "Environment", "Time", "Random",
+            "Globals", "GlobalsRead", "GlobalsWrite"
+        ].contains(name) && !unionNames.contains("ReflectSideEffect") {
+            unionNames.append("ReflectSideEffect")
         }
     }
 

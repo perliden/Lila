@@ -1568,12 +1568,20 @@ final class LilaRuntimeTests: XCTestCase {
             XCTAssertTrue(err is LilaCompileError)
         }
 
-        // Side-effect checking still applies to single-expression functions.
-        let missingSideEffects = """
+        // Unannotated single-expression functions default to Outside (so println works);
+        // explicit @sideEffects(none) still enforces effect checking on = expr bodies.
+        let outsideDefaultExpr = """
+        fn printHello() -> Void = println("Hello-expr!")
+        fn main() { printHello() }
+        """
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: outsideDefaultExpr), "Hello-expr!\n")
+
+        let disallowedSideEffects = """
+        @sideEffects(none)
         fn printHello() -> Void = println("Hello!")
         fn main() { printHello() }
         """
-        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: missingSideEffects)) { err in
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: disallowedSideEffects)) { err in
             XCTAssertTrue(err is LilaCompileError)
         }
     }

@@ -47,6 +47,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
     func testStateReadAndStateWriteAcceptedOperations() async throws {
         let source = """
+        @sideEffects(none)
         object Box {
             public var x: Int
             public fn init(x: Int) { self.x := x }
@@ -63,7 +64,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         var gPtr: single mut ptr Box := Box(x: 9)
         let kPtr: single mut ptr Box := Box(x: 100)
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn inspectGlobals() -> Int {
             var sum := gCount + gBox.getX() + gPtr.getX()
             let win := gArr.slice(0, 2)
@@ -80,18 +81,18 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             return sum + win.count()
         }
 
-        @sideEffects(State.Write)
+        @sideEffects(Globals.Write)
         fn resetCount() {
             gCount := 0
         }
 
-        @sideEffects(State.Write)
+        @sideEffects(Globals.Write)
         fn bumpLetSingleMutPtr() {
             kPtr.setX(101)
             kPtr.x := 102
         }
 
-        @sideEffects(State.Read, State.Write)
+        @sideEffects(Globals.Read, Globals.Write)
         fn mutateWithReadAndWrite() -> Int {
             gCount := gCount + 1
             gArr.add(4)
@@ -106,23 +107,25 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn mutateWithParentState(take arg: single mut ptr Box) -> Int {
             gCount := gCount + 5
             gArr.add(arg.x)
             return gCount + gArr.count()
         }
 
+        @sideEffects(none)
         fn readViaView(arr: Array<Int>) -> Int = arr.count()
+        @sideEffects(none)
         fn mutViaArg(arr: mut Array<Int>) { arr.add(77) }
 
-        @sideEffects(State.Read, State.Write)
+        @sideEffects(Globals.Read, Globals.Write)
         fn testMutArg() -> Int {
             mutViaArg(mut gArr)
             return gArr.count()
         }
 
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn callReadFromParent() -> Int = inspectGlobals()
 
         fn main() {
@@ -156,28 +159,28 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         let validSubtyping = """
         var gVal: Int := 7
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn readG() -> Int = gVal
 
-        @sideEffects(State.Write)
+        @sideEffects(Globals.Write)
         fn writeG() { gVal := 12 }
 
-        @sideEffects(State)
-        fn applyWithState(f: @sideEffects(State) () -> Int) -> Int = f()
+        @sideEffects(Globals)
+        fn applyWithState(f: @sideEffects(Globals) () -> Int) -> Int = f()
 
-        @sideEffects(State.Read, State.Write)
-        fn applyWithPair(f: @sideEffects(State.Read, State.Write) () -> Int) -> Int = f()
+        @sideEffects(Globals.Read, Globals.Write)
+        fn applyWithPair(f: @sideEffects(Globals.Read, Globals.Write) () -> Int) -> Int = f()
 
-        @sideEffects(State)
-        fn runInv(take inv: single const ptr @sideEffects(State) Invocation<Int>) -> Int = execute(take inv)
+        @sideEffects(Globals)
+        fn runInv(take inv: single const ptr @sideEffects(Globals) Invocation<Int>) -> Int = execute(take inv)
 
-        @sideEffects(IO.Console, State)
+        @sideEffects(IO.Console, Globals)
         fn main() {
             println(applyWithState(readG))
             println(applyWithPair(readG))
-            let fnState: @sideEffects(State) () -> Int := readG
+            let fnState: @sideEffects(Globals) () -> Int := readG
             println(fnState())
-            let inv: single const ptr @sideEffects(State) Invocation<Int> := invocation readG()
+            let inv: single const ptr @sideEffects(Globals) Invocation<Int> := invocation readG()
             println(runInv(take inv))
             writeG()
             println(readG())
@@ -185,16 +188,16 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(validSubtyping), "7\n7\n7\n7\n12\n")
 
-        // State.Write function cannot satisfy @sideEffects(State.Read) function type
+        // Globals.Write function cannot satisfy @sideEffects(Globals.Read) function type
         let writeIntoReadRejected = """
         var gVal: Int := 0
-        @sideEffects(State.Write)
+        @sideEffects(Globals.Write)
         fn writeG() -> Int {
             gVal := 1
             return 1
         }
-        @sideEffects(State.Read)
-        fn takeRead(f: @sideEffects(State.Read) () -> Int) -> Int = f()
+        @sideEffects(Globals.Read)
+        fn takeRead(f: @sideEffects(Globals.Read) () -> Int) -> Int = f()
         fn main() {
             println(takeRead(writeG))
         }
@@ -206,13 +209,13 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        // State.Read function cannot satisfy @sideEffects(State.Write) function type
+        // Globals.Read function cannot satisfy @sideEffects(Globals.Write) function type
         let readIntoWriteRejected = """
         var gVal: Int := 0
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn readG() -> Int = gVal
-        @sideEffects(State.Write)
-        fn takeWrite(f: @sideEffects(State.Write) () -> Int) -> Int = f()
+        @sideEffects(Globals.Write)
+        fn takeWrite(f: @sideEffects(Globals.Write) () -> Int) -> Int = f()
         fn main() {
             println(takeWrite(readG))
         }
@@ -226,52 +229,53 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
     }
 
     func testStateReadAndStateWriteRejectedCrossOperations() async throws {
-        // State.Read cannot write, mutate fields, call mutating methods, pass mut, for mut, or take
+        // Globals.Read cannot write, mutate fields, call mutating methods, pass mut, for mut, or take
         let stateReadRejections = [
-            "var g: Int := 0\n@sideEffects(State.Read) fn bad() { g := 1 }\nfn main() {}",
-            "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(State.Read) fn bad() { g.x := 1 }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(State.Read) fn bad() { g[0] := 2 }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(State.Read) fn bad() { g.add(2) }\nfn main() {}",
-            "var g: Array<Int> := [1]\nfn touch(a: mut Array<Int>) {}\n@sideEffects(State.Read) fn bad() { touch(mut g) }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(State.Read) fn bad() { for mut x in g {} }\nfn main() {}",
-            "object B { public let v: Int }\nvar g: single mut ptr B := B(v: 1)\nfn eat(take p: single mut ptr B) {}\n@sideEffects(State.Read) fn bad() { eat(take g) }\nfn main() {}",
-            "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(State.Read) fn bad() { let _ := take g }\nfn main() {}",
-            "object B { public var v: Int\npublic mutating fn inc() { self.v := self.v + 1 } }\nlet g: single mut ptr B := B(v: 1)\n@sideEffects(State.Read) fn bad() { g.inc() }\nfn main() {}",
+            "var g: Int := 0\n@sideEffects(Globals.Read) fn bad() { g := 1 }\nfn main() {}",
+            "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(Globals.Read) fn bad() { g.x := 1 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Read) fn bad() { g[0] := 2 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Read) fn bad() { g.add(2) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Read) fn bad() { touch(mut g) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Read) fn bad() { for mut x in g {} }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: single mut ptr B := B(v: 1)\n@sideEffects(none) fn eat(take p: single mut ptr B) {}\n@sideEffects(Globals.Read) fn bad() { eat(take g) }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(Globals.Read) fn bad() { let _ := take g }\nfn main() {}",
+            "@sideEffects(none) object B { public var v: Int\npublic mutating fn inc() { self.v := self.v + 1 } }\nlet g: single mut ptr B := B(v: 1)\n@sideEffects(Globals.Read) fn bad() { g.inc() }\nfn main() {}",
         ]
         for src in stateReadRejections {
             await assertCompileError(src) { err in
                 guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
-                    XCTFail("expected sideEffectNotPermitted for State.Read violation, got \(err) in:\n\(src)")
+                    XCTFail("expected sideEffectNotPermitted for Globals.Read violation, got \(err) in:\n\(src)")
                     return
                 }
-                XCTAssertTrue(req.contains("State.Write"), "expected State.Write in '\(req)'")
-                XCTAssertEqual(allowed, "State.Read")
+                XCTAssertTrue(req == "Globals.Write" || req == "Globals", "expected Globals.Write or Globals in '\(req)'")
+                XCTAssertEqual(allowed, "Globals.Read")
             }
         }
 
-        // State.Write cannot read, read-modify-write, call mutating methods, pass mut, for mut, or take
+        // Globals.Write cannot read, read-modify-write, call mutating methods, pass mut, for mut, or take
         let stateWriteRejections = [
-            "var g: Int := 0\n@sideEffects(State.Write) fn bad() -> Int = g\nfn main() {}",
-            "var g: Int := 0\n@sideEffects(State.Write) fn bad() { g := g + 1 }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(State.Write) fn bad() { g.add(2) }\nfn main() {}",
-            "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(State.Write) fn bad() { g.x := 1 }\nfn main() {}",
-            "var g: Array<Int> := [1]\nfn touch(a: mut Array<Int>) {}\n@sideEffects(State.Write) fn bad() { touch(mut g) }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(State.Write) fn bad() { for mut x in g {} }\nfn main() {}",
-            "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(State.Write) fn bad() { let _ := take g }\nfn main() {}",
+            "var g: Int := 0\n@sideEffects(Globals.Write) fn bad() -> Int = g\nfn main() {}",
+            "var g: Int := 0\n@sideEffects(Globals.Write) fn bad() { g := g + 1 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { g.add(2) }\nfn main() {}",
+            "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(Globals.Write) fn bad() { g.x := 1 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { for mut x in g {} }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(Globals.Write) fn bad() { let _ := take g }\nfn main() {}",
         ]
         for src in stateWriteRejections {
             await assertCompileError(src) { err in
                 guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
-                    XCTFail("expected sideEffectNotPermitted for State.Write violation, got \(err) in:\n\(src)")
+                    XCTFail("expected sideEffectNotPermitted for Globals.Write violation, got \(err) in:\n\(src)")
                     return
                 }
-                XCTAssertTrue(req.contains("State.Read"), "expected State.Read in '\(req)'")
-                XCTAssertEqual(allowed, "State.Write")
+                XCTAssertTrue(req == "Globals.Read" || req == "Globals", "expected Globals.Read or Globals in '\(req)'")
+                XCTAssertEqual(allowed, "Globals.Write")
             }
         }
 
         // let global single mut ptr rejected in @sideEffects(none) and @pure
         let letSingleMutNoState = """
+        @sideEffects(none)
         object B {
             public var v: Int
             public mutating fn inc() { self.v := self.v + 1 }
@@ -285,7 +289,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertTrue(req.contains("State.Write"))
+            XCTAssertTrue(req.contains("Globals.Write"))
         }
     }
 
@@ -323,9 +327,9 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        // std.threads.launch rejects State, State.Read, and State.Write
-        for eff in ["State", "State.Read", "State.Write"] {
-            let body = eff == "State.Read" ? "return g" : (eff == "State.Write" ? "g := 1\nreturn 1" : "g := g + 1\nreturn g")
+        // std.threads.launch rejects Globals, Globals.Read, and Globals.Write
+        for eff in ["Globals", "Globals.Read", "Globals.Write"] {
+            let body = eff == "Globals.Read" ? "return g" : (eff == "Globals.Write" ? "g := 1\nreturn 1" : "g := g + 1\nreturn g")
             let src = """
             var g: Int := 0
             @sideEffects(\(eff))
@@ -344,54 +348,54 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        // reflect.* hierarchy checks for State, State.Read, State.Write
+        // reflect.* hierarchy checks for Globals, Globals.Read, Globals.Write
         let reflectSource = """
-        @sideEffects(State)
+        @sideEffects(Globals)
         fn fnBoth() {}
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn fnRead() {}
 
-        @sideEffects(State.Write)
+        @sideEffects(Globals.Write)
         fn fnWrite() {}
 
-        @sideEffects(State.Read, State.Write)
+        @sideEffects(Globals.Read, Globals.Write)
         fn fnPair() {}
 
-        @sideEffects(State)
-        object StateObj {
+        @sideEffects(Globals)
+        object GlobalsObj {
             public fn a() {}
         }
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn checkFromRead() -> Bool {
             comptime {
-                if not reflect.callerPermitsSideEffect("State.Read") {
-                    compileError("expected caller to permit State.Read")
+                if not reflect.callerPermitsSideEffect(ReflectSideEffect.GlobalsRead) {
+                    compileError("expected caller to permit Globals.Read")
                 }
-                if reflect.callerPermitsSideEffect("State.Write") {
-                    compileError("expected caller NOT to permit State.Write")
+                if reflect.callerPermitsSideEffect(ReflectSideEffect.GlobalsWrite) {
+                    compileError("expected caller NOT to permit Globals.Write")
                 }
-                if reflect.callerPermitsSideEffect("State") {
-                    compileError("expected caller NOT to permit State")
+                if reflect.callerPermitsSideEffect(ReflectSideEffect.Globals) {
+                    compileError("expected caller NOT to permit Globals")
                 }
-                if not reflect.hasSideEffect(fnBoth, "State.Read") or not reflect.hasSideEffect(fnBoth, "State.Write") {
-                    compileError("expected State to permit State.Read and State.Write")
+                if not reflect.hasSideEffect(fnBoth, ReflectSideEffect.GlobalsRead) or not reflect.hasSideEffect(fnBoth, ReflectSideEffect.GlobalsWrite) {
+                    compileError("expected Globals to permit Globals.Read and Globals.Write")
                 }
-                if not reflect.hasSideEffect(fnPair, "State") {
-                    compileError("expected State.Read+State.Write to permit State")
+                if not reflect.hasSideEffect(fnPair, ReflectSideEffect.Globals) {
+                    compileError("expected Globals.Read+Globals.Write to permit Globals")
                 }
-                if reflect.hasSideEffect(fnRead, "State.Write") or reflect.hasSideEffect(fnRead, "State") {
-                    compileError("expected State.Read NOT to permit State.Write or State")
+                if reflect.hasSideEffect(fnRead, ReflectSideEffect.GlobalsWrite) or reflect.hasSideEffect(fnRead, ReflectSideEffect.Globals) {
+                    compileError("expected Globals.Read NOT to permit Globals.Write or Globals")
                 }
-                if reflect.hasSideEffect(fnWrite, "State.Read") or reflect.hasSideEffect(fnWrite, "State") {
-                    compileError("expected State.Write NOT to permit State.Read or State")
+                if reflect.hasSideEffect(fnWrite, ReflectSideEffect.GlobalsRead) or reflect.hasSideEffect(fnWrite, ReflectSideEffect.Globals) {
+                    compileError("expected Globals.Write NOT to permit Globals.Read or Globals")
                 }
-                if reflect.getFuncSideEffects(fnRead).get(0) != "State.Read" {
-                    compileError("expected State.Read name")
+                if reflect.getFuncSideEffects(fnRead).get(0) != ReflectSideEffect.GlobalsRead {
+                    compileError("expected GlobalsRead variant")
                 }
-                if reflect.getObjSideEffects(StateObj).get(0) != "State" {
-                    compileError("expected State obj name")
+                if reflect.getObjSideEffects(GlobalsObj).get(0) != ReflectSideEffect.Globals {
+                    compileError("expected Globals obj variant")
                 }
             }
             return true
@@ -405,14 +409,14 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
     }
 
     func testMutableGlobalBorrowLocksAndWithinCallExclusivity() async throws {
-        // Active Read lock permits State.Read and rejects State.Write / State
+        // Active Read lock permits Globals.Read and rejects Globals.Write / Globals
         let readLockAllowsStateRead = """
         var gArr: Array<Int> := [10, 20, 30]
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn readLen() -> Int = gArr.count()
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn inspectView(xs: Array<Int>) -> Int = xs.count() + gArr.get(0)
 
         fn main() {
@@ -425,9 +429,9 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(readLockAllowsStateRead), "5\n13\n")
 
-        // Active Read lock rejects State.Write and State
-        for eff in ["State.Write", "State"] {
-            let body = (eff == "State.Write") ? "gArr := [1]" : "gArr.clear()"
+        // Active Read lock rejects Globals.Write and Globals
+        for eff in ["Globals.Write", "Globals"] {
+            let body = (eff == "Globals.Write") ? "gArr := [1]" : "gArr.clear()"
             let src = """
             var gArr: Array<Int> := [1, 2, 3]
             @sideEffects(\(eff))
@@ -447,9 +451,9 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        // Active Exclusive lock rejects State.Read, State.Write, and State
-        for eff in ["State.Read", "State.Write", "State"] {
-            let body = (eff == "State.Read") ? "return gArr.count()" : ((eff == "State.Write") ? "gArr := [1]\nreturn 1" : "gArr.clear()\nreturn 0")
+        // Active Exclusive lock rejects Globals.Read, Globals.Write, and Globals
+        for eff in ["Globals.Read", "Globals.Write", "Globals"] {
+            let body = (eff == "Globals.Read") ? "return gArr.count()" : ((eff == "Globals.Write") ? "gArr := [1]\nreturn 1" : "gArr.clear()\nreturn 0")
             let src = """
             var gArr: Array<Int> := [1, 2, 3]
             @sideEffects(\(eff))
@@ -469,10 +473,10 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        // Within-call exclusivity: passing mut gArr to a State.Read callee is rejected
+        // Within-call exclusivity: passing mut gArr to a Globals.Read callee is rejected
         let mutArgWithStateReadRejected = """
         var gArr: Array<Int> := [1, 2, 3]
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn mutAndRead(a: mut Array<Int>) -> Int {
             a.add(4)
             return gArr.count()
@@ -496,7 +500,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         var gLimit: Int := 10
         var gHits: Int := 12
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn isThresholdReached() -> Bool = gHits > gLimit
 
         @sideEffects(IO.Console)
@@ -823,9 +827,9 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
     }
 
     func testPureReadConditionRejectsStateWriteAndSyncMutPtrCapabilities() async throws {
-        // State.Write and State calls rejected; State.Read allowed
-        for eff in ["State.Write", "State"] {
-            let body = (eff == "State.Write") ? "g := 1\nreturn true" : "g := g + 1\nreturn true"
+        // Globals.Write and Globals calls rejected; Globals.Read allowed
+        for eff in ["Globals.Write", "Globals"] {
+            let body = (eff == "Globals.Write") ? "g := 1\nreturn true" : "g := g + 1\nreturn true"
             let src = """
             var g: Int := 0
             @sideEffects(\(eff))
@@ -1092,7 +1096,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
         var gCb: single const ptr @sideEffects(none) () -> Int := makeCounter()
 
-        @sideEffects(State.Read)
+        @sideEffects(Globals.Read)
         fn callAndRead(cb: view @sideEffects(none) () -> Int) -> Int {
             let x := cb()
             let _ := gCb()

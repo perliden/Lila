@@ -148,7 +148,7 @@ public enum LoweredASTBuilder {
                     functions[name] = .function(
                         params: sig.params.map { env.eraseToRuntimeType($0.type) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
-                        effects: sig.annotations.effectiveEffects(default: .none),
+                        effects: sig.annotations.effectiveEffects(default: .outside),
                         isPure: sig.annotations.isPure
                     )
                 }
@@ -156,7 +156,7 @@ public enum LoweredASTBuilder {
                     functions[name] = .function(
                         params: sig.params.map { env.eraseToRuntimeType($0.type) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
-                        effects: sig.annotations.effectiveEffects(default: .none),
+                        effects: sig.annotations.effectiveEffects(default: .outside),
                         isPure: sig.annotations.isPure
                     )
                 }
@@ -177,7 +177,7 @@ public enum LoweredASTBuilder {
                         functions[sig.canonicalName] = .function(
                             params: sig.params.map { env.eraseToRuntimeType($0.type) },
                             returnType: env.eraseToRuntimeType(sig.returnType),
-                            effects: sig.annotations.effectiveEffects(default: sig.canonicalName == "main" ? .all : .none),
+                            effects: sig.annotations.effectiveEffects(default: sig.canonicalName == "main" ? .all : .outside),
                             isPure: sig.annotations.isPure
                         )
                     }
@@ -219,12 +219,12 @@ public enum LoweredASTBuilder {
                             objectIsSynchronized[name] = isSync
                         }
                         return true
-                    case .funcDecl(_, let ann, _, let name, let typeParams, let params, let ret, _, _):
+                    case .funcDecl(_, let ann, _, let name, let typeParams, let params, let ret, _, _, _):
                         if typeParams.isEmpty {
                             functions[name] = .function(
                                 params: params.map(\.type),
                                 returnType: ret,
-                                effects: ann.effectiveEffects(default: name == "main" ? .all : .none),
+                                effects: ann.effectiveEffects(default: name == "main" ? .all : .outside),
                                 isPure: ann.isPure
                             )
                         }
@@ -403,7 +403,7 @@ public enum LoweredASTBuilder {
             case .continueStmt:
                 return .continueStmt
 
-            case .funcDecl(let vis, let ann, let isComptime, let name, let typeParams, let params, let returnType, let body, let whereDecls):
+            case .funcDecl(let vis, let ann, let isComptime, let name, let typeParams, let params, let returnType, _, let body, let whereDecls):
                 guard typeParams.isEmpty else {
                     throw LilaIRLowererError.unsupportedConstruct("unlowered generic function '\(name)'")
                 }
@@ -413,7 +413,7 @@ public enum LoweredASTBuilder {
                 let fnType = LilaType.function(
                     params: params.map(\.type),
                     returnType: returnType,
-                    effects: ann.effectiveEffects(default: name == "main" ? .all : .none),
+                    effects: ann.effectiveEffects(default: name == "main" ? .all : .outside),
                     isPure: ann.isPure
                 )
                 bindVar(name, type: fnType)
@@ -887,7 +887,7 @@ public enum LoweredASTBuilder {
                 let fnType = LilaType.function(
                     params: params.map(\.type),
                     returnType: ret,
-                    effects: ann.effectiveEffects(default: .none),
+                    effects: ann.effectiveEffects(default: .outside),
                     isPure: ann.isPure
                 )
                 return allocExpr(
@@ -951,8 +951,10 @@ public enum LoweredASTBuilder {
                 return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.variantInfo)])))
             case "params", "args":
                 return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.paramInfo)])))
-            case "getFuncSideEffects", "getObjSideEffects", "annotations", "sideEffects", "callerSideEffects":
+            case "annotations":
                 return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.string])))
+            case "getFuncSideEffects", "getObjSideEffects", "sideEffects", "callerSideEffects":
+                return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.custom("ReflectSideEffect")])))
             default:
                 return .void
             }
