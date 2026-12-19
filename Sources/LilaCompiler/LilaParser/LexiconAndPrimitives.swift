@@ -347,7 +347,7 @@ enum LilaLexicon {
                     skipLineComment(&sub)
                     let commentEnd = sub.startIndex
                     let commentSlice = input[commentStart..<commentEnd]
-                    if allowSameLineDoc || count > 0, let body = lineDocBody(in: commentSlice) {
+                    if allowSameLineDoc || count > 0, let body = LilaLexicon.lineDocCommentBody(commentSlice) {
                         appendDoc(body)
                     } else {
                         clearDoc()
@@ -365,7 +365,7 @@ enum LilaLexicon {
                     }
                     let commentEnd = sub.startIndex
                     let commentSlice = input[commentStart..<commentEnd]
-                    if allowSameLineDoc || count > 0, let cleaned = blockDocBody(in: commentSlice) {
+                    if allowSameLineDoc || count > 0, let cleaned = LilaLexicon.blockDocCommentBody(commentSlice) {
                         appendDoc(cleaned)
                     } else {
                         clearDoc()
@@ -383,27 +383,37 @@ enum LilaLexicon {
         return (count, docComment, nil)
     }
 
-    /// Returns the raw text after `///`, or `nil` for `////` divider comments.
-    private static func lineDocBody(in commentSlice: Substring) -> String? {
-        guard commentSlice.hasPrefix("///") else { return nil }
-        let afterThree = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-        if afterThree < commentSlice.endIndex && commentSlice.utf8[afterThree] == slashByte {
+    /// Extracts the normalized body of a `///` line doc comment, or returns `nil` for
+    /// `////` divider comments and non-doc line comments.
+    /// Strips the `///` marker and at most one following leading space.
+    static func lineDocCommentBody(_ comment: Substring) -> String? {
+        guard comment.hasPrefix("///") else { return nil }
+        let afterThree = comment.utf8.index(comment.startIndex, offsetBy: 3)
+        if afterThree < comment.endIndex && comment.utf8[afterThree] == slashByte {
             return nil
         }
-        return String(commentSlice[afterThree...])
+        var body = comment[afterThree...]
+        if body.first == " " {
+            body = body.dropFirst()
+        }
+        return String(body)
     }
 
-    /// Returns the cleaned body of a `/** ... */` doc comment, or `nil` for `/***` banners and empty `/**/`.
-    private static func blockDocBody(in commentSlice: Substring) -> String? {
-        guard commentSlice.hasPrefix("/**"), commentSlice.hasSuffix("*/") else { return nil }
-        guard commentSlice.utf8.count >= 5 else { return nil }
-        let fourth = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-        if commentSlice.utf8[fourth] == starByte {
+    /// Extracts the normalized body of a `/** ... */` block doc comment, or returns
+    /// `nil` for `/***` banners and empty `/**/`.
+    /// Each line drops leading horizontal whitespace before an optional leading `*`
+    /// decoration (which is removed); lines without a `*` decoration keep their text
+    /// and indentation verbatim.
+    static func blockDocCommentBody(_ comment: Substring) -> String? {
+        guard comment.hasPrefix("/**"), comment.hasSuffix("*/"), comment.utf8.count >= 5 else {
             return nil
         }
-        let innerStart = commentSlice.utf8.index(commentSlice.startIndex, offsetBy: 3)
-        let innerEnd = commentSlice.utf8.index(commentSlice.endIndex, offsetBy: -2)
-        return cleanBlockDocComment(String(commentSlice[innerStart..<innerEnd]))
+        let innerStart = comment.utf8.index(comment.startIndex, offsetBy: 3)
+        if comment.utf8[innerStart] == starByte {
+            return nil
+        }
+        let innerEnd = comment.utf8.index(comment.endIndex, offsetBy: -2)
+        return cleanBlockDocComment(String(comment[innerStart..<innerEnd]))
     }
 
     private static func cleanBlockDocComment(_ rawBody: String) -> String {
@@ -937,13 +947,15 @@ func parseStrictnessAnnotation(_ input: inout Substring) throws -> LilaStrictnes
     return level
 }
 
-/// Returns `true` when `input` starts with `[public|private|fileprivate]? module <dotted_path> {` (with `{` on the same line).
+/// Returns `true` when `input` starts with `[public|private|fileprivate]? module <dotted_path> {`
+/// with `{` on the same line. Only horizontal spacing/comments without line breaks are
+/// allowed between the optional visibility and `module`, matching `ModuleDeclarationParser`.
 func isInlineBracedModuleHeader(_ input: Substring) -> Bool {
     var cursor = input
     guard let (firstWord, rest) = LilaLexicon.peekWord(cursor) else { return false }
     if firstWord == "public" || firstWord == "private" || firstWord == "fileprivate" {
         cursor = rest
-        guard LilaLexicon.skipSpacesNonThrowing(&cursor, includesLineBreaks: true) else { return false }
+        guard LilaLexicon.skipSpacesNonThrowing(&cursor, includesLineBreaks: false) else { return false }
         guard let (modWord, afterMod) = LilaLexicon.peekWord(cursor), modWord == "module" else { return false }
         cursor = afterMod
     } else if firstWord == "module" {
@@ -1213,18 +1225,50 @@ struct TypeAnnotation: Parser {
 
     private static func isFunctionTypeAfterParen(_ input: Substring) -> Bool {
         guard input.first == "(" else { return false }
-        var idx = input.index(after: input.startIndex)
+        var cursor = input.dropFirst()
         var depth = 1
-        while idx < input.endIndex && depth > 0 {
-            let ch = input[idx]
-            if ch == "(" { depth += 1 }
-            else if ch == ")" { depth -= 1 }
-            idx = input.index(after: idx)
+        while let ch = cursor.first, depth > 0 {
+            if ch == "\"" {
+                guard let afterString = skipStringLiteralContents(cursor) else { return false }
+                cursor = afterString
+            } else if cursor.hasPrefix("//") {
+                LilaLexicon.skipLineComment(&cursor)
+            } else if cursor.hasPrefix("/*") {
+                let res = LilaLexicon.scanBlockComment(&cursor)
+                guard res.closed else { return false }
+            } else if ch == "(" {
+                depth += 1
+                cursor = cursor.dropFirst()
+            } else if ch == ")" {
+                depth -= 1
+                cursor = cursor.dropFirst()
+            } else {
+                cursor = cursor.dropFirst()
+            }
         }
         guard depth == 0 else { return false }
-        var tail = input[idx...]
-        _ = LilaLexicon.skipSpacesNonThrowing(&tail)
+        var tail = cursor
+        guard LilaLexicon.skipSpacesNonThrowing(&tail) else { return false }
         return tail.hasPrefix("->")
+    }
+
+    private static func skipStringLiteralContents(_ input: Substring) -> Substring? {
+        guard input.first == "\"" else { return nil }
+        var cursor = input.dropFirst()
+        while let ch = cursor.first {
+            if ch == "\\" {
+                cursor = cursor.dropFirst()
+                guard cursor.first != nil else { return nil }
+                cursor = cursor.dropFirst()
+            } else if ch == "\"" {
+                return cursor.dropFirst()
+            } else if ch.isNewline {
+                return nil
+            } else {
+                cursor = cursor.dropFirst()
+            }
+        }
+        return nil
     }
 
     private static func parsePointerModifiers(

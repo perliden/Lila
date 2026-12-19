@@ -53,6 +53,47 @@ final class LilaPhase5ArchitectureTests: XCTestCase {
         XCTAssertEqual(threePos.column, 15)
     }
 
+    func testSourceSpanMultibyteColumnsAndReversedRangeCollapse() {
+        let source = "let s := \"π≈\"\nnext"
+        let index = SourceLineIndex(source: source)
+        let lineRange = source.range(of: "let s := \"π≈\"")!
+        let span = index.span(from: lineRange.lowerBound, to: lineRange.upperBound, in: source, file: "u.lila")
+        XCTAssertEqual(span.file, "u.lila")
+        XCTAssertEqual(span.line, 1)
+        XCTAssertEqual(span.column, 1)
+        XCTAssertEqual(span.endLine, 1)
+        // 13 Unicode scalars on the line -> 1-based end column 14, while length stays UTF-8 bytes (16).
+        XCTAssertEqual(span.endColumn, 14)
+        XCTAssertEqual(span.length, 16)
+        XCTAssertEqual(span.utf8Offset, 0)
+
+        let reversedStart = source.range(of: "next")!.lowerBound
+        let reversedEnd = source.range(of: "let")!.upperBound
+        let reversed = index.span(from: reversedStart, to: reversedEnd, in: source, file: "rev.lila")
+        let startPos = index.position(at: reversedStart, in: source)
+        XCTAssertEqual(startPos, SourcePosition(line: 2, column: 1, utf8Offset: 17))
+        XCTAssertEqual(reversed.file, "rev.lila")
+        XCTAssertEqual(reversed.line, 2)
+        XCTAssertEqual(reversed.column, 1)
+        XCTAssertEqual(reversed.endLine, 2)
+        XCTAssertEqual(reversed.endColumn, 1)
+        XCTAssertEqual(reversed.length, 0)
+        XCTAssertEqual(reversed.utf8Offset, 17)
+
+        let lineRangeFirst = source.range(of: "let")!
+        let sameLineReversed = index.span(
+            from: lineRangeFirst.upperBound,
+            to: lineRangeFirst.lowerBound,
+            in: source
+        )
+        XCTAssertEqual(sameLineReversed.line, 1)
+        XCTAssertEqual(sameLineReversed.column, 4)
+        XCTAssertEqual(sameLineReversed.endLine, 1)
+        XCTAssertEqual(sameLineReversed.endColumn, 4)
+        XCTAssertEqual(sameLineReversed.length, 0)
+        XCTAssertEqual(sameLineReversed.utf8Offset, 3)
+    }
+
     // MARK: - LilaLexer & LilaTokenStream
 
     func testLexerTokensSpansAndStreamNavigation() throws {

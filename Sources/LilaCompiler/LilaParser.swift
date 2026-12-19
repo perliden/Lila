@@ -52,9 +52,6 @@ public struct LilaParseError: Error, Equatable, Sendable, CustomStringConvertibl
             file: file,
             line: pos.line,
             column: pos.column,
-            length: 0,
-            endLine: pos.line,
-            endColumn: pos.column,
             utf8Offset: pos.utf8Offset
         )
     }
@@ -65,11 +62,16 @@ public struct LilaParseError: Error, Equatable, Sendable, CustomStringConvertibl
 
 private func validateModuleHeaderPlacement(
     in statements: [LilaStmt],
+    statementStartIndices: [String.Index],
     allowLeadingHeader: Bool,
     source: String,
-    at position: String.Index,
     file: String? = nil
 ) throws {
+    guard statements.count == statementStartIndices.count else {
+        throw LilaCompileError.invalidControlFlow(
+            "parser recorded \(statementStartIndices.count) statement starts for \(statements.count) statements"
+        )
+    }
     let sawStrictnessAtZero: Bool = {
         guard allowLeadingHeader, let first = statements.first?.unwrappingDoc.stmt else { return false }
         if case .strictnessDirective = first { return true }
@@ -91,15 +93,17 @@ private func validateModuleHeaderPlacement(
                 throw LilaParseError(
                     message: "braceless module '\(path.joined(separator: "."))' is only allowed as the first declaration in a file",
                     source: source,
-                    at: position,
+                    at: statementStartIndices[idx],
                     file: file
                 )
             }
-        case .moduleDecl(_, _, let body, _):
-            try validateModuleHeaderPlacement(in: body, allowLeadingHeader: false, source: source, at: position, file: file)
         case .documented:
             // `unwrappingDoc` above peels the single doc wrapper the parser produces;
             // nested doc wrappers are never generated.
+            break
+        case .moduleDecl:
+            // Inline module bodies are validated while parsing (BlockParser /
+            // ModuleDeclarationParser), so only top-level headers reach this pass.
             break
         case .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
              .subscriptAssignment, .ifElse, .whileLoop, .forLoop, .forRangeLoop,
@@ -120,17 +124,21 @@ private func parseStatements(
     input: inout Substring,
     onStatementSpan: ((Int, String.Index, String.Index) -> Void)? = nil
 ) throws -> [LilaStmt] {
+    var statementStartIndices: [String.Index] = []
     let statements = try StatementList(
         statement: StatementParser(),
         closer: EndOfInput(),
         captureDocComments: true,
-        onStatementSpan: onStatementSpan
+        onStatementSpan: { idx, start, end in
+            statementStartIndices.append(start)
+            onStatementSpan?(idx, start, end)
+        }
     ).parse(&input)
     try validateModuleHeaderPlacement(
         in: statements,
+        statementStartIndices: statementStartIndices,
         allowLeadingHeader: true,
         source: source,
-        at: input.startIndex,
         file: fileName
     )
     return statements
