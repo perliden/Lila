@@ -298,6 +298,77 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
                 return XCTFail("Expected unbalancedMonitor, got \(err)")
             }
         }
+
+        let regionUnderflow = makeSingleBlockModule(
+            locals: [],
+            instructions: [.popRegion],
+            terminator: .returnValue(nil)
+        )
+        XCTAssertThrowsError(try IRVerifier.verify(regionUnderflow)) { err in
+            XCTAssertEqual(
+                err as? IRVerificationError,
+                .unbalancedRegion(
+                    funcID: 0,
+                    name: "testFn",
+                    blockID: 0,
+                    detail: "popRegion with active region depth 0"
+                )
+            )
+        }
+
+        let regionLeak = makeSingleBlockModule(
+            locals: [IRLocal(reg: 0, name: "obj", type: .int64)],
+            instructions: [
+                .loadConst(dst: 0, value: .int64(1)),
+                .pushRegion(obj: 0),
+            ],
+            terminator: .returnValue(nil)
+        )
+        XCTAssertThrowsError(try IRVerifier.verify(regionLeak)) { err in
+            XCTAssertEqual(
+                err as? IRVerificationError,
+                .unbalancedRegion(
+                    funcID: 0,
+                    name: "testFn",
+                    blockID: 0,
+                    detail: "return with regionDepth 1 (expected 0)"
+                )
+            )
+        }
+
+        var regionMergeMod = IRModule()
+        regionMergeMod.functions.append(IRFunction(
+            id: 0,
+            name: "mergeRegionFn",
+            params: [],
+            returnType: .void,
+            returnIRType: .void,
+            paramRegs: [0],
+            locals: [
+                IRLocal(reg: 0, name: "cond", type: .bool),
+                IRLocal(reg: 1, name: "obj", type: .int64),
+            ],
+            blocks: [
+                IRBasicBlock(id: 0, label: "entry", instructions: [], terminator: .branch(cond: 0, thenBlock: 1, elseBlock: 2)),
+                IRBasicBlock(id: 1, label: "push", instructions: [
+                    .loadConst(dst: 1, value: .int64(1)),
+                    .pushRegion(obj: 1),
+                ], terminator: .jump(3)),
+                IRBasicBlock(id: 2, label: "skip", instructions: [], terminator: .jump(3)),
+                IRBasicBlock(id: 3, label: "merge", instructions: [], terminator: .returnValue(nil)),
+            ]
+        ))
+        XCTAssertThrowsError(try IRVerifier.verify(regionMergeMod)) { err in
+            XCTAssertEqual(
+                err as? IRVerificationError,
+                .unbalancedRegion(
+                    funcID: 0,
+                    name: "mergeRegionFn",
+                    blockID: 3,
+                    detail: "predecessor bb2 has region depth 0, expected 1"
+                )
+            )
+        }
     }
 
     // MARK: - ReflectMetadataTable & Pre-Registered Reflection Array Layouts

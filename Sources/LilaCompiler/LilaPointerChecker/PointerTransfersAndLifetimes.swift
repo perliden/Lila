@@ -132,6 +132,8 @@ extension LilaTypeChecker {
                     targetType: target,
                     isMutableBinding: isMutableBinding,
                     contextDesc: contextDesc,
+                    allowLocalFieldStore: allowLocalFieldStore,
+                    allowLocalReturn: allowLocalReturn,
                     ctx: &ctx
                 )
                 return (finalExpr, target, localOrigin)
@@ -157,6 +159,8 @@ extension LilaTypeChecker {
                 targetType: ctx.program.env.eraseToRuntimeType(target),
                 isMutableBinding: isMutableBinding,
                 contextDesc: contextDesc,
+                allowLocalFieldStore: allowLocalFieldStore,
+                allowLocalReturn: allowLocalReturn,
                 ctx: &ctx
             )
             return (finalExpr, target, localOrigin)
