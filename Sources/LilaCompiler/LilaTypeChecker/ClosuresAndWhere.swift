@@ -182,7 +182,12 @@ extension LilaTypeChecker {
                 "closures in v1 cannot capture 'isolated object' value '\(pathDesc)'"
             )
         }
-        if !satisfiesNoDeinit(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) && typeHasDeinit(capType, ctx: ctx) {
+        if !satisfiesNoDeinit(
+            capType,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) && typeHasDeinit(capType, ctx: ctx) {
             throw LilaCompileError.closureError(
                 "closures in v1 cannot capture value '\(pathDesc)' of a type with 'deinit'"
             )

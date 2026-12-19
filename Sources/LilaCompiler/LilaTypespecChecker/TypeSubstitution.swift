@@ -63,8 +63,10 @@ extension LilaTypeChecker {
             }
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
 
-        case .invocation(let pRet, _, _):
-            guard case .invocation(let cRet, _, _) = concrete else {
+        case .invocation(let pRet, let pEffects, let pPure):
+            guard case .invocation(let cRet, let cEffects, let cPure) = concrete,
+                  cEffects.isSubset(of: pEffects),
+                  (!pPure || cPure) else {
                 return false
             }
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
@@ -165,7 +167,13 @@ extension LilaTypeChecker {
             return .method(annotations: annotations, isMutating: isMutating, name: name, params: subParams, returnType: subRet)
         case .operatorReq(let annotations, let op, let params, let ret):
             let subParams = params.map {
-                LilaParam(name: $0.name, type: substituteTypeRaw($0.type, map: map, selfType: selfType), isTake: $0.isTake)
+                LilaParam(
+                    name: $0.name,
+                    type: substituteTypeRaw($0.type, map: map, selfType: selfType),
+                    isTake: $0.isTake,
+                    isComptime: $0.isComptime,
+                    isMutable: $0.isMutable
+                )
             }
             let subRet = substituteTypeRaw(ret, map: map, selfType: selfType)
             return .operatorReq(annotations: annotations, op: op, params: subParams, returnType: subRet)

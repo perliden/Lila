@@ -406,30 +406,65 @@ extension LilaTypeChecker {
         typespecDisplay: String,
         ctx: CheckContext
     ) throws {
+        try verifyCallableLifetime(
+            requirementAnnotations: methodReq.annotations,
+            requirementIsMutating: methodReq.isMutating,
+            requirementParams: methodReq.params,
+            requirementReturnType: methodReq.returnType,
+            requirementName: methodReq.name,
+            requirementKind: "method",
+            implementationAnnotations: impl.annotations,
+            implementationIsMutating: impl.isMutating,
+            implementationParams: impl.params,
+            implementationReturnType: impl.returnType,
+            implementationIsMethod: true,
+            on: type,
+            typespecDisplay: typespecDisplay,
+            ctx: ctx
+        )
+    }
+
+    private static func verifyCallableLifetime(
+        requirementAnnotations: LilaAnnotations,
+        requirementIsMutating: Bool,
+        requirementParams: [LilaParam],
+        requirementReturnType: LilaType,
+        requirementName: String,
+        requirementKind: String,
+        implementationAnnotations: LilaAnnotations,
+        implementationIsMutating: Bool,
+        implementationParams: [LilaParam],
+        implementationReturnType: LilaType,
+        implementationIsMethod: Bool,
+        on type: LilaType,
+        typespecDisplay: String,
+        ctx: CheckContext
+    ) throws {
         let reqLifetime = effectiveLifetimeSources(
-            explicit: methodReq.annotations.lifetime,
-            isMethod: true,
-            isMutatingMethod: methodReq.isMutating,
-            returnType: methodReq.returnType,
+            explicit: requirementAnnotations.lifetime,
+            isMethod: implementationIsMethod,
+            isMutatingMethod: requirementIsMutating,
+            returnType: requirementReturnType,
             env: ctx.program.env,
             activeTypeParams: ctx.callable.activeTypeParams,
             localTypeParams: ctx.callable.localTypeParams
         )
         let implLifetime = effectiveLifetimeSources(
-            explicit: impl.annotations.lifetime,
-            isMethod: true,
-            isMutatingMethod: impl.isMutating,
-            returnType: impl.returnType,
+            explicit: implementationAnnotations.lifetime,
+            isMethod: implementationIsMethod,
+            isMutatingMethod: implementationIsMutating,
+            returnType: implementationReturnType,
             env: ctx.program.env,
             activeTypeParams: ctx.callable.activeTypeParams,
             localTypeParams: ctx.callable.localTypeParams
         )
         guard let implSources = implLifetime else { return }
+        let display = "\(requirementKind) '\(requirementName)'"
         guard let reqSources = reqLifetime else {
             throw conformanceError(
                 type: type,
                 typespec: typespecDisplay,
-                reason: "method '\(methodReq.name)' returns a local view whose '@lifetime' must match the typespec requirement"
+                reason: "\(display) returns a local view whose '@lifetime' must match the typespec requirement"
             )
         }
         let implIsImmortal = implSources.contains(where: { $0.isImmortal })
@@ -438,7 +473,7 @@ extension LilaTypeChecker {
             throw conformanceError(
                 type: type,
                 typespec: typespecDisplay,
-                reason: "method '\(methodReq.name)' must declare '@lifetime(immortal)' to satisfy the typespec"
+                reason: "\(display) must declare '@lifetime(immortal)' to satisfy the typespec"
             )
         }
         guard !implIsImmortal else { return }
@@ -446,9 +481,9 @@ extension LilaTypeChecker {
             let matchedReq: LilaLifetimeSource?
             if implSrc.paramName == "self" {
                 matchedReq = reqSources.first(where: { $0.paramName == "self" })
-            } else if let implIdx = impl.params.firstIndex(where: { $0.name == implSrc.paramName }),
-                      implIdx < methodReq.params.count {
-                let reqParamName = methodReq.params[implIdx].name
+            } else if let implIdx = implementationParams.firstIndex(where: { $0.name == implSrc.paramName }),
+                      implIdx < requirementParams.count {
+                let reqParamName = requirementParams[implIdx].name
                 matchedReq = reqSources.first(where: { $0.paramName == reqParamName })
             } else {
                 matchedReq = nil
@@ -457,29 +492,29 @@ extension LilaTypeChecker {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' '@lifetime' depends on '\(implSrc.paramName)', which is not allowed by the typespec"
+                    reason: "\(display) '@lifetime' depends on '\(implSrc.paramName)', which is not allowed by the typespec"
                 )
             }
             if implSrc.isMutable && !reqSrc.isMutable && !reqSrc.isCopy {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
+                    reason: "\(display) '@lifetime(mut \(implSrc.paramName))' exceeds non-mutable '@lifetime(\(reqSrc.paramName))' requirement"
                 )
             }
             if !implSrc.isMutable && !implSrc.isCopy && reqSrc.isMutable
-                && LilaTypeChecker.containsMutableLocal(impl.returnType, ctx: ctx) {
+                && LilaTypeChecker.containsMutableLocal(implementationReturnType, ctx: ctx) {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' returning mutable local view cannot downgrade '@lifetime(mut \(reqSrc.paramName))' to '@lifetime(\(implSrc.paramName))'"
+                    reason: "\(display) returning mutable local view cannot downgrade '@lifetime(mut \(reqSrc.paramName))' to '@lifetime(\(implSrc.paramName))'"
                 )
             }
             if reqSrc.isCopy && !implSrc.isCopy {
                 throw conformanceError(
                     type: type,
                     typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' must declare '@lifetime(copy \(implSrc.paramName))' to match the typespec"
+                    reason: "\(display) must declare '@lifetime(copy \(implSrc.paramName))' to match the typespec"
                 )
             }
         }
@@ -503,7 +538,14 @@ extension LilaTypeChecker {
                         reason: "operator '\(opReq.op.rawValue)' must be 'public'"
                     )
                 }
-                if impl.params.map(\.type) != reqParamTypes || impl.params.map(\.isTake) != opReq.params.map(\.isTake) {
+                try verifyOperatorParameterModifiers(
+                    requirement: opReq.params,
+                    implementation: impl.params,
+                    op: opReq.op,
+                    type: type,
+                    typespecDisplay: typespecDisplay
+                )
+                if impl.params.map(\.type) != reqParamTypes {
                     throw conformanceError(
                         type: type,
                         typespec: typespecDisplay,
@@ -517,21 +559,50 @@ extension LilaTypeChecker {
                         reason: "operator '\(opReq.op.rawValue)' returns '\(impl.returnType.descriptionName)', expected '\(opReq.returnType.descriptionName)'"
                     )
                 }
-                if !implEffects.isSubset(of: reqEffects) {
-                    throw conformanceError(
-                        type: type,
-                        typespec: typespecDisplay,
-                        reason: "operator '\(opReq.op.rawValue)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqEffects.description)'"
-                    )
-                }
-                if opReq.annotations.isPure && !implIsPure {
-                    throw conformanceError(
-                        type: type,
-                        typespec: typespecDisplay,
-                        reason: "operator '\(opReq.op.rawValue)' must be '@pure'"
-                    )
-                }
+                try verifyCallableLifetime(
+                    requirementAnnotations: opReq.annotations,
+                    requirementIsMutating: false,
+                    requirementParams: opReq.params,
+                    requirementReturnType: opReq.returnType,
+                    requirementName: opReq.op.rawValue,
+                    requirementKind: "operator",
+                    implementationAnnotations: impl.annotations,
+                    implementationIsMutating: false,
+                    implementationParams: impl.params,
+                    implementationReturnType: impl.returnType,
+                    implementationIsMethod: false,
+                    on: type,
+                    typespecDisplay: typespecDisplay,
+                    ctx: ctx
+                )
+                try verifyOperatorEffectsAndPurity(
+                    op: opReq.op,
+                    requirementAnnotations: opReq.annotations,
+                    requirementEffects: reqEffects,
+                    implementationEffects: implEffects,
+                    implementationIsPure: implIsPure,
+                    type: type,
+                    typespecDisplay: typespecDisplay
+                )
             } else if let builtIn = builtInOperatorSignature(for: type, op: opReq.op, arity: opReq.params.count, env: ctx.program.env) {
+                // Built-in operators are pure, side-effect-free calls whose operands are
+                // immutable by-value inputs (no take/var/comptime modifiers).
+                let builtInParams = builtIn.params.enumerated().map { index, paramType in
+                    LilaParam(
+                        name: index < opReq.params.count ? opReq.params[index].name : "arg\(index)",
+                        type: paramType,
+                        isTake: false,
+                        isComptime: false,
+                        isMutable: false
+                    )
+                }
+                try verifyOperatorParameterModifiers(
+                    requirement: opReq.params,
+                    implementation: builtInParams,
+                    op: opReq.op,
+                    type: type,
+                    typespecDisplay: typespecDisplay
+                )
                 if builtIn.params != reqParamTypes || builtIn.returnType != opReq.returnType {
                     throw conformanceError(
                         type: type,
@@ -539,6 +610,31 @@ extension LilaTypeChecker {
                         reason: "built-in operator '\(opReq.op.rawValue)' signature does not match requirement"
                     )
                 }
+                try verifyCallableLifetime(
+                    requirementAnnotations: opReq.annotations,
+                    requirementIsMutating: false,
+                    requirementParams: opReq.params,
+                    requirementReturnType: opReq.returnType,
+                    requirementName: opReq.op.rawValue,
+                    requirementKind: "operator",
+                    implementationAnnotations: .empty,
+                    implementationIsMutating: false,
+                    implementationParams: builtInParams,
+                    implementationReturnType: builtIn.returnType,
+                    implementationIsMethod: false,
+                    on: type,
+                    typespecDisplay: typespecDisplay,
+                    ctx: ctx
+                )
+                try verifyOperatorEffectsAndPurity(
+                    op: opReq.op,
+                    requirementAnnotations: opReq.annotations,
+                    requirementEffects: reqEffects,
+                    implementationEffects: .none,
+                    implementationIsPure: true,
+                    type: type,
+                    typespecDisplay: typespecDisplay
+                )
             } else {
                 throw conformanceError(
                     type: type,
@@ -546,6 +642,64 @@ extension LilaTypeChecker {
                     reason: "missing operator '\(opReq.op.rawValue)'"
                 )
             }
+        }
+    }
+
+    private static func verifyOperatorParameterModifiers(
+        requirement: [LilaParam],
+        implementation: [LilaParam],
+        op: LilaOperatorSymbol,
+        type: LilaType,
+        typespecDisplay: String
+    ) throws {
+        for (index, reqParam) in requirement.enumerated() where index < implementation.count {
+            let implParam = implementation[index]
+            if implParam.isTake != reqParam.isTake {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "parameter \(index + 1) of operator '\(op.rawValue)' 'take' modifier does not match requirement"
+                )
+            }
+            if implParam.isMutable != reqParam.isMutable {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "parameter \(index + 1) of operator '\(op.rawValue)' 'var' modifier does not match requirement"
+                )
+            }
+            if implParam.isComptime != reqParam.isComptime {
+                throw conformanceError(
+                    type: type,
+                    typespec: typespecDisplay,
+                    reason: "parameter \(index + 1) of operator '\(op.rawValue)' 'comptime' modifier does not match requirement"
+                )
+            }
+        }
+    }
+
+    private static func verifyOperatorEffectsAndPurity(
+        op: LilaOperatorSymbol,
+        requirementAnnotations: LilaAnnotations,
+        requirementEffects: LilaEffectSet,
+        implementationEffects: LilaEffectSet,
+        implementationIsPure: Bool,
+        type: LilaType,
+        typespecDisplay: String
+    ) throws {
+        if !implementationEffects.isSubset(of: requirementEffects) {
+            throw conformanceError(
+                type: type,
+                typespec: typespecDisplay,
+                reason: "operator '\(op.rawValue)' permits side effects '\(implementationEffects.description)', exceeding requirement '\(requirementEffects.description)'"
+            )
+        }
+        if requirementAnnotations.isPure && !implementationIsPure {
+            throw conformanceError(
+                type: type,
+                typespec: typespecDisplay,
+                reason: "operator '\(op.rawValue)' must be '@pure'"
+            )
         }
     }
 
@@ -569,7 +723,8 @@ extension LilaTypeChecker {
                 switch m {
                 case .associatedType(let name, let constraint):
                     let subConstraint = constraint.map {
-                        substituteTypespecExprRaw($0, map: map, selfType: selfType)
+                        let substituted = substituteTypespecExprRaw($0, map: map, selfType: selfType)
+                        return resolveAssociatedTypes(inTypespecExpr: substituted, selfType: selfType, assocMap: assocMap)
                     }
                     reqs.associatedTypes.append((name, subConstraint))
                 case .field(let isMutable, let name, let type):
@@ -579,7 +734,15 @@ extension LilaTypeChecker {
                     let resolvedRet = resolveReqType(ret)
                     reqs.methods.append((annotations, isMutating, name, resolvedParams, resolvedRet))
                 case .operatorReq(let annotations, let op, let params, let ret):
-                    let resolvedParams = params.map { LilaParam(name: $0.name, type: resolveReqType($0.type), isTake: $0.isTake) }
+                    let resolvedParams = params.map {
+                        LilaParam(
+                            name: $0.name,
+                            type: resolveReqType($0.type),
+                            isTake: $0.isTake,
+                            isComptime: $0.isComptime,
+                            isMutable: $0.isMutable
+                        )
+                    }
                     let resolvedRet = resolveReqType(ret)
                     reqs.operators.append((annotations, op, resolvedParams, resolvedRet))
                 }
@@ -643,6 +806,79 @@ extension LilaTypeChecker {
             }
         }
         return false
+    }
+
+    private static func resolveAssociatedTypes(
+        inTypespecExpr expr: LilaTypespecExpr,
+        selfType: LilaType,
+        assocMap: [String: LilaType]
+    ) -> LilaTypespecExpr {
+        switch expr {
+        case .named(let name, let args):
+            return .named(
+                name: name,
+                typeArgs: args.map { resolveAssocWithMap($0, selfType: selfType, assocMap: assocMap) }
+            )
+        case .intersection(let lhs, let rhs):
+            return .intersection(
+                resolveAssociatedTypes(inTypespecExpr: lhs, selfType: selfType, assocMap: assocMap),
+                resolveAssociatedTypes(inTypespecExpr: rhs, selfType: selfType, assocMap: assocMap)
+            )
+        case .union(let lhs, let rhs):
+            return .union(
+                resolveAssociatedTypes(inTypespecExpr: lhs, selfType: selfType, assocMap: assocMap),
+                resolveAssociatedTypes(inTypespecExpr: rhs, selfType: selfType, assocMap: assocMap)
+            )
+        case .behavioral(let members):
+            return .behavioral(members: members.map { member in
+                switch member {
+                case .associatedType(let name, let constraint):
+                    return .associatedType(
+                        name: name,
+                        constraint: constraint.map {
+                            resolveAssociatedTypes(inTypespecExpr: $0, selfType: selfType, assocMap: assocMap)
+                        }
+                    )
+                case .field(let isMutable, let name, let type):
+                    return .field(
+                        isMutable: isMutable,
+                        name: name,
+                        type: resolveAssocWithMap(type, selfType: selfType, assocMap: assocMap)
+                    )
+                case .method(let annotations, let isMutating, let name, let params, let ret):
+                    return .method(
+                        annotations: annotations,
+                        isMutating: isMutating,
+                        name: name,
+                        params: params.map {
+                            LilaParam(
+                                name: $0.name,
+                                type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
+                                isTake: $0.isTake,
+                                isComptime: $0.isComptime,
+                                isMutable: $0.isMutable
+                            )
+                        },
+                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
+                    )
+                case .operatorReq(let annotations, let op, let params, let ret):
+                    return .operatorReq(
+                        annotations: annotations,
+                        op: op,
+                        params: params.map {
+                            LilaParam(
+                                name: $0.name,
+                                type: resolveAssocWithMap($0.type, selfType: selfType, assocMap: assocMap),
+                                isTake: $0.isTake,
+                                isComptime: $0.isComptime,
+                                isMutable: $0.isMutable
+                            )
+                        },
+                        returnType: resolveAssocWithMap(ret, selfType: selfType, assocMap: assocMap)
+                    )
+                }
+            })
+        }
     }
 
     private static func resolveAssocWithMap(

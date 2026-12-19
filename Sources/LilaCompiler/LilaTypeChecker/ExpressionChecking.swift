@@ -1271,7 +1271,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("cannot copy non-copyable value of type '\(innerType.descriptionName)' in 'try'"
             )
         }
-        recordVariableEscape(inner, type: actualE, context: "'try' expression", ctx: &ctx)
+        recordVariableEscape(inner, type: actualT, context: "'try' expression", ctx: &ctx)
         if ctx.callable.activeTypeParams.isEmpty {
             if isConcreteType(innerType, ctx: ctx) {
                 try ensureTypeReady(innerType, ctx: &ctx)

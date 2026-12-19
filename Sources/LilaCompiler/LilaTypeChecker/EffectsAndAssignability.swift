@@ -891,7 +891,12 @@ extension LilaTypeChecker {
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' cannot contain '\(syncHit)' inside a 'synchronized object'"
                 )
             }
-            if !satisfiesNoDeinit(field.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+            if !satisfiesNoDeinit(
+                field.type,
+                env: ctx.program.env,
+                activeTypeParams: ctx.callable.activeTypeParams,
+                localTypeParams: ctx.callable.localTypeParams
+            ) {
                 throw LilaCompileError.synchronizedObjectError(
                     "field '\(objectName).\(field.name)' of type '\(field.type.descriptionName)' is not allowed in a synchronized object: type must satisfy 'NoDeinit'"
                 )

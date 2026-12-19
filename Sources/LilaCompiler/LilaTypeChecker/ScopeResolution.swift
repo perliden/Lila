@@ -611,6 +611,7 @@ extension LilaTypeChecker {
             name: param.name,
             type: t,
             isTake: param.isTake,
+            isComptime: param.isComptime,
             isMutable: includeMutable && param.isMutable
         )
     }
@@ -836,7 +837,8 @@ extension LilaTypeChecker {
                 objectName: unionName,
                 memberName: "operator \(opDecl.op.rawValue)",
                 objectDefault: unionDefault,
-                objectIsPure: rawUnion.annotations.isPure
+                objectIsPure: rawUnion.annotations.isPure,
+                allowLifetime: true
             )
             var seenParams = Set<String>()
             let resolvedParams = try opDecl.params.map { param in
@@ -846,7 +848,7 @@ extension LilaTypeChecker {
                     rawLookup: rawLookup,
                     selfType: selfType,
                     contextDesc: "operator '\(opDecl.op.rawValue)' on '\(unionName)'",
-                    includeMutable: false,
+                    includeMutable: true,
                     ctx: ctx
                 )
             }
@@ -1261,7 +1263,8 @@ extension LilaTypeChecker {
                 objectName: objectName,
                 memberName: "operator \(opDecl.op.rawValue)",
                 objectDefault: objDefault,
-                objectIsPure: rawObj.annotations.isPure
+                objectIsPure: rawObj.annotations.isPure,
+                allowLifetime: !rawObj.isSynchronized
             )
             var seenParams = Set<String>()
             let resolvedParams = try opDecl.params.map { param in
@@ -1271,7 +1274,7 @@ extension LilaTypeChecker {
                     rawLookup: rawLookup,
                     selfType: selfType,
                     contextDesc: "operator '\(opDecl.op.rawValue)' on '\(objectName)'",
-                    includeMutable: false,
+                    includeMutable: true,
                     ctx: ctx
                 )
             }
@@ -1595,11 +1598,27 @@ extension LilaTypeChecker {
         }
         for op in u.rawOperators {
             for p in op.params {
-                try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
+                try validatePointerType(
+                    p.type,
+                    position: .param(callable: "operator \(op.op.rawValue)", name: p.name),
+                    isTake: p.isTake,
+                    isComptime: p.isComptime,
+                    isMutable: p.isMutable,
+                    ctx: ctx
+                )
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
             try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
             try ensureTypeReady(op.returnType, ctx: &ctx)
+            try validateLifetimeAnnotation(
+                op.annotations,
+                params: op.params,
+                isMethod: false,
+                isMutating: false,
+                returnType: op.returnType,
+                callableName: "\(unionName).operator \(op.op.rawValue)",
+                ctx: ctx
+            )
         }
     }
 
@@ -1717,11 +1736,27 @@ extension LilaTypeChecker {
         }
         for op in obj.rawOperators {
             for p in op.params {
-                try validatePointerType(p.type, position: .param(callable: "operator \(op.op.rawValue)", name: p.name), isTake: p.isTake, ctx: ctx)
+                try validatePointerType(
+                    p.type,
+                    position: .param(callable: "operator \(op.op.rawValue)", name: p.name),
+                    isTake: p.isTake,
+                    isComptime: p.isComptime,
+                    isMutable: p.isMutable,
+                    ctx: ctx
+                )
                 try ensureTypeReady(p.type, ctx: &ctx)
             }
             try validatePointerType(op.returnType, position: .returnType(callable: "operator \(op.op.rawValue)"), isTake: false, ctx: ctx)
             try ensureTypeReady(op.returnType, ctx: &ctx)
+            try validateLifetimeAnnotation(
+                op.annotations,
+                params: op.params,
+                isMethod: false,
+                isMutating: false,
+                returnType: op.returnType,
+                callableName: "\(objectName).operator \(op.op.rawValue)",
+                ctx: ctx
+            )
         }
     }
 

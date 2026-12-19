@@ -683,13 +683,20 @@ extension LilaTypeChecker {
             _ expr: LilaTypespecExpr,
             typeParamNames: Set<String>,
             allowBehavioral: Bool,
+            assocNames: Set<String> = [],
             ctx: CheckContext
         ) throws -> LilaTypespecExpr {
             switch expr {
             case .named(let name, let args):
                 let resolvedName = try resolveTypespecName(name, ctx: ctx)
                 let resolvedArgs = try args.map {
-                    try resolveType($0, typeParamNames: typeParamNames, allowSelf: true, ctx: ctx)
+                    try resolveType(
+                        $0,
+                        typeParamNames: typeParamNames,
+                        assocNames: assocNames,
+                        allowSelf: true,
+                        ctx: ctx
+                    )
                 }
                 return .named(name: resolvedName, typeArgs: resolvedArgs)
 
@@ -705,14 +712,14 @@ extension LilaTypeChecker {
 
             case .intersection(let lhs, let rhs):
                 return .intersection(
-                    try resolveTypespecExpr(lhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, ctx: ctx),
-                    try resolveTypespecExpr(rhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, ctx: ctx)
+                    try resolveTypespecExpr(lhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, assocNames: assocNames, ctx: ctx),
+                    try resolveTypespecExpr(rhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, assocNames: assocNames, ctx: ctx)
                 )
 
             case .union(let lhs, let rhs):
                 return .union(
-                    try resolveTypespecExpr(lhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, ctx: ctx),
-                    try resolveTypespecExpr(rhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, ctx: ctx)
+                    try resolveTypespecExpr(lhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, assocNames: assocNames, ctx: ctx),
+                    try resolveTypespecExpr(rhs, typeParamNames: typeParamNames, allowBehavioral: allowBehavioral, assocNames: assocNames, ctx: ctx)
                 )
             }
         }
@@ -740,7 +747,13 @@ extension LilaTypeChecker {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
                     let resC = try constraint.map {
-                        try resolveTypespecExpr($0, typeParamNames: typeParamNames, allowBehavioral: false, ctx: ctx)
+                        try resolveTypespecExpr(
+                            $0,
+                            typeParamNames: typeParamNames,
+                            allowBehavioral: false,
+                            assocNames: assocNames,
+                            ctx: ctx
+                        )
                     }
                     return .associatedType(name: name, constraint: resC)
 
@@ -799,7 +812,11 @@ extension LilaTypeChecker {
                     guard seenOperators.insert(opKey).inserted else {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: "operator \(op.rawValue)")
                     }
-                    try LilaTypeChecker.validateAnnotations(annotations, context: "typespec operator '\(op.rawValue)'")
+                    try LilaTypeChecker.validateAnnotations(
+                        annotations,
+                        context: "typespec operator '\(op.rawValue)'",
+                        allowLifetime: true
+                    )
                     let contextDesc = "typespec operator '\(op.rawValue)'"
                     var seenP = Set<String>()
                     let resParams = try params.map { p in
@@ -811,7 +828,13 @@ extension LilaTypeChecker {
                             seen: &seenP,
                             ctx: ctx
                         )
-                        return LilaParam(name: p.name, type: pt)
+                        return LilaParam(
+                            name: p.name,
+                            type: pt,
+                            isTake: p.isTake,
+                            isComptime: p.isComptime,
+                            isMutable: p.isMutable
+                        )
                     }
                     if !resParams.contains(where: { $0.type == .selfType }) {
                         throw LilaCompileError.invalidOperatorDeclaration(

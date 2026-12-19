@@ -1439,7 +1439,12 @@ extension LilaTypeChecker {
         pointerType: LilaType,
         ctx: CheckContext
     ) throws {
-        if isFrozenType(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
+        if isFrozenType(
+            pointee,
+            env: ctx.program.env,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            localTypeParams: ctx.callable.localTypeParams
+        ) {
             return
         }
         let reason = findResourceViolationForMultiplePtr(pointee, ctx: ctx)

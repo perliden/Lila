@@ -219,9 +219,7 @@ extension LilaTypeChecker {
 
         let map = typeSubstitutionMap(typeParams: stDef.typeParams, args: args)
         let monoFields = try substituteStructFields(stDef.fields, map: map, selfType: type, ctx: ctx)
-        let subDeinit: [LilaStmt]? = try stDef.deinitBody.map { body in
-            try body.map { try substituteStmt($0, map: map, selfType: type, ctx: ctx) }
-        }
+        let subDeinit = try substituteStructDeinitBody(stDef.deinitBody, map: map, selfType: type, ctx: ctx)
         let monoDef = CheckedStructDef(
             isLocal: stDef.isLocal,
             name: mangled,
@@ -737,15 +735,7 @@ extension LilaTypeChecker {
         map = withComptimeValueTypes(map, typeParams: objDef.typeParams)
 
         let subAssoc = try substituteAssociatedTypes(objDef.associatedTypes, map: map, selfType: type, ctx: ctx)
-        let subFields = try objDef.fields.map { f in
-            LilaObjectField(
-                visibility: f.visibility,
-                isMutable: f.isMutable,
-                name: f.name,
-                type: try substituteType(f.type, map: map, selfType: type, ctx: ctx),
-                defaultValue: try f.defaultValue.map { try substituteExpr($0, map: map, selfType: type, ctx: ctx) }
-            )
-        }
+        let subFields = try substituteObjectFields(objDef.fields, map: map, selfType: type, ctx: ctx)
         let subInit = try substituteMonomorphizedInit(objDef.initializer, ownerName: objDef.name, mangled: mangled, map: map, selfType: type, ctx: ctx)
         let subDeinit = try substituteMonomorphizedDeinit(objDef.deinitDecl, ownerName: objDef.name, mangled: mangled, map: map, selfType: type, ctx: ctx)
         var subMethodMap: [String: LilaObjectMethod] = [:]
@@ -851,7 +841,13 @@ extension LilaTypeChecker {
         let oldPrefix = "\(ownerName).init.where"
         let newPrefix = "\(mangled).init.where"
         let p = try initDef.params.map {
-            LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx), isTake: $0.isTake, isMutable: $0.isMutable)
+            LilaParam(
+                name: $0.name,
+                type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx),
+                isTake: $0.isTake,
+                isComptime: $0.isComptime,
+                isMutable: $0.isMutable
+            )
         }
         let b = try initDef.body.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
         let w = try initDef.whereDecls.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
@@ -860,7 +856,8 @@ extension LilaTypeChecker {
             visibility: initDef.visibility,
             params: p,
             body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix),
-            whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix)
+            whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix),
+            docComment: initDef.docComment
         )
     }
 
@@ -1375,6 +1372,37 @@ extension LilaTypeChecker {
         }
     }
 
+    private static func substituteStructDeinitBody(
+        _ body: [LilaStmt]?,
+        map: [String: LilaType],
+        selfType: LilaType,
+        ctx: CheckContext
+    ) throws -> [LilaStmt]? {
+        try body.map { stmts in
+            try stmts.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+        }
+    }
+
+    private static func substituteObjectFields(
+        _ fields: [LilaObjectField],
+        map: [String: LilaType],
+        selfType: LilaType,
+        ctx: CheckContext
+    ) throws -> [LilaObjectField] {
+        try fields.map { field in
+            LilaObjectField(
+                visibility: field.visibility,
+                isMutable: field.isMutable,
+                name: field.name,
+                type: try substituteType(field.type, map: map, selfType: selfType, ctx: ctx),
+                defaultValue: try field.defaultValue.map {
+                    try substituteExpr($0, map: map, selfType: selfType, ctx: ctx)
+                },
+                docComment: field.docComment
+            )
+        }
+    }
+
     private static func substituteUnionVariants(
         _ variants: [LilaUnionVariant],
         baseName: String,
@@ -1429,6 +1457,7 @@ extension LilaTypeChecker {
                 name: $0.name,
                 type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx),
                 isTake: $0.isTake,
+                isComptime: $0.isComptime,
                 isMutable: $0.isMutable
             )
         }
@@ -1442,8 +1471,10 @@ extension LilaTypeChecker {
             name: m.name,
             params: p,
             returnType: ret,
+            isSingleExprBody: m.isSingleExprBody,
             body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix),
-            whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix)
+            whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix),
+            docComment: m.docComment
         )
     }
 
@@ -1461,7 +1492,9 @@ extension LilaTypeChecker {
             LilaParam(
                 name: $0.name,
                 type: try substituteType($0.type, map: map, selfType: selfType, ctx: ctx),
-                isTake: $0.isTake
+                isTake: $0.isTake,
+                isComptime: $0.isComptime,
+                isMutable: $0.isMutable
             )
         }
         let ret = try substituteType(opDecl.returnType, map: map, selfType: selfType, ctx: ctx)
@@ -1473,8 +1506,10 @@ extension LilaTypeChecker {
             op: opDecl.op,
             params: p,
             returnType: ret,
+            isSingleExprBody: opDecl.isSingleExprBody,
             body: rewriteWherePrefix(in: b, from: oldPrefix, to: newPrefix),
-            whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix)
+            whereDecls: rewriteWherePrefix(in: w, from: oldPrefix, to: newPrefix),
+            docComment: opDecl.docComment
         )
     }
 
@@ -1804,14 +1839,16 @@ extension LilaTypeChecker {
         }
         let map = typeSubstitutionMap(typeParams: stDef.typeParams, args: args)
         let subFields = try substituteStructFields(stDef.fields, map: map, selfType: type, ctx: ctx)
+        let subDeinitBody = try substituteStructDeinitBody(stDef.deinitBody, map: map, selfType: type, ctx: ctx)
         return CheckedStructDef(
             isLocal: stDef.isLocal,
             name: stDef.name,
             typeParams: stDef.typeParams,
             conformances: stDef.conformances,
             fields: subFields,
-            deinitBody: stDef.deinitBody,
-            definingScopeDepth: stDef.definingScopeDepth
+            deinitBody: subDeinitBody,
+            definingScopeDepth: stDef.definingScopeDepth,
+            isIsolatedWhereType: stDef.isIsolatedWhereType
         )
     }
 
@@ -1827,40 +1864,61 @@ extension LilaTypeChecker {
             try ensureTypeReady(type, ctx: &ctx)
             return ctx.program.env.instantiatedObjects[mangleType(type)]
         }
-        let map = typeSubstitutionMap(typeParams: objDef.typeParams, args: args)
-        let subFields = try objDef.fields.map {
-            LilaObjectField(
-                visibility: $0.visibility,
-                isMutable: $0.isMutable,
-                name: $0.name,
-                type: try substituteType($0.type, map: map, selfType: type, ctx: ctx),
-                defaultValue: $0.defaultValue
-            )
-        }
+        var map = typeSubstitutionMap(typeParams: objDef.typeParams, args: args)
+        map = withComptimeValueTypes(map, typeParams: objDef.typeParams)
+        let subAssoc = try substituteAssociatedTypes(objDef.associatedTypes, map: map, selfType: type, ctx: ctx)
+        let subFields = try substituteObjectFields(objDef.fields, map: map, selfType: type, ctx: ctx)
+        let subInit = try substituteMonomorphizedInit(
+            objDef.initializer,
+            ownerName: objDef.name,
+            mangled: objDef.name,
+            map: map,
+            selfType: type,
+            ctx: ctx
+        )
+        let subDeinit = try substituteMonomorphizedDeinit(
+            objDef.deinitDecl,
+            ownerName: objDef.name,
+            mangled: objDef.name,
+            map: map,
+            selfType: type,
+            ctx: ctx
+        )
         var subMethods: [String: LilaObjectMethod] = [:]
-        for (mName, m) in objDef.methods.sorted(by: { $0.key < $1.key }) {
-            let p = try m.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime, isMutable: $0.isMutable)
-            }
-            let r = try substituteType(m.returnType, map: map, selfType: type, ctx: ctx)
-            subMethods[mName] = LilaObjectMethod(
-                annotations: m.annotations,
-                visibility: m.visibility,
-                isMutating: m.isMutating,
-                name: m.name,
-                params: p,
-                returnType: r,
-                body: m.body,
-                whereDecls: m.whereDecls
+        let methodsToSubstitute = objDef.rawMethods.isEmpty
+            ? objDef.methods.sorted(by: { $0.key < $1.key }).map(\.value)
+            : objDef.rawMethods
+        for m in methodsToSubstitute {
+            let sm = try substituteMonomorphizedMethod(
+                m,
+                ownerName: objDef.name,
+                mangled: objDef.name,
+                forceNonMutating: false,
+                map: map,
+                selfType: type,
+                ctx: ctx
             )
+            subMethods[sm.name] = sm
         }
         var subOps: [OperatorKey: LilaOperatorDecl] = [:]
-        for (k, opDecl) in objDef.operators {
-            let p = try opDecl.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTake: $0.isTake, isComptime: $0.isComptime)
+        let operatorsToSubstitute = objDef.rawOperators.isEmpty
+            ? objDef.operators.values.sorted { lhs, rhs in
+                if lhs.op.rawValue != rhs.op.rawValue {
+                    return lhs.op.rawValue < rhs.op.rawValue
+                }
+                return lhs.params.count < rhs.params.count
             }
-            let r = try substituteType(opDecl.returnType, map: map, selfType: type, ctx: ctx)
-            subOps[k] = LilaOperatorDecl(annotations: opDecl.annotations, visibility: opDecl.visibility, op: opDecl.op, params: p, returnType: r, body: opDecl.body, whereDecls: opDecl.whereDecls)
+            : objDef.rawOperators
+        for opDecl in operatorsToSubstitute {
+            let sop = try substituteMonomorphizedOperator(
+                opDecl,
+                ownerName: objDef.name,
+                mangled: objDef.name,
+                map: map,
+                selfType: type,
+                ctx: ctx
+            )
+            subOps[OperatorKey(op: sop.op, arity: sop.params.count)] = sop
         }
         return CheckedObjectDef(
             annotations: objDef.annotations,
@@ -1871,10 +1929,10 @@ extension LilaTypeChecker {
             callGraphID: objDef.callGraphID,
             typeParams: objDef.typeParams,
             conformances: objDef.conformances,
-            associatedTypes: objDef.associatedTypes,
+            associatedTypes: subAssoc,
             fields: subFields,
-            initializer: objDef.initializer,
-            deinitDecl: objDef.deinitDecl,
+            initializer: subInit,
+            deinitDecl: subDeinit,
             methods: subMethods,
             operators: subOps,
             definingScopeDepth: objDef.definingScopeDepth
@@ -1936,36 +1994,35 @@ extension LilaTypeChecker {
                     if tRestrictedAbs || eRestrictedAbs { continue }
                 }
             }
-            let p = try m.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTake: $0.isTake)
-            }
-            let ret = try substituteType(m.returnType, map: map, selfType: type, ctx: ctx)
-            subMethodMap[mName] = LilaObjectMethod(
-                annotations: m.annotations,
-                visibility: m.visibility,
-                isMutating: false,
-                name: m.name,
-                params: p,
-                returnType: ret,
-                body: m.body,
-                whereDecls: m.whereDecls
+            subMethodMap[mName] = try substituteMonomorphizedMethod(
+                m,
+                ownerName: uDef.name,
+                mangled: uDef.name,
+                forceNonMutating: true,
+                map: map,
+                selfType: type,
+                ctx: ctx
             )
         }
         var subOpMap: [OperatorKey: LilaOperatorDecl] = [:]
-        for (key, opDecl) in uDef.operators {
-            let p = try opDecl.params.map {
-                LilaParam(name: $0.name, type: try substituteType($0.type, map: map, selfType: type, ctx: ctx), isTake: $0.isTake)
-            }
-            let ret = try substituteType(opDecl.returnType, map: map, selfType: type, ctx: ctx)
-            subOpMap[key] = LilaOperatorDecl(
-                annotations: opDecl.annotations,
-                visibility: opDecl.visibility,
-                op: opDecl.op,
-                params: p,
-                returnType: ret,
-                body: opDecl.body,
-                whereDecls: opDecl.whereDecls
+        let operatorsToSubstitute = uDef.rawOperators.isEmpty
+            ? uDef.operators.sorted { lhs, rhs in
+                if lhs.key.op.rawValue != rhs.key.op.rawValue {
+                    return lhs.key.op.rawValue < rhs.key.op.rawValue
+                }
+                return lhs.key.arity < rhs.key.arity
+            }.map(\.value)
+            : uDef.rawOperators
+        for opDecl in operatorsToSubstitute {
+            let sop = try substituteMonomorphizedOperator(
+                opDecl,
+                ownerName: uDef.name,
+                mangled: uDef.name,
+                map: map,
+                selfType: type,
+                ctx: ctx
             )
+            subOpMap[OperatorKey(op: sop.op, arity: sop.params.count)] = sop
         }
         let abstractUnion = CheckedUnionDef(
             annotations: uDef.annotations,
@@ -1978,7 +2035,8 @@ extension LilaTypeChecker {
             methods: subMethodMap,
             operators: subOpMap,
             definingScopeDepth: uDef.definingScopeDepth,
-            isBuiltIn: uDef.isBuiltIn
+            isBuiltIn: uDef.isBuiltIn,
+            isIsolatedWhereType: uDef.isIsolatedWhereType
         )
         return (abstractUnion, baseName, mangled)
     }

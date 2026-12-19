@@ -315,13 +315,21 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaTypespecExpr {
         switch expr {
         case .named(let name, let args):
             let resolvedName = try resolveNamedTypeOrTypespec(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
             let resolvedArgs = try args.map {
-                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                try resolveType(
+                    $0,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    activeTypeParams: activeTypeParams,
+                    assocNames: assocNames
+                )
             }
             return .named(name: resolvedName, typeArgs: resolvedArgs)
 
@@ -336,14 +344,14 @@ extension ModuleResolutionContext {
 
         case .intersection(let l, let r):
             return .intersection(
-                try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
         case .union(let l, let r):
             return .union(
-                try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                try resolveTypespecExpr(l, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                try resolveTypespecExpr(r, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
         }
     }
@@ -366,7 +374,16 @@ extension ModuleResolutionContext {
             case .associatedType(let aName, let c):
                 return .associatedType(
                     name: aName,
-                    constraint: try c.map { try resolveTypespecExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
+                    constraint: try c.map {
+                        try resolveTypespecExpr(
+                            $0,
+                            in: moduleID,
+                            openScopeID: openScopeID,
+                            localScopes: localScopes,
+                            activeTypeParams: activeTypeParams,
+                            assocNames: assocNames
+                        )
+                    }
                 )
             case .field(let isMut, let fName, let fType):
                 return .field(
