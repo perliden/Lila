@@ -64,12 +64,13 @@ extension LilaTypeChecker {
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
 
         case .invocation(let pRet, let pEffects, let pPure):
-            guard case .invocation(let cRet, let cEffects, let cPure) = concrete,
-                  cEffects.isSubset(of: pEffects),
-                  (!pPure || cPure) else {
+            guard case .invocation(let cRet, let cEffects, let cPure) = concrete else {
                 return false
             }
-            return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
+            guard unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings) else {
+                return false
+            }
+            return cEffects.isSubset(of: pEffects) && (!pPure || cPure)
 
         case .threadHandle(let pRet):
             guard case .threadHandle(let cRet) = concrete else { return false }

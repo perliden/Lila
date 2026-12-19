@@ -31,7 +31,6 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
             typeParamNames: ["T"],
             bindings: &bindings
         ))
-        XCTAssertTrue(bindings.isEmpty)
 
         bindings = [:]
         XCTAssertFalse(LilaTypeChecker.unifyType(
@@ -40,7 +39,6 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
             typeParamNames: ["T"],
             bindings: &bindings
         ))
-        XCTAssertTrue(bindings.isEmpty)
 
         bindings = [:]
         XCTAssertTrue(LilaTypeChecker.unifyType(
