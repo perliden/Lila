@@ -14,8 +14,6 @@ public enum LilaStdlibNames {
     public static let contiguous = "std.collections.Contiguous"
     public static let mutContiguous = "std.collections.MutContiguous"
     public static let iterator = "std.collections.Iterator"
-    public static let sliceIter = "std.collections.SliceIter"
-    public static let mutSliceIter = "std.collections.MutSliceIter"
     public static let iterFn = "std.collections.iter"
     public static let iterMutFn = "std.collections.iterMut"
     public static let range = "std.ranges.Range"
@@ -89,8 +87,6 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     }
 }
 
-public typealias SideEffectSet = LilaEffectSet
-
 /// Bitmask set of permitted side-effect categories with hierarchical subset checks
 /// and canonical formatting.
 public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
@@ -127,7 +123,6 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         isSuperset(of: required.effectSet)
     }
 
-    public var permitsGlobalsRead: Bool { contains(.globalsRead) }
     public var permitsGlobalsWrite: Bool { contains(.globalsWrite) }
     public var hasAnyGlobals: Bool { !intersection(.globals).isEmpty }
 
@@ -229,21 +224,26 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         lifetime: [LilaLifetimeSource]? = nil,
         rawNames: [String] = []
     ) {
-        self.sideEffects = sideEffects
-        self.rawSideEffectTokens = rawSideEffectTokens
+        // Keep the canonical mask and parser-only ordered tokens paired: a synthetic
+        // annotation carrying only raw tokens still declares explicit effects.
+        if let rawSideEffectTokens {
+            self.sideEffects = sideEffects ?? LilaEffectSet(effects: rawSideEffectTokens)
+            self.rawSideEffectTokens = rawSideEffectTokens
+        } else {
+            self.sideEffects = sideEffects
+            self.rawSideEffectTokens = nil
+        }
         self.isPure = isPure
         self.lifetime = lifetime
         self.rawNames = rawNames
     }
 
-    /// `rawSideEffectTokens` is populated only by the parser, always alongside `sideEffects`
-    /// (it preserves written order/duplicates for diagnostics), so it needs no separate check.
     public var isEmpty: Bool {
-        sideEffects == nil && !isPure && lifetime == nil && rawNames.isEmpty
+        sideEffects == nil && rawSideEffectTokens == nil && !isPure && lifetime == nil && rawNames.isEmpty
     }
 
     public var hasExplicitEffectAnnotation: Bool {
-        isPure || sideEffects != nil
+        isPure || sideEffects != nil || rawSideEffectTokens != nil
     }
 
     public var declaredOutsideUmbrella: Bool {
@@ -262,16 +262,14 @@ public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIter
     case moderate
     case laborious
 
-    public var rank: Int {
-        switch self {
-        case .easy: return 0
-        case .moderate: return 1
-        case .laborious: return 2
-        }
-    }
-
     public static func < (lhs: LilaStrictnessLevel, rhs: LilaStrictnessLevel) -> Bool {
-        lhs.rank < rhs.rank
+        switch (lhs, rhs) {
+        case (.easy, .moderate), (.easy, .laborious), (.moderate, .laborious):
+            return true
+        case (.easy, .easy), (.moderate, .moderate), (.laborious, .laborious),
+             (.moderate, .easy), (.laborious, .easy), (.laborious, .moderate):
+            return false
+        }
     }
 }
 
@@ -300,7 +298,7 @@ public enum LilaReflectType: Equatable, Hashable, Sendable {
 
 /// Semantic borrow kind shared by temporary `view T` / `mut T` borrows today and
 /// future extensions.
-public enum LilaBorrowKind: Equatable, Hashable, Sendable {
+enum LilaBorrowKind: Equatable, Hashable, Sendable {
     /// Non-owning read-only borrow (multiple simultaneous readers permitted).
     case shared
     /// Non-owning exclusive mutable borrow (single active writer).
@@ -325,15 +323,13 @@ public enum LilaPointerKind: Equatable, Hashable, Sendable {
     }
 
     /// Maps temporary `view` / `mut` borrow kinds onto the unified borrow model (`nil` for heap pointers).
-    public var borrowKind: LilaBorrowKind? {
+    var borrowKind: LilaBorrowKind? {
         switch self {
         case .local(false): return .shared
         case .local(true): return .exclusive
         case .single, .multiple, .sync: return nil
         }
     }
-
-    public var isPersistent: Bool { !isLocal }
 
     public var isSingle: Bool {
         if case .single = self { return true }

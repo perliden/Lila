@@ -601,7 +601,6 @@ extension LilaTypeChecker {
         let initStateVal = InitDefiniteState(
             objectName: name,
             allFieldNames: def.fields.map(\.name),
-            letFieldNames: Set(def.fields.filter { !$0.isMutable }.map(\.name)),
             definitelyInitialized: defaultInitFields,
             maybeAssignedLetFields: []
         )
@@ -880,6 +879,21 @@ extension LilaTypeChecker {
         "__op_\(op.mangledName)_\(arity)"
     }
 
+    /// Applies the isolated-object/link context for a struct deinit body, including
+    /// structs declared inside an isolated object's `where` clause (and monomorphized
+    /// instantiations carrying link type arguments).
+    static func configureStructDeinitIsolatedLinkContext(
+        isIsolatedWhere: Bool,
+        typeArgs: [LilaType] = [],
+        ctx: inout CheckContext
+    ) {
+        let allowLink = isIsolatedWhere || typeArgs.contains {
+            containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+        }
+        ctx.callable.isInsideIsolatedObject = ctx.callable.isInsideIsolatedObject || allowLink
+        ctx.callable.allowLinkInCurrentTypeDecl = ctx.callable.allowLinkInCurrentTypeDecl || allowLink
+    }
+
     private static func unwrapPointerLocalComposites(_ type: LilaType) -> LilaType {
         var base = unwrapPointerPointee(type)
         while case .localComposite(let inner) = base { base = inner }
@@ -888,7 +902,10 @@ extension LilaTypeChecker {
 
     private static func unwrapAliasesAndLocalComposites(_ type: LilaType, env: LilaTypeEnv) -> LilaType {
         var base = unwrapPointerLocalComposites(type)
-        while case .custom(let aliasName) = base, let resolved = env.lookupTypeAlias(aliasName) {
+        var visited = Set<String>()
+        while case .custom(let aliasName) = base,
+              visited.insert(aliasName).inserted,
+              let resolved = env.lookupTypeAlias(aliasName) {
             base = unwrapPointerLocalComposites(resolved)
         }
         return base
@@ -905,16 +922,20 @@ extension LilaTypeChecker {
         let base = unwrapPointerLocalComposites(type)
         let targetSpec = mutable ? LilaStdlibNames.mutContiguous : LilaStdlibNames.contiguous
         if case .custom(let name) = base, let boundOpt = ctx.callable.activeTypeParams[name], let bound = boundOpt {
-            func exprImplies(_ expr: LilaTypespecExpr) -> Bool {
+            func exprImplies(_ expr: LilaTypespecExpr, visited: Set<String> = []) -> Bool {
                 switch expr {
                 case .named(let sName, _):
                     if sName == targetSpec { return true }
-                    if let def = ctx.program.env.lookupTypespec(sName), let body = def.body {
-                        return exprImplies(body)
+                    guard !visited.contains(sName),
+                          let def = ctx.program.env.lookupTypespec(sName),
+                          let body = def.body else {
+                        return false
                     }
-                    return false
+                    var nextVisited = visited
+                    nextVisited.insert(sName)
+                    return exprImplies(body, visited: nextVisited)
                 case .intersection(let l, let r):
-                    return exprImplies(l) || exprImplies(r)
+                    return exprImplies(l, visited: visited) || exprImplies(r, visited: visited)
                 case .behavioral, .union:
                     return false
                 }
@@ -980,7 +1001,7 @@ extension LilaTypeChecker {
         return true
     }
 
-    static func hasStructuralCountAndGet(_ type: LilaType, ctx: inout CheckContext) -> Bool {
+    static func hasStructuralCountAndGet(_ type: LilaType, ctx: inout CheckContext) throws -> Bool {
         let base = unwrapAliasesAndLocalComposites(type, env: ctx.program.env)
         if isAbstractType(base, ctx: ctx) {
             let caps = capabilities(for: base, ctx: ctx)
@@ -988,10 +1009,10 @@ extension LilaTypeChecker {
             let hasGet = caps.methods["get"]?.contains(where: { matchesStructuralGetSignature($0) }) ?? false
             return hasCount && hasGet
         }
-        if let objDef = try? lookupCheckedObject(for: base, ctx: &ctx) {
+        if let objDef = try lookupCheckedObject(for: base, ctx: &ctx) {
             return hasAccessibleStructuralCountAndGet(methods: objDef.methods, ownerName: objDef.name, ctx: ctx)
         }
-        if let uInfo = try? lookupCheckedUnionInfo(for: base, ctx: &ctx) {
+        if let uInfo = try lookupCheckedUnionInfo(for: base, ctx: &ctx) {
             return hasAccessibleStructuralCountAndGet(methods: uInfo.def.methods, ownerName: uInfo.def.name, ctx: ctx)
         }
         return false

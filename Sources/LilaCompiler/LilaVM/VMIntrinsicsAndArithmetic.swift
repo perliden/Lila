@@ -206,8 +206,8 @@ extension LilaVM {
             )
 
         case .formatValue:
-            let str = args[0].format(in: module) { ref in
-                (try? Self.readRefStatic(ref)) ?? .void
+            let str = try args[0].format(in: module) { ref in
+                try Self.readRefStatic(ref)
             }
             frame.registers[dstReg] = .string(str)
 
@@ -351,6 +351,21 @@ extension LilaVM {
         try Self.writePointerTarget(ptrTarget, value: .buffer(elements: elems, capacity: cap))
     }
 
+    /// Spawns an unchecked worker task for a one-shot invocation payload.
+    ///
+    /// Transfer boundary invariants (the sole cross-task handoff for unchecked
+    /// `Sendable` VM values/boxes):
+    /// - `consumeInvocationArg` atomically consumes the invocation box under its
+    ///   lock, so `fnID`, `caps`, and `invArgs` are moved exclusively into the
+    ///   detached task; the parent marks the source heap box cleaned up and must
+    ///   not touch those captures/args again.
+    /// - `sharedModule` is immutable during this run, `sharedGlobals` is the
+    ///   lock-protected `VMGlobalStorage`, and `sharedRuntimeHost` is Sendable.
+    /// - `handleBox` is the lock-protected `VMThreadHandleBox` shared with the
+    ///   joining parent, and `workerVM`/`cleanerVM` are created and used only
+    ///   inside this task, so their mutable call stacks/frames never escape.
+    /// - Results cross back only through `handleBox` methods or the coordinator,
+    ///   never by sharing a worker `VMHeapBox`/`VMCaptureCell`/`VMCallFrame`.
     private func spawnUncheckedThread(args: [VMValue]) throws -> VMValue {
         guard case .runtime(let outputHandler) = mode else {
             throw LilaCompileError.comptimeUnsupportedOperation("'__spawnUnchecked' cannot execute at compile time")
@@ -507,7 +522,7 @@ extension LilaVM {
         case .regionSlot(let s):
             return try s.region.readSlot(s.slotID)
         case .syncBoxField(let box, let idx):
-            return box.getField(idx)
+            return try box.getField(idx)
         case .field(let parent, let idx):
             return try readField(parent: parent, index: idx)
         case .bufferElement(let parent, let idx):
@@ -524,7 +539,7 @@ extension LilaVM {
             }
             return fields[idx]
         case .syncObject(_, let box):
-            return box.getField(idx)
+            return try box.getField(idx)
         default:
             throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: "non-aggregate")
         }
@@ -551,7 +566,7 @@ extension LilaVM {
         case .regionSlot(let s):
             try s.region.writeSlot(s.slotID, value: value)
         case .syncBoxField(let box, let idx):
-            box.setField(idx, value: value)
+            try box.setField(idx, value: value)
         case .field(let parent, let idx):
             try writeField(parent: parent, index: idx, value: value)
         case .bufferElement(let parent, let idx):
@@ -575,7 +590,7 @@ extension LilaVM {
             fields[idx] = value
             try writeRefStatic(parent, value: .objectVal(typeID: tid, fields: fields, region: region))
         case .syncObject(_, let box):
-            box.setField(idx, value: value)
+            try box.setField(idx, value: value)
         default:
             throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: "non-aggregate")
         }
@@ -734,9 +749,9 @@ extension LilaVM {
         }
     }
 
-    private func valuesAreEqual(_ lhs: VMValue, _ rhs: VMValue) -> Bool {
-        VMValue.equals(lhs, rhs, module: module) { ref in
-            (try? Self.readRefStatic(ref)) ?? .void
+    private func valuesAreEqual(_ lhs: VMValue, _ rhs: VMValue) throws -> Bool {
+        try VMValue.equals(lhs, rhs, module: module) { ref in
+            try Self.readRefStatic(ref)
         }
     }
 
@@ -785,9 +800,9 @@ extension LilaVM {
             }
             return .string(l + r)
         case .equal:
-            return .bool(valuesAreEqual(lhs, rhs))
+            return .bool(try valuesAreEqual(lhs, rhs))
         case .notEqual:
-            return .bool(!valuesAreEqual(lhs, rhs))
+            return .bool(try !valuesAreEqual(lhs, rhs))
         case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
             switch (lhs, rhs) {
             case (.int8(let l), .int8(let r)): return .bool(compareValues(op, l, r))

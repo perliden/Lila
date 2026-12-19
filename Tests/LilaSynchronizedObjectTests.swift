@@ -40,13 +40,22 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
     private func assertPointerError(
         _ source: String,
+        containing substring: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         await assertThrowsAsync(try await run(source), file: file, line: line) { error in
-            guard case LilaCompileError.pointerError = error else {
+            guard case LilaCompileError.pointerError(let msg) = error else {
                 XCTFail("Expected pointerError, got \(error)", file: file, line: line)
                 return
+            }
+            if let substring {
+                XCTAssertTrue(
+                    msg.contains(substring),
+                    "Expected '\(msg)' to contain '\(substring)'",
+                    file: file,
+                    line: line
+                )
             }
         }
     }
@@ -254,7 +263,11 @@ final class LilaSynchronizedObjectTests: XCTestCase {
 
             public fn get() -> Int = self.v
 
-            public fn selfHandle() -> sync mut ptr Counter {
+            public mutating fn selfHandle() -> sync mut ptr Counter {
+                return self
+            }
+
+            public fn constSelfHandle() -> sync const ptr Counter {
                 return self
             }
         }
@@ -306,11 +319,12 @@ final class LilaSynchronizedObjectTests: XCTestCase {
             "single mut ptr Counter",
             "multiple const ptr Counter",
             "multiple mut ptr Counter",
-            "sync const ptr Counter",
             "view Counter",
             "mut Counter",
             "view (sync mut ptr Counter)",
             "mut (sync mut ptr Counter)",
+            "view (sync const ptr Counter)",
+            "mut (sync const ptr Counter)",
         ] {
             let badPtr = """
             @sideEffects(none)
@@ -1157,6 +1171,402 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         fn main() {}
         """
         await assertThrowsAsync(try await run(deinitIsoInSync)) { err in
+            guard case LilaCompileError.synchronizedObjectError = err else {
+                XCTFail("Expected synchronizedObjectError, got \(err)")
+                return
+            }
+        }
+    }
+
+    // MARK: - 8. `sync const ptr T` Read-Only Monitor Handles
+
+    func testSyncConstPtrAcceptDowngradeConcurrencyReflectionAndTypespecs() async throws {
+        let downgradeAndUsage = """
+        open std.collections
+
+        typespec Readable = object {
+            fn get() -> Int
+        }
+
+        typespec Incrementable = object {
+            mutating fn increment()
+            fn get() -> Int
+        }
+
+        @sideEffects(none)
+        synchronized object Counter implements Readable, Incrementable {
+            public let limit: Int
+            isolated var v: Int := 0
+
+            public fn init(v: Int, limit: Int) {
+                self.v := v
+                self.limit := limit
+            }
+
+            public mutating fn increment() {
+                self.v := self.v + 1
+            }
+
+            public fn get() -> Int = self.v
+
+            public fn constSelf() -> sync const ptr Counter {
+                return self
+            }
+        }
+
+        fn inspect(c: sync const ptr Counter) -> Int = c.get() + c.limit
+
+        fn asConst(c: sync mut ptr Counter) -> sync const ptr Counter {
+            return c
+        }
+
+        fn readViaTypespec<T: Readable>(x: T) -> Int = x.get()
+
+        fn main() {
+            let c := Counter(v: 1, limit: 10)
+            let r1: sync const ptr Counter := c
+            var rVar: sync const ptr Counter := c
+            c.increment()
+            rVar := c
+            let r2 := asConst(c)
+            let r3 := r1.constSelf()
+            let opt: Optional<sync const ptr Counter> := Some(c)
+            let res: Result<sync const ptr Counter, String> := Ok(c)
+            let resErr: Result<Int, sync const ptr Counter> := Err(c)
+            let arr: Array<sync const ptr Counter> := [c, r1]
+            let fixed: FixedArray<sync const ptr Counter, 2> := [c, r2]
+            let ownedArr: single mut ptr Array<sync const ptr Counter> := [c]
+            var sum := 0
+            for item in arr {
+                sum := sum + item.get()
+            }
+            println(inspect(c))
+            println(r1.get())
+            println(rVar.limit)
+            println(r3.get())
+            println(arr[0].get())
+            println(fixed[1].get())
+            println(ownedArr[0].get())
+            println(readViaTypespec(r1))
+            println(sum)
+            println(opt.isSome())
+            println(res.isOk())
+            println(resErr.isErr())
+        }
+        """
+        let expectedDowngrade = """
+        12
+        2
+        10
+        2
+        2
+        2
+        2
+        2
+        4
+        true
+        true
+        true
+
+        """
+        try await assertEqualAsync(try await run(downgradeAndUsage), expectedDowngrade)
+
+        let concurrencyAndReflect = """
+        @sideEffects(none)
+        synchronized object Counter {
+            public let limit: Int
+            isolated var v: Int := 0
+
+            public fn init(v: Int, limit: Int) {
+                self.v := v
+                self.limit := limit
+            }
+
+            public mutating fn add(d: Int) {
+                self.v := self.v + d
+            }
+
+            public fn get() -> Int = self.v
+        }
+
+        comptime {
+            if reflect.pointerAccess(sync const ptr Counter) != ReflectPointerAccess.Sync {
+                compileError("expected ReflectPointerAccess.Sync")
+            }
+            if not reflect.isPointer(sync const ptr Counter) {
+                compileError("expected isPointer == true")
+            }
+            if reflect.isPointerMutable(sync const ptr Counter) {
+                compileError("expected isPointerMutable(sync const ptr Counter) == false")
+            }
+            if not reflect.isPointerMutable(sync mut ptr Counter) {
+                compileError("expected isPointerMutable(sync mut ptr Counter) == true")
+            }
+            if reflect.isFrozen(sync const ptr Counter) {
+                compileError("expected isFrozen == false")
+            }
+            if reflect.isLocal(sync const ptr Counter) {
+                compileError("expected isLocal == false")
+            }
+            if reflect.pointee(sync const ptr Counter) != reflect.typeOf(Counter) {
+                compileError("expected pointee == Counter")
+            }
+            if reflect.name(sync const ptr Counter) != "sync const ptr Counter" {
+                compileError("expected canonical name 'sync const ptr Counter'")
+            }
+            if reflect.isNoDeinit(sync const ptr Counter) != reflect.isNoDeinit(sync mut ptr Counter) {
+                compileError("expected isNoDeinit parity")
+            }
+            if reflect.hasDeinit(sync const ptr Counter) != reflect.hasDeinit(sync mut ptr Counter) {
+                compileError("expected hasDeinit parity")
+            }
+        }
+
+        fn inspect(c: sync const ptr Counter) -> Int = c.get()
+
+        fn main() {
+            let c := Counter(v: 5, limit: 100)
+            let r: sync const ptr Counter := c
+            let h1 := std.threads.launch(invocation inspect(c))
+            let v1 := std.threads.join(take h1)
+            c.add(7)
+            let h2 := std.threads.launch(invocation inspect(r))
+            let v2 := std.threads.join(take h2)
+            println(v1)
+            println(v2)
+        }
+        """
+        try await assertEqualAsync(try await run(concurrencyAndReflect), "5\n12\n")
+    }
+
+    func testSyncConstPtrRejections() async throws {
+        // Invalid targets: non-synchronized types
+        for badTarget in ["Int", "NormalObj"] {
+            let src = """
+            object NormalObj { public var x: Int := 0 }
+            fn f(p: sync const ptr \(badTarget)) {}
+            fn main() {}
+            """
+            await assertPointerError(src, containing: "synchronized object")
+        }
+
+        // Upgrade attempts: binding, parameter, return, non-mutating self leak
+        let upgradeBinding = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn main() {
+            let r: sync const ptr Counter := Counter()
+            let m: sync mut ptr Counter := r
+        }
+        """
+        await assertPointerError(upgradeBinding, containing: "Cannot convert read-only 'sync const ptr Counter' to 'sync mut ptr Counter'.")
+
+        let upgradeParam = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn takeMut(c: sync mut ptr Counter) {}
+        fn main() {
+            let r: sync const ptr Counter := Counter()
+            takeMut(r)
+        }
+        """
+        await assertPointerError(upgradeParam, containing: "Cannot convert read-only 'sync const ptr Counter' to 'sync mut ptr Counter'.")
+
+        let upgradeReturn = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn bad(r: sync const ptr Counter) -> sync mut ptr Counter {
+            return r
+        }
+        fn main() {}
+        """
+        await assertPointerError(upgradeReturn, containing: "Cannot convert read-only 'sync const ptr Counter' to 'sync mut ptr Counter'.")
+
+        let upgradeNonMutSelf = """
+        @sideEffects(none)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public fn leakMut() -> sync mut ptr Counter { return self }
+        }
+        fn main() {}
+        """
+        await assertPointerError(upgradeNonMutSelf, containing: "Cannot convert read-only 'sync const ptr Counter' to 'sync mut ptr Counter'.")
+
+        // Mutating calls on sync const ptr T (binding, subscript rvalue, call rvalue)
+        for callExpr in [
+            "r.increment()",
+            "constCounters[0].increment()",
+            "getConst(r).increment()",
+        ] {
+            let src = """
+            @sideEffects(none)
+            synchronized object Counter {
+                isolated var v: Int := 0
+                public mutating fn increment() { self.v := self.v + 1 }
+            }
+            fn getConst(r: sync const ptr Counter) -> sync const ptr Counter = r
+            fn main() {
+                let r: sync const ptr Counter := Counter()
+                let constCounters: Array<sync const ptr Counter> := [r]
+                \(callExpr)
+            }
+            """
+            await assertPointerError(src, containing: "Cannot call mutating method 'increment' on read-only 'sync const ptr Counter'.")
+        }
+
+        // Typespec with mutating fn rejected on sync const ptr T
+        let mutTypespecRejected = """
+        typespec Incrementable = object {
+            mutating fn increment()
+        }
+        @sideEffects(none)
+        synchronized object Counter implements Incrementable {
+            isolated var v: Int := 0
+            public mutating fn increment() { self.v := self.v + 1 }
+        }
+        fn bump<T: Incrementable>(x: T) {
+            var local := x
+            local.increment()
+        }
+        fn main() {
+            let r: sync const ptr Counter := Counter()
+            bump(r)
+        }
+        """
+        await assertCompileError(mutTypespecRejected)
+
+        // No container covariance
+        let arrayCovarianceRejected = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn takeConstArr(a: Array<sync const ptr Counter>) {}
+        fn main() {
+            let a: Array<sync mut ptr Counter> := [Counter()]
+            takeConstArr(a)
+        }
+        """
+        await assertCompileError(arrayCovarianceRejected)
+
+        let optCovarianceRejected = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn takeConstOpt(o: Optional<sync const ptr Counter>) {}
+        fn main() {
+            let o: Optional<sync mut ptr Counter> := Some(Counter())
+            takeConstOpt(o)
+        }
+        """
+        await assertCompileError(optCovarianceRejected)
+
+        let fixedCovarianceRejected = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn takeConstFixed(a: FixedArray<sync const ptr Counter, 1>) {}
+        fn main() {
+            let a: FixedArray<sync mut ptr Counter, 1> := [Counter()]
+            takeConstFixed(a)
+        }
+        """
+        await assertCompileError(fixedCovarianceRejected)
+
+        let resultCovarianceRejected = """
+        @sideEffects(none)
+        synchronized object Counter { isolated var v: Int := 0 }
+        fn takeConstRes(r: Result<sync const ptr Counter, String>) {}
+        fn main() {
+            let r: Result<sync mut ptr Counter, String> := Ok(Counter())
+            takeConstRes(r)
+        }
+        """
+        await assertCompileError(resultCovarianceRejected)
+
+        // Structural bans: user-defined composites
+        for compositeDecl in [
+            "struct S { c: sync const ptr Counter }",
+            "union U = | A(c: sync const ptr Counter) | B",
+            "object O { public var c: sync const ptr Counter }",
+            "isolated object IO { var c: sync const ptr Counter }",
+            "local struct LS { c: sync const ptr Counter }",
+            "local object LO { public var c: sync const ptr Counter }",
+            "@sideEffects(none) synchronized object SO { isolated var c: sync const ptr Counter }",
+        ] {
+            let src = """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            \(compositeDecl)
+            fn main() {}
+            """
+            await assertPointerError(src)
+        }
+
+        // Behind single const ptr / multiple const ptr / link T / isolated field
+        for bannedWrapper in [
+            "fn f(p: single const ptr Array<sync const ptr Counter>) {}",
+            "fn f(p: multiple const ptr Array<sync const ptr Counter>) {}",
+            "isolated object Holder { var c: Array<sync const ptr Counter>\npublic fn init() { self.c := [] } }",
+            "isolated object Holder { var l: link Array<sync const ptr Counter>\npublic fn init() { self.l := [] } }",
+        ] {
+            let src = """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            \(bannedWrapper)
+            fn main() {}
+            """
+            await assertCompileError(src)
+        }
+
+        // Borrow bans on containers holding sync const ptr
+        for borrowUse in [
+            "let _ := constCounters.at(0)",
+            "let _ := constCounters.slice(0, 1)",
+            "let _ := constCounters.iter()",
+            "for view c in constCounters {}",
+            "for mut c in constCounters {}",
+        ] {
+            let src = """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            fn main() {
+                var constCounters: Array<sync const ptr Counter> := [Counter()]
+                \(borrowUse)
+            }
+            """
+            await assertPointerError(src)
+        }
+
+        // Equality and print/println bans
+        for opUse in [
+            "let _ := r1 == r2",
+            "let _ := r1 != r2",
+            "println(r1)",
+        ] {
+            let src = """
+            @sideEffects(none)
+            synchronized object Counter { isolated var v: Int := 0 }
+            fn main() {
+                let r1: sync const ptr Counter := Counter()
+                let r2: sync const ptr Counter := r1
+                \(opUse)
+            }
+            """
+            await assertCompileError(src)
+        }
+
+        // Deadlock prevention: calling other.get() on sync const ptr Other inside synchronized object method
+        let deadlockOnConstPtr = """
+        @sideEffects(none)
+        synchronized object Other {
+            isolated var v: Int := 1
+            public fn get() -> Int = self.v
+        }
+        @sideEffects(none)
+        synchronized object Caller {
+            isolated var x: Int := 0
+            public fn bad(other: sync const ptr Other) -> Int = self.x + other.get()
+        }
+        fn main() {}
+        """
+        await assertThrowsAsync(try await run(deadlockOnConstPtr)) { err in
             guard case LilaCompileError.synchronizedObjectError = err else {
                 XCTFail("Expected synchronizedObjectError, got \(err)")
                 return

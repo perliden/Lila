@@ -6,8 +6,8 @@
 
 import Foundation
 
-// @unchecked Sendable: `reflectMetadata` is immutable after init, and the mutable
-// caller-context fields are only accessed synchronously by the owning compile pass.
+// @unchecked Sendable: `reflectMetadata` is immutable after init and the mutable
+// caller-context fields are lock-protected and module-internal.
 public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
     private struct ReflectCallableInfo {
         let params: [VMReflectParamInfo]
@@ -23,12 +23,39 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         let isPure: Bool
     }
 
-    private static let reflectSideEffectUnionName = "ReflectSideEffect"
-    private static let reflectPointerAccessUnionName = "ReflectPointerAccess"
+    private static let reflectSideEffectUnionName = BuiltinReflectUnionKind.sideEffect.name
+    private static let reflectPointerAccessUnionName = BuiltinReflectUnionKind.pointerAccess.name
 
     public let reflectMetadata: ReflectMetadataTable
-    public var currentCallerEffects: LilaEffectSet = .none
-    public var currentCallerIsPure: Bool = false
+    private let callerContextLock = NSLock()
+    private var storedCallerEffects: LilaEffectSet = .none
+    private var storedCallerIsPure: Bool = false
+
+    var currentCallerEffects: LilaEffectSet {
+        get {
+            callerContextLock.lock()
+            defer { callerContextLock.unlock() }
+            return storedCallerEffects
+        }
+        set {
+            callerContextLock.lock()
+            defer { callerContextLock.unlock() }
+            storedCallerEffects = newValue
+        }
+    }
+
+    var currentCallerIsPure: Bool {
+        get {
+            callerContextLock.lock()
+            defer { callerContextLock.unlock() }
+            return storedCallerIsPure
+        }
+        set {
+            callerContextLock.lock()
+            defer { callerContextLock.unlock() }
+            storedCallerIsPure = newValue
+        }
+    }
 
     public init(reflectMetadata: ReflectMetadataTable) {
         self.reflectMetadata = reflectMetadata
@@ -841,13 +868,15 @@ public enum LilaVMComptimeEvaluator {
                 }
                 return try stmt.mapChildren(&self)
 
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
+            case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
                  .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
                  .breakStmt, .continueStmt, .returnStmt, .block, .structDecl, .matchStmt,
                  .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                 .typespecDecl, .closureDecl, .stmtWithWhere:
+                 .typespecDecl, .closureDecl:
                 return try stmt.mapChildren(&self)
+            case .documented, .stmtWithWhere:
+                return try stmt.mapChildrenRemovable(&self)
             }
         }
 

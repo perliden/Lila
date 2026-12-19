@@ -51,23 +51,31 @@ extension LilaTypeChecker {
             )
         }
 
-        static func forbidSyncMutPtrArgument(type: LilaType, ctx: CheckContext) throws {
+        static func forbidSyncMethodCall(methodName: String, receiverType: LilaType, ctx: CheckContext) throws {
             guard let condCtx = ctx.readOnlyConditionContext else { return }
-            if let syncHit = LilaTypeChecker.containsSyncMutPtr(
+            throw DiagnosticBuilder.pureReadConditionSyncMethodCall(
+                methodName: methodName,
+                receiverType: receiverType,
+                context: condCtx.description
+            )
+        }
+
+        static func forbidSyncPtrArgument(type: LilaType, ctx: CheckContext) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            if let syncHit = LilaTypeChecker.containsSyncPtr(
                 type,
                 env: ctx.program.env,
                 activeTypeParams: ctx.callable.activeTypeParams
             ) {
-                throw DiagnosticBuilder.pureReadConditionSyncMutPtrArg(
+                throw DiagnosticBuilder.pureReadConditionSyncPtrArg(
                     typeName: type.descriptionName,
                     syncHit: syncHit,
-                    context: condCtx.description,
-                    fixHint: condCtx.fixHint
+                    context: condCtx.description
                 )
             }
         }
 
-        static func forbidBuiltInContainerCallbackIfSyncMutPtr(
+        static func forbidBuiltInContainerCallbackIfSyncPtr(
             receiverType: LilaType,
             methodName: String,
             params: [LilaParam],
@@ -76,16 +84,21 @@ extension LilaTypeChecker {
             guard let condCtx = ctx.readOnlyConditionContext else { return }
             let base = LilaTypeChecker.unwrapPointerPointee(receiverType)
             guard case .generic(let baseName, let args) = base,
-                  [LilaStdlibNames.array, LilaStdlibNames.fixedArray, "Optional", "Result"].contains(baseName),
-                  args.contains(where: {
-                      LilaTypeChecker.containsSyncMutPtr(
-                          $0,
-                          env: ctx.program.env,
-                          activeTypeParams: ctx.callable.activeTypeParams
-                      ) != nil
-                  }) else {
+                  [LilaStdlibNames.array, LilaStdlibNames.fixedArray, "Optional", "Result"].contains(baseName) else {
                 return
             }
+            var foundSyncHit: String? = nil
+            for arg in args {
+                if let hit = LilaTypeChecker.containsSyncPtr(
+                    arg,
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams
+                ) {
+                    foundSyncHit = hit
+                    break
+                }
+            }
+            guard let syncHit = foundSyncHit else { return }
             let takesCallback = params.contains { param in
                 if case .function = LilaTypeChecker.unwrapPointerPointee(param.type) {
                     return true
@@ -95,6 +108,7 @@ extension LilaTypeChecker {
             if takesCallback {
                 throw DiagnosticBuilder.pureReadConditionContainerCallback(
                     containerType: base.descriptionName,
+                    syncHit: syncHit,
                     methodName: methodName,
                     context: condCtx.description,
                     fixHint: condCtx.fixHint

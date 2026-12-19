@@ -345,6 +345,7 @@ extension LilaTypeChecker {
             return try checkConcreteObjectMethodCall(
                 targetExpr: targetExpr,
                 methodName: methodName,
+                rawTargetType: rawTargetType,
                 targetType: targetType,
                 loweredTarget: loweredTarget,
                 args: args,
@@ -474,7 +475,7 @@ extension LilaTypeChecker {
         }
         let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
         if pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-            throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
+            throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
         if let rPath = recvPath {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: isMut, ctx: ctx)
@@ -566,7 +567,7 @@ extension LilaTypeChecker {
         let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-            throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
+            throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
         if let rPath = recvPath {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: method.isMutating, ctx: ctx)
@@ -623,6 +624,7 @@ extension LilaTypeChecker {
     private static func checkConcreteObjectMethodCall(
         targetExpr: LilaExpr,
         methodName: String,
+        rawTargetType: LilaType,
         targetType: LilaType,
         loweredTarget: LilaExpr,
         args: [LilaCallArg],
@@ -661,10 +663,19 @@ extension LilaTypeChecker {
         if method.visibility == .private && ctx.callable.objectType != objDef.name {
             throw LilaCompileError.inaccessibleMember(type: targetType.descriptionName, member: methodName)
         }
+        let isLiteralSelf: Bool
+        if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
-        try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncMutPtr(
+        if objDef.isSynchronized && !(isLiteralSelf && ctx.callable.syncObjectName == objDef.name) {
+            try PureReadConditionValidator.forbidSyncMethodCall(
+                methodName: methodName,
+                receiverType: rawTargetType,
+                ctx: ctx
+            )
+        }
+        try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncPtr(
             receiverType: targetType,
             methodName: methodName,
             params: method.params,
@@ -675,8 +686,6 @@ extension LilaTypeChecker {
         let isSelfRecursion = (methodKey == ctx.callable.key)
         try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
         try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
-        let isLiteralSelf: Bool
-        if case .selfRef = targetExpr { isLiteralSelf = true } else { isLiteralSelf = false }
         if method.visibility == .isolated {
             guard isLiteralSelf && ctx.callable.objectType == objDef.name && ctx.callable.selfMode != nil else {
                 throw IsolationTransferValidator.isolatedMethodAccessError(
@@ -711,13 +720,20 @@ extension LilaTypeChecker {
             ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).\(methodName)", for: methodKey)
             ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: methodKey)
         }
+        if method.isMutating && objDef.isSynchronized && !isLiteralSelf,
+           case .pointer(.sync(isMutable: false), _) = rawTargetType {
+            throw DiagnosticBuilder.cannotCallMutatingMethodOnSyncConstPtr(
+                method: methodName,
+                receiverType: rawTargetType
+            )
+        }
         if method.isMutating && (!objDef.isSynchronized || isLiteralSelf) {
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
         }
         let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-            throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
+            throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
         if let rPath = recvPath {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: method.isMutating, ctx: ctx)
@@ -784,16 +800,6 @@ extension LilaTypeChecker {
     ) throws -> (LilaExpr, LilaType)? {
         guard baseName == "Optional" || baseName == "Result" else { return nil }
         let isOptional = (baseName == "Optional")
-        let tagPredicates: Set<String> = isOptional ? ["isSome", "isNone"] : ["isOk", "isErr"]
-        if tagPredicates.contains(methodName) && unionDef.methods[methodName] == nil {
-            guard args.isEmpty else {
-                throw LilaCompileError.argumentCountMismatch(expected: 0, actual: args.count)
-            }
-            if !isOptional {
-                ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
-            }
-            return (.methodCall(target: loweredTarget, method: methodName, args: []), .bool)
-        }
         if unionDef.methods[methodName] == nil {
             let gatedMethods: Set<String> = isOptional
                 ? ["unwrapOr", "unwrapOrElse", "expect", "orElse", "filter"]
@@ -826,7 +832,7 @@ extension LilaTypeChecker {
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
-        try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncMutPtr(
+        try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncPtr(
             receiverType: targetType,
             methodName: methodName,
             params: method.params,
@@ -847,7 +853,7 @@ extension LilaTypeChecker {
         let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
            pathTraversesMultipleMutOrLocalMultiple(targetExpr, ctx: ctx) {
-            throw DiagnosticBuilder.cannotDeriveViewThroughSyncMutPtr(method: methodName)
+            throw DiagnosticBuilder.cannotDeriveViewThroughSyncPtr(method: methodName)
         }
         if let rPath = recvPath {
             try checkBorrowLocks(accessing: rPath, through: targetExpr, isWrite: false, ctx: ctx)
@@ -1122,60 +1128,73 @@ extension LilaTypeChecker {
             throw LilaCompileError.comptimeUnsupportedOperation("'reflect.\(method)' can only be used in a 'comptime' context")
         }
 
-        switch method {
-        case "name", "kind", "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal", "isUnion", "isNewtype",
-             "isFunction", "isPointer", "isArray", "pointee", "pointerAccess",
-             "isPointerMutable", "hasDeinit", "isNoDeinit", "isFrozen", "elementType", "underlyingType", "isVoid",
-             "isConcrete", "isInvocation", "isThreadHandle", "typeOf",
-             "fields", "variants", "getObjSideEffects":
-            return try checkReflectTypePropertyCall(
-                method: method,
-                rawTargetType: rawTargetType,
-                rawArgs: rawArgs,
-                ctx: &ctx
-            )
-
-        case "params", "args", "returnType", "getFuncSideEffects":
-            return try checkReflectFunctionPropertyCall(
-                method: method,
-                rawTargetType: rawTargetType,
-                rawArgs: rawArgs,
-                ctx: &ctx
-            )
-
-        case "annotations", "sideEffects", "isPure", "hasAnnotation", "hasSideEffect":
-            return try checkReflectAnnotationCall(
-                method: method,
-                rawTargetType: rawTargetType,
-                rawArgs: rawArgs,
-                ctx: &ctx
-            )
-
-        case "callerSideEffects":
-            if rawTargetType != nil || !rawArgs.isEmpty {
-                throw LilaCompileError.argumentCountMismatch(
-                    expected: 0,
-                    actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
-                )
-            }
-            return (.reflectCall(method: "callerSideEffects", targetType: nil, args: []), try makeReflectArrayType(.custom("ReflectSideEffect"), ctx: &ctx))
-
-        case "callerPermitsSideEffect":
-            if rawTargetType != nil || rawArgs.count != 1 {
-                throw LilaCompileError.argumentCountMismatch(
-                    expected: 1,
-                    actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
-                )
-            }
-            let (effExpr, effType) = try checkExpr(rawArgs[0], expectedType: .custom("ReflectSideEffect"), ctx: &ctx)
-            guard effType == .custom("ReflectSideEffect") else {
-                throw LilaCompileError.typeMismatch(expected: "ReflectSideEffect", actual: effType.descriptionName)
-            }
-            return (.reflectCall(method: "callerPermitsSideEffect", targetType: nil, args: [effExpr]), .bool)
-
-        default:
+        guard let descriptor = ReflectMethodTable.descriptor(named: method) else {
             throw LilaCompileError.undefinedMember(type: "reflect", member: method)
         }
+        switch descriptor.category {
+        case .typeTarget:
+            return try checkReflectTypePropertyCall(
+                descriptor: descriptor,
+                rawTargetType: rawTargetType,
+                rawArgs: rawArgs,
+                ctx: &ctx
+            )
+
+        case .functionTarget:
+            return try checkReflectFunctionPropertyCall(
+                descriptor: descriptor,
+                rawTargetType: rawTargetType,
+                rawArgs: rawArgs,
+                ctx: &ctx
+            )
+
+        case .annotationTarget:
+            return try checkReflectAnnotationCall(
+                descriptor: descriptor,
+                rawTargetType: rawTargetType,
+                rawArgs: rawArgs,
+                ctx: &ctx
+            )
+
+        case .caller:
+            switch method {
+            case "callerSideEffects":
+                if rawTargetType != nil || !rawArgs.isEmpty {
+                    throw LilaCompileError.argumentCountMismatch(
+                        expected: 0,
+                        actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
+                    )
+                }
+                let ret = try reflectReturnType(descriptor.returnShape, ctx: &ctx)
+                return (.reflectCall(method: "callerSideEffects", targetType: nil, args: []), ret)
+
+            case "callerPermitsSideEffect":
+                if rawTargetType != nil || rawArgs.count != 1 {
+                    throw LilaCompileError.argumentCountMismatch(
+                        expected: 1,
+                        actual: (rawTargetType != nil ? 1 : 0) + rawArgs.count
+                    )
+                }
+                let (effExpr, effType) = try checkExpr(rawArgs[0], expectedType: .custom("ReflectSideEffect"), ctx: &ctx)
+                guard effType == .custom("ReflectSideEffect") else {
+                    throw LilaCompileError.typeMismatch(expected: "ReflectSideEffect", actual: effType.descriptionName)
+                }
+                let ret = try reflectReturnType(descriptor.returnShape, ctx: &ctx)
+                return (.reflectCall(method: "callerPermitsSideEffect", targetType: nil, args: [effExpr]), ret)
+
+            default:
+                throw LilaCompileError.undefinedMember(type: "reflect", member: method)
+            }
+        }
+    }
+
+    private static func reflectReturnType(
+        _ shape: ReflectReturnShape,
+        ctx: inout CheckContext
+    ) throws -> LilaType {
+        let raw = shape.rawLilaType
+        try ensureTypeReady(raw, ctx: &ctx)
+        return raw
     }
 
     private static func makeReflectArrayType(
@@ -1282,11 +1301,12 @@ extension LilaTypeChecker {
     }
 
     private static func checkReflectTypePropertyCall(
-        method: String,
+        descriptor: ReflectMethodDescriptor,
         rawTargetType: LilaType?,
         rawArgs: [LilaExpr],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
+        let method = descriptor.name
         let resolvedTargetType: LilaType?
         let outArgs: [LilaExpr]
         if let handleExpr = try resolveReflectTargetAsTypeHandleExpr(rawTargetType, ctx: &ctx) {
@@ -1312,29 +1332,17 @@ extension LilaTypeChecker {
             resolvedTargetType = nil
             outArgs = [argExpr]
         }
-        let retType: LilaType
-        switch method {
-        case "name", "kind": retType = .string
-        case "pointerAccess": retType = .custom("ReflectPointerAccess")
-        case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal", "isUnion", "isNewtype",
-             "isFunction", "isPointer", "isArray", "isPointerMutable",
-             "hasDeinit", "isNoDeinit", "isFrozen",
-             "isVoid", "isConcrete", "isInvocation", "isThreadHandle": retType = .bool
-        case "pointee", "elementType", "underlyingType", "typeOf": retType = .reflectDescriptor(.typeInfo)
-        case "fields": retType = try makeReflectArrayType(.reflectDescriptor(.fieldInfo), ctx: &ctx)
-        case "variants": retType = try makeReflectArrayType(.reflectDescriptor(.variantInfo), ctx: &ctx)
-        case "getObjSideEffects": retType = try makeReflectArrayType(.custom("ReflectSideEffect"), ctx: &ctx)
-        default: retType = .void
-        }
+        let retType = try reflectReturnType(descriptor.returnShape, ctx: &ctx)
         return (.reflectCall(method: method, targetType: resolvedTargetType, args: outArgs), retType)
     }
 
     private static func checkReflectFunctionPropertyCall(
-        method: String,
+        descriptor: ReflectMethodDescriptor,
         rawTargetType: LilaType?,
         rawArgs: [LilaExpr],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
+        let method = descriptor.name
         let fnExpr: LilaExpr
         let fnType: LilaType
         if let resolvedPair = try resolveReflectTargetAsFunctionOrInvocationExpr(rawTargetType, method: method, ctx: &ctx) {
@@ -1368,24 +1376,30 @@ extension LilaTypeChecker {
         default:
             throw LilaCompileError.typeMismatch(expected: "function or Invocation", actual: fnType.descriptionName)
         }
-        let retType: LilaType
-        switch method {
-        case "params", "args": retType = try makeReflectArrayType(.reflectDescriptor(.paramInfo), ctx: &ctx)
-        case "returnType": retType = .reflectDescriptor(.typeInfo)
-        case "getFuncSideEffects": retType = try makeReflectArrayType(.custom("ReflectSideEffect"), ctx: &ctx)
-        default: retType = .void
-        }
+        let retType = try reflectReturnType(descriptor.returnShape, ctx: &ctx)
         return (.reflectCall(method: method, targetType: nil, args: [fnExpr]), retType)
     }
 
     private static func checkReflectAnnotationCall(
-        method: String,
+        descriptor: ReflectMethodDescriptor,
         rawTargetType: LilaType?,
         rawArgs: [LilaExpr],
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
-        let expectedExtra = (method == "hasAnnotation" || method == "hasSideEffect") ? 1 : 0
-        let expectedExtraType: LilaType = (method == "hasSideEffect") ? .custom("ReflectSideEffect") : .string
+        let method = descriptor.name
+        let expectedExtra: Int
+        let expectedExtraType: LilaType
+        switch descriptor.extraArgument {
+        case .none:
+            expectedExtra = 0
+            expectedExtraType = .string
+        case .string:
+            expectedExtra = 1
+            expectedExtraType = .string
+        case .reflectSideEffect:
+            expectedExtra = 1
+            expectedExtraType = .custom("ReflectSideEffect")
+        }
         func checkExtraArg(_ args: [LilaExpr], at index: Int) throws -> LilaExpr? {
             guard expectedExtra == 1 else { return nil }
             let (effExpr, effType) = try checkExpr(args[index], expectedType: expectedExtraType, ctx: &ctx)
@@ -1447,17 +1461,7 @@ extension LilaTypeChecker {
                 outArgs.append(extra)
             }
         }
-        let retType: LilaType
-        switch method {
-        case "annotations":
-            retType = try makeReflectArrayType(.string, ctx: &ctx)
-        case "sideEffects":
-            retType = try makeReflectArrayType(.custom("ReflectSideEffect"), ctx: &ctx)
-        case "isPure", "hasAnnotation", "hasSideEffect":
-            retType = .bool
-        default:
-            retType = .void
-        }
+        let retType = try reflectReturnType(descriptor.returnShape, ctx: &ctx)
         return (.reflectCall(method: method, targetType: resolvedTargetType, args: outArgs), retType)
     }
 
@@ -1488,21 +1492,14 @@ extension LilaTypeChecker {
             return (.methodCall(target: targetExpr, method: method, args: [LilaCallArg(expr: checkedArg)]), ret)
         }
 
-        switch (rType, method) {
-        case (.typeInfo, "name"): return try noArgs(.string)
-        case (.fieldInfo, "name"), (.fieldInfo, "typeName"): return try noArgs(.string)
-        case (.fieldInfo, "type"): return try noArgs(.reflectDescriptor(.typeInfo))
-        case (.fieldInfo, "isMutable"), (.fieldInfo, "isPublic"), (.fieldInfo, "isIsolated"): return try noArgs(.bool)
-        case (.variantInfo, "name"): return try noArgs(.string)
-        case (.variantInfo, "fieldCount"): return try noArgs(.int64)
-        case (.variantInfo, "fieldName"), (.variantInfo, "fieldType"): return try oneArg(expected: .int64, returning: .string)
-        case (.variantInfo, "fieldTypeHandle"): return try oneArg(expected: .int64, returning: .reflectDescriptor(.typeInfo))
-        case (.paramInfo, "name"), (.paramInfo, "typeName"), (.paramInfo, "access"): return try noArgs(.string)
-        case (.paramInfo, "type"): return try noArgs(.reflectDescriptor(.typeInfo))
-        case (.paramInfo, "isMutable"), (.paramInfo, "isTransferred"): return try noArgs(.bool)
-        default:
+        guard let descriptor = ReflectDescriptorMethodTable.descriptor(named: method),
+              descriptor.allowedTypes.contains(rType) else {
             throw LilaCompileError.undefinedMember(type: rType.descriptionName, member: method)
         }
+        if descriptor.takesIndexArgument {
+            return try oneArg(expected: .int64, returning: descriptor.returnShape.rawLilaType)
+        }
+        return try noArgs(descriptor.returnShape.rawLilaType)
     }
 
     // MARK: Custom Operator Lookup & Lowering

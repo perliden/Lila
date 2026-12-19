@@ -76,6 +76,10 @@ final class FunctionLowerer {
     var loopStack: [LoopContext] = []
     private var stmtTempStack: [[IRReg]] = []
     var activePartialTemps: [IRReg] = []
+    var callArgTempCollector: [IRReg]? = nil
+    /// Registers whose values point into a materialized temporary-buffer ref;
+    /// they must not escape the statement that owns the materialized temp.
+    var tempBufferBackedRegs: Set<IRReg> = []
     var heldMonitors: [IRReg] = []
     var capturedKeys: Set<CaptureKey> = []
     var capturesByNestedFuncIndex: [Int: [CaptureDescriptor]] = [:]
@@ -239,14 +243,15 @@ final class FunctionLowerer {
         var loadedCapRegs: [IRReg] = []
         loadedCapRegs.reserveCapacity(captures.count)
         for (idx, cap) in captures.enumerated() {
-            let cReg = allocReg(name: "cap_\(cap.key.name)", type: .captureCell(cap.irType))
+            let capIR = lowerer.module.lowerType(cap.lilaType)
+            let cReg = allocReg(name: "cap_\(cap.key.name)", type: .captureCell(capIR))
             emit(.loadCapture(dst: cReg, index: idx))
             loadedCapRegs.append(cReg)
             captureRegByKey[cap.key] = cReg
             paramScope.vars.append(VarSlot(
                 name: cap.key.name,
                 lilaType: cap.lilaType,
-                irType: cap.irType,
+                irType: capIR,
                 reg: cReg,
                 moveFlagReg: nil,
                 isCaptured: true,
@@ -382,6 +387,14 @@ final class FunctionLowerer {
         for reg in temps.reversed() {
             if let excl = excludingReg, reg == excl { continue }
             emit(.dropValue(src: reg))
+        }
+    }
+
+    func guardTempBufferNotEscaping(_ reg: IRReg, context: String) throws {
+        if tempBufferBackedRegs.contains(reg) {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "pointer into a materialized temporary buffer cannot escape via \(context); bind the buffer to a local variable first"
+            )
         }
     }
 

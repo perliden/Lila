@@ -13,11 +13,14 @@ import Foundation
 
 public enum LilaIRLowererError: Error, Equatable, Sendable, CustomStringConvertible {
     case unsupportedConstruct(String)
+    case invalidState(String)
 
     public var description: String {
         switch self {
         case .unsupportedConstruct(let msg):
             return "IR lowering error: \(msg)"
+        case .invalidState(let msg):
+            return "IR lowering internal error: \(msg)"
         }
     }
 }
@@ -89,19 +92,9 @@ public final class LilaIRLowerer {
     }
 
     private func registerBuiltInReflectUnions() {
-        registerReflectUnionIfNeeded(
-            name: "ReflectPointerAccess",
-            variants: ["Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer"]
-        )
-        registerReflectUnionIfNeeded(
-            name: "ReflectSideEffect",
-            variants: [
-                "Pure", "NoneEffect", "Outside",
-                "IO", "IOConsole", "IOFileSystem", "IONetwork",
-                "Environment", "Time", "Random",
-                "Globals", "GlobalsRead", "GlobalsWrite"
-            ]
-        )
+        for union in BuiltinReflectUnionKind.allCases {
+            registerReflectUnionIfNeeded(name: union.name, variants: union.variantNames)
+        }
     }
 
     private func registerReflectUnionIfNeeded(name: String, variants: [String]) {
@@ -144,13 +137,13 @@ public final class LilaIRLowerer {
     /// Pending type/body queues are intentionally omitted because every public mutation
     /// entry point drains them before returning; `restore(_:)` clears them so a failed
     /// turn cannot leave partially lowered work queued.
-    public struct Snapshot {
+    struct Snapshot {
         let module: IRModule
         let exprTypes: CheckedExprTypeTable
         let nextExprID: Int
     }
 
-    public func snapshot() -> Snapshot {
+    func snapshot() -> Snapshot {
         Snapshot(
             module: module,
             exprTypes: exprTypes,
@@ -158,7 +151,7 @@ public final class LilaIRLowerer {
         )
     }
 
-    public func restore(_ snap: Snapshot) {
+    func restore(_ snap: Snapshot) {
         self.module = snap.module
         self.exprTypes = snap.exprTypes
         self.nextExprID = snap.nextExprID
@@ -216,7 +209,7 @@ public final class LilaIRLowerer {
 
     /// Incrementally lowers a batch of REPL statements into an existing `IRModule`,
     /// returning the new module and an optional turn entry function ID plus whether its last statement is an expression value to print.
-    public func lowerInteractiveTurn(
+    func lowerInteractiveTurn(
         statements: [LoweredStmt],
         exprTypes: CheckedExprTypeTable
     ) throws -> (module: IRModule, entryFuncID: IRFuncID?, printsLastExpr: Bool) {
@@ -274,7 +267,7 @@ public final class LilaIRLowerer {
         return (module, entryFuncID, printsLastExpr)
     }
 
-    public func lowerInteractiveTurn(
+    func lowerInteractiveTurn(
         statements: [LilaStmt]
     ) throws -> (module: IRModule, entryFuncID: IRFuncID?, printsLastExpr: Bool) {
         let converted = try LoweredASTBuilder.lowerStatements(
@@ -337,7 +330,7 @@ public final class LilaIRLowerer {
     }
 
     /// Registers comptime declarations/functions from lowered AST onto the shared `IRModule`.
-    public func registerComptimeEnvironment(
+    func registerComptimeEnvironment(
         declarations: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
         externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
@@ -355,7 +348,7 @@ public final class LilaIRLowerer {
     }
 
     /// Registers comptime declarations/functions from a `LilaTypeEnv` and lowers them onto the shared `IRModule`.
-    public func registerComptimeEnvironment(
+    func registerComptimeEnvironment(
         declarations: [LilaStmt],
         comptimeFunctions: [String: CheckedFunctionSig],
         externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
@@ -376,7 +369,7 @@ public final class LilaIRLowerer {
     }
 
     /// Compiles a single lowered `comptime { ... }` block as an entry thunk on the shared `IRModule`.
-    public func compileComptimeBlock(
+    func compileComptimeBlock(
         _ body: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
         invParams: [String: InvocationDescriptor] = [:]
@@ -405,7 +398,7 @@ public final class LilaIRLowerer {
         return funcID
     }
 
-    public func compileComptimeBlock(_ body: [LilaStmt], invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
+    func compileComptimeBlock(_ body: [LilaStmt], invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
         let converted = try LoweredASTBuilder.lowerStatements(
             body,
             existingModule: module,
@@ -416,7 +409,7 @@ public final class LilaIRLowerer {
     }
 
     /// Compiles a single lowered `comptime <expr>` expression as an entry thunk returning the evaluated value.
-    public func compileComptimeExpr(
+    func compileComptimeExpr(
         _ expr: LoweredExpr,
         exprTypes: CheckedExprTypeTable,
         invParams: [String: InvocationDescriptor] = [:]
@@ -445,7 +438,7 @@ public final class LilaIRLowerer {
         return funcID
     }
 
-    public func compileComptimeExpr(_ expr: LilaExpr, invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
+    func compileComptimeExpr(_ expr: LilaExpr, invParams: [String: InvocationDescriptor] = [:]) throws -> IRFuncID {
         let converted = try LoweredASTBuilder.lowerExpr(
             expr,
             existingModule: module,

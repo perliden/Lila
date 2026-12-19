@@ -111,8 +111,14 @@ public enum LilaModuleLoader {
         var found: [URL] = []
         for case let fileURL as URL in enumerator {
             guard fileURL.pathExtension == "lila" else { continue }
-            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
-            if values?.isRegularFile == true {
+            do {
+                let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
+                if values.isRegularFile == true {
+                    found.append(fileURL.standardizedFileURL)
+                }
+            } catch {
+                // Do not silently drop a discovered source file when metadata lookup fails;
+                // keep it so the subsequent load reports the concrete read error.
                 found.append(fileURL.standardizedFileURL)
             }
         }
@@ -217,7 +223,9 @@ public enum LilaModuleLoader {
     ) -> Bool {
         guard cached.count == diskRecords.count else { return false }
         return zip(cached, diskRecords).allSatisfy { entry, rec in
-            entry.path == rec.path && entry.mtime == rec.mtime
+            // A missing mtime is an always-stale sentinel and never proves freshness.
+            guard let mtime = rec.mtime else { return false }
+            return entry.path == rec.path && entry.mtime == mtime
         }
     }
 

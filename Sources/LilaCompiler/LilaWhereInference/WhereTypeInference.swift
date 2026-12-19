@@ -783,6 +783,205 @@ extension LilaTypeChecker {
 
     // MARK: - AST Inference Walkers
 
+    /// Shared-hook adapter for expression variants whose inference result stays
+    /// `.unknown`. Walks children through `LilaExpr.walkChildren` so child calls
+    /// and variables still constrain inferred `where` functions. Statement
+    /// children (closure bodies) run in an isolated nested-callable scope so
+    /// their returns and locals never escape into the enclosing function.
+    private struct UnknownResultExprChildVisitor: LilaASTVisitor {
+        let localVars: [String: WhereSlotState]
+        let currentFnName: String?
+        var nestedLocals: [String: WhereSlotState]
+        var inferredFuncs: [String: InferredWhereFunc]
+        var changed: Bool
+        var ctx: CheckContext
+
+        init(
+            localVars: [String: WhereSlotState],
+            currentFnName: String?,
+            inferredFuncs: [String: InferredWhereFunc],
+            changed: Bool,
+            ctx: CheckContext
+        ) {
+            self.localVars = localVars
+            self.currentFnName = currentFnName
+            self.nestedLocals = localVars
+            self.inferredFuncs = inferredFuncs
+            self.changed = changed
+            self.ctx = ctx
+        }
+
+        mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
+            _ = try LilaTypeChecker.inferWalkExpr(
+                expr,
+                expected: .unknown,
+                localVars: localVars,
+                currentFnName: currentFnName,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+            return false
+        }
+
+        mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+            try LilaTypeChecker.inferWalkStatements(
+                [stmt],
+                expectedReturn: .unknown,
+                localVars: &nestedLocals,
+                currentFnName: nil,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+            return false
+        }
+    }
+
+    /// Walks the shared `LilaExpr.walkChildren` children of an expression whose
+    /// inferred slot remains `.unknown`, propagating constraints to `inferredFuncs`.
+    private static func inferWalkUnknownResultExprChildren(
+        _ expr: LilaExpr,
+        localVars: [String: WhereSlotState],
+        currentFnName: String?,
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        var visitor = UnknownResultExprChildVisitor(
+            localVars: localVars,
+            currentFnName: currentFnName,
+            inferredFuncs: inferredFuncs,
+            changed: changed,
+            ctx: ctx
+        )
+        defer {
+            inferredFuncs = visitor.inferredFuncs
+            changed = visitor.changed
+            ctx = visitor.ctx
+        }
+        try expr.walkChildren(&visitor)
+    }
+
+    /// Walks a nested declaration or callable body in its own local scope,
+    /// without attributing its returns or assignments to the enclosing function.
+    private static func inferWalkIsolatedStatements(
+        _ stmts: [LilaStmt],
+        localVars: [String: WhereSlotState],
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        var isolatedLocals = localVars
+        try inferWalkStatements(
+            stmts,
+            expectedReturn: .unknown,
+            localVars: &isolatedLocals,
+            currentFnName: nil,
+            inferredFuncs: &inferredFuncs,
+            changed: &changed,
+            ctx: &ctx
+        )
+    }
+
+    private static func inferWalkNestedCallable(
+        body: [LilaStmt],
+        whereDecls: [LilaStmt],
+        localVars: [String: WhereSlotState],
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        try inferWalkIsolatedStatements(body, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+        try inferWalkIsolatedStatements(whereDecls, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+    }
+
+    private static func inferWalkMethodsAndOperators(
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        localVars: [String: WhereSlotState],
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        for method in methods {
+            try inferWalkNestedCallable(
+                body: method.body,
+                whereDecls: method.whereDecls,
+                localVars: localVars,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+        }
+        for opDecl in operators {
+            try inferWalkNestedCallable(
+                body: opDecl.body,
+                whereDecls: opDecl.whereDecls,
+                localVars: localVars,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+        }
+    }
+
+    private static func inferWalkObjectDeclChildren(
+        fields: [LilaObjectField],
+        initializer: LilaObjectInit?,
+        deinitDecl: LilaObjectDeinit?,
+        methods: [LilaObjectMethod],
+        operators: [LilaOperatorDecl],
+        whereDecls: [LilaStmt],
+        localVars: [String: WhereSlotState],
+        inferredFuncs: inout [String: InferredWhereFunc],
+        changed: inout Bool,
+        ctx: inout CheckContext
+    ) throws {
+        for field in fields {
+            if let defaultValue = field.defaultValue {
+                _ = try inferWalkExpr(
+                    defaultValue,
+                    expected: .unknown,
+                    localVars: localVars,
+                    currentFnName: nil,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
+            }
+        }
+        if let initializer {
+            try inferWalkNestedCallable(
+                body: initializer.body,
+                whereDecls: initializer.whereDecls,
+                localVars: localVars,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+        }
+        if let deinitDecl {
+            try inferWalkNestedCallable(
+                body: deinitDecl.body,
+                whereDecls: deinitDecl.whereDecls,
+                localVars: localVars,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
+        }
+        try inferWalkMethodsAndOperators(
+            methods: methods,
+            operators: operators,
+            localVars: localVars,
+            inferredFuncs: &inferredFuncs,
+            changed: &changed,
+            ctx: &ctx
+        )
+        try inferWalkIsolatedStatements(whereDecls, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+    }
+
     private static func inferWalkStatements(
         _ stmts: [LilaStmt],
         expectedReturn: WhereSlotState,
@@ -930,13 +1129,48 @@ extension LilaTypeChecker {
                     ctx: &ctx
                 )
 
-            case .stmtWithWhere(let innerStmt, _):
+            case .stmtWithWhere(let innerStmt, let whereDecls):
+                let outerLocals = localVars
                 try inferWalkStatements([innerStmt], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                try inferWalkIsolatedStatements(whereDecls, localVars: outerLocals, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-            case .funcDecl, .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
-                 .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl,
-                 .closureDecl, .documented, .moduleDecl, .moduleHeader,
-                 .openDecl, .breakStmt, .continueStmt, .strictnessDirective:
+            case .documented(_, let inner):
+                try inferWalkStatements([inner], expectedReturn: expectedReturn, localVars: &localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+            case .moduleDecl(_, _, let body, _):
+                try inferWalkIsolatedStatements(body, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+            case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
+                try inferWalkNestedCallable(body: body, whereDecls: whereDecls, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+            case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
+                try inferWalkNestedCallable(body: body, whereDecls: whereDecls, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+            case .structDecl(_, _, _, _, _, _, let deinitBody):
+                if let deinitBody {
+                    try inferWalkIsolatedStatements(deinitBody, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+                }
+
+            case .unionDecl(_, _, _, _, _, _, _, let methods, let operators):
+                try inferWalkMethodsAndOperators(methods: methods, operators: operators, localVars: localVars, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+
+            case .objectDecl(_, _, _, _, _, _, _, _, _, let fields, let initializer, let deinitDecl, let methods, let operators, let whereDecls):
+                try inferWalkObjectDeclChildren(
+                    fields: fields,
+                    initializer: initializer,
+                    deinitDecl: deinitDecl,
+                    methods: methods,
+                    operators: operators,
+                    whereDecls: whereDecls,
+                    localVars: localVars,
+                    inferredFuncs: &inferredFuncs,
+                    changed: &changed,
+                    ctx: &ctx
+                )
+
+            case .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .moduleHeader, .openDecl, .breakStmt,
+                 .continueStmt, .strictnessDirective:
                 break
             }
         }
@@ -1485,10 +1719,20 @@ extension LilaTypeChecker {
         case .rangeSlice(let target, let start, let end, _):
             return try inferWalkRangeSlice(target: target, start: start, end: end, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
 
-        case .selfRef, .constructUnion, .intrinsicCall, .constructBuffer,
-             .constructObjectDirect, .compileError, .reflectCall,
-             .allocPointer, .convertPointer, .createInvocation,
-             .closureExpr, .loweredClosure, .optionalTake:
+        case .selfRef:
+            return .unknown
+
+        case .constructUnion, .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .compileError, .reflectCall, .allocPointer, .convertPointer,
+             .createInvocation, .closureExpr, .loweredClosure, .optionalTake:
+            try inferWalkUnknownResultExprChildren(
+                expr,
+                localVars: localVars,
+                currentFnName: currentFnName,
+                inferredFuncs: &inferredFuncs,
+                changed: &changed,
+                ctx: &ctx
+            )
             return .unknown
         }
     }
@@ -1926,7 +2170,7 @@ extension LilaTypeChecker {
                 switch method {
                 case "count", "length": return .concrete(.int64)
                 case "isEmpty", "contains", "startsWith", "endsWith": return .concrete(.bool)
-                default: break
+                default: return .unknown
                 }
             }
             if isAbstractType(deref, ctx: ctx) {

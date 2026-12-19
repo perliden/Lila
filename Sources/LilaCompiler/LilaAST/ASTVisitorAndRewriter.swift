@@ -49,7 +49,7 @@ public protocol LilaASTRewriter {
 
 extension LilaASTRewriter {
     public mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
-        try stmt.mapChildren(&self)
+        try stmt.mapChildrenRemovable(&self)
     }
 
     public mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
@@ -382,8 +382,8 @@ extension LilaStmt {
             return self
 
         case .documented(let doc, let inner):
-            // `mapChildren` must return a statement, so a rewriter that removes the
-            // wrapped statement leaves an empty block rather than dropping the docs.
+            // Non-optional compatibility path: `mapChildrenRemovable` propagates
+            // removal through this wrapper; direct callers get an empty block.
             guard let mapped = try rewriter.rewriteStmt(inner) else {
                 return .block([])
             }
@@ -597,7 +597,8 @@ extension LilaStmt {
             )
 
         case .stmtWithWhere(let inner, let whereDecls):
-            // A removed inner statement takes its scoped `where` declarations with it.
+            // Non-optional compatibility path: a removed inner statement takes its
+            // scoped `where` declarations with it and leaves an empty block.
             guard let mapped = try rewriter.rewriteStmt(inner) else {
                 return .block([])
             }
@@ -605,6 +606,23 @@ extension LilaStmt {
 
         case .expr(let expr):
             return .expr(try rewriter.rewriteExpr(expr))
+        }
+    }
+
+    /// Child mapping with a removal channel: unlike `mapChildren`, wrappers such as
+    /// `.documented` and `.stmtWithWhere` return `nil` when their wrapped statement is
+    /// removed so `rewriteStmts` drops the whole wrapper (including scoped `where`
+    /// declarations) instead of leaving a residual empty block.
+    public func mapChildrenRemovable(_ rewriter: inout some LilaASTRewriter) throws -> LilaStmt? {
+        switch self {
+        case .documented(let doc, let inner):
+            guard let mapped = try rewriter.rewriteStmt(inner) else { return nil }
+            return .documented(doc: doc, stmt: mapped)
+        case .stmtWithWhere(let inner, let whereDecls):
+            guard let mapped = try rewriter.rewriteStmt(inner) else { return nil }
+            return .stmtWithWhere(stmt: mapped, whereDecls: try rewriter.rewriteStmts(whereDecls))
+        default:
+            return try mapChildren(&rewriter)
         }
     }
 

@@ -331,9 +331,12 @@ extension LilaTypeChecker {
             return aEffects.isSubset(of: eEffects) && (!ePure || aPure)
         }
         if case .pointer(let aKind, let aPointee) = actual,
-           case .pointer(let eKind, let ePointee) = expected,
-           aKind == eKind {
-            return isTypeAssignable(aPointee, to: ePointee)
+           case .pointer(let eKind, let ePointee) = expected {
+            let kindsCompatible = (aKind == eKind)
+                || (aKind == .sync(isMutable: true) && eKind == .sync(isMutable: false))
+            if kindsCompatible {
+                return isTypeAssignable(aPointee, to: ePointee)
+            }
         }
         return false
     }

@@ -269,16 +269,21 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
     ) -> Bool {
+        let childPolicy = CompositeChildPolicy.noBoundary
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .constant, .reflectDescriptor, .function:
+                 .constant, .reflectDescriptor:
                 return .skip
             case .invocation, .threadHandle, .inferred, .associated, .selfType, .localComposite:
                 return .stop(false)
+            case .function, .buffer:
+                // Plain/owned/local closure function types satisfy NoDeinit regardless of
+                // signature; noBoundary intentionally enumerates only buffer elements here.
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             case .pointer(let kind, let inner):
                 switch kind {
                 case .sync:
@@ -291,8 +296,6 @@ extension LilaTypeChecker {
                 case .local:
                     return .stop(false)
                 }
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 if let containerArgs = elementwiseContainerArgs(of: current) {
                     return .descend(containerArgs)
@@ -339,6 +342,7 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
     ) -> Bool {
+        let childPolicy = CompositeChildPolicy.noBoundary
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -349,7 +353,8 @@ extension LilaTypeChecker {
             case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
             case .function(_, _, let effects, _):
-                return effects.isEmpty ? .skip : .stop(false)
+                guard effects.isEmpty else { return .stop(false) }
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             case .pointer(let kind, let inner):
                 switch kind {
                 case .single(isMutable: false), .multiple(isMutable: false):
@@ -358,8 +363,8 @@ extension LilaTypeChecker {
                 case .single(isMutable: true), .multiple(isMutable: true), .sync, .local:
                     return .stop(false)
                 }
-            case .buffer(let elem):
-                return .descend([elem])
+            case .buffer:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             case .custom, .generic:
                 if let containerArgs = elementwiseContainerArgs(of: current) {
                     return .descend(containerArgs)
@@ -593,8 +598,11 @@ extension LilaTypeChecker {
             break
         }
 
-        if case .pointer(.sync(isMutable: true), let inner) = type,
+        if case .pointer(.sync(let isMutable), let inner) = type,
            !LilaType.builtInTypespecNames.contains(typespecName) {
+            if !isMutable && typespecHasMutatingRequirement(typespecName, ctx: ctx) {
+                return []
+            }
             return findConformanceTypeArgs(of: inner, to: typespecName, ctx: ctx)
         }
 
@@ -605,6 +613,53 @@ extension LilaTypeChecker {
             ctx: ctx
         ))
         return results
+    }
+
+    private static func typespecHasMutatingRequirement(
+        _ name: String,
+        ctx: CheckContext
+    ) -> Bool {
+        var visited = Set<String>()
+        return typespecHasMutatingRequirement(name, ctx: ctx, visited: &visited)
+    }
+
+    private static func typespecHasMutatingRequirement(
+        _ name: String,
+        ctx: CheckContext,
+        visited: inout Set<String>
+    ) -> Bool {
+        guard visited.insert(name).inserted,
+              let def = ctx.program.env.lookupTypespec(name),
+              let body = def.body else {
+            return false
+        }
+        return typespecExprHasMutatingRequirement(body, ctx: ctx, visited: &visited)
+    }
+
+    private static func typespecExprHasMutatingRequirement(
+        _ expr: LilaTypespecExpr,
+        ctx: CheckContext,
+        visited: inout Set<String>
+    ) -> Bool {
+        switch expr {
+        case .named(let subName, _):
+            return typespecHasMutatingRequirement(subName, ctx: ctx, visited: &visited)
+        case .behavioral(let members):
+            for member in members {
+                switch member {
+                case .method(_, let isMutating, _, _, _) where isMutating:
+                    return true
+                case .field(let isMutable, _, _) where isMutable:
+                    return true
+                case .method, .field, .associatedType, .operatorReq:
+                    continue
+                }
+            }
+            return false
+        case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
+            return typespecExprHasMutatingRequirement(lhs, ctx: ctx, visited: &visited)
+                || typespecExprHasMutatingRequirement(rhs, ctx: ctx, visited: &visited)
+        }
     }
 
     private static func directConformances(
@@ -908,15 +963,7 @@ extension LilaTypeChecker {
         for (name, methods) in b.methods {
             res.methods[name, default: []].append(contentsOf: methods)
         }
-        for (name, field) in b.fields {
-            if let existing = res.fields[name] {
-                if existing.type == field.type {
-                    res.fields[name] = (existing.isMutable || field.isMutable, existing.type)
-                }
-            } else {
-                res.fields[name] = field
-            }
-        }
+        res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .join)
         for (key, sigs) in b.operators {
             res.operators[key, default: []].append(contentsOf: sigs)
         }
@@ -975,11 +1022,7 @@ extension LilaTypeChecker {
                 }
             }
         }
-        for (name, aField) in a.fields {
-            if let bField = b.fields[name], aField.type == bField.type {
-                res.fields[name] = (aField.isMutable && bField.isMutable, aField.type)
-            }
-        }
+        res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .meet)
         for (key, aSigs) in a.operators {
             if let bSigs = b.operators[key] {
                 var common: [(params: [LilaType], returnType: LilaType, annotations: LilaAnnotations)] = []
@@ -1003,6 +1046,45 @@ extension LilaTypeChecker {
             }
         }
         return res
+    }
+
+    private enum CapabilityFieldMergePolicy {
+        case join
+        case meet
+    }
+
+    /// Shared structural-field merge. `join` keeps fields from either branch, drops
+    /// same-name type conflicts deterministically (order-independent), and ORs mutability;
+    /// `meet` keeps only fields guaranteed by both branches with matching types and ANDs mutability.
+    private static func mergeCapabilityFields(
+        _ a: [String: (isMutable: Bool, type: LilaType)],
+        _ b: [String: (isMutable: Bool, type: LilaType)],
+        policy: CapabilityFieldMergePolicy
+    ) -> [String: (isMutable: Bool, type: LilaType)] {
+        switch policy {
+        case .join:
+            var result = a
+            for (name, field) in b {
+                if let existing = result[name] {
+                    if existing.type == field.type {
+                        result[name] = (existing.isMutable || field.isMutable, existing.type)
+                    } else {
+                        result.removeValue(forKey: name)
+                    }
+                } else {
+                    result[name] = field
+                }
+            }
+            return result
+        case .meet:
+            var result: [String: (isMutable: Bool, type: LilaType)] = [:]
+            for (name, aField) in a {
+                if let bField = b[name], aField.type == bField.type {
+                    result[name] = (aField.isMutable && bField.isMutable, aField.type)
+                }
+            }
+            return result
+        }
     }
 
     private static func mergedCapabilityAnnotations(

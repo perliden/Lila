@@ -497,7 +497,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         }
     }
 
-    // MARK: - Part 2: Pure-Read Conditions & Short-Circuit RHS (Level 1)
+    // MARK: - Part 2: Pure-Read Conditions & Pure-Read Short-Circuit RHS
 
     func testPureReadConditionsAcceptedCases() async throws {
         let source = """
@@ -518,13 +518,24 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
         @sideEffects(none)
         synchronized object Counter {
+            public let limit: Int
             isolated var v: Int := 0
-            public fn init(v: Int) { self.v := v }
+            public fn init(v: Int, limit: Int) {
+                self.v := v
+                self.limit := limit
+            }
             public mutating fn increment() -> Int {
                 self.v := self.v + 1
                 return self.v
             }
             public fn get() -> Int = self.v
+            public fn isAtLimit() -> Bool = self.v >= self.limit
+            public fn checkSelfInCond() -> Bool {
+                if self.isAtLimit() {
+                    return true
+                }
+                return false
+            }
         }
 
         object Box {
@@ -567,12 +578,31 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
                 _ => {}
             }
 
-            let c := Counter(7)
+            let c := Counter(v: 7, limit: 10)
+            let r: sync const ptr Counter := c
             let counters := [c]
+            let constCounters: Array<sync const ptr Counter> := [r]
             let optC: Optional<sync mut ptr Counter> := Some(c)
+            let optConstC: Optional<sync const ptr Counter> := Some(r)
             let resC: Result<sync mut ptr Counter, String> := Ok(c)
-            if counters.count() > 0 and counters[0].get() == 7 and optC.isSome() and resC.isOk() and not optC.isNone() and not resC.isErr() {
+            let snap := counters[0].get()
+            let rSnap := r.get()
+            if counters.count() > 0 and snap == 7 and rSnap == 7 and c.limit == 10 and r.limit == 10 and constCounters[0].limit == 10 and optC.isSome() and optConstC.isSome() and resC.isOk() and not optC.isNone() and not resC.isErr() {
                 println("sync-read-ok")
+            }
+            let ready := true
+            let atLimit := c.checkSelfInCond()
+            if ready and counters[0].limit > 5 and not atLimit {
+                println("sync-let-ok")
+            }
+            // Unconditional LHS of `and` / `or` outside conditions
+            let lhsOk := r.get() > 0 and ready
+            println(lhsOk)
+            // Top-level while on sync const ptr without restricted RHS
+            var once := Counter(v: 1, limit: 5)
+            while once.get() > 0 {
+                let _ := once.increment()
+                break
             }
 
             // Unconditional LHS of `and` / `or` outside conditions
@@ -613,6 +643,8 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         effects-ok
         guard-ok
         sync-read-ok
+        sync-let-ok
+        true
         true
         true
         true
@@ -1118,6 +1150,93 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
             XCTAssertTrue(msg.contains("gCb"), "got: \(msg)")
         }
+    }
+
+    func testSnapshotFirstSyncCallsAndConstPtrInPureReadConditions() async throws {
+        let preamble = """
+        @sideEffects(none)
+        synchronized object Counter {
+            public let limit: Int
+            isolated var v: Int := 0
+            public fn init(v: Int, limit: Int) {
+                self.v := v
+                self.limit := limit
+            }
+            public fn get() -> Int = self.v
+        }
+        fn inspectConst(c: sync const ptr Counter) -> Bool = c.get() > 0
+        fn inspectConstArr(a: Array<sync const ptr Counter>) -> Bool = a.count() > 0
+        fn inspectConstOpt(o: Optional<sync const ptr Counter>) -> Bool = o.isSome()
+        fn runCheck(f: view @pure () -> Bool) -> Bool = f()
+        """
+
+        // Direct non-mutating call on sync mut ptr and sync const ptr rejected in all 5 contexts + while
+        let callCases: [(String, String, String)] = [
+            ("if c.get() > 0 {}", "sync mut ptr Counter", "an 'if' condition"),
+            ("if counters[0].get() > 0 {}", "sync mut ptr Counter", "an 'if' condition"),
+            ("if r.get() > 0 {}", "sync const ptr Counter", "an 'if' condition"),
+            ("if constCounters[0].get() > 0 {}", "sync const ptr Counter", "an 'if' condition"),
+            ("if false {} else if r.get() > 0 {}", "sync const ptr Counter", "an 'else if' condition"),
+            ("match Some(1) { Some(_) if r.get() > 0 => {}\n_ => {} }", "sync const ptr Counter", "a 'match' guard"),
+            ("let ok := ready and r.get() > 0", "sync const ptr Counter", "the right-hand side of short-circuiting 'and'"),
+            ("let ok := false or r.get() > 0", "sync const ptr Counter", "the right-hand side of short-circuiting 'or'"),
+            ("while ready and r.get() > 0 {}", "sync const ptr Counter", "the right-hand side of short-circuiting 'and'"),
+        ]
+        for (stmt, ptrDesc, ctxDesc) in callCases {
+            let src = """
+            \(preamble)
+            fn main() {
+                let ready := true
+                let c := Counter(v: 1, limit: 10)
+                let r: sync const ptr Counter := c
+                let counters := [c]
+                let constCounters: Array<sync const ptr Counter> := [r]
+                \(stmt)
+            }
+            """
+            await assertPureReadViolation(src, contains: ["Cannot call method 'get' on '\(ptrDesc)' inside \(ctxDesc)"])
+        }
+
+        // Passing sync const ptr or containers holding it as call argument or closure capture initializer
+        let argCases: [(String, String)] = [
+            ("if inspectConst(r) {}", "sync const ptr Counter"),
+            ("if inspectConstArr(constCounters) {}", "std.collections.Array<sync const ptr Counter>"),
+            ("let ok := ready and inspectConstOpt(optConst)", "Optional<sync const ptr Counter>"),
+            ("if runCheck(fn [r] () -> Bool = true) {}", "sync const ptr Counter"),
+            ("let ok := false or runCheck(fn [rCopy := r] () -> Bool = true)", "sync const ptr Counter"),
+        ]
+        for (stmt, expectedDesc) in argCases {
+            let src = """
+            \(preamble)
+            fn main() {
+                let ready := true
+                let r: sync const ptr Counter := Counter(v: 1, limit: 10)
+                let constCounters: Array<sync const ptr Counter> := [r]
+                let optConst: Optional<sync const ptr Counter> := Some(r)
+                \(stmt)
+            }
+            """
+            await assertPureReadViolation(src, contains: ["Cannot pass '\(expectedDesc)'"])
+        }
+
+        // Higher-order callback method on Optional<sync const ptr Counter>
+        let optConstFilter = """
+        \(preamble)
+        fn main() {
+            let optConst: Optional<sync const ptr Counter> := Some(Counter(v: 1, limit: 10))
+            if optConst.filter(fn (c: sync const ptr Counter) -> Bool = c.get() > 0).isSome() {}
+        }
+        """
+        await assertPureReadViolation(optConstFilter, contains: ["filter", "sync const ptr Counter", "an 'if' condition"])
+
+        let optConstUnwrapOrElse = """
+        \(preamble)
+        fn main() {
+            let optConst: Optional<sync const ptr Counter> := Some(Counter(v: 1, limit: 10))
+            if optConst.unwrapOrElse(fn () -> sync const ptr Counter = Counter(v: 2, limit: 10)).limit > 0 {}
+        }
+        """
+        await assertPureReadViolation(optConstUnwrapOrElse, contains: ["unwrapOrElse", "sync const ptr Counter", "an 'if' condition"])
     }
 
     func testMatchGuardAllowsNewtypeBool() async throws {

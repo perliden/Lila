@@ -803,7 +803,8 @@ extension LilaTypeChecker {
             origin = IsolationOrigin(objectName: objDef.name, fieldName: isoField.name, pathDescription: "self")
         }
         if ctx.callable.syncObjectName != nil && ctx.callable.selfMode != .initializing {
-            return (.selfRef, .pointer(.sync(isMutable: true), selfType), origin)
+            let isMutSelf = (ctx.callable.selfMode == .mutating)
+            return (.selfRef, .pointer(.sync(isMutable: isMutSelf), selfType), origin)
         }
         return (.selfRef, selfType, origin)
     }

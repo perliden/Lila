@@ -92,7 +92,7 @@ public enum IRVerifier {
             for inst in block.instructions {
                 try verifyOperandBounds(inst, in: fn, blockID: block.id, module: module)
             }
-            try verifyTerminatorBounds(block.terminator, in: fn, blockID: block.id)
+            try verifyTerminatorBounds(block.terminator, in: fn, blockID: block.id, module: module)
         }
 
         // 2. Forward dataflow over reachable blocks starting at bb0.
@@ -262,10 +262,19 @@ public enum IRVerifier {
             try checkID(typeID, count: module.unions.count, kind: "unionTypeID", in: fn, blockID: blockID)
             try checkID(variantIndex, count: module.unions[typeID].variants.count, kind: "variantIndex", in: fn, blockID: blockID)
 
+        case .getField(_, let target, let fieldIndex):
+            try validateAggregateFieldIndex(fieldIndex, targetReg: target, in: fn, blockID: blockID, module: module)
+
+        case .getUnionField(_, let target, let fieldIndex):
+            try validateUnionFieldIndex(fieldIndex, targetReg: target, in: fn, blockID: blockID, module: module)
+
+        case .refField(_, let baseRef, let fieldIndex, _):
+            try validateAggregateFieldIndex(fieldIndex, targetReg: baseRef, in: fn, blockID: blockID, module: module)
+
         case .loadConst, .copy, .unary, .binary, .numericConvert,
              .allocCell, .loadCell, .storeCell,
-             .constructBuffer, .getField, .getUnionTag, .getUnionField,
-             .refLocal, .refCell, .refPointer, .refField, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
+             .constructBuffer, .getUnionTag,
+             .refLocal, .refCell, .refPointer, .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
              .allocPointer, .convertPointer, .derefPointer,
              .initMoveFlag, .markMoved, .markLive, .checkNotMoved, .dropValue, .dropIfLive,
              .pushDropGuard, .popDropGuard, .pushRegion, .popRegion,
@@ -273,6 +282,55 @@ public enum IRVerifier {
              .reflect, .reflectMethod:
             break
         }
+    }
+
+    private static func nominalIRType(_ type: IRType) -> IRType? {
+        switch type {
+        case .structType, .objectType, .syncObjectType, .unionType:
+            return type
+        case .pointer(_, let inner), .ref(let inner), .captureCell(let inner):
+            return nominalIRType(inner)
+        default:
+            return nil
+        }
+    }
+
+    private static func validateAggregateFieldIndex(
+        _ fieldIndex: Int,
+        targetReg: IRReg,
+        in fn: IRFunction,
+        blockID: IRBlockID,
+        module: IRModule
+    ) throws {
+        let targetType = fn.locals[targetReg].type
+        guard let nominal = nominalIRType(targetType) else { return }
+        switch nominal {
+        case .structType(let id):
+            guard module.structs.indices.contains(id) else { return }
+            try checkID(fieldIndex, count: module.structs[id].fields.count, kind: "fieldIndex", in: fn, blockID: blockID)
+        case .objectType(let id), .syncObjectType(let id):
+            guard module.objects.indices.contains(id) else { return }
+            try checkID(fieldIndex, count: module.objects[id].fields.count, kind: "fieldIndex", in: fn, blockID: blockID)
+        default:
+            return
+        }
+    }
+
+    private static func validateUnionFieldIndex(
+        _ fieldIndex: Int,
+        targetReg: IRReg,
+        in fn: IRFunction,
+        blockID: IRBlockID,
+        module: IRModule
+    ) throws {
+        let targetType = fn.locals[targetReg].type
+        guard let nominal = nominalIRType(targetType),
+              case .unionType(let id) = nominal,
+              module.unions.indices.contains(id) else {
+            return
+        }
+        let maxFields = module.unions[id].variants.map(\.fields.count).max() ?? 0
+        try checkID(fieldIndex, count: maxFields, kind: "fieldIndex", in: fn, blockID: blockID)
     }
 
     private static func checkBlockTarget(
@@ -295,7 +353,8 @@ public enum IRVerifier {
     private static func verifyTerminatorBounds(
         _ term: IRTerminator,
         in fn: IRFunction,
-        blockID: IRBlockID
+        blockID: IRBlockID,
+        module: IRModule
     ) throws {
         switch term {
         case .jump(let target):
@@ -306,6 +365,14 @@ public enum IRVerifier {
             try checkBlockTarget(elseBlock, in: fn, fromBlock: blockID)
         case .switchTag(let tag, let cases, let defaultBlock):
             try checkReg(tag, in: fn, blockID: blockID)
+            if let nominal = nominalIRType(fn.locals[tag].type),
+               case .unionType(let id) = nominal,
+               module.unions.indices.contains(id) {
+                let variantCount = module.unions[id].variants.count
+                for c in cases {
+                    try checkID(c.variantIndex, count: variantCount, kind: "variantIndex", in: fn, blockID: blockID)
+                }
+            }
             for c in cases {
                 try checkBlockTarget(c.block, in: fn, fromBlock: blockID)
             }

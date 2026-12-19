@@ -493,9 +493,6 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
                 struct Shadow { b: Bool }
                 fn hiddenFn() -> Int = 9
             }
-            let leakedStruct := Hidden(v: 1)
-            let leakedShadowField := Shadow(b: true).b
-            let leakedFn := hiddenFn()
             let visibleTop := Top(t: 1)
             let visibleTopFn := topFn()
         }
@@ -508,11 +505,26 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         XCTAssertEqual(types["insideStruct"], .custom("Hidden"))
         XCTAssertEqual(types["insideShadow"], .custom("Shadow"))
         XCTAssertEqual(types["insideFn"], .int64)
-        XCTAssertEqual(types["leakedStruct"], .void)
-        XCTAssertEqual(types["leakedShadowField"], .void)
-        XCTAssertEqual(types["leakedFn"], .void)
         XCTAssertEqual(types["visibleTop"], .custom("Top"))
         XCTAssertEqual(types["visibleTopFn"], .int64)
+
+        // Local declarations do not leak out of their block; lowering rejects unresolved names.
+        let leakedSource = """
+        fn main() {
+            {
+                struct Hidden { v: Int }
+                fn hiddenFn() -> Int = 9
+            }
+            let leakedStruct := Hidden(v: 1)
+            let leakedFn := hiddenFn()
+        }
+        """
+        let leakedParsed = try parseLila(source: leakedSource)
+        XCTAssertThrowsError(try LoweredASTBuilder.lowerStatements(leakedParsed)) { err in
+            guard case LilaIRLowererError.invalidState = err else {
+                return XCTFail("Expected invalidState for out-of-scope local declaration, got \(err)")
+            }
+        }
     }
 
     // MARK: - 6. Buffer intrinsic rvalue materialization and shared result metadata
@@ -624,7 +636,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         let getExpr = LilaExpr.intrinsicCall(
             name: "__bufGet",
             typeArgs: [.int64],
-            args: [.variable("b"), .int64(0)]
+            args: [.int64(0), .int64(0)]
         )
         let loweredGet = try LoweredASTBuilder.lowerExpr(getExpr)
         XCTAssertEqual(loweredGet.exprTypes[loweredGet.expr.id], .int64)
@@ -632,7 +644,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         let dupExpr = LilaExpr.intrinsicCall(
             name: "__bufMutDup",
             typeArgs: [.int64],
-            args: [.variable("b")]
+            args: [.int64(0)]
         )
         let loweredDup = try LoweredASTBuilder.lowerExpr(dupExpr)
         XCTAssertEqual(
@@ -643,7 +655,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         let setValueExpr = LilaExpr.intrinsicCall(
             name: "__bufSet",
             typeArgs: [.int64],
-            args: [.variable("b"), .int64(0), .int64(1)]
+            args: [.int64(0), .int64(0), .int64(1)]
         )
         let loweredSetValue = try LoweredASTBuilder.lowerExpr(setValueExpr)
         XCTAssertEqual(loweredSetValue.exprTypes[loweredSetValue.expr.id], .buffer(.int64))

@@ -10,6 +10,389 @@ private enum ConstantVisitState {
     case visited
 }
 
+/// Collects every canonical name referenced by a statement (and its descendants)
+/// via the shared `LilaASTVisitor` traversal. Node-local types, typespecs,
+/// patterns, and synthetic stdlib references are handled in the hooks;
+/// statement/expression children are walked by `walkChildren`.
+private struct CanonicalRefVisitor: LilaASTVisitor {
+    private(set) var refs = Set<String>()
+
+    mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+        switch stmt {
+        case .strictnessDirective, .moduleHeader, .openDecl, .documented, .moduleDecl,
+             .assignment, .memberAssignment, .subscriptAssignment,
+             .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+             .returnStmt, .block, .comptimeBlock, .stmtWithWhere, .expr,
+             .breakStmt, .continueStmt:
+            break
+        case .letDecl(_, _, let type, _), .varDecl(_, let type, _):
+            if let type { collectType(type) }
+        case .funcDecl(_, _, _, _, let typeParams, let params, let returnType, _, _, _):
+            collectTypeParams(typeParams)
+            collectParams(params)
+            collectType(returnType)
+        case .matchStmt(_, let arms):
+            for arm in arms { collectPattern(arm.pattern) }
+        case .structDecl(_, _, _, let typeParams, let conformances, let fields, _):
+            collectTypeParams(typeParams)
+            collectConformances(conformances)
+            for field in fields { collectType(field.type) }
+        case .unionDecl(_, _, _, let typeParams, let conformances, let variants,
+                        let associatedTypes, let methods, let operators):
+            collectTypeParams(typeParams)
+            collectConformances(conformances)
+            for variant in variants {
+                for field in variant.fields { collectType(field.type) }
+            }
+            for associatedType in associatedTypes { collectType(associatedType.type) }
+            for method in methods {
+                collectParams(method.params)
+                collectType(method.returnType)
+            }
+            for operatorDecl in operators {
+                collectParams(operatorDecl.params)
+                collectType(operatorDecl.returnType)
+            }
+        case .objectDecl(_, _, _, _, _, _, let typeParams, let conformances,
+                         let associatedTypes, let fields, let initializer, _,
+                         let methods, let operators, _):
+            collectTypeParams(typeParams)
+            collectConformances(conformances)
+            for associatedType in associatedTypes { collectType(associatedType.type) }
+            for field in fields { collectType(field.type) }
+            if let initializer { collectParams(initializer.params) }
+            for method in methods {
+                collectParams(method.params)
+                collectType(method.returnType)
+            }
+            for operatorDecl in operators {
+                collectParams(operatorDecl.params)
+                collectType(operatorDecl.returnType)
+            }
+        case .newtypeDecl(_, _, let underlyingType, let conformances):
+            collectType(underlyingType)
+            collectConformances(conformances)
+        case .aliasDecl(_, _, let target):
+            refs.insert(target)
+        case .aliasTypeDecl(_, _, let targetType):
+            collectType(targetType)
+        case .genericAliasDecl(_, _, let typeParams, let targetType):
+            collectTypeParams(typeParams)
+            collectType(targetType)
+        case .typespecDecl(_, _, _, let typeParams, let permittedTypes, let body):
+            collectTypeParams(typeParams)
+            if let permittedTypes {
+                for permittedType in permittedTypes { refs.insert(permittedType) }
+            }
+            if let body { collectTypespec(body) }
+        case .closureDecl(_, _, _, let params, let returnType, _, _, _):
+            collectParams(params)
+            if let returnType { collectType(returnType) }
+        }
+        return true
+    }
+
+    mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
+        switch expr {
+        case .variable(let name), .functionRef(let name):
+            refs.insert(name)
+        case .call(let name, _):
+            refs.insert(name)
+        case .genericCall(let name, let typeArgs, _):
+            refs.insert(name)
+            for typeArg in typeArgs { collectType(typeArg) }
+        case .qualifiedVariant(let typeName, let typeArgs, _, _):
+            refs.insert(typeName)
+            for typeArg in typeArgs { collectType(typeArg) }
+        case .variantCandidates(let unionNames, _, _):
+            for unionName in unionNames { refs.insert(unionName) }
+        case .constructUnion(let typeName, _, _):
+            refs.insert(typeName)
+        case .constructObjectDirect(let typeName, _):
+            refs.insert(typeName)
+        case .numericConvert(let target, _):
+            collectType(target)
+        case .optionalTake(_, let unionType):
+            collectType(unionType)
+        case .arrayLiteral, .unopenedArrayLiteral:
+            refs.insert(LilaStdlibNames.array)
+        case .rangeExpr(_, _, let isInclusive):
+            refs.insert(isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range)
+        case .rangeSlice:
+            refs.insert(LilaStdlibNames.slice)
+        case .intrinsicCall(_, let typeArgs, _):
+            for typeArg in typeArgs { collectType(typeArg) }
+        case .reflectCall(_, let targetType, _):
+            refs.insert(LilaStdlibNames.array)
+            if let targetType { collectType(targetType) }
+        case .createInvocation(let functionName, _, _):
+            refs.insert(functionName)
+        case .closureExpr(_, _, let params, let returnType, _, _):
+            collectParams(params)
+            if let returnType { collectType(returnType) }
+        case .loweredClosure(_, _, let captures, let params, let returnType, _):
+            for capture in captures { collectType(capture.type) }
+            collectParams(params)
+            collectType(returnType)
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .string, .boolean, .selfRef, .unary, .binary, .memberAccess,
+             .methodCall, .callValue, .constructBuffer, .subscriptAccess,
+             .comptimeExpr, .compileError, .take, .mutBorrow, .allocPointer,
+             .convertPointer, .invocation, .tryExpr:
+            break
+        }
+        return true
+    }
+
+    private mutating func collectType(_ type: LilaType) {
+        switch type {
+        case .custom(let name):
+            refs.insert(name)
+        case .generic(let name, let args):
+            refs.insert(name)
+            for arg in args { collectType(arg) }
+        case .pointer(_, let pointee):
+            collectType(pointee)
+        case .buffer(let element):
+            collectType(element)
+        case .associated(let base, _):
+            collectType(base)
+        case .function(let params, let returnType, _, _):
+            for param in params { collectType(param) }
+            collectType(returnType)
+        case .invocation(let result, _, _), .threadHandle(let result):
+            collectType(result)
+        case .localComposite(let inner):
+            collectType(inner)
+        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void, .selfType,
+             .constant, .reflectDescriptor, .inferred:
+            break
+        }
+    }
+
+    private mutating func collectTypespec(_ typespec: LilaTypespecExpr) {
+        switch typespec {
+        case .named(let name, let args):
+            refs.insert(name)
+            for arg in args { collectType(arg) }
+        case .behavioral(let members):
+            for member in members {
+                switch member {
+                case .associatedType(_, let constraint):
+                    if let constraint { collectTypespec(constraint) }
+                case .field(_, _, let type):
+                    collectType(type)
+                case .method(_, _, _, let params, let returnType),
+                     .operatorReq(_, _, let params, let returnType):
+                    for param in params { collectType(param.type) }
+                    collectType(returnType)
+                }
+            }
+        case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
+            collectTypespec(lhs)
+            collectTypespec(rhs)
+        }
+    }
+
+    private mutating func collectPattern(_ pattern: LilaPattern) {
+        switch pattern {
+        case .variant(let typeName, _, let subpatterns):
+            if let typeName { refs.insert(typeName) }
+            for subpattern in subpatterns { collectPattern(subpattern) }
+        case .wildcard, .identifier, .binding, .mutableBinding,
+             .intLiteral, .boolLiteral, .stringLiteral:
+            break
+        }
+    }
+
+    private mutating func collectTypeParams(_ typeParams: [LilaTypeParam]) {
+        for param in typeParams {
+            if let constraint = param.constraint { collectTypespec(constraint) }
+            if let comptimeType = param.comptimeType { collectType(comptimeType) }
+        }
+    }
+
+    private mutating func collectConformances(_ conformances: [LilaTypespecRef]) {
+        for conformance in conformances {
+            refs.insert(conformance.name)
+            for typeArg in conformance.typeArgs { collectType(typeArg) }
+        }
+    }
+
+    private mutating func collectParams(_ params: [LilaParam]) {
+        for param in params { collectType(param.type) }
+    }
+}
+
+/// Collects expression references from a statement list, separating `vars` and
+/// `calls`. Nominal declaration member bodies are represented as deferred
+/// entries handled by the enclosing list's fixed-point propagation; shared
+/// `walkChildren` traversal handles ordinary expression and simple statement
+/// children, while statement-list boundaries are explicit so nominal
+/// attribution keeps its original list-scoped semantics.
+private struct ExprReferenceVisitor: LilaASTVisitor {
+    private(set) var vars: Set<String>
+    private(set) var calls: Set<String>
+
+    init(vars: Set<String> = [], calls: Set<String> = []) {
+        self.vars = vars
+        self.calls = calls
+    }
+
+    mutating func collectStatements(_ stmts: [LilaStmt]) {
+        var nominalDecls: [(name: String, refs: (vars: Set<String>, calls: Set<String>))] = []
+        for stmt in stmts {
+            if let nominal = LilaModuleSystem.collectNominalDeclarationReferences(in: stmt) {
+                nominalDecls.append(nominal)
+            } else {
+                walkStatement(stmt)
+            }
+        }
+        guard !nominalDecls.isEmpty else { return }
+        // A nominal declaration only contributes its member dependencies when
+        // the enclosing body actually references that nominal; walk to a fixed
+        // point so references between sibling nominals propagate.
+        var changed = true
+        while changed {
+            changed = false
+            for nominal in nominalDecls
+                where vars.contains(nominal.name) || calls.contains(nominal.name)
+            {
+                let beforeVars = vars.count
+                let beforeCalls = calls.count
+                vars.formUnion(nominal.refs.vars)
+                calls.formUnion(nominal.refs.calls)
+                if vars.count != beforeVars || calls.count != beforeCalls {
+                    changed = true
+                }
+            }
+        }
+    }
+
+    mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
+        switch stmt {
+        case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt,
+             .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+             .returnStmt, .documented, .expr:
+            return true
+
+        case .ifElse(let condition, let thenBranch, let elseBranch, _):
+            walkExpression(condition)
+            collectStatements(thenBranch)
+            if let elseBranch { collectStatements(elseBranch) }
+            return false
+
+        case .whileLoop(let condition, let body):
+            walkExpression(condition)
+            collectStatements(body)
+            return false
+
+        case .forLoop(_, let start, let end, let body),
+             .forRangeLoop(_, let start, let end, _, let body):
+            walkExpression(start)
+            walkExpression(end)
+            collectStatements(body)
+            return false
+
+        case .forEachLoop(_, _, let collection, let body):
+            walkExpression(collection)
+            collectStatements(body)
+            return false
+
+        case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
+            collectStatements(body)
+            collectStatements(whereDecls)
+            return false
+
+        case .block(let body), .comptimeBlock(let body):
+            collectStatements(body)
+            return false
+
+        case .matchStmt(let subject, let arms):
+            walkExpression(subject)
+            for arm in arms {
+                if let guardExpr = arm.guardExpr { walkExpression(guardExpr) }
+                collectStatements(arm.body)
+            }
+            return false
+
+        case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
+            collectStatements(body)
+            collectStatements(whereDecls)
+            return false
+
+        case .stmtWithWhere(let innerStmt, let whereDecls):
+            walkStatement(innerStmt)
+            collectStatements(whereDecls)
+            return false
+
+        case .moduleDecl(_, _, let body, _):
+            collectStatements(body)
+            return false
+
+        case .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
+             .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
+            // Nested nominal declarations are handled by
+            // `collectNominalDeclarationReferences` so their member bodies are
+            // attributed to the nominal itself rather than unconditionally to
+            // the enclosing function.
+            return false
+        }
+    }
+
+    mutating func visitExpr(_ expr: LilaExpr) throws -> Bool {
+        switch expr {
+        case .variable(let name):
+            vars.insert(name)
+        case .functionRef(let name):
+            calls.insert(name)
+        case .call(let name, _), .genericCall(let name, _, _):
+            calls.insert(name)
+        case .createInvocation(let functionName, _, _):
+            calls.insert(functionName)
+        case .qualifiedVariant(let typeName, _, _, _):
+            vars.insert(typeName)
+        case .variantCandidates(let unionNames, _, _):
+            for unionName in unionNames { vars.insert(unionName) }
+        case .constructUnion(let typeName, _, _):
+            vars.insert(typeName)
+        case .constructObjectDirect(let typeName, _):
+            vars.insert(typeName)
+        case .closureExpr(_, _, _, _, _, let body):
+            collectStatements(body)
+            return false
+        case .loweredClosure(_, _, let captures, _, _, let body):
+            for capture in captures {
+                walkExpression(capture.initExpr)
+            }
+            collectStatements(body)
+            return false
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .selfRef, .unary, .binary,
+             .memberAccess, .methodCall, .callValue, .arrayLiteral,
+             .unopenedArrayLiteral, .subscriptAccess, .rangeExpr, .rangeSlice,
+             .intrinsicCall, .constructBuffer, .comptimeExpr, .compileError,
+             .reflectCall, .take, .mutBorrow, .allocPointer, .convertPointer,
+             .invocation, .tryExpr, .optionalTake:
+            break
+        }
+        return true
+    }
+
+    private mutating func walkStatement(_ stmt: LilaStmt) {
+        // Invariant: `ExprReferenceVisitor` hooks never throw, so `try!` cannot fail.
+        try! walk(stmt)
+    }
+
+    private mutating func walkExpression(_ expr: LilaExpr) {
+        // Invariant: `ExprReferenceVisitor` hooks never throw, so `try!` cannot fail.
+        try! walk(expr)
+    }
+}
+
 extension LilaModuleSystem {
     // MARK: - Qualified Path Helpers
 
@@ -132,337 +515,11 @@ extension LilaModuleSystem {
 
     // MARK: - Reachability Pruning Helpers
 
-    private static func collectCanonicalRefs(in type: LilaType, into refs: inout Set<String>) {
-        switch type {
-        case .custom(let n):
-            refs.insert(n)
-        case .generic(let n, let args):
-            refs.insert(n)
-            for a in args { collectCanonicalRefs(in: a, into: &refs) }
-        case .pointer(_, let p):
-            collectCanonicalRefs(in: p, into: &refs)
-        case .buffer(let e):
-            collectCanonicalRefs(in: e, into: &refs)
-        case .associated(let b, _):
-            collectCanonicalRefs(in: b, into: &refs)
-        case .function(let ps, let r, _, _):
-            for p in ps { collectCanonicalRefs(in: p, into: &refs) }
-            collectCanonicalRefs(in: r, into: &refs)
-        case .invocation(let r, _, _), .threadHandle(let r):
-            collectCanonicalRefs(in: r, into: &refs)
-        case .localComposite(let inner):
-            collectCanonicalRefs(in: inner, into: &refs)
-        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-             .float32, .float64, .string, .bool, .void, .selfType,
-             .constant, .reflectDescriptor, .inferred:
-            break
-        }
-    }
-
-    private static func collectCanonicalRefs(in ts: LilaTypespecExpr, into refs: inout Set<String>) {
-        switch ts {
-        case .named(let n, let args):
-            refs.insert(n)
-            for a in args { collectCanonicalRefs(in: a, into: &refs) }
-        case .behavioral(let members):
-            for m in members {
-                switch m {
-                case .associatedType(_, let c):
-                    if let c { collectCanonicalRefs(in: c, into: &refs) }
-                case .field(_, _, let t):
-                    collectCanonicalRefs(in: t, into: &refs)
-                case .method(_, _, _, let ps, let r), .operatorReq(_, _, let ps, let r):
-                    for p in ps { collectCanonicalRefs(in: p.type, into: &refs) }
-                    collectCanonicalRefs(in: r, into: &refs)
-                }
-            }
-        case .intersection(let l, let r), .union(let l, let r):
-            collectCanonicalRefs(in: l, into: &refs)
-            collectCanonicalRefs(in: r, into: &refs)
-        }
-    }
-
-    private static func collectCanonicalRefs(in pattern: LilaPattern, into refs: inout Set<String>) {
-        switch pattern {
-        case .variant(let tn, _, let subs):
-            if let tn { refs.insert(tn) }
-            for s in subs { collectCanonicalRefs(in: s, into: &refs) }
-        case .wildcard, .identifier, .binding, .mutableBinding,
-             .intLiteral, .boolLiteral, .stringLiteral:
-            break
-        }
-    }
-
-    private static func collectCanonicalRefs(in expr: LilaExpr, into refs: inout Set<String>) {
-        switch expr {
-        case .variable(let n), .functionRef(let n):
-            refs.insert(n)
-        case .call(let n, let args):
-            refs.insert(n)
-            for a in args { collectCanonicalRefs(in: a.expr, into: &refs) }
-        case .genericCall(let n, let tArgs, let args):
-            refs.insert(n)
-            for t in tArgs { collectCanonicalRefs(in: t, into: &refs) }
-            for a in args { collectCanonicalRefs(in: a.expr, into: &refs) }
-        case .qualifiedVariant(let tn, let tArgs, _, let args):
-            refs.insert(tn)
-            for t in tArgs { collectCanonicalRefs(in: t, into: &refs) }
-            if let args { for a in args { collectCanonicalRefs(in: a.expr, into: &refs) } }
-        case .variantCandidates(let us, _, let args):
-            for u in us { refs.insert(u) }
-            if let args { for a in args { collectCanonicalRefs(in: a.expr, into: &refs) } }
-        case .constructUnion(let t, _, let args):
-            refs.insert(t)
-            for a in args { collectCanonicalRefs(in: a.expr, into: &refs) }
-        case .constructObjectDirect(let t, let fields):
-            refs.insert(t)
-            for f in fields { collectCanonicalRefs(in: f.expr, into: &refs) }
-        case .numericConvert(let t, let e):
-            collectCanonicalRefs(in: t, into: &refs)
-            collectCanonicalRefs(in: e, into: &refs)
-        case .unary(_, let e), .comptimeExpr(let e), .compileError(let e),
-             .take(let e), .mutBorrow(let e), .allocPointer(_, let e), .convertPointer(_, let e),
-             .invocation(let e), .tryExpr(let e, _):
-            collectCanonicalRefs(in: e, into: &refs)
-        case .optionalTake(let target, let unionType):
-            collectCanonicalRefs(in: target, into: &refs)
-            collectCanonicalRefs(in: unionType, into: &refs)
-        case .binary(_, let l, let r):
-            collectCanonicalRefs(in: l, into: &refs)
-            collectCanonicalRefs(in: r, into: &refs)
-        case .memberAccess(let t, _):
-            collectCanonicalRefs(in: t, into: &refs)
-        case .methodCall(let t, _, let args):
-            collectCanonicalRefs(in: t, into: &refs)
-            for a in args { collectCanonicalRefs(in: a.expr, into: &refs) }
-        case .callValue(let c, let args):
-            collectCanonicalRefs(in: c, into: &refs)
-            for a in args { collectCanonicalRefs(in: a.expr, into: &refs) }
-        case .arrayLiteral(let elems), .unopenedArrayLiteral(let elems):
-            refs.insert(LilaStdlibNames.array)
-            for e in elems { collectCanonicalRefs(in: e, into: &refs) }
-        case .constructBuffer(let elems, _):
-            for e in elems { collectCanonicalRefs(in: e, into: &refs) }
-        case .subscriptAccess(let t, let i):
-            collectCanonicalRefs(in: t, into: &refs)
-            collectCanonicalRefs(in: i, into: &refs)
-        case .rangeExpr(let s, let e, let isInclusive):
-            refs.insert(isInclusive ? LilaStdlibNames.closedRange : LilaStdlibNames.range)
-            collectCanonicalRefs(in: s, into: &refs)
-            collectCanonicalRefs(in: e, into: &refs)
-        case .rangeSlice(let t, let s, let e, _):
-            refs.insert(LilaStdlibNames.slice)
-            collectCanonicalRefs(in: t, into: &refs)
-            if let s { collectCanonicalRefs(in: s, into: &refs) }
-            if let e { collectCanonicalRefs(in: e, into: &refs) }
-        case .intrinsicCall(_, let tArgs, let args):
-            for t in tArgs { collectCanonicalRefs(in: t, into: &refs) }
-            for a in args { collectCanonicalRefs(in: a, into: &refs) }
-        case .reflectCall(_, let targetType, let args):
-            refs.insert(LilaStdlibNames.array)
-            if let targetType { collectCanonicalRefs(in: targetType, into: &refs) }
-            for a in args { collectCanonicalRefs(in: a, into: &refs) }
-        case .createInvocation(let fnName, let args, _):
-            refs.insert(fnName)
-            for a in args { collectCanonicalRefs(in: a, into: &refs) }
-        case .closureExpr(_, _, let params, let ret, _, let body):
-            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
-            if let ret { collectCanonicalRefs(in: ret, into: &refs) }
-            for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        case .loweredClosure(_, _, let captures, let params, let ret, let body):
-            for c in captures {
-                collectCanonicalRefs(in: c.type, into: &refs)
-                collectCanonicalRefs(in: c.initExpr, into: &refs)
-            }
-            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
-            collectCanonicalRefs(in: ret, into: &refs)
-            for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
-             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .selfRef:
-            break
-        }
-    }
-
-    private static func collectTypeParamRefs(_ typeParams: [LilaTypeParam], into refs: inout Set<String>) {
-        for p in typeParams {
-            if let c = p.constraint { collectCanonicalRefs(in: c, into: &refs) }
-            if let ct = p.comptimeType { collectCanonicalRefs(in: ct, into: &refs) }
-        }
-    }
-
-    private static func collectConformanceRefs(_ conformances: [LilaTypespecRef], into refs: inout Set<String>) {
-        for c in conformances {
-            refs.insert(c.name)
-            for a in c.typeArgs { collectCanonicalRefs(in: a, into: &refs) }
-        }
-    }
-
-    private static func collectCallableRefs(
-        params: [LilaParam],
-        returnType: LilaType,
-        body: [LilaStmt],
-        whereDecls: [LilaStmt],
-        into refs: inout Set<String>
-    ) {
-        for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
-        collectCanonicalRefs(in: returnType, into: &refs)
-        for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-    }
-
-    private static func collectStructDeclRefs(
-        typeParams: [LilaTypeParam],
-        conformances: [LilaTypespecRef],
-        fields: [LilaStructField],
-        deinitBody: [LilaStmt]?,
-        into refs: inout Set<String>
-    ) {
-        collectTypeParamRefs(typeParams, into: &refs)
-        collectConformanceRefs(conformances, into: &refs)
-        for f in fields { collectCanonicalRefs(in: f.type, into: &refs) }
-        if let deinitBody { for s in deinitBody { collectCanonicalRefs(in: s, into: &refs) } }
-    }
-
-    private static func collectUnionDeclRefs(
-        typeParams: [LilaTypeParam],
-        conformances: [LilaTypespecRef],
-        variants: [LilaUnionVariant],
-        associatedTypes: [LilaAssociatedTypeBinding],
-        methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl],
-        into refs: inout Set<String>
-    ) {
-        collectTypeParamRefs(typeParams, into: &refs)
-        collectConformanceRefs(conformances, into: &refs)
-        for v in variants {
-            for f in v.fields { collectCanonicalRefs(in: f.type, into: &refs) }
-        }
-        for a in associatedTypes { collectCanonicalRefs(in: a.type, into: &refs) }
-        for m in methods {
-            collectCallableRefs(params: m.params, returnType: m.returnType, body: m.body, whereDecls: m.whereDecls, into: &refs)
-        }
-        for o in operators {
-            collectCallableRefs(params: o.params, returnType: o.returnType, body: o.body, whereDecls: o.whereDecls, into: &refs)
-        }
-    }
-
-    private static func collectObjectDeclRefs(
-        typeParams: [LilaTypeParam],
-        conformances: [LilaTypespecRef],
-        associatedTypes: [LilaAssociatedTypeBinding],
-        fields: [LilaObjectField],
-        initializer: LilaObjectInit?,
-        deinitDecl: LilaObjectDeinit?,
-        methods: [LilaObjectMethod],
-        operators: [LilaOperatorDecl],
-        whereDecls: [LilaStmt],
-        into refs: inout Set<String>
-    ) {
-        for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-        collectTypeParamRefs(typeParams, into: &refs)
-        collectConformanceRefs(conformances, into: &refs)
-        for a in associatedTypes { collectCanonicalRefs(in: a.type, into: &refs) }
-        for f in fields {
-            collectCanonicalRefs(in: f.type, into: &refs)
-            if let d = f.defaultValue { collectCanonicalRefs(in: d, into: &refs) }
-        }
-        if let initializer {
-            for p in initializer.params { collectCanonicalRefs(in: p.type, into: &refs) }
-            for s in initializer.body { collectCanonicalRefs(in: s, into: &refs) }
-            for s in initializer.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-        }
-        if let deinitDecl {
-            for s in deinitDecl.body { collectCanonicalRefs(in: s, into: &refs) }
-            for s in deinitDecl.whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-        }
-        for m in methods {
-            collectCallableRefs(params: m.params, returnType: m.returnType, body: m.body, whereDecls: m.whereDecls, into: &refs)
-        }
-        for o in operators {
-            collectCallableRefs(params: o.params, returnType: o.returnType, body: o.body, whereDecls: o.whereDecls, into: &refs)
-        }
-    }
-
     static func collectCanonicalRefs(in stmt: LilaStmt, into refs: inout Set<String>) {
-        switch stmt {
-        case .letDecl(_, _, let t, let v), .varDecl(_, let t, let v):
-            if let t { collectCanonicalRefs(in: t, into: &refs) }
-            collectCanonicalRefs(in: v, into: &refs)
-        case .assignment(_, let v):
-            collectCanonicalRefs(in: v, into: &refs)
-        case .memberAssignment(let t, _, let v):
-            collectCanonicalRefs(in: t, into: &refs)
-            collectCanonicalRefs(in: v, into: &refs)
-        case .subscriptAssignment(let t, let i, let v):
-            collectCanonicalRefs(in: t, into: &refs)
-            collectCanonicalRefs(in: i, into: &refs)
-            collectCanonicalRefs(in: v, into: &refs)
-        case .ifElse(let c, let t, let e, _):
-            collectCanonicalRefs(in: c, into: &refs)
-            for s in t { collectCanonicalRefs(in: s, into: &refs) }
-            if let e { for s in e { collectCanonicalRefs(in: s, into: &refs) } }
-        case .whileLoop(let c, let b):
-            collectCanonicalRefs(in: c, into: &refs)
-            for s in b { collectCanonicalRefs(in: s, into: &refs) }
-        case .forLoop(_, let st, let en, let b), .forRangeLoop(_, let st, let en, _, let b):
-            collectCanonicalRefs(in: st, into: &refs)
-            collectCanonicalRefs(in: en, into: &refs)
-            for s in b { collectCanonicalRefs(in: s, into: &refs) }
-        case .forEachLoop(_, _, let coll, let b):
-            collectCanonicalRefs(in: coll, into: &refs)
-            for s in b { collectCanonicalRefs(in: s, into: &refs) }
-        case .returnStmt(let e):
-            if let e { collectCanonicalRefs(in: e, into: &refs) }
-        case .matchStmt(let sub, let arms):
-            collectCanonicalRefs(in: sub, into: &refs)
-            for arm in arms {
-                collectCanonicalRefs(in: arm.pattern, into: &refs)
-                if let g = arm.guardExpr { collectCanonicalRefs(in: g, into: &refs) }
-                for s in arm.body { collectCanonicalRefs(in: s, into: &refs) }
-            }
-        case .funcDecl(_, _, _, _, let tp, let params, let ret, _, let body, let whereDecls):
-            collectTypeParamRefs(tp, into: &refs)
-            collectCallableRefs(params: params, returnType: ret, body: body, whereDecls: whereDecls, into: &refs)
-        case .structDecl(_, _, _, let tp, let conf, let fields, let deinitBody):
-            collectStructDeclRefs(typeParams: tp, conformances: conf, fields: fields, deinitBody: deinitBody, into: &refs)
-        case .unionDecl(_, _, _, let tp, let conf, let variants, let assoc, let methods, let ops):
-            collectUnionDeclRefs(typeParams: tp, conformances: conf, variants: variants, associatedTypes: assoc, methods: methods, operators: ops, into: &refs)
-        case .objectDecl(_, _, _, _, _, _, let tp, let conf, let assoc, let fields, let initDecl, let deinitDecl, let methods, let ops, let whereDecls):
-            collectObjectDeclRefs(typeParams: tp, conformances: conf, associatedTypes: assoc, fields: fields, initializer: initDecl, deinitDecl: deinitDecl, methods: methods, operators: ops, whereDecls: whereDecls, into: &refs)
-        case .newtypeDecl(_, _, let u, let conf):
-            collectCanonicalRefs(in: u, into: &refs)
-            collectConformanceRefs(conf, into: &refs)
-        case .aliasDecl(_, _, let target):
-            refs.insert(target)
-        case .aliasTypeDecl(_, _, let targetType):
-            collectCanonicalRefs(in: targetType, into: &refs)
-        case .genericAliasDecl(_, _, let tp, let targetType):
-            collectTypeParamRefs(tp, into: &refs)
-            collectCanonicalRefs(in: targetType, into: &refs)
-        case .typespecDecl(_, _, _, let tp, let permitted, let body):
-            collectTypeParamRefs(tp, into: &refs)
-            if let permitted { for p in permitted { refs.insert(p) } }
-            if let body { collectCanonicalRefs(in: body, into: &refs) }
-        case .comptimeBlock(let body), .block(let body):
-            for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        case .closureDecl(_, _, _, let params, let ret, _, let body, let whereDecls):
-            for p in params { collectCanonicalRefs(in: p.type, into: &refs) }
-            if let ret { collectCanonicalRefs(in: ret, into: &refs) }
-            for s in body { collectCanonicalRefs(in: s, into: &refs) }
-            for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-        case .stmtWithWhere(let innerStmt, let whereDecls):
-            collectCanonicalRefs(in: innerStmt, into: &refs)
-            for s in whereDecls { collectCanonicalRefs(in: s, into: &refs) }
-        case .documented(_, let innerStmt):
-            collectCanonicalRefs(in: innerStmt, into: &refs)
-        case .moduleDecl(_, _, let body, _):
-            for s in body { collectCanonicalRefs(in: s, into: &refs) }
-        case .expr(let e):
-            collectCanonicalRefs(in: e, into: &refs)
-        case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt:
-            break
-        }
+        var visitor = CanonicalRefVisitor()
+        // Invariant: `CanonicalRefVisitor` hooks never throw, so `try!` cannot fail.
+        try! visitor.walk(stmt)
+        refs.formUnion(visitor.refs)
     }
 
     // MARK: - Module Constant Dependency Graph & Topological Sort
@@ -471,33 +528,21 @@ extension LilaModuleSystem {
         in stmts: [LilaStmt],
         into refs: inout (vars: Set<String>, calls: Set<String>)
     ) {
-        var nominalDecls: [(name: String, refs: (vars: Set<String>, calls: Set<String>))] = []
-        for stmt in stmts {
-            if let nominal = collectNominalDeclarationReferences(in: stmt) {
-                nominalDecls.append(nominal)
-            } else {
-                collectExprReference(in: stmt, into: &refs)
-            }
-        }
-        guard !nominalDecls.isEmpty else { return }
-        // A nominal declaration only contributes its member dependencies when
-        // the enclosing body actually references that nominal; walk to a fixed
-        // point so references between sibling nominals propagate.
-        var changed = true
-        while changed {
-            changed = false
-            for nominal in nominalDecls
-                where refs.vars.contains(nominal.name) || refs.calls.contains(nominal.name)
-            {
-                let beforeVars = refs.vars.count
-                let beforeCalls = refs.calls.count
-                refs.vars.formUnion(nominal.refs.vars)
-                refs.calls.formUnion(nominal.refs.calls)
-                if refs.vars.count != beforeVars || refs.calls.count != beforeCalls {
-                    changed = true
-                }
-            }
-        }
+        var visitor = ExprReferenceVisitor(vars: refs.vars, calls: refs.calls)
+        visitor.collectStatements(stmts)
+        refs.vars = visitor.vars
+        refs.calls = visitor.calls
+    }
+
+    private static func collectExpressionReferences(
+        _ expr: LilaExpr,
+        into refs: inout (vars: Set<String>, calls: Set<String>)
+    ) {
+        var visitor = ExprReferenceVisitor(vars: refs.vars, calls: refs.calls)
+        // Invariant: `ExprReferenceVisitor` hooks never throw, so `try!` cannot fail.
+        try! visitor.walk(expr)
+        refs.vars = visitor.vars
+        refs.calls = visitor.calls
     }
 
     private static func collectCallableBodyReferences(
@@ -535,7 +580,7 @@ extension LilaModuleSystem {
             name = declName
             for f in fields {
                 if let defaultValue = f.defaultValue {
-                    collectExprReferences(defaultValue, into: &refs)
+                    collectExpressionReferences(defaultValue, into: &refs)
                 }
             }
             if let initializer {
@@ -560,142 +605,6 @@ extension LilaModuleSystem {
             return nil
         }
         return (name, refs)
-    }
-
-    private static func collectExprReference(
-        in stmt: LilaStmt,
-        into refs: inout (vars: Set<String>, calls: Set<String>)
-    ) {
-        switch stmt {
-        case .letDecl(_, _, _, let val), .varDecl(_, _, let val), .assignment(_, let val):
-            collectExprReferences(val, into: &refs)
-        case .memberAssignment(let t, _, let v):
-            collectExprReferences(t, into: &refs)
-            collectExprReferences(v, into: &refs)
-        case .subscriptAssignment(let t, let i, let v):
-            collectExprReferences(t, into: &refs)
-            collectExprReferences(i, into: &refs)
-            collectExprReferences(v, into: &refs)
-        case .ifElse(let cond, let thenB, let elseB, _):
-            collectExprReferences(cond, into: &refs)
-            collectExprReferences(in: thenB, into: &refs)
-            if let elseB { collectExprReferences(in: elseB, into: &refs) }
-        case .whileLoop(let cond, let body):
-            collectExprReferences(cond, into: &refs)
-            collectExprReferences(in: body, into: &refs)
-        case .forLoop(_, let s, let e, let body), .forRangeLoop(_, let s, let e, _, let body):
-            collectExprReferences(s, into: &refs)
-            collectExprReferences(e, into: &refs)
-            collectExprReferences(in: body, into: &refs)
-        case .forEachLoop(_, _, let c, let body):
-            collectExprReferences(c, into: &refs)
-            collectExprReferences(in: body, into: &refs)
-        case .returnStmt(let expr):
-            if let expr { collectExprReferences(expr, into: &refs) }
-        case .matchStmt(let sub, let arms):
-            collectExprReferences(sub, into: &refs)
-            for arm in arms {
-                if let g = arm.guardExpr { collectExprReferences(g, into: &refs) }
-                collectExprReferences(in: arm.body, into: &refs)
-            }
-        case .funcDecl(_, _, _, _, _, _, _, _, let body, let whereDecls):
-            collectExprReferences(in: body, into: &refs)
-            collectExprReferences(in: whereDecls, into: &refs)
-        case .comptimeBlock(let body), .block(let body):
-            collectExprReferences(in: body, into: &refs)
-        case .closureDecl(_, _, _, _, _, _, let body, let whereDecls):
-            collectExprReferences(in: body, into: &refs)
-            collectExprReferences(in: whereDecls, into: &refs)
-        case .stmtWithWhere(let innerStmt, let whereDecls):
-            collectExprReference(in: innerStmt, into: &refs)
-            collectExprReferences(in: whereDecls, into: &refs)
-        case .documented(_, let innerStmt):
-            collectExprReference(in: innerStmt, into: &refs)
-        case .moduleDecl(_, _, let body, _):
-            collectExprReferences(in: body, into: &refs)
-        case .expr(let e):
-            collectExprReferences(e, into: &refs)
-        case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt,
-             .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
-             .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
-            // Nested nominal declarations are handled by
-            // `collectNominalDeclarationReferences` so their member bodies are
-            // attributed to the nominal itself rather than unconditionally to
-            // the enclosing function.
-            break
-        }
-    }
-
-    private static func collectExprReferences(
-        _ expr: LilaExpr,
-        into refs: inout (vars: Set<String>, calls: Set<String>)
-    ) {
-        switch expr {
-        case .variable(let name):
-            refs.vars.insert(name)
-        case .functionRef(let name):
-            refs.calls.insert(name)
-        case .call(let name, let args):
-            refs.calls.insert(name)
-            for a in args { collectExprReferences(a.expr, into: &refs) }
-        case .genericCall(let name, _, let args):
-            refs.calls.insert(name)
-            for a in args { collectExprReferences(a.expr, into: &refs) }
-        case .numericConvert(_, let e), .unary(_, let e), .comptimeExpr(let e),
-             .compileError(let e), .take(let e), .mutBorrow(let e), .allocPointer(_, let e),
-             .convertPointer(_, let e), .invocation(let e), .tryExpr(let e, _),
-             .optionalTake(let e, _):
-            collectExprReferences(e, into: &refs)
-        case .binary(_, let l, let r):
-            collectExprReferences(l, into: &refs)
-            collectExprReferences(r, into: &refs)
-        case .memberAccess(let t, _):
-            collectExprReferences(t, into: &refs)
-        case .methodCall(let t, _, let args):
-            collectExprReferences(t, into: &refs)
-            for a in args { collectExprReferences(a.expr, into: &refs) }
-        case .callValue(let c, let args):
-            collectExprReferences(c, into: &refs)
-            for a in args { collectExprReferences(a.expr, into: &refs) }
-        case .qualifiedVariant(let typeName, _, _, let args):
-            refs.vars.insert(typeName)
-            if let args { for a in args { collectExprReferences(a.expr, into: &refs) } }
-        case .variantCandidates(let unionNames, _, let args):
-            for unionName in unionNames { refs.vars.insert(unionName) }
-            if let args { for a in args { collectExprReferences(a.expr, into: &refs) } }
-        case .constructUnion(let typeName, _, let args):
-            refs.vars.insert(typeName)
-            for a in args { collectExprReferences(a.expr, into: &refs) }
-        case .arrayLiteral(let elems), .unopenedArrayLiteral(let elems), .constructBuffer(let elems, _):
-            for e in elems { collectExprReferences(e, into: &refs) }
-        case .subscriptAccess(let t, let i):
-            collectExprReferences(t, into: &refs)
-            collectExprReferences(i, into: &refs)
-        case .rangeExpr(let s, let e, _):
-            collectExprReferences(s, into: &refs)
-            collectExprReferences(e, into: &refs)
-        case .rangeSlice(let t, let s, let e, _):
-            collectExprReferences(t, into: &refs)
-            if let s { collectExprReferences(s, into: &refs) }
-            if let e { collectExprReferences(e, into: &refs) }
-        case .intrinsicCall(_, _, let args), .reflectCall(_, _, let args):
-            for a in args { collectExprReferences(a, into: &refs) }
-        case .constructObjectDirect(let typeName, let fields):
-            refs.vars.insert(typeName)
-            for f in fields { collectExprReferences(f.expr, into: &refs) }
-        case .createInvocation(let fnName, let args, _):
-            refs.calls.insert(fnName)
-            for a in args { collectExprReferences(a, into: &refs) }
-        case .closureExpr(_, _, _, _, _, let body):
-            collectExprReferences(in: body, into: &refs)
-        case .loweredClosure(_, _, let captures, _, _, let body):
-            for c in captures { collectExprReferences(c.initExpr, into: &refs) }
-            collectExprReferences(in: body, into: &refs)
-        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
-             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .selfRef:
-            break
-        }
     }
 
     static func sortModuleConstants(
@@ -751,7 +660,7 @@ extension LilaModuleSystem {
         for (name, stmt) in consts {
             guard case .letDecl(_, _, _, let val) = stmt else { continue }
             var refs = (vars: Set<String>(), calls: Set<String>())
-            collectExprReferences(val, into: &refs)
+            collectExpressionReferences(val, into: &refs)
             var deps = refs.vars.intersection(constSet)
             var followNames = refs.calls
             for varName in refs.vars where nominalReferencesByCanonical[varName] != nil {

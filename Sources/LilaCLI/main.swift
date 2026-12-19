@@ -120,98 +120,11 @@ private func endsWithIncompleteWhere(_ cleaned: String) -> Bool {
 }
 
 private func needsMoreREPLInput(_ source: String) -> Bool {
-    var braceDepth = 0
-    var parenDepth = 0
-    var bracketDepth = 0
-    var blockCommentDepth = 0
-    var inString = false
-    var inLineComment = false
-    var escaped = false
-    var cleaned = ""
-
-    let chars = Array(source)
-    var i = 0
-    while i < chars.count {
-        let c = chars[i]
-        let next: Character? = (i + 1 < chars.count) ? chars[i + 1] : nil
-
-        if inLineComment {
-            if c.isNewline {
-                inLineComment = false
-                cleaned.append(c)
-            }
-            i += 1
-            continue
-        }
-
-        if blockCommentDepth > 0 {
-            if c == "/" && next == "*" {
-                blockCommentDepth += 1
-                i += 2
-                continue
-            }
-            if c == "*" && next == "/" {
-                blockCommentDepth -= 1
-                i += 2
-                continue
-            }
-            i += 1
-            continue
-        }
-
-        if inString {
-            cleaned.append(c)
-            if c.isNewline {
-                // Unterminated string ends at newline so parser reports the error immediately.
-                inString = false
-                escaped = false
-            } else if escaped {
-                escaped = false
-            } else if c == "\\" {
-                escaped = true
-            } else if c == "\"" {
-                inString = false
-            }
-            i += 1
-            continue
-        }
-
-        if c == "/" && next == "/" {
-            inLineComment = true
-            i += 2
-            continue
-        }
-        if c == "/" && next == "*" {
-            blockCommentDepth += 1
-            i += 2
-            continue
-        }
-        switch c {
-        case "\"":
-            inString = true
-        case "{":
-            braceDepth += 1
-        case "}":
-            braceDepth = max(0, braceDepth - 1)
-        case "(":
-            parenDepth += 1
-        case ")":
-            parenDepth = max(0, parenDepth - 1)
-        case "[":
-            bracketDepth += 1
-        case "]":
-            bracketDepth = max(0, bracketDepth - 1)
-        default:
-            break
-        }
-        cleaned.append(c)
-        i += 1
-    }
-
-    if braceDepth > 0 || parenDepth > 0 || bracketDepth > 0 || blockCommentDepth > 0 || inString {
+    let completeness = LilaLexer.inputCompleteness(source)
+    if completeness.isIncomplete {
         return true
     }
-    return endsWithIncompleteWhere(cleaned)
+    return endsWithIncompleteWhere(completeness.cleanedSource)
 }
 
 private func handleStrictnessCommand(_ trimmed: String, currentStrictness: inout LilaStrictnessLevel) {

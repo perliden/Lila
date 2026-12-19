@@ -162,7 +162,7 @@ extension LilaTypeChecker {
             (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: fieldType.pointeeType ?? fieldType, ctx: &ctx)
             argProv = ctx.lastExprProvenance
         }
-        try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
+        try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
         if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
             throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
         }
@@ -362,9 +362,17 @@ extension LilaTypeChecker {
     private static func checkUnionConstructionIsolation(
         unionDef: CheckedUnionDef,
         constructionContainsLink: Bool,
-        isInsideIsolatedObject: Bool
+        isInsideIsolatedObject: Bool,
+        ctx: CheckContext
     ) throws {
-        if !isInsideIsolatedObject && (unionDef.isIsolatedWhereType || constructionContainsLink) {
+        let definitionCarriesLink = unionDef.variants.contains { variant in
+            variant.fields.contains {
+                containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+            }
+        }
+        let requiresIsolatedContext = constructionContainsLink
+            || (unionDef.isIsolatedWhereType && definitionCarriesLink)
+        if !isInsideIsolatedObject && requiresIsolatedContext {
             throw LilaCompileError.isolationError(
                 "cannot construct 'link'-bearing union '\(unionDef.name)' outside an 'isolated object'"
             )
@@ -422,7 +430,8 @@ extension LilaTypeChecker {
         try checkUnionConstructionIsolation(
             unionDef: unionDef,
             constructionContainsLink: variantContainsLink,
-            isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject
+            isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject,
+            ctx: ctx
         )
         var orderedArgs = Array(repeating: LilaCallArg(label: nil, expr: .boolean(false)), count: variant.fields.count)
         var argPaths: [VariantArgPath] = []
@@ -498,7 +507,8 @@ extension LilaTypeChecker {
         try checkUnionConstructionIsolation(
             unionDef: unionDef,
             constructionContainsLink: variantContainsLink,
-            isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject
+            isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject,
+            ctx: ctx
         )
         try verifyTypeArgsAgainstParams(
             name: unionDef.name,
@@ -1325,17 +1335,31 @@ extension LilaTypeChecker {
                 missing.append(variant.name)
             } else {
                 let specMatrix = specializeMatrix(matrix, forVariant: variant.name, arity: variant.fields.count)
-                var fieldDisplays: [String] = []
+                // Expand nested missing alternatives into one pattern per combination
+                // (e.g. `Some(Ok)`, `Some(Err)`) instead of truncating to the first field case.
+                var fieldAlternatives: [[String]] = []
                 for (idx, field) in variant.fields.enumerated() {
                     let colMatrix = specMatrix.map { [$0[idx]] }
                     if try isPatternUseful(row: [.wildcard], against: colMatrix, types: [field.type], ctx: &ctx) {
                         let subMissing = try missingMatchPatterns(against: colMatrix, type: field.type, ctx: &ctx)
-                        fieldDisplays.append(subMissing.first ?? "_")
+                        fieldAlternatives.append(subMissing.isEmpty ? ["_"] : subMissing)
                     } else {
-                        fieldDisplays.append("_")
+                        fieldAlternatives.append(["_"])
                     }
                 }
-                missing.append("\(variant.name)(\(fieldDisplays.joined(separator: ", ")))")
+                var combinations: [[String]] = [[]]
+                for alternatives in fieldAlternatives {
+                    var next: [[String]] = []
+                    for prefix in combinations {
+                        for alt in alternatives {
+                            next.append(prefix + [alt])
+                        }
+                    }
+                    combinations = next
+                }
+                for combo in combinations {
+                    missing.append("\(variant.name)(\(combo.joined(separator: ", ")))")
+                }
             }
         }
         return missing

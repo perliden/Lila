@@ -1015,55 +1015,32 @@ public struct LilaTypeEnv: Equatable, Sendable {
         )
     }
 
-    private static func makeBuiltInReflectPointerAccessUnion(annotations: LilaAnnotations)
-        -> CheckedUnionDef
-    {
-        return CheckedUnionDef(
+    private static func makeBuiltInReflectReflectUnion(
+        _ kind: BuiltinReflectUnionKind,
+        annotations: LilaAnnotations
+    ) -> CheckedUnionDef {
+        CheckedUnionDef(
             annotations: annotations,
-            name: "ReflectPointerAccess",
+            name: kind.name,
             typeParams: [],
             conformances: [],
-            variants: [
-                LilaUnionVariant(name: "Single", fields: []),
-                LilaUnionVariant(name: "Multiple", fields: []),
-                LilaUnionVariant(name: "Sync", fields: []),
-                LilaUnionVariant(name: "Isolated", fields: []),
-                LilaUnionVariant(name: "Local", fields: []),
-                LilaUnionVariant(name: "NotAPointer", fields: []),
-            ],
+            variants: kind.variantNames.map { LilaUnionVariant(name: $0, fields: []) },
             methods: [:],
             definingScopeDepth: 0,
             isBuiltIn: true
         )
     }
 
+    private static func makeBuiltInReflectPointerAccessUnion(annotations: LilaAnnotations)
+        -> CheckedUnionDef
+    {
+        makeBuiltInReflectReflectUnion(.pointerAccess, annotations: annotations)
+    }
+
     private static func makeBuiltInReflectSideEffectUnion(annotations: LilaAnnotations)
         -> CheckedUnionDef
     {
-        return CheckedUnionDef(
-            annotations: annotations,
-            name: "ReflectSideEffect",
-            typeParams: [],
-            conformances: [],
-            variants: [
-                LilaUnionVariant(name: "Pure", fields: []),
-                LilaUnionVariant(name: "NoneEffect", fields: []),
-                LilaUnionVariant(name: "Outside", fields: []),
-                LilaUnionVariant(name: "IO", fields: []),
-                LilaUnionVariant(name: "IOConsole", fields: []),
-                LilaUnionVariant(name: "IOFileSystem", fields: []),
-                LilaUnionVariant(name: "IONetwork", fields: []),
-                LilaUnionVariant(name: "Environment", fields: []),
-                LilaUnionVariant(name: "Time", fields: []),
-                LilaUnionVariant(name: "Random", fields: []),
-                LilaUnionVariant(name: "Globals", fields: []),
-                LilaUnionVariant(name: "GlobalsRead", fields: []),
-                LilaUnionVariant(name: "GlobalsWrite", fields: []),
-            ],
-            methods: [:],
-            definingScopeDepth: 0,
-            isBuiltIn: true
-        )
+        makeBuiltInReflectReflectUnion(.sideEffect, annotations: annotations)
     }
 
     mutating func pushScope() {
@@ -1383,28 +1360,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
 
     /// Erases a resolved nominal type (newtypes and monomorphized generic instances) down to its runtime representation.
     func eraseToRuntimeType(_ type: LilaType) -> LilaType {
-        switch type {
-        case .custom(let name):
-            if let nt = lookupNewtype(name) {
-                return eraseToRuntimeType(nt.baseRuntimeType)
-            }
-            return type
-        case .generic:
-            return .custom(LilaTypeChecker.mangleType(type))
-        case .buffer(let elem):
-            return .buffer(eraseToRuntimeType(elem))
-        case .pointer(let kind, let pointee):
-            return .pointer(kind, eraseToRuntimeType(pointee))
-        case .invocation(let returnType, let effects, let isPure):
-            return .invocation(
-                returnType: eraseToRuntimeType(returnType), effects: effects, isPure: isPure)
-        case .threadHandle(let returnType):
-            return .threadHandle(returnType: eraseToRuntimeType(returnType))
-        case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
-            .float32, .float64, .string, .bool, .void, .selfType,
-            .associated, .function, .constant, .reflectDescriptor, .localComposite, .inferred:
-            return type
-        }
+        LilaTypeChecker.eraseToRuntimeType(type) { lookupNewtype($0)?.baseRuntimeType }
     }
 
     /// Returns `true` if `candidate` is a newtype whose underlying chain contains `ancestor`.

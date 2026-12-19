@@ -14,10 +14,8 @@ public struct LilaStrictnessTracker: Sendable {
     }
 
     public struct TrackedVariable: Equatable, Sendable {
-        public let key: LilaTypeChecker.VarKey
         public let kind: VariableKind
         public let level: LilaStrictnessLevel
-        public let isResultType: Bool
         public var wasRead: Bool = false
         public var wasMutated: Bool = false
     }
@@ -33,9 +31,7 @@ public struct LilaStrictnessTracker: Sendable {
         let generation: UInt64
     }
 
-    public var trackedVariables: [LilaTypeChecker.VarKey: TrackedVariable] = [:]
-    public var unexaminedResults: Set<LilaTypeChecker.VarKey> = []
-    public var reportedUnexaminedResults: Set<LilaTypeChecker.VarKey> = []
+    private var trackedVariables: [LilaTypeChecker.VarKey: TrackedVariable] = [:]
     private var unexaminedResultValues: Set<ResultValueID> = []
     private var reportedResultValues: Set<ResultValueID> = []
     private var nextResultGeneration: UInt64 = 0
@@ -50,7 +46,7 @@ public struct LilaStrictnessTracker: Sendable {
 
     // MARK: - Rule Severity Matrix
 
-    public static func unusedLocalSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func unusedLocalSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .warning
         case .moderate: return .warning
@@ -58,7 +54,7 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
-    public static func unusedParameterSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func unusedParameterSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .off
         case .moderate: return .warning
@@ -66,7 +62,7 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
-    public static func unnecessaryMutabilitySeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func unnecessaryMutabilitySeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .off
         case .moderate: return .warning
@@ -74,7 +70,7 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
-    public static func discardedResultSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func discardedResultSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .warning
         case .moderate: return .warning
@@ -82,28 +78,28 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
-    public static func tryForbiddenSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func tryForbiddenSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy, .moderate: return .off
         case .laborious: return .error
         }
     }
 
-    public static func unexaminedResultSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func unexaminedResultSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy, .moderate: return .off
         case .laborious: return .error
         }
     }
 
-    public static func nestedNonCapturingFunctionSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func nestedNonCapturingFunctionSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .off
         case .moderate, .laborious: return .warning
         }
     }
 
-    public static func implicitNewtypeConversionSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func implicitNewtypeConversionSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .off
         case .moderate: return .warning
@@ -111,7 +107,7 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
-    public static func missingSideEffectsSeverity(for level: LilaStrictnessLevel) -> Severity {
+    static func missingSideEffectsSeverity(for level: LilaStrictnessLevel) -> Severity {
         switch level {
         case .easy: return .off
         case .moderate: return .warning
@@ -282,7 +278,7 @@ public struct LilaStrictnessTracker: Sendable {
         )
     }
 
-    public static func isResultType(_ type: LilaType) -> Bool {
+    static func isResultType(_ type: LilaType) -> Bool {
         if case .generic("Result", let args) = type, args.count == 2 {
             return true
         }
@@ -311,14 +307,12 @@ public struct LilaStrictnessTracker: Sendable {
 
     private mutating func setUnexaminedResultValues(_ values: Set<ResultValueID>) {
         unexaminedResultValues = values
-        unexaminedResults = Set(values.map(\.key))
     }
 
     private mutating func insertUnexaminedResult(key: LilaTypeChecker.VarKey) {
         nextResultGeneration += 1
         let id = ResultValueID(key: key, generation: nextResultGeneration)
         unexaminedResultValues.insert(id)
-        unexaminedResults.insert(key)
     }
 
     @discardableResult
@@ -332,13 +326,10 @@ public struct LilaStrictnessTracker: Sendable {
 
     private mutating func markResultValueReported(_ id: ResultValueID) {
         reportedResultValues.insert(id)
-        reportedUnexaminedResults.insert(id.key)
     }
 
     private mutating func pruneReportedResultValues(atOrAbove minDepth: Int) {
-        let remaining = reportedResultValues.filter { $0.key.scopeDepth < minDepth }
-        reportedResultValues = remaining
-        reportedUnexaminedResults = Set(remaining.map(\.key))
+        reportedResultValues = reportedResultValues.filter { $0.key.scopeDepth < minDepth }
     }
 
     /// Snapshot of the Result values that have not yet been examined on the current path.
@@ -372,10 +363,6 @@ public struct LilaStrictnessTracker: Sendable {
         }
     }
 
-    public mutating func appendExternalWarnings(_ more: [LilaCompileWarning]) {
-        warnings.append(contentsOf: more)
-    }
-
     // MARK: - Variable & Parameter Registration / Tracking
 
     public mutating func registerLocal(
@@ -390,10 +377,8 @@ public struct LilaStrictnessTracker: Sendable {
         let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         let isResult = Self.isResultType(type)
         trackedVariables[key] = TrackedVariable(
-            key: key,
             kind: .local(isMutable: isMutable, isEntryGlobal: isEntryGlobal),
-            level: level,
-            isResultType: isResult
+            level: level
         )
         // Only `.laborious` requires explicit examination of Result values.
         if trackUnexaminedResult && isResult && level == .laborious {
@@ -411,10 +396,8 @@ public struct LilaStrictnessTracker: Sendable {
     ) {
         let key = Self.varKey(scopeDepth: scopeDepth, name: name)
         trackedVariables[key] = TrackedVariable(
-            key: key,
             kind: .parameter(callable: callable),
-            level: level,
-            isResultType: Self.isResultType(type)
+            level: level
         )
     }
 

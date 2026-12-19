@@ -120,13 +120,17 @@ struct RegionGCMarker {
                 worklist.append(.ref(r))
             }
         case .invocation(let invBox):
-            for cell in invBox.captures {
-                if visitedCells.insert(ObjectIdentifier(cell)).inserted {
-                    worklist.append(.value(cell.value))
+            // A consumed invocation's cells/args belong to the worker task; only
+            // traverse payloads still owned by this VM.
+            if let payload = invBox.unconsumedPayloadForGC() {
+                for cell in payload.captures {
+                    if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                        worklist.append(.value(cell.value))
+                    }
                 }
-            }
-            for arg in invBox.args {
-                worklist.append(.value(arg))
+                for arg in payload.args {
+                    worklist.append(.value(arg))
+                }
             }
         case .threadHandle(let handleBox):
             if let value = handleBox.snapshotCompletedValue() {
@@ -225,7 +229,7 @@ extension LilaVM {
         case .structVal(_, let fields), .objectVal(_, let fields, _):
             value = fields[fieldIndex]
         case .syncObject(_, let box):
-            value = box.getField(fieldIndex)
+            value = try box.getField(fieldIndex)
         default:
             throw LilaRuntimeError.typeMismatch(expected: "struct or object", actual: targetVal.typeName(in: module))
         }
@@ -376,6 +380,7 @@ extension LilaVM {
                 guard case .unionVal(_, _, let fields) = frame.registers[target] else {
                     throw LilaRuntimeError.typeMismatch(expected: "union", actual: frame.registers[target].typeName(in: module))
                 }
+                guard fieldIndex >= 0 && fieldIndex < fields.count else { throw LilaRuntimeError.invalidControlFlow("field index \(fieldIndex) out of bounds") }
                 frame.registers[dst] = fields[fieldIndex]
 
             case .refLocal(let dst, let target):

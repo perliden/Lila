@@ -656,6 +656,14 @@ struct BlockClose: Parser, ClosingDelimiter {
     }
 }
 
+func misplacedBracelessModuleMessage(_ path: [String]) -> String {
+    "braceless module '\(path.joined(separator: "."))' is only allowed as the first declaration in a file"
+}
+
+func strictnessPlacementErrorMessage() -> String {
+    "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"
+}
+
 /// `open statements close`, producing a plain statement list.
 struct BlockParser: Parser {
     var captureDocComments = false
@@ -667,20 +675,6 @@ struct BlockParser: Parser {
             closer: BlockClose(),
             captureDocComments: captureDocComments
         ).parse(&input)
-        for rawStmt in statements {
-            let stmt = rawStmt.unwrappingDoc.stmt
-            if case .moduleHeader(_, let nestedPath) = stmt {
-                throw LilaSyntaxError(
-                    "braceless module '\(nestedPath.joined(separator: "."))' is only allowed as the first declaration in a file",
-                    at: input
-                )
-            }
-            if case .strictnessDirective = stmt {
-                throw LilaCompileError.strictnessNotAllowed(
-                    "'@strictness' is only allowed at the start of a file or on an inline 'module' declaration"
-                )
-            }
-        }
         try BlockClose().parse(&input)
         return statements
     }
@@ -1632,22 +1626,6 @@ struct OperatorSymbolParser: Parser {
 /// Decimal, binary (`0b`), octal (`0o`), hexadecimal (`0x`) integer or floating-point literal
 /// with optional interior underscore separators (range checking happens during type checking).
 struct NumericLiteral: Parser {
-    private static func scanDigits(
-        in rest: Substring,
-        isValidDigit: (Character) -> Bool,
-        invalidMessage: String,
-        startInput: Substring
-    ) throws -> (digits: Substring, after: Substring) {
-        guard let first = rest.first, isValidDigit(first) else {
-            throw LilaSyntaxError(invalidMessage, at: startInput)
-        }
-        let scanned = rest.prefix(while: { isValidDigit($0) || $0 == "_" })
-        if scanned.last == "_" {
-            throw LilaSyntaxError(invalidMessage, at: startInput)
-        }
-        return (scanned, rest[scanned.endIndex...])
-    }
-
     func parse(_ input: inout Substring) throws -> LilaExpr {
         let startInput = input
         var rest = input
@@ -1657,87 +1635,18 @@ struct NumericLiteral: Parser {
             rest = rest.dropFirst()
         }
         let sign = isNegative ? "-" : ""
-
-        func parseRadixInt(isValidDigit: (Character) -> Bool, invalidMessage: String) throws -> LilaExpr {
-            let prefix = rest.prefix(2)
-            let afterPrefix = rest.dropFirst(2)
-            let (digits, afterInt) = try Self.scanDigits(
-                in: afterPrefix,
-                isValidDigit: isValidDigit,
-                invalidMessage: invalidMessage,
-                startInput: startInput
-            )
-            if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
-                throw LilaSyntaxError(invalidMessage, at: startInput)
+        do {
+            let result = try LilaNumericLiteralScanner.scan(rest)
+            input = result.remaining
+            switch result.kind {
+            case .integer(let literal):
+                return .intLiteral(sign + literal)
+            case .float(let literal):
+                return .floatLiteral(sign + literal)
             }
-            input = afterInt
-            return .intLiteral(sign + String(prefix) + String(digits))
+        } catch let error as LilaNumericLiteralScanError {
+            throw LilaSyntaxError(error.message, at: startInput)
         }
-
-        if rest.hasPrefix("0b") || rest.hasPrefix("0B") {
-            return try parseRadixInt(isValidDigit: LilaLexicon.isBinaryDigit, invalidMessage: "invalid binary integer literal")
-        }
-        if rest.hasPrefix("0o") || rest.hasPrefix("0O") {
-            return try parseRadixInt(isValidDigit: LilaLexicon.isOctalDigit, invalidMessage: "invalid octal integer literal")
-        }
-        if rest.hasPrefix("0x") || rest.hasPrefix("0X") {
-            return try parseRadixInt(isValidDigit: LilaLexicon.isHexDigit, invalidMessage: "invalid hexadecimal integer literal")
-        }
-
-        guard let firstDigit = rest.first, LilaLexicon.isDigit(firstDigit) else {
-            throw LilaSyntaxError("expected numeric literal", at: startInput)
-        }
-        let (intDigits, afterInt) = try Self.scanDigits(
-            in: rest,
-            isValidDigit: LilaLexicon.isDigit,
-            invalidMessage: "invalid integer literal",
-            startInput: startInput
-        )
-
-        // Check for floating-point fractional part, avoiding `..` range operator (`1..5`).
-        if afterInt.first == "." && !afterInt.hasPrefix("..") {
-            let afterDot = afterInt.dropFirst()
-            if let nextAfterDot = afterDot.first, LilaLexicon.isDigit(nextAfterDot) {
-                let (fracDigits, afterFrac) = try Self.scanDigits(
-                    in: afterDot,
-                    isValidDigit: LilaLexicon.isDigit,
-                    invalidMessage: "invalid floating-point literal",
-                    startInput: startInput
-                )
-                var cursor = afterFrac
-
-                var exponentPart = ""
-                if let expChar = cursor.first, expChar == "e" || expChar == "E" {
-                    var expCursor = cursor.dropFirst()
-                    var expSign = ""
-                    if let signChar = expCursor.first, signChar == "+" || signChar == "-" {
-                        expSign = String(signChar)
-                        expCursor = expCursor.dropFirst()
-                    }
-                    let (expDigits, afterExp) = try Self.scanDigits(
-                        in: expCursor,
-                        isValidDigit: LilaLexicon.isDigit,
-                        invalidMessage: "invalid floating-point literal",
-                        startInput: startInput
-                    )
-                    exponentPart = "\(expChar)\(expSign)\(expDigits)"
-                    cursor = afterExp
-                }
-
-                if let trailing = cursor.first, LilaLexicon.isIdentifierContinue(trailing) {
-                    throw LilaSyntaxError("invalid floating-point literal", at: startInput)
-                }
-
-                input = cursor
-                return .floatLiteral("\(sign)\(intDigits).\(fracDigits)\(exponentPart)")
-            }
-        }
-
-        if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
-            throw LilaSyntaxError("invalid integer literal", at: startInput)
-        }
-        input = afterInt
-        return .intLiteral(sign + String(intDigits))
     }
 }
 

@@ -68,7 +68,7 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             for operand in operands {
-                try PureReadConditionValidator.forbidSyncMutPtrArgument(type: operand.type, ctx: ctx)
+                try PureReadConditionValidator.forbidSyncPtrArgument(type: operand.type, ctx: ctx)
                 try IsolationTransferValidator.checkNoEscape(
                     origin: operand.isolation,
                     action: "cannot be passed to custom operator '\(op.rawValue)'"
@@ -521,7 +521,7 @@ extension LilaTypeChecker {
                     return nil
                 }
                 let hasContiguous = conformsToContiguousIgnoringSync(collType, mutable: false, ctx: ctx)
-                let hasStructural = hasStructuralCountAndGet(collType, ctx: &ctx)
+                let hasStructural = try hasStructuralCountAndGet(collType, ctx: &ctx)
                 if hasContiguous || hasStructural {
                     throw LilaCompileError.pointerError(
                         "ambiguous 'for' loop over '\(displayBaseType(collType).descriptionName)': type conforms to both 'Iterator' and a collection interface; use '.asSlice()', '.iter()', or an explicit loop"

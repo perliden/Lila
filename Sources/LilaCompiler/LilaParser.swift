@@ -83,15 +83,13 @@ private func validateModuleHeaderPlacement(
         switch stmt {
         case .strictnessDirective:
             guard allowLeadingHeader && idx == 0 else {
-                throw LilaCompileError.strictnessNotAllowed(
-                    "'@strictness' is only allowed as the first directive in a file or on an inline 'module' declaration"
-                )
+                throw LilaCompileError.strictnessNotAllowed(strictnessPlacementErrorMessage())
             }
         case .moduleHeader(_, let path):
             let allowedIdx = sawStrictnessAtZero ? 1 : 0
             guard allowLeadingHeader && idx == allowedIdx else {
                 throw LilaParseError(
-                    message: "braceless module '\(path.joined(separator: "."))' is only allowed as the first declaration in a file",
+                    message: misplacedBracelessModuleMessage(path),
                     source: source,
                     at: statementStartIndices[idx],
                     file: file
@@ -126,7 +124,7 @@ private func parseStatements(
 ) throws -> [LilaStmt] {
     var statementStartIndices: [String.Index] = []
     let statements = try StatementList(
-        statement: StatementParser(),
+        statement: StatementParser(allowsTopLevelDirectives: true),
         closer: EndOfInput(),
         captureDocComments: true,
         onStatementSpan: { idx, start, end in

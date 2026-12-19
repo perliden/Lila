@@ -104,7 +104,6 @@ public struct BytecodeFunction: Equatable, Sendable {
     public let paramCount: Int
     public let params: [IRParam]
     public let paramTypes: [LilaType]
-    public let hasSelfParam: Bool
     public let captureCount: Int
     public let registerCount: Int
     public let paramRegisters: [IRReg]
@@ -124,7 +123,6 @@ public struct BytecodeFunction: Equatable, Sendable {
         paramCount: Int,
         params: [IRParam],
         paramTypes: [LilaType],
-        hasSelfParam: Bool,
         captureCount: Int,
         registerCount: Int,
         paramRegisters: [IRReg],
@@ -143,7 +141,6 @@ public struct BytecodeFunction: Equatable, Sendable {
         self.paramCount = paramCount
         self.params = params
         self.paramTypes = paramTypes
-        self.hasSelfParam = hasSelfParam
         self.captureCount = captureCount
         self.registerCount = registerCount
         self.paramRegisters = paramRegisters
@@ -183,7 +180,7 @@ private enum BytecodeConstantKey: Hashable {
 public struct BytecodeModule: Equatable, Sendable {
     public var layouts = IRLayoutTable()
     public var functions: [BytecodeFunction] = []
-    public var constants: [IRConst] = []
+    public private(set) var constants: [IRConst] = []
     public var mainFuncID: IRFuncID? = nil
 
     // Intern cache derived from `constants`; must be updated only through `internConstant`
@@ -317,7 +314,6 @@ public enum LilaBytecodeCompiler {
             )
         }
 
-        let hasSelf = !irFunc.locals.isEmpty && irFunc.locals[0].name == "self"
         let paramRegisters = irFunc.paramRegs
 
         return BytecodeFunction(
@@ -327,7 +323,6 @@ public enum LilaBytecodeCompiler {
             paramCount: irFunc.params.count,
             params: irFunc.params,
             paramTypes: irFunc.params.map(\.lilaType),
-            hasSelfParam: hasSelf,
             captureCount: irFunc.captureCount,
             registerCount: irFunc.locals.count,
             paramRegisters: paramRegisters,

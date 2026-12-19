@@ -694,11 +694,7 @@ final class ModuleResolutionContext {
             nominalReferencesByCanonical: nominalReferencesByCanonical
         )
 
-        let symbolIndex = ProgramSymbolIndex(
-            tree: tree,
-            stdlibCanonicalNames: stdlibCanonicalNames,
-            canonicalAliasTargets: canonicalAliasTargets
-        )
+        let symbolIndex = ProgramSymbolIndex(tree: tree)
 
         return ResolvedProgram(
             moduleConstStmts: sortedModuleConsts,

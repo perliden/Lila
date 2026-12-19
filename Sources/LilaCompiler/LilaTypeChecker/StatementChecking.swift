@@ -1269,6 +1269,10 @@ extension LilaTypeChecker {
             ctx.callable.allowedEffects = .all
             ctx.callable.isPure = false
             ctx.callable.isInComptimeContext = false
+            configureStructDeinitIsolatedLinkContext(
+                isIsolatedWhere: def.isIsolatedWhereType || (ctx.whereCheckContext?.isInsideIsolatedObject ?? false),
+                ctx: &ctx
+            )
             ctx.program.env.pushScope()
             defer { ctx.popScope() }
             let fieldScopeIdx = ctx.program.env.scopes.count - 1
@@ -1802,7 +1806,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("invocation containing local access cannot be stored in global variable '\(name)'"
             )
         }
-        if scopeIdx == 0 && containsLocalType(inferredType, ctx: ctx) {
+        if scopeIdx == 0 && (containsLocalType(inferredType, ctx: ctx) || !valProvenance.isEmpty) {
             throw LilaCompileError.pointerError("local view '\(inferredType.descriptionName)' cannot be stored in global variable '\(name)'"
             )
         }
@@ -2164,6 +2168,9 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("use of moved variable '\(name)' after 'take'")
         }
         if case .pointer(let ptrKind, let pointee) = binding.type {
+            if ptrKind == .sync(isMutable: false), case .mutatingMethod(let method) = operation {
+                throw DiagnosticBuilder.cannotCallMutatingMethodOnSyncConstPtr(method: method, receiverType: binding.type)
+            }
             if !ptrKind.isMutable {
                 throw LilaCompileError.pointerError("cannot mutate through read-only pointer '\(name)' ('\(ptrKind.modifierDescription)')"
                 )
@@ -2345,6 +2352,10 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> LValueInfo {
         if let (_, exprType) = try? checkExpr(target, expectedType: nil, ctx: &ctx) {
+            if case .pointer(.sync(isMutable: false), _) = exprType,
+               case .mutatingMethod(let method) = operation {
+                throw DiagnosticBuilder.cannotCallMutatingMethodOnSyncConstPtr(method: method, receiverType: exprType)
+            }
             if case .pointer(.sync(isMutable: true), let pointee) = exprType {
                 return LValueInfo(type: pointee, canAssignLetField: false)
             }

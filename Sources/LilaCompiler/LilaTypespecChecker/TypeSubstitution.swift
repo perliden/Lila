@@ -361,7 +361,8 @@ extension LilaTypeChecker {
         selfType: LilaType?,
         ctx: CheckContext
     ) throws -> [LilaStmt] {
-        return try stmts.map { try substituteStmt($0, map: map, selfType: selfType, ctx: ctx) }
+        var rewriter = TypeSubstitutionRewriter(map: map, selfType: selfType, ctx: ctx)
+        return try stmts.map { try rewriter.rewriteStmtRequired($0) }
     }
 
     private static func substituteConformances(
@@ -441,153 +442,311 @@ extension LilaTypeChecker {
         return LilaObjectDeinit(annotations: deinitDef.annotations, body: body, whereDecls: whereDecls)
     }
 
-    static func substituteStmt(
-        _ stmt: LilaStmt,
-        map: [String: LilaType],
-        selfType: LilaType?,
-        ctx: CheckContext
-    ) throws -> LilaStmt {
-        switch stmt {
-        case .moduleHeader, .moduleDecl, .openDecl, .strictnessDirective, .documented:
-            return stmt
+    private struct TypeSubstitutionRewriter: LilaASTRewriter {
+        let map: [String: LilaType]
+        let selfType: LilaType?
+        let ctx: CheckContext
 
-        case .letDecl(let vis, let name, let type, let value):
-            let subType = try type.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
-            let subVal = try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
-            return .letDecl(visibility: vis, name: name, type: subType, value: subVal)
+        mutating func rewriteType(_ type: LilaType) throws -> LilaType {
+            try LilaTypeChecker.substituteType(type, map: map, selfType: selfType, ctx: ctx)
+        }
 
-        case .varDecl(let name, let type, let value):
-            let subType = try type.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
-            let subVal = try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
-            return .varDecl(name: name, type: subType, value: subVal)
+        mutating func rewriteStmt(_ stmt: LilaStmt) throws -> LilaStmt? {
+            try rewriteStmtRequired(stmt)
+        }
 
-        case .assignment(let name, let value):
-            return .assignment(name: name, value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
+        mutating func rewriteExpr(_ expr: LilaExpr) throws -> LilaExpr {
+            if case .variable(let name) = expr {
+                if case .constant(let value)? = map[name] {
+                    return LilaTypeChecker.comptimeValueExpr(value, declared: map["#type:" + name])
+                }
+                return expr
+            }
+            if case .call(let name, let args) = expr {
+                let subArgs = try args.map { try rewriteCallArg($0) }
+                if case .constant(.function(let functionName))? = map[name] {
+                    return .callValue(callee: .functionRef(functionName), args: subArgs)
+                }
+                return .call(name: name, args: subArgs)
+            }
+            if case .methodCall(let target, let method, let args) = expr {
+                let subArgs = try args.map { try rewriteCallArg($0) }
+                return .methodCall(
+                    target: try rewriteExpr(target),
+                    method: method,
+                    args: subArgs
+                )
+            }
+            if case .tryExpr(let inner, _) = expr {
+                return .tryExpr(try rewriteExpr(inner), targetResultType: nil)
+            }
+            if case .closureExpr(
+                let annotations,
+                let captures,
+                let params,
+                let returnType,
+                let isSingleExprBody,
+                let body
+            ) = expr {
+                let subParams = try LilaTypeChecker.substituteClosureParams(
+                    params, map: map, selfType: selfType, ctx: ctx
+                )
+                let subReturn = try LilaTypeChecker.substituteClosureReturnType(
+                    returnType, map: map, selfType: selfType, ctx: ctx
+                )
+                let subBody = try LilaTypeChecker.substituteStmts(
+                    body, map: map, selfType: selfType, ctx: ctx
+                )
+                return .closureExpr(
+                    annotations: annotations,
+                    captures: captures,
+                    params: subParams,
+                    returnType: subReturn,
+                    isSingleExprBody: isSingleExprBody,
+                    body: subBody
+                )
+            }
+            return try expr.mapChildren(&self)
+        }
 
-        case .memberAssignment(let target, let member, let value):
-            return .memberAssignment(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                member: member,
-                value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
+        /// Non-optional entry point used by the substitution API; this rewriter
+        /// never removes statements. Declarations are handled before delegating
+        /// because they scope their type-parameter maps and use raw conformance
+        /// substitution rather than the default child rewrites.
+        mutating func rewriteStmtRequired(_ stmt: LilaStmt) throws -> LilaStmt {
+            switch stmt {
+            case .moduleHeader, .moduleDecl, .openDecl, .strictnessDirective, .documented:
+                return stmt
+
+            case .funcDecl(let visibility, let annotations, let isComptime, let name,
+                           let typeParams, let params, let returnType, let isSingleExprBody,
+                           let body, let whereDecls):
+                return try rewriteFuncDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    isComptime: isComptime,
+                    name: name,
+                    typeParams: typeParams,
+                    params: params,
+                    returnType: returnType,
+                    isSingleExprBody: isSingleExprBody,
+                    body: body,
+                    whereDecls: whereDecls
+                )
+
+            case .structDecl(let visibility, let isLocal, let name, let typeParams,
+                             let conformances, let fields, let deinitBody):
+                return try rewriteStructDecl(
+                    visibility: visibility,
+                    isLocal: isLocal,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    fields: fields,
+                    deinitBody: deinitBody
+                )
+
+            case .unionDecl(let visibility, let annotations, let name, let typeParams,
+                            let conformances, let variants, let associatedTypes,
+                            let methods, let operators):
+                return try rewriteUnionDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    variants: variants,
+                    associatedTypes: associatedTypes,
+                    methods: methods,
+                    operators: operators
+                )
+
+            case .objectDecl(let visibility, let annotations, let isSynchronized, let isIsolated,
+                             let isLocal, let name, let typeParams, let conformances,
+                             let associatedTypes, let fields, let initializer, let deinitDecl,
+                             let methods, let operators, let whereDecls):
+                return try rewriteObjectDecl(
+                    visibility: visibility,
+                    annotations: annotations,
+                    isSynchronized: isSynchronized,
+                    isIsolated: isIsolated,
+                    isLocal: isLocal,
+                    name: name,
+                    typeParams: typeParams,
+                    conformances: conformances,
+                    associatedTypes: associatedTypes,
+                    fields: fields,
+                    initializer: initializer,
+                    deinitDecl: deinitDecl,
+                    methods: methods,
+                    operators: operators,
+                    whereDecls: whereDecls
+                )
+
+            case .newtypeDecl(let visibility, let name, let underlyingType, let conformances):
+                return try rewriteNewtypeDecl(
+                    visibility: visibility,
+                    name: name,
+                    underlyingType: underlyingType,
+                    conformances: conformances
+                )
+
+            case .aliasDecl(let visibility, let name, let target):
+                return rewriteAliasDecl(visibility: visibility, name: name, target: target)
+
+            case .genericAliasDecl(let visibility, let name, let typeParams, let targetType):
+                return try rewriteGenericAliasDecl(
+                    visibility: visibility,
+                    name: name,
+                    typeParams: typeParams,
+                    targetType: targetType
+                )
+
+            case .typespecDecl(let visibility, let name, let isSealed, let typeParams,
+                               let permittedTypes, let body):
+                return try rewriteTypespecDecl(
+                    visibility: visibility,
+                    name: name,
+                    isSealed: isSealed,
+                    typeParams: typeParams,
+                    permittedTypes: permittedTypes,
+                    body: body
+                )
+
+            case .closureDecl(let annotations, let name, let captures, let params,
+                              let returnType, let isSingleExprBody, let body, let whereDecls):
+                return try rewriteClosureDecl(
+                    annotations: annotations,
+                    name: name,
+                    captures: captures,
+                    params: params,
+                    returnType: returnType,
+                    isSingleExprBody: isSingleExprBody,
+                    body: body,
+                    whereDecls: whereDecls
+                )
+
+            case .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+                 .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+                 .aliasTypeDecl, .comptimeBlock, .stmtWithWhere, .expr:
+                return try stmt.mapChildren(&self)
+            }
+        }
+
+        private func rewriteFuncDecl(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            isComptime: Bool,
+            name: String,
+            typeParams: [LilaTypeParam],
+            params: [LilaParam],
+            returnType: LilaType,
+            isSingleExprBody: Bool,
+            body: [LilaStmt],
+            whereDecls: [LilaStmt]
+        ) throws -> LilaStmt {
+            let (subTypeParams, innerMap) = try LilaTypeChecker.substituteTypeParams(
+                typeParams, map: map, selfType: selfType, ctx: ctx
             )
-
-        case .subscriptAssignment(let target, let index, let value):
-            return .subscriptAssignment(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                index: try substituteExpr(index, map: map, selfType: selfType, ctx: ctx),
-                value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx)
+            let subParams = try LilaTypeChecker.substituteParams(
+                params, map: innerMap, selfType: selfType, ctx: ctx
             )
-
-        case .ifElse(let cond, let thenBranch, let elseBranch, let isElseIf):
-            return .ifElse(
-                cond: try substituteExpr(cond, map: map, selfType: selfType, ctx: ctx),
-                thenBranch: try substituteStmts(thenBranch, map: map, selfType: selfType, ctx: ctx),
-                elseBranch: try elseBranch.map { try substituteStmts($0, map: map, selfType: selfType, ctx: ctx) },
-                isElseIf: isElseIf
+            let subReturn = try LilaTypeChecker.substituteType(
+                returnType, map: innerMap, selfType: selfType, ctx: ctx
             )
-
-        case .whileLoop(let cond, let body):
-            return .whileLoop(
-                cond: try substituteExpr(cond, map: map, selfType: selfType, ctx: ctx),
-                body: try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
+            let subBody = try LilaTypeChecker.substituteStmts(
+                body, map: innerMap, selfType: selfType, ctx: ctx
             )
-
-        case .forLoop(let varName, let start, let end, let body):
-            return .forLoop(
-                varName: varName,
-                start: try substituteExpr(start, map: map, selfType: selfType, ctx: ctx),
-                end: try substituteExpr(end, map: map, selfType: selfType, ctx: ctx),
-                body: try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
+            let subWhere = try LilaTypeChecker.substituteStmts(
+                whereDecls, map: innerMap, selfType: selfType, ctx: ctx
             )
-
-        case .forRangeLoop(let varName, let start, let end, let isInclusive, let body):
-            return .forRangeLoop(
-                varName: varName,
-                start: try substituteExpr(start, map: map, selfType: selfType, ctx: ctx),
-                end: try substituteExpr(end, map: map, selfType: selfType, ctx: ctx),
-                isInclusive: isInclusive,
-                body: try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .forEachLoop(let varName, let mode, let collection, let body):
-            return .forEachLoop(
-                varName: varName,
-                mode: mode,
-                collection: try substituteExpr(collection, map: map, selfType: selfType, ctx: ctx),
-                body: try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .breakStmt, .continueStmt:
-            return stmt
-
-        case .returnStmt(let expr):
-            return .returnStmt(try expr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
-
-        case .funcDecl(let vis, let annotations, let isComptime, let name, let typeParams, let params, let ret, let isSingleExprBody, let body, let whereDecls):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: selfType, ctx: ctx)
-            let subParams = try substituteParams(params, map: innerMap, selfType: selfType, ctx: ctx)
-            let subRet = try substituteType(ret, map: innerMap, selfType: selfType, ctx: ctx)
-            let subBody = try substituteStmts(body, map: innerMap, selfType: selfType, ctx: ctx)
-            let subWhere = try substituteStmts(whereDecls, map: innerMap, selfType: selfType, ctx: ctx)
             return .funcDecl(
-                visibility: vis,
+                visibility: visibility,
                 annotations: annotations,
                 isComptime: isComptime,
                 name: name,
                 typeParams: subTypeParams,
                 params: subParams,
-                returnType: subRet,
+                returnType: subReturn,
                 isSingleExprBody: isSingleExprBody,
                 body: subBody,
                 whereDecls: subWhere
             )
+        }
 
-        case .matchStmt(let subject, let arms):
-            let subSubject = try substituteExpr(subject, map: map, selfType: selfType, ctx: ctx)
-            let subArms = try arms.map { arm in
-                LilaMatchArm(
-                    pattern: arm.pattern,
-                    guardExpr: try arm.guardExpr.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                    body: try substituteStmts(arm.body, map: map, selfType: selfType, ctx: ctx),
-                    borrowedBindings: arm.borrowedBindings
+        private func rewriteStructDecl(
+            visibility: LilaVisibility,
+            isLocal: Bool,
+            name: String,
+            typeParams: [LilaTypeParam],
+            conformances: [LilaTypespecRef],
+            fields: [LilaStructField],
+            deinitBody: [LilaStmt]?
+        ) throws -> LilaStmt {
+            let (subTypeParams, innerMap) = try LilaTypeChecker.substituteTypeParams(
+                typeParams, map: map, selfType: nil, ctx: ctx
+            )
+            let subConformances = LilaTypeChecker.substituteConformances(conformances, map: innerMap)
+            let subFields = try fields.map {
+                LilaStructField(
+                    name: $0.name,
+                    type: try LilaTypeChecker.substituteType(
+                        $0.type, map: innerMap, selfType: nil, ctx: ctx
+                    )
                 )
             }
-            return .matchStmt(subject: subSubject, arms: subArms)
-
-        case .structDecl(let vis, let isLocal, let name, let typeParams, let conformances, let fields, let deinitBody):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
-            let subConf = substituteConformances(conformances, map: innerMap)
-            let subFields = try fields.map {
-                LilaStructField(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
-            }
             let subDeinit = try deinitBody.map {
-                try substituteStmts($0, map: innerMap, selfType: nil, ctx: ctx)
+                try LilaTypeChecker.substituteStmts($0, map: innerMap, selfType: nil, ctx: ctx)
             }
             return .structDecl(
-                visibility: vis,
+                visibility: visibility,
                 isLocal: isLocal,
                 name: name,
                 typeParams: subTypeParams,
-                conformances: subConf,
+                conformances: subConformances,
                 fields: subFields,
                 deinitBody: subDeinit
             )
+        }
 
-        case .unionDecl(let vis, let annotations, let name, let typeParams, let conformances, let variants, let assocTypes, let methods, let operators):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
-            let subConf = substituteConformances(conformances, map: innerMap)
-            let subVariants = try variants.map { v in
+        private func rewriteUnionDecl(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            name: String,
+            typeParams: [LilaTypeParam],
+            conformances: [LilaTypespecRef],
+            variants: [LilaUnionVariant],
+            associatedTypes: [LilaAssociatedTypeBinding],
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl]
+        ) throws -> LilaStmt {
+            let (subTypeParams, innerMap) = try LilaTypeChecker.substituteTypeParams(
+                typeParams, map: map, selfType: nil, ctx: ctx
+            )
+            let subConformances = LilaTypeChecker.substituteConformances(conformances, map: innerMap)
+            let subVariants = try variants.map { variant in
                 LilaUnionVariant(
-                    name: v.name,
-                    fields: try v.fields.map {
-                        LilaStructField(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+                    name: variant.name,
+                    fields: try variant.fields.map {
+                        LilaStructField(
+                            name: $0.name,
+                            type: try LilaTypeChecker.substituteType(
+                                $0.type, map: innerMap, selfType: nil, ctx: ctx
+                            )
+                        )
                     }
                 )
             }
-            let subAssoc = try assocTypes.map {
-                LilaAssociatedTypeBinding(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+            let subAssociated = try associatedTypes.map {
+                LilaAssociatedTypeBinding(
+                    name: $0.name,
+                    type: try LilaTypeChecker.substituteType(
+                        $0.type, map: innerMap, selfType: nil, ctx: ctx
+                    )
+                )
             }
-            let (subMethods, subOps) = try substituteMethodsAndOperators(
+            let (subMethods, subOperators) = try LilaTypeChecker.substituteMethodsAndOperators(
                 methods: methods,
                 operators: operators,
                 map: innerMap,
@@ -595,144 +754,216 @@ extension LilaTypeChecker {
                 ctx: ctx
             )
             return .unionDecl(
-                visibility: vis,
+                visibility: visibility,
                 annotations: annotations,
                 name: name,
                 typeParams: subTypeParams,
-                conformances: subConf,
+                conformances: subConformances,
                 variants: subVariants,
-                associatedTypes: subAssoc,
+                associatedTypes: subAssociated,
                 methods: subMethods,
-                operators: subOps
+                operators: subOperators
             )
+        }
 
-        case .objectDecl(let vis, let annotations, let isSynchronized, let isIsolated, let isLocal, let name, let typeParams, let conformances, let assocTypes, let fields, let initializer, let deinitDecl, let methods, let operators, let whereDecls):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
-            let subConf = substituteConformances(conformances, map: innerMap)
-            let subAssoc = try assocTypes.map {
-                LilaAssociatedTypeBinding(name: $0.name, type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx))
+        private func rewriteObjectDecl(
+            visibility: LilaVisibility,
+            annotations: LilaAnnotations,
+            isSynchronized: Bool,
+            isIsolated: Bool,
+            isLocal: Bool,
+            name: String,
+            typeParams: [LilaTypeParam],
+            conformances: [LilaTypespecRef],
+            associatedTypes: [LilaAssociatedTypeBinding],
+            fields: [LilaObjectField],
+            initializer: LilaObjectInit?,
+            deinitDecl: LilaObjectDeinit?,
+            methods: [LilaObjectMethod],
+            operators: [LilaOperatorDecl],
+            whereDecls: [LilaStmt]
+        ) throws -> LilaStmt {
+            let (subTypeParams, innerMap) = try LilaTypeChecker.substituteTypeParams(
+                typeParams, map: map, selfType: nil, ctx: ctx
+            )
+            let subConformances = LilaTypeChecker.substituteConformances(conformances, map: innerMap)
+            let subAssociated = try associatedTypes.map {
+                LilaAssociatedTypeBinding(
+                    name: $0.name,
+                    type: try LilaTypeChecker.substituteType(
+                        $0.type, map: innerMap, selfType: nil, ctx: ctx
+                    )
+                )
             }
             let subFields = try fields.map {
                 LilaObjectField(
                     visibility: $0.visibility,
                     isMutable: $0.isMutable,
                     name: $0.name,
-                    type: try substituteType($0.type, map: innerMap, selfType: nil, ctx: ctx),
-                    defaultValue: try $0.defaultValue.map { try substituteExpr($0, map: innerMap, selfType: nil, ctx: ctx) }
+                    type: try LilaTypeChecker.substituteType(
+                        $0.type, map: innerMap, selfType: nil, ctx: ctx
+                    ),
+                    defaultValue: try $0.defaultValue.map {
+                        try LilaTypeChecker.substituteExpr(
+                            $0, map: innerMap, selfType: nil, ctx: ctx
+                        )
+                    }
                 )
             }
             let subInit: LilaObjectInit? = try initializer.map {
-                try substituteObjectInit($0, map: innerMap, ctx: ctx)
+                try LilaTypeChecker.substituteObjectInit($0, map: innerMap, ctx: ctx)
             }
             let subDeinit: LilaObjectDeinit? = try deinitDecl.map {
-                try substituteObjectDeinit($0, map: innerMap, ctx: ctx)
+                try LilaTypeChecker.substituteObjectDeinit($0, map: innerMap, ctx: ctx)
             }
-            let (subMethods, subOps) = try substituteMethodsAndOperators(
+            let (subMethods, subOperators) = try LilaTypeChecker.substituteMethodsAndOperators(
                 methods: methods,
                 operators: operators,
                 map: innerMap,
                 selfType: nil,
                 ctx: ctx
             )
-            let subWhere = try substituteStmts(whereDecls, map: innerMap, selfType: nil, ctx: ctx)
+            let subWhere = try LilaTypeChecker.substituteStmts(
+                whereDecls, map: innerMap, selfType: nil, ctx: ctx
+            )
             return .objectDecl(
-                visibility: vis,
+                visibility: visibility,
                 annotations: annotations,
                 isSynchronized: isSynchronized,
                 isIsolated: isIsolated,
                 isLocal: isLocal,
                 name: name,
                 typeParams: subTypeParams,
-                conformances: subConf,
-                associatedTypes: subAssoc,
+                conformances: subConformances,
+                associatedTypes: subAssociated,
                 fields: subFields,
                 initializer: subInit,
                 deinitDecl: subDeinit,
                 methods: subMethods,
-                operators: subOps,
+                operators: subOperators,
                 whereDecls: subWhere
             )
+        }
 
-        case .newtypeDecl(let vis, let name, let underlyingType, let conformances):
-            let subUnderlying = try substituteType(underlyingType, map: map, selfType: nil, ctx: ctx)
-            let subConf = substituteConformances(conformances, map: map)
-            return .newtypeDecl(visibility: vis, name: name, underlyingType: subUnderlying, conformances: subConf)
+        private func rewriteNewtypeDecl(
+            visibility: LilaVisibility,
+            name: String,
+            underlyingType: LilaType,
+            conformances: [LilaTypespecRef]
+        ) throws -> LilaStmt {
+            let subUnderlying = try LilaTypeChecker.substituteType(
+                underlyingType, map: map, selfType: nil, ctx: ctx
+            )
+            let subConformances = LilaTypeChecker.substituteConformances(conformances, map: map)
+            return .newtypeDecl(
+                visibility: visibility,
+                name: name,
+                underlyingType: subUnderlying,
+                conformances: subConformances
+            )
+        }
 
-        case .aliasDecl(let vis, let name, let target):
-            if let sub = map[target] {
-                if case .constant(.function(let fname)) = sub {
-                    return .aliasDecl(visibility: vis, name: name, target: fname)
+        private func rewriteAliasDecl(
+            visibility: LilaVisibility,
+            name: String,
+            target: String
+        ) -> LilaStmt {
+            if let substituted = map[target] {
+                if case .constant(.function(let functionName)) = substituted {
+                    return .aliasDecl(visibility: visibility, name: name, target: functionName)
                 }
-                return .aliasTypeDecl(visibility: vis, name: name, targetType: sub)
+                return .aliasTypeDecl(visibility: visibility, name: name, targetType: substituted)
             }
-            return stmt
+            return .aliasDecl(visibility: visibility, name: name, target: target)
+        }
 
-        case .aliasTypeDecl(let vis, let name, let targetType):
-            return .aliasTypeDecl(visibility: vis, name: name, targetType: try substituteType(targetType, map: map, selfType: selfType, ctx: ctx))
+        private func rewriteGenericAliasDecl(
+            visibility: LilaVisibility,
+            name: String,
+            typeParams: [LilaTypeParam],
+            targetType: LilaType
+        ) throws -> LilaStmt {
+            let (subTypeParams, innerMap) = try LilaTypeChecker.substituteTypeParams(
+                typeParams, map: map, selfType: nil, ctx: ctx
+            )
+            let subTarget = try LilaTypeChecker.substituteType(
+                targetType, map: innerMap, selfType: nil, ctx: ctx
+            )
+            return .genericAliasDecl(
+                visibility: visibility,
+                name: name,
+                typeParams: subTypeParams,
+                targetType: subTarget
+            )
+        }
 
-        case .genericAliasDecl(let vis, let name, let typeParams, let targetType):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
-            let subTarget = try substituteType(targetType, map: innerMap, selfType: nil, ctx: ctx)
-            return .genericAliasDecl(visibility: vis, name: name, typeParams: subTypeParams, targetType: subTarget)
-
-        case .typespecDecl(let vis, let name, let isSealed, let typeParams, let permittedTypes, let body):
-            let (subTypeParams, innerMap) = try substituteTypeParams(typeParams, map: map, selfType: nil, ctx: ctx)
-            let subBody = body.map { substituteTypespecExprRaw($0, map: innerMap, selfType: nil) }
+        private func rewriteTypespecDecl(
+            visibility: LilaVisibility,
+            name: String,
+            isSealed: Bool,
+            typeParams: [LilaTypeParam],
+            permittedTypes: [String]?,
+            body: LilaTypespecExpr?
+        ) throws -> LilaStmt {
+            let (subTypeParams, innerMap) = try LilaTypeChecker.substituteTypeParams(
+                typeParams, map: map, selfType: nil, ctx: ctx
+            )
+            let subBody = body.map {
+                LilaTypeChecker.substituteTypespecExprRaw($0, map: innerMap, selfType: nil)
+            }
             return .typespecDecl(
-                visibility: vis,
+                visibility: visibility,
                 name: name,
                 isSealed: isSealed,
                 typeParams: subTypeParams,
                 permittedTypes: permittedTypes,
                 body: subBody
             )
+        }
 
-        case .comptimeBlock(let body):
-            return .comptimeBlock(try substituteStmts(body, map: map, selfType: selfType, ctx: ctx))
-
-        case .block(let body):
-            return .block(try substituteStmts(body, map: map, selfType: selfType, ctx: ctx))
-
-        case .closureDecl(let ann, let name, let captures, let params, let ret, let isSingle, let body, let whereDecls):
-            let subParams = try substituteClosureParams(params, map: map, selfType: selfType, ctx: ctx)
-            let subRet = try substituteClosureReturnType(ret, map: map, selfType: selfType, ctx: ctx)
-            let subBody = try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
-            let subWhere = try substituteStmts(whereDecls, map: map, selfType: selfType, ctx: ctx)
+        private func rewriteClosureDecl(
+            annotations: LilaAnnotations,
+            name: String,
+            captures: [LilaCaptureSpec],
+            params: [LilaParam],
+            returnType: LilaType?,
+            isSingleExprBody: Bool,
+            body: [LilaStmt],
+            whereDecls: [LilaStmt]
+        ) throws -> LilaStmt {
+            let subParams = try LilaTypeChecker.substituteClosureParams(
+                params, map: map, selfType: selfType, ctx: ctx
+            )
+            let subReturn = try LilaTypeChecker.substituteClosureReturnType(
+                returnType, map: map, selfType: selfType, ctx: ctx
+            )
+            let subBody = try LilaTypeChecker.substituteStmts(
+                body, map: map, selfType: selfType, ctx: ctx
+            )
+            let subWhere = try LilaTypeChecker.substituteStmts(
+                whereDecls, map: map, selfType: selfType, ctx: ctx
+            )
             return .closureDecl(
-                annotations: ann,
+                annotations: annotations,
                 name: name,
                 captures: captures,
                 params: subParams,
-                returnType: subRet,
-                isSingleExprBody: isSingle,
+                returnType: subReturn,
+                isSingleExprBody: isSingleExprBody,
                 body: subBody,
                 whereDecls: subWhere
             )
-
-        case .stmtWithWhere(let innerStmt, let whereDecls):
-            return .stmtWithWhere(
-                stmt: try substituteStmt(innerStmt, map: map, selfType: selfType, ctx: ctx),
-                whereDecls: try substituteStmts(whereDecls, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .expr(let expr):
-            return .expr(try substituteExpr(expr, map: map, selfType: selfType, ctx: ctx))
         }
     }
 
-    private static func substituteCallArgs(
-        _ args: [LilaCallArg],
+    static func substituteStmt(
+        _ stmt: LilaStmt,
         map: [String: LilaType],
         selfType: LilaType?,
         ctx: CheckContext
-    ) throws -> [LilaCallArg] {
-        return try args.map {
-            LilaCallArg(
-                label: $0.label,
-                marker: $0.marker,
-                expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx)
-            )
-        }
+    ) throws -> LilaStmt {
+        var rewriter = TypeSubstitutionRewriter(map: map, selfType: selfType, ctx: ctx)
+        return try rewriter.rewriteStmtRequired(stmt)
     }
 
     static func substituteExpr(
@@ -741,205 +972,8 @@ extension LilaTypeChecker {
         selfType: LilaType?,
         ctx: CheckContext
     ) throws -> LilaExpr {
-        switch expr {
-        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
-             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-             .string, .boolean, .selfRef, .functionRef:
-            return expr
-
-        case .variable(let name):
-            if case .constant(let c)? = map[name] {
-                return comptimeValueExpr(c, declared: map["#type:" + name])
-            }
-            return expr
-
-        case .callValue(let callee, let args):
-            return .callValue(
-                callee: try substituteExpr(callee, map: map, selfType: selfType, ctx: ctx),
-                args: try substituteCallArgs(args, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .numericConvert(let target, let inner):
-            return .numericConvert(
-                target: try substituteType(target, map: map, selfType: selfType, ctx: ctx),
-                expr: try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .unary(let op, let inner):
-            return .unary(op: op, expr: try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
-
-        case .binary(let op, let lhs, let rhs):
-            return .binary(
-                op: op,
-                lhs: try substituteExpr(lhs, map: map, selfType: selfType, ctx: ctx),
-                rhs: try substituteExpr(rhs, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .call(let name, let args):
-            let subArgs = try substituteCallArgs(args, map: map, selfType: selfType, ctx: ctx)
-            if case .constant(.function(let fname))? = map[name] {
-                return .callValue(callee: .functionRef(fname), args: subArgs)
-            }
-            return .call(name: name, args: subArgs)
-
-        case .genericCall(let name, let typeArgs, let args):
-            let subTypeArgs = try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
-            let subArgs = try substituteCallArgs(args, map: map, selfType: selfType, ctx: ctx)
-            return .genericCall(name: name, typeArgs: subTypeArgs, args: subArgs)
-
-        case .memberAccess(let target, let member):
-            return .memberAccess(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                member: member
-            )
-
-        case .methodCall(let target, let method, let args):
-            let subArgs = try substituteCallArgs(args, map: map, selfType: selfType, ctx: ctx)
-            return .methodCall(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                method: method,
-                args: subArgs
-            )
-
-        case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
-            let subTypeArgs = try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
-            let subArgs = try args.map {
-                try substituteCallArgs($0, map: map, selfType: selfType, ctx: ctx)
-            }
-            return .qualifiedVariant(typeName: typeName, typeArgs: subTypeArgs, variant: variant, args: subArgs)
-
-        case .variantCandidates(let unionNames, let variant, let args):
-            let subArgs = try args.map {
-                try substituteCallArgs($0, map: map, selfType: selfType, ctx: ctx)
-            }
-            return .variantCandidates(unionNames: unionNames, variant: variant, args: subArgs)
-
-        case .constructUnion(let typeName, let variant, let args):
-            let subArgs = try substituteCallArgs(args, map: map, selfType: selfType, ctx: ctx)
-            return .constructUnion(typeName: typeName, variant: variant, args: subArgs)
-
-        case .arrayLiteral(let elems):
-            return .arrayLiteral(try elems.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
-
-        case .unopenedArrayLiteral(let elems):
-            return .unopenedArrayLiteral(try elems.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) })
-
-        case .subscriptAccess(let target, let index):
-            return .subscriptAccess(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                index: try substituteExpr(index, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .rangeExpr(let start, let end, let isInclusive):
-            return .rangeExpr(
-                start: try substituteExpr(start, map: map, selfType: selfType, ctx: ctx),
-                end: try substituteExpr(end, map: map, selfType: selfType, ctx: ctx),
-                isInclusive: isInclusive
-            )
-
-        case .rangeSlice(let target, let start, let end, let isInclusive):
-            return .rangeSlice(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                start: try start.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                end: try end.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                isInclusive: isInclusive
-            )
-
-        case .intrinsicCall(let name, let typeArgs, let args):
-            return .intrinsicCall(
-                name: name,
-                typeArgs: try typeArgs.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) },
-                args: try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
-            )
-
-        case .constructBuffer(let elems, let capacity):
-            return .constructBuffer(
-                elements: try elems.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                capacity: capacity
-            )
-
-        case .constructObjectDirect(let typeName, let fields):
-            return .constructObjectDirect(
-                typeName: typeName,
-                fields: try fields.map { LilaFieldInit(name: $0.name, expr: try substituteExpr($0.expr, map: map, selfType: selfType, ctx: ctx)) }
-            )
-
-        case .comptimeExpr(let inner):
-            return .comptimeExpr(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
-
-        case .compileError(let msg):
-            return .compileError(try substituteExpr(msg, map: map, selfType: selfType, ctx: ctx))
-
-        case .reflectCall(let method, let targetType, let args):
-            let subTarget = try targetType.map { try substituteType($0, map: map, selfType: selfType, ctx: ctx) }
-            let subArgs = try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) }
-            return .reflectCall(method: method, targetType: subTarget, args: subArgs)
-
-        case .take(let inner):
-            return .take(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
-
-        case .mutBorrow(let inner):
-            return .mutBorrow(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
-
-        case .allocPointer(let kind, let value):
-            return .allocPointer(kind: kind, value: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
-
-        case .optionalTake(let target, let unionType):
-            return .optionalTake(
-                target: try substituteExpr(target, map: map, selfType: selfType, ctx: ctx),
-                unionType: try substituteType(unionType, map: map, selfType: selfType, ctx: ctx)
-            )
-
-        case .convertPointer(let kind, let value):
-            return .convertPointer(kind: kind, expr: try substituteExpr(value, map: map, selfType: selfType, ctx: ctx))
-
-        case .invocation(let inner):
-            return .invocation(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx))
-
-        case .createInvocation(let fnName, let args, let movedVars):
-            return .createInvocation(
-                functionName: fnName,
-                args: try args.map { try substituteExpr($0, map: map, selfType: selfType, ctx: ctx) },
-                movedVars: movedVars
-            )
-
-        case .tryExpr(let inner, _):
-            return .tryExpr(try substituteExpr(inner, map: map, selfType: selfType, ctx: ctx), targetResultType: nil)
-
-        case .closureExpr(let ann, let captures, let params, let ret, let isSingle, let body):
-            let subParams = try substituteClosureParams(params, map: map, selfType: selfType, ctx: ctx)
-            let subRet = try substituteClosureReturnType(ret, map: map, selfType: selfType, ctx: ctx)
-            let subBody = try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
-            return .closureExpr(
-                annotations: ann,
-                captures: captures,
-                params: subParams,
-                returnType: subRet,
-                isSingleExprBody: isSingle,
-                body: subBody
-            )
-
-        case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
-            let subCaptures = try captures.map { c in
-                LilaLoweredCapture(
-                    name: c.name,
-                    type: try substituteType(c.type, map: map, selfType: selfType, ctx: ctx),
-                    initExpr: try substituteExpr(c.initExpr, map: map, selfType: selfType, ctx: ctx),
-                    isOwnedMove: c.isOwnedMove
-                )
-            }
-            let subParams = try substituteParams(params, map: map, selfType: selfType, ctx: ctx)
-            let subRet = try substituteType(ret, map: map, selfType: selfType, ctx: ctx)
-            let subBody = try substituteStmts(body, map: map, selfType: selfType, ctx: ctx)
-            return .loweredClosure(
-                name: name,
-                annotations: ann,
-                captures: subCaptures,
-                params: subParams,
-                returnType: subRet,
-                body: subBody
-            )
-        }
+        var rewriter = TypeSubstitutionRewriter(map: map, selfType: selfType, ctx: ctx)
+        return try rewriter.rewriteExpr(expr)
     }
 
     /// Expression that stands for a substituted compile-time parameter inside a monomorphized body.

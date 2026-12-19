@@ -7,60 +7,84 @@
 import Foundation
 
 extension LilaTypeChecker {
+    enum ControlFlowExitMode {
+        /// Function-level return/divergence: `break`/`continue` do not count and
+        /// `while true` without break diverges.
+        case functionReturn
+        /// Local branch exit: `break`/`continue` also always exit the branch.
+        case branchExit
+    }
+
+    static func statementsAlwaysExit(_ stmts: [LilaStmt], mode: ControlFlowExitMode) -> Bool {
+        stmts.contains { stmtAlwaysExits($0, mode: mode) }
+    }
+
+    static func stmtAlwaysExits(_ stmt: LilaStmt, mode: ControlFlowExitMode) -> Bool {
+        switch stmt {
+        case .returnStmt:
+            return true
+        case .breakStmt, .continueStmt:
+            return mode == .branchExit
+        case .ifElse(_, let thenBranch, let elseBranch, _):
+            guard let elseBranch else { return false }
+            return statementsAlwaysExit(thenBranch, mode: mode)
+                && statementsAlwaysExit(elseBranch, mode: mode)
+        case .matchStmt(_, let arms):
+            return !arms.isEmpty && arms.allSatisfy { statementsAlwaysExit($0.body, mode: mode) }
+        case .whileLoop(let cond, let body):
+            guard mode == .functionReturn else { return false }
+            return cond == .boolean(true) && !DefiniteReturnAudit.containsTopLevelLoopBreak(body)
+        case .block(let body), .comptimeBlock(let body):
+            return statementsAlwaysExit(body, mode: mode)
+        case .stmtWithWhere(let inner, _):
+            return stmtAlwaysExits(inner, mode: mode)
+        case .expr(let expr):
+            return exprAlwaysDiverges(expr)
+        case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
+             .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
+             .subscriptAssignment, .forLoop, .forRangeLoop, .forEachLoop,
+             .funcDecl, .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
+             .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+             .typespecDecl, .closureDecl:
+            return false
+        }
+    }
+
+    static func exprAlwaysDiverges(_ expr: LilaExpr) -> Bool {
+        switch expr {
+        case .compileError:
+            return true
+        case .intrinsicCall(let name, _, _) where name == "__trap":
+            return true
+        case .call(let name, _) where name == LilaStdlibNames.assertPanic:
+            return true
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .variable, .selfRef,
+             .unary, .binary, .call, .genericCall, .memberAccess,
+             .methodCall, .callValue, .functionRef, .qualifiedVariant,
+             .variantCandidates, .constructUnion, .arrayLiteral,
+             .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
+             .rangeSlice, .intrinsicCall, .constructBuffer,
+             .constructObjectDirect, .comptimeExpr, .reflectCall,
+             .take, .mutBorrow, .allocPointer, .convertPointer,
+             .invocation, .createInvocation, .tryExpr, .closureExpr,
+             .loweredClosure, .optionalTake:
+            return false
+        }
+    }
+
     enum DefiniteReturnAudit {
         static func definitelyReturns(_ stmts: [LilaStmt]) -> Bool {
-            stmts.contains { stmtDefinitelyReturns($0) }
+            statementsAlwaysExit(stmts, mode: .functionReturn)
         }
 
         static func stmtDefinitelyReturns(_ stmt: LilaStmt) -> Bool {
-            switch stmt {
-            case .returnStmt:
-                return true
-            case .ifElse(_, let thenBranch, let elseBranch, _):
-                guard let elseBranch else { return false }
-                return definitelyReturns(thenBranch) && definitelyReturns(elseBranch)
-            case .matchStmt(_, let arms):
-                return !arms.isEmpty && arms.allSatisfy { definitelyReturns($0.body) }
-            case .whileLoop(let cond, let body):
-                return cond == .boolean(true) && !containsTopLevelLoopBreak(body)
-            case .block(let body), .comptimeBlock(let body):
-                return definitelyReturns(body)
-            case .stmtWithWhere(let inner, _):
-                return stmtDefinitelyReturns(inner)
-            case .expr(let expr):
-                return exprDefinitelyDiverges(expr)
-            case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
-                 .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
-                 .subscriptAssignment, .forLoop, .forRangeLoop, .forEachLoop,
-                 .breakStmt, .continueStmt, .funcDecl, .structDecl, .unionDecl,
-                 .objectDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
-                 .genericAliasDecl, .typespecDecl, .closureDecl:
-                return false
-            }
+            stmtAlwaysExits(stmt, mode: .functionReturn)
         }
 
         static func exprDefinitelyDiverges(_ expr: LilaExpr) -> Bool {
-            switch expr {
-            case .compileError:
-                return true
-            case .intrinsicCall(let name, _, _) where name == "__trap":
-                return true
-            case .call(let name, _) where name == LilaStdlibNames.assertPanic:
-                return true
-            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
-                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-                 .numericConvert, .string, .boolean, .variable, .selfRef,
-                 .unary, .binary, .call, .genericCall, .memberAccess,
-                 .methodCall, .callValue, .functionRef, .qualifiedVariant,
-                 .variantCandidates, .constructUnion, .arrayLiteral,
-                 .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
-                 .rangeSlice, .intrinsicCall, .constructBuffer,
-                 .constructObjectDirect, .comptimeExpr, .reflectCall,
-                 .take, .mutBorrow, .allocPointer, .convertPointer,
-                 .invocation, .createInvocation, .tryExpr, .closureExpr,
-                 .loweredClosure, .optionalTake:
-                return false
-            }
+            exprAlwaysDiverges(expr)
         }
 
         static func containsTopLevelLoopBreak(_ stmts: [LilaStmt]) -> Bool {

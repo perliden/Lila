@@ -9,21 +9,7 @@ extension ModuleResolutionContext {
     /// Builtin union variant names belong to at most one synthetic union, so a
     /// name maps to a single candidate union.
     private func builtinUnionContainingVariant(_ name: String) -> String? {
-        switch name {
-        case "Ok", "Err":
-            return "Result"
-        case "Some", "None":
-            return "Optional"
-        case "Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer":
-            return "ReflectPointerAccess"
-        case "Pure", "NoneEffect", "Outside",
-             "IO", "IOConsole", "IOFileSystem", "IONetwork",
-             "Environment", "Time", "Random",
-             "Globals", "GlobalsRead", "GlobalsWrite":
-            return "ReflectSideEffect"
-        default:
-            return nil
-        }
+        BuiltinReflectUnionKind.unionContainingVariant(name)
     }
 
     private func appendBuiltinUnionVariantCandidates(for name: String, to unionNames: inout [String]) {
@@ -468,7 +454,8 @@ extension ModuleResolutionContext {
         _ name: String,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        localScopes: [LocalScope]
+        localScopes: [LocalScope],
+        ignoreAmbiguity: Bool = false
     ) throws -> [String]? {
         do {
             switch try LilaModuleSystem.lookupUnqualified(
@@ -487,8 +474,9 @@ extension ModuleResolutionContext {
             case .localBinding, .module, .declaration, .none:
                 return nil
             }
-        } catch LilaCompileError.ambiguousName {
-            return nil
+        } catch let LilaCompileError.ambiguousName(name, candidates) {
+            if ignoreAmbiguity { return nil }
+            throw LilaCompileError.ambiguousName(name: name, candidates: candidates)
         }
     }
 
@@ -537,7 +525,8 @@ extension ModuleResolutionContext {
                     variantName,
                     in: moduleID,
                     openScopeID: openScopeID,
-                    localScopes: localScopes
+                    localScopes: localScopes,
+                    ignoreAmbiguity: true
                 )
                 resTypeName = nil
             }

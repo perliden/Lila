@@ -61,6 +61,9 @@ public enum LilaIntrinsicTrap: Error, Sendable {
 
 /// Shared cross-backend implementations of standard library intrinsics.
 public enum LilaStdlibIntrinsics {
+    /// Serializes process-global environment and working-directory mutations against
+    /// reads and concurrent runtime thread execution.
+    private static let processStateLock = NSLock()
     // MARK: - String Intrinsics (Unicode Scalar Semantics)
 
     public static func strLen(_ s: String) -> Int64 {
@@ -398,12 +401,20 @@ public enum LilaStdlibIntrinsics {
             return ["invalid_utf8", path]
         }
         do {
-            let url = URL(fileURLWithPath: path)
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-            return ["ok", ""]
+            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+            do {
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } catch {
+                try? handle.close()
+                return classifyFsError(error)
+            }
+            do {
+                try handle.close()
+                return ["ok", ""]
+            } catch {
+                return classifyFsError(error)
+            }
         } catch {
             return classifyFsError(error)
         }
@@ -475,6 +486,8 @@ public enum LilaStdlibIntrinsics {
     }
 
     public static func envGet(_ name: String) -> [String] {
+        processStateLock.lock()
+        defer { processStateLock.unlock() }
         if let val = ProcessInfo.processInfo.environment[name] {
             return ["ok", val]
         }
@@ -483,19 +496,27 @@ public enum LilaStdlibIntrinsics {
 
     public static func envSet(_ name: String, _ value: String) -> Bool {
         guard isValidEnvironmentName(name) else { return false }
+        processStateLock.lock()
+        defer { processStateLock.unlock() }
         return setenv(name, value, 1) == 0
     }
 
     public static func envUnset(_ name: String) -> Bool {
         guard isValidEnvironmentName(name) else { return false }
+        processStateLock.lock()
+        defer { processStateLock.unlock() }
         return unsetenv(name) == 0
     }
 
     public static func envCwd() -> [String] {
-        ["ok", FileManager.default.currentDirectoryPath]
+        processStateLock.lock()
+        defer { processStateLock.unlock() }
+        return ["ok", FileManager.default.currentDirectoryPath]
     }
 
     public static func envSetCwd(_ path: String) -> [String] {
+        processStateLock.lock()
+        defer { processStateLock.unlock() }
         if FileManager.default.changeCurrentDirectoryPath(path) {
             return ["ok", ""]
         }

@@ -18,7 +18,6 @@ struct CaptureKey: Hashable {
 
 struct CaptureDescriptor {
     let key: CaptureKey
-    let irType: IRType
     let lilaType: LilaType
 }
 
@@ -26,7 +25,6 @@ enum CaptureAnalyzer {
     private struct VarEntry {
         let depth: Int
         let type: LilaType
-        let irType: IRType
         /// True when the binding belongs to the function passed to `CaptureAnalyzer.analyze`.
         /// Locals inside a nested function can share the same numeric depth as an outer local
         /// but must never be recorded in the root `capturedKeys` set.
@@ -55,7 +53,7 @@ enum CaptureAnalyzer {
             var initialScope: [String: VarEntry] = [:]
             let paramDepth = 1
             for p in params {
-                initialScope[p.name] = VarEntry(depth: paramDepth, type: p.type, irType: .any, isRootOwned: true)
+                initialScope[p.name] = VarEntry(depth: paramDepth, type: p.type, isRootOwned: true)
             }
             // Dummy bottom frame makes `scopes.count - 1` match `FunctionLowerer.scopeStack.count`
             // (1-based depth) so `CaptureKey.scopeDepth` aligns across both passes.
@@ -95,7 +93,7 @@ enum CaptureAnalyzer {
         private func collectPatternNames(_ pat: LilaPattern, depth: Int, into scope: inout [String: VarEntry]) {
             switch pat {
             case .binding(let n), .mutableBinding(let n), .identifier(let n):
-                scope[n] = VarEntry(depth: depth, type: .void, irType: .any, isRootOwned: nestingLevel == 0)
+                scope[n] = VarEntry(depth: depth, type: .void, isRootOwned: nestingLevel == 0)
             case .variant(_, _, let subs):
                 for sub in subs { collectPatternNames(sub, depth: depth, into: &scope) }
             case .wildcard, .intLiteral, .boolLiteral, .stringLiteral:
@@ -180,7 +178,7 @@ enum CaptureAnalyzer {
                  .varDecl(let name, let type, let value):
                 try walk(value)
                 let depth = scopes.count - 1
-                scopes[depth][name] = VarEntry(depth: depth, type: type, irType: .any, isRootOwned: nestingLevel == 0)
+                scopes[depth][name] = VarEntry(depth: depth, type: type, isRootOwned: nestingLevel == 0)
                 return false
             case .assignment(let name, let value):
                 recordIdent(name)
@@ -210,7 +208,7 @@ enum CaptureAnalyzer {
                 try walk(start)
                 try walk(end)
                 let depth = scopes.count
-                let seed = [varName: VarEntry(depth: depth, type: .int64, irType: .any, isRootOwned: nestingLevel == 0)]
+                let seed = [varName: VarEntry(depth: depth, type: .int64, isRootOwned: nestingLevel == 0)]
                 try withScope(seed) { _ = try $0.walkStatements(body) }
                 return false
             case .breakStmt, .continueStmt:
@@ -285,7 +283,6 @@ enum CaptureAnalyzer {
             scopes[outerDepth][name] = VarEntry(
                 depth: outerDepth,
                 type: .function(params: params.map(\.type), returnType: returnType),
-                irType: .function,
                 isRootOwned: nestingLevel == 0
             )
         }
@@ -302,7 +299,7 @@ enum CaptureAnalyzer {
             var paramScope: [String: VarEntry] = [:]
             paramScope.reserveCapacity(params.count)
             for p in params {
-                paramScope[p.name] = VarEntry(depth: functionDepth, type: p.type, irType: .any, isRootOwned: false)
+                paramScope[p.name] = VarEntry(depth: functionDepth, type: p.type, isRootOwned: false)
             }
             let savedFreeVars = freeVars
             let savedEnclosingDepth = enclosingFuncDepth
@@ -341,7 +338,7 @@ enum CaptureAnalyzer {
                         "missing capture metadata for '\(key.name)' at scope depth \(key.scopeDepth) (scope \(key.scopeID))"
                     )
                 }
-                return CaptureDescriptor(key: key, irType: info.irType, lilaType: info.type)
+                return CaptureDescriptor(key: key, lilaType: info.type)
             }
         }
     }

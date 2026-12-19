@@ -53,8 +53,11 @@ extension LilaTypeChecker {
             try validateLinkPointerContext(pointerType: target, pointee: targetPointee, ctx: ctx)
             try validateLinkPtrPointee(pointee: targetPointee, pointerType: target, ctx: ctx)
         }
-        if case .sync(isMutable: false) = targetKind {
-            throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
+        if targetKind.isSync,
+           !isSynchronizedObjectType(targetPointee, env: ctx.program.env) && ctx.callable.activeTypeParams[targetPointee.descriptionName] == nil {
+            throw LilaCompileError.pointerError(
+                "'\(targetKind.modifierDescription)' pointee must be a 'synchronized object', found '\(targetPointee.descriptionName)'"
+            )
         }
     }
 
@@ -386,15 +389,17 @@ extension LilaTypeChecker {
         case (.multiple(isMutable: false), .multiple(isMutable: false)):
             return (loweredValue, target, nil)
 
-        case (.sync(isMutable: true), .sync(isMutable: true)):
+        case (.sync(isMutable: true), .sync(isMutable: true)),
+             (.sync(isMutable: false), .sync(isMutable: false)),
+             (.sync(isMutable: true), .sync(isMutable: false)):
             return (loweredValue, target, nil)
+
+        case (.sync(isMutable: false), .sync(isMutable: true)):
+            throw DiagnosticBuilder.cannotUpgradeSyncConstPtr(from: inferredType, to: target)
 
         case (.local, _),
              (.single, .local), (.multiple, .local),
              (.sync(isMutable: false), .local), (.sync(isMutable: true), .local),
-             (.sync(isMutable: false), .sync(isMutable: false)),
-             (.sync(isMutable: false), .sync(isMutable: true)),
-             (.sync(isMutable: true), .sync(isMutable: false)),
              (.sync(isMutable: false), .multiple(isMutable: false)),
              (.sync(isMutable: false), .multiple(isMutable: true)),
              (.sync(isMutable: true), .multiple(isMutable: false)),
@@ -531,15 +536,12 @@ extension LilaTypeChecker {
                 }
                 return (loweredValue, inferredType, nil)
 
-            case .multiple(isMutable: false), .sync(isMutable: true):
+            case .multiple(isMutable: false), .sync:
                 return (loweredValue, inferredType, nil)
 
             case .multiple(isMutable: true):
                 try validateLinkPointerContext(pointerType: inferredType, pointee: srcPointee, ctx: ctx)
                 return (loweredValue, inferredType, nil)
-
-            case .sync(isMutable: false):
-                throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported")
             }
         }
 
@@ -682,10 +684,10 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> LilaType? {
         let base = unwrapPointerPointee(type)
-        if let st = try lookupCheckedStructReadOnly(for: base, ctx: ctx) {
+        if let st = lookupCheckedStructReadOnly(for: base, ctx: ctx) {
             return st.fields.first(where: { $0.name == fieldName })?.type
         }
-        if let obj = try lookupCheckedObjectReadOnly(for: base, ctx: ctx) {
+        if let obj = lookupCheckedObjectReadOnly(for: base, ctx: ctx) {
             return obj.fields.first(where: { $0.name == fieldName })?.type
         }
         return nil
@@ -1079,13 +1081,14 @@ extension LilaTypeChecker {
             if src.paramName == "self" {
                 if let recv = targetExpr, pathTraversesMultipleMutOrLocalMultiple(recv, ctx: ctx) {
                     throw LilaCompileError.pointerError(
-                        "cannot derive a borrowed view through 'sync mut ptr'"
+                        "cannot derive a borrowed view through a 'sync' pointer"
                     )
                 }
             } else if let idx = params.firstIndex(where: { $0.name == src.paramName }), idx < args.count {
                 if pathTraversesMultipleMutOrLocalMultiple(args[idx].expr, ctx: ctx) {
+                    let kindDesc = params[idx].type.pointerKind?.modifierDescription ?? "sync pointer"
                     throw LilaCompileError.pointerError(
-                        "cannot derive a borrowed view through 'sync mut ptr' parameter '\(src.paramName)'"
+                        "cannot derive a borrowed view through '\(kindDesc)' parameter '\(src.paramName)'"
                     )
                 }
             }
@@ -1132,53 +1135,7 @@ extension LilaTypeChecker {
     // MARK: - Control Flow Helpers
 
     static func branchAlwaysExits(_ stmts: [LilaStmt]) -> Bool {
-        stmts.contains { stmtAlwaysExits($0) }
+        statementsAlwaysExit(stmts, mode: .branchExit)
     }
 
-    private static func stmtAlwaysExits(_ stmt: LilaStmt) -> Bool {
-        switch stmt {
-        case .returnStmt, .breakStmt, .continueStmt:
-            return true
-        case .block(let body):
-            return branchAlwaysExits(body)
-        case .ifElse(_, let thenB, let elseB, _):
-            guard let elseB = elseB else { return false }
-            return branchAlwaysExits(thenB) && branchAlwaysExits(elseB)
-        case .matchStmt(_, let arms):
-            return !arms.isEmpty && arms.allSatisfy { branchAlwaysExits($0.body) }
-        case .comptimeBlock(let body):
-            return branchAlwaysExits(body)
-        case .stmtWithWhere(let inner, _):
-            return stmtAlwaysExits(inner)
-        case .expr(let expr):
-            switch expr {
-            case .compileError:
-                return true
-            case .intrinsicCall(let name, _, _) where name == "__trap":
-                return true
-            case .call(let name, _) where name == LilaStdlibNames.assertPanic:
-                return true
-            case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
-                 .uint8, .uint16, .uint32, .uint64, .float32, .float64,
-                 .numericConvert, .string, .boolean, .variable, .selfRef,
-                 .unary, .binary, .call, .genericCall, .memberAccess,
-                 .methodCall, .callValue, .functionRef, .qualifiedVariant,
-                 .variantCandidates, .constructUnion, .arrayLiteral,
-                 .unopenedArrayLiteral, .subscriptAccess, .rangeExpr,
-                 .rangeSlice, .intrinsicCall, .constructBuffer,
-                 .constructObjectDirect, .comptimeExpr, .reflectCall,
-                 .take, .mutBorrow, .allocPointer, .convertPointer,
-                 .invocation, .createInvocation, .tryExpr, .closureExpr,
-                 .loweredClosure, .optionalTake:
-                return false
-            }
-        case .strictnessDirective, .documented, .moduleHeader, .moduleDecl,
-             .openDecl, .letDecl, .varDecl, .assignment, .memberAssignment,
-             .subscriptAssignment, .whileLoop, .forLoop, .forRangeLoop,
-             .forEachLoop, .funcDecl, .structDecl, .unionDecl, .objectDecl,
-             .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-             .typespecDecl, .closureDecl:
-            return false
-        }
-    }
 }

@@ -179,7 +179,7 @@ public enum LilaCompileError: Error, Equatable, Sendable, CustomStringConvertibl
     // Closures
     case closureError(String)
 
-    // Pure-Read Condition Restrictions (Level 1)
+    // Pure-Read Condition Restrictions
     case pureReadConditionViolation(String)
 
     // Definite Return Analysis
@@ -536,8 +536,16 @@ public enum DiagnosticBuilder {
         )
     }
 
-    public static func cannotDeriveViewThroughSyncMutPtr(method: String) -> LilaCompileError {
-        .pointerError("cannot derive a borrowed view via '\(method)' through 'sync mut ptr'")
+    public static func cannotDeriveViewThroughSyncPtr(method: String) -> LilaCompileError {
+        .pointerError("cannot derive a borrowed view via '\(method)' through a 'sync' pointer")
+    }
+
+    public static func cannotCallMutatingMethodOnSyncConstPtr(method: String, receiverType: LilaType) -> LilaCompileError {
+        .pointerError("Cannot call mutating method '\(method)' on read-only '\(receiverType.descriptionName)'.")
+    }
+
+    public static func cannotUpgradeSyncConstPtr(from: LilaType, to: LilaType) -> LilaCompileError {
+        .pointerError("Cannot convert read-only '\(from.descriptionName)' to '\(to.descriptionName)'.")
     }
 
     public static func cannotMutateWhileIterating(method: String, isMutating: Bool) -> LilaCompileError {
@@ -570,12 +578,19 @@ public enum DiagnosticBuilder {
         .pureReadConditionViolation("cannot perform \(operation) (requires '@sideEffects(\(required))') inside \(context); \(fixHint)")
     }
 
-    public static func pureReadConditionSyncMutPtrArg(typeName: String, syncHit: String, context: String, fixHint: String) -> LilaCompileError {
-        .pureReadConditionViolation("cannot pass '\(typeName)' (containing '\(syncHit)') as an argument inside \(context) because the callee may mutate the shared monitor; call a non-mutating method directly or \(fixHint)")
+    public static func pureReadConditionSyncMethodCall(methodName: String, receiverType: LilaType, context: String) -> LilaCompileError {
+        .pureReadConditionViolation("Cannot call method '\(methodName)' on '\(receiverType.descriptionName)' inside \(context); snapshot the value in a 'let' binding before the condition.")
     }
 
-    public static func pureReadConditionContainerCallback(containerType: String, methodName: String, context: String, fixHint: String) -> LilaCompileError {
-        .pureReadConditionViolation("cannot call higher-order method '\(methodName)' on '\(containerType)' containing 'sync mut ptr' inside \(context) because the callback may mutate the shared monitor; \(fixHint)")
+    public static func pureReadConditionSyncPtrArg(typeName: String, syncHit: String, context: String) -> LilaCompileError {
+        if typeName == syncHit {
+            return .pureReadConditionViolation("Cannot pass '\(syncHit)' as an argument inside \(context); evaluate the helper and snapshot its result in a 'let' binding before the condition.")
+        }
+        return .pureReadConditionViolation("Cannot pass '\(typeName)' (containing '\(syncHit)') as an argument inside \(context); evaluate the helper and snapshot its result in a 'let' binding before the condition.")
+    }
+
+    public static func pureReadConditionContainerCallback(containerType: String, syncHit: String, methodName: String, context: String, fixHint: String) -> LilaCompileError {
+        .pureReadConditionViolation("cannot call higher-order method '\(methodName)' on '\(containerType)' containing '\(syncHit)' inside \(context); \(fixHint)")
     }
 
     public static func unexpectedMutInVariant(union: String, variant: String) -> LilaCompileError {

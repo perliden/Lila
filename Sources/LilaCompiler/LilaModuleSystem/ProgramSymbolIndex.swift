@@ -11,24 +11,15 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
     public let visibilityByCanonical: [String: DeclVisibilityInfo]
     public let spansByCanonical: [String: SourceSpan]
     public let modulesByCanonicalPrefix: [String: ModuleID]
-    public let modulePathsByID: [ModuleID: [String]]
-    public let stdlibCanonicalNames: Set<String>
-    public let canonicalAliasTargets: [String: String]
 
-    public init(
-        tree: LilaModuleTree,
-        stdlibCanonicalNames: Set<String> = [],
-        canonicalAliasTargets: [String: String] = [:]
-    ) {
+    public init(tree: LilaModuleTree) {
         var decls: [String: ModuleDeclEntry] = [:]
         var modByPrefix: [String: ModuleID] = [:]
-        var pathsByID: [ModuleID: [String]] = [:]
 
         for node in tree.nodes {
             if !node.canonicalPrefix.isEmpty {
                 modByPrefix[node.canonicalPrefix] = node.id
             }
-            pathsByID[node.id] = node.path
             // `reexportedDecls` only re-aliases entries already owned by their source modules,
             // so primary and fileprivate tables are the complete set of canonical declarations.
             for (_, entry) in node.declarations {
@@ -45,12 +36,9 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
         self.visibilityByCanonical = tree.declVisibilityMap
         self.spansByCanonical = tree.declSpans
         self.modulesByCanonicalPrefix = modByPrefix
-        self.modulePathsByID = pathsByID
-        self.stdlibCanonicalNames = stdlibCanonicalNames
-        self.canonicalAliasTargets = canonicalAliasTargets
     }
 
-    public func declaration(forCanonical name: String) -> ModuleDeclEntry? {
+    func declaration(forCanonical name: String) -> ModuleDeclEntry? {
         declarationsByCanonical[name]
     }
 
@@ -62,24 +50,12 @@ public struct ProgramSymbolIndex: Equatable, Sendable {
         spansByCanonical[name]
     }
 
-    public func ownerModule(forCanonical name: String) -> ModuleID? {
-        visibilityByCanonical[name]?.ownerModule
-    }
-
-    public func sourceName(forCanonical name: String) -> String? {
+    func sourceName(forCanonical name: String) -> String? {
         visibilityByCanonical[name]?.sourceName
     }
 
     public func moduleID(forCanonicalPrefix prefix: String) -> ModuleID? {
         modulesByCanonicalPrefix[prefix]
-    }
-
-    public func isStdlib(_ canonicalName: String) -> Bool {
-        stdlibCanonicalNames.contains(canonicalName)
-    }
-
-    public func resolveAliasTarget(_ canonicalName: String) -> String {
-        canonicalAliasTargets[canonicalName] ?? canonicalName
     }
 
     public func allPublicOrPrivateVisibilityEntries() -> [(canonicalName: String, info: DeclVisibilityInfo)] {

@@ -176,6 +176,7 @@ extension LilaTypeChecker {
         case singleMutPtr
         case multipleConstPtr
         case linkPtr(isReadOnly: Bool)
+        case syncConstPtr
         case syncMutPtr
         case view
         case mut
@@ -191,7 +192,7 @@ extension LilaTypeChecker {
         case exclusiveBorrow
         /// Persistent ownership transfer (`take single (const | mut) ptr` or `take Optional<single ptr>`).
         case ownedTransfer(isMutable: Bool)
-        /// Persistent shared handle (`multiple const ptr`, `sync mut ptr`).
+        /// Persistent shared handle (`multiple const ptr`, `sync (const | mut) ptr`).
         case persistentShared(isMutable: Bool)
 
         var isBorrow: Bool {
@@ -273,6 +274,7 @@ extension LilaTypeChecker {
         case localMutableView
         case multipleConstPtr
         case linkPtr
+        case syncConstPtr
         case syncMutPtr
         case takeSingleConstPtr
         case takeSingleMutPtr
@@ -284,7 +286,7 @@ extension LilaTypeChecker {
             switch self {
             case .view: return .sharedBorrow(isExplicitLocal: true)
             case .mut, .localMutableView: return .exclusiveBorrow
-            case .multipleConstPtr, .syncMutPtr: return .persistentShared(isMutable: false)
+            case .multipleConstPtr, .syncConstPtr, .syncMutPtr: return .persistentShared(isMutable: false)
             case .linkPtr: return .valueCopy
             case .takeSingleConstPtr, .takeOptionalSinglePtr: return .ownedTransfer(isMutable: false)
             case .takeSingleMutPtr: return .ownedTransfer(isMutable: true)
@@ -297,7 +299,7 @@ extension LilaTypeChecker {
             switch self {
             case .mut: return .mut
             case .takeSingleConstPtr, .takeSingleMutPtr, .takeOptionalSinglePtr: return .take
-            case .view, .localMutableView, .multipleConstPtr, .linkPtr, .syncMutPtr, .borrowed, .byValue: return .none
+            case .view, .localMutableView, .multipleConstPtr, .linkPtr, .syncConstPtr, .syncMutPtr, .borrowed, .byValue: return .none
             }
         }
 
@@ -311,6 +313,7 @@ extension LilaTypeChecker {
             case .mut: return { .pointer(.local(isMutable: true), $0) }
             case .multipleConstPtr: return { .pointer(.multiple(isMutable: false), $0) }
             case .linkPtr: return { .pointer(.multiple(isMutable: true), $0) }
+            case .syncConstPtr: return { .pointer(.sync(isMutable: false), $0) }
             case .syncMutPtr: return { .pointer(.sync(isMutable: true), $0) }
             case .takeSingleConstPtr: return { .pointer(.single(isMutable: false), $0) }
             case .takeSingleMutPtr: return { .pointer(.single(isMutable: true), $0) }
@@ -384,17 +387,12 @@ extension LilaTypeChecker {
                         info = .activeTypeParam
                     } else {
                         guard visited.insert(current).inserted else { continue }
-                        switch source {
-                        case .env(let env):
-                            info = LilaTypeChecker.resolveNominalInfo(
-                                current,
-                                env: env,
-                                activeTypeParams: activeTypeParams,
-                                includeFields: includeFields
-                            )
-                        case .reflect(let reflect):
-                            info = reflect.resolveNominalInfo(current, includeFields: includeFields)
-                        }
+                        info = LilaTypeChecker.resolveNominalInfo(
+                            current,
+                            source: source,
+                            activeTypeParams: activeTypeParams,
+                            includeFields: includeFields
+                        )
                     }
                 case .int8, .int16, .int32, .int64,
                      .uint8, .uint16, .uint32, .uint64,
@@ -420,60 +418,247 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func nominalInfo(
-        kind: NominalKind,
-        name: String,
-        isLocal: Bool = false,
-        isIsolated: Bool = false,
-        isSynchronized: Bool = false,
-        hasDeinit: Bool = false,
-        fieldTypes: [LilaType]
-    ) -> ResolvedNominalInfo {
-        .nominal(
-            flags: NominalTypeFlags(
-                kind: kind,
-                name: name,
-                isLocal: isLocal,
-                isIsolated: isIsolated,
-                isSynchronized: isSynchronized,
-                hasDeinit: hasDeinit
-            ),
-            fieldTypes: fieldTypes
+    /// Which side-bearing `LilaType` forms a predicate walker descends into.
+    ///
+    /// Every `NominalCycleWalker` walker still handles `.pointer` kinds and
+    /// `.custom`/`.generic` nominal resolution itself; this policy centralizes the
+    /// remaining composite forms whose children were previously skipped ad hoc.
+    struct CompositeChildPolicy {
+        let descendsFunctionSignatures: Bool
+        let descendsInvocationResults: Bool
+        let descendsThreadHandleResults: Bool
+        let descendsAssociatedBases: Bool
+        let descendsLocalComposites: Bool
+
+        /// Structural containment: every embedded type expression participates,
+        /// including function signatures, result payloads, associated bases, and
+        /// `local ...` wrappers.
+        static let full = CompositeChildPolicy(
+            descendsFunctionSignatures: true,
+            descendsInvocationResults: true,
+            descendsThreadHandleResults: true,
+            descendsAssociatedBases: true,
+            descendsLocalComposites: true
+        )
+
+        /// Resource/ownership payloads: result payloads, associated bases, and
+        /// `local ...` wrappers participate, while function signatures are treated
+        /// as metadata (a function value does not own its parameter/return types).
+        static let payload = CompositeChildPolicy(
+            descendsFunctionSignatures: false,
+            descendsInvocationResults: true,
+            descendsThreadHandleResults: true,
+            descendsAssociatedBases: true,
+            descendsLocalComposites: true
+        )
+
+        /// Value shape (copyability/pointer-freeness): only stored value structure
+        /// and `local ...` wrappers participate; function signatures and associated
+        /// projections do not change the value's own shape.
+        static let value = CompositeChildPolicy(
+            descendsFunctionSignatures: false,
+            descendsInvocationResults: false,
+            descendsThreadHandleResults: false,
+            descendsAssociatedBases: false,
+            descendsLocalComposites: true
+        )
+
+        /// Capability walkers classify boundary forms explicitly; only buffer
+        /// elements are enumerated through the shared helper.
+        static let noBoundary = CompositeChildPolicy(
+            descendsFunctionSignatures: false,
+            descendsInvocationResults: false,
+            descendsThreadHandleResults: false,
+            descendsAssociatedBases: false,
+            descendsLocalComposites: false
         )
     }
 
-    private static func objectNominalInfo(
-        name: String,
-        obj: CheckedObjectDef,
-        fieldTypes: [LilaType]
-    ) -> ResolvedNominalInfo {
-        nominalInfo(
+    static func forEachCompositeChild(
+        of type: LilaType,
+        policy: CompositeChildPolicy,
+        _ body: (LilaType) -> Void
+    ) {
+        switch type {
+        case .buffer(let elem):
+            body(elem)
+        case .localComposite(let inner):
+            if policy.descendsLocalComposites { body(inner) }
+        case .function(let params, let returnType, _, _):
+            guard policy.descendsFunctionSignatures else { return }
+            for param in params { body(param) }
+            body(returnType)
+        case .invocation(let returnType, _, _):
+            if policy.descendsInvocationResults { body(returnType) }
+        case .threadHandle(let returnType):
+            if policy.descendsThreadHandleResults { body(returnType) }
+        case .associated(let base, _):
+            if policy.descendsAssociatedBases { body(base) }
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .custom, .generic, .pointer, .constant,
+             .reflectDescriptor, .inferred:
+            break
+        }
+    }
+
+    static func compositeChildren(
+        of type: LilaType,
+        policy: CompositeChildPolicy
+    ) -> [LilaType] {
+        var children: [LilaType] = []
+        forEachCompositeChild(of: type, policy: policy) { children.append($0) }
+        return children
+    }
+
+    private struct NominalDeclDescriptor {
+        let kind: NominalKind
+        let name: String
+        let isLocal: Bool
+        let isIsolated: Bool
+        let isSynchronized: Bool
+        let hasDeinit: Bool
+        let typeParams: [LilaTypeParam]
+        let fieldTypes: [LilaType]
+    }
+
+    private struct NominalLookupTables {
+        let alias: (String) -> LilaType?
+        let newtype: (String) -> (immediate: LilaType, base: LilaType)?
+        let object: (String) -> NominalDeclDescriptor?
+        let structure: (String) -> NominalDeclDescriptor?
+        let union: (String) -> NominalDeclDescriptor?
+        let instantiatedObject: (String) -> NominalDeclDescriptor?
+        let instantiatedStruct: (String) -> NominalDeclDescriptor?
+        let instantiatedUnion: (String) -> NominalDeclDescriptor?
+    }
+
+    private static func objectDescriptor(_ obj: CheckedObjectDef) -> NominalDeclDescriptor {
+        NominalDeclDescriptor(
             kind: .object,
-            name: name,
+            name: obj.name,
             isLocal: obj.isLocal,
             isIsolated: obj.isIsolated,
             isSynchronized: obj.isSynchronized,
             hasDeinit: obj.deinitDecl != nil,
-            fieldTypes: fieldTypes
+            typeParams: obj.typeParams,
+            fieldTypes: obj.fields.map(\.type)
         )
     }
 
-    private static func structNominalInfo(
+    private static func structDescriptor(_ st: CheckedStructDef) -> NominalDeclDescriptor {
+        NominalDeclDescriptor(
+            kind: .struct,
+            name: st.name,
+            isLocal: st.isLocal,
+            isIsolated: false,
+            isSynchronized: false,
+            hasDeinit: st.deinitBody != nil,
+            typeParams: st.typeParams,
+            fieldTypes: st.fields.map(\.type)
+        )
+    }
+
+    private static func unionDescriptor(_ u: CheckedUnionDef) -> NominalDeclDescriptor {
+        NominalDeclDescriptor(
+            kind: .union,
+            name: u.name,
+            isLocal: false,
+            isIsolated: false,
+            isSynchronized: false,
+            hasDeinit: false,
+            typeParams: u.typeParams,
+            fieldTypes: u.variants.flatMap { $0.fields.map(\.type) }
+        )
+    }
+
+    private static func reflectObjectDescriptor(_ obj: ReflectObjectMeta) -> NominalDeclDescriptor {
+        NominalDeclDescriptor(
+            kind: .object,
+            name: obj.name,
+            isLocal: obj.isLocal,
+            isIsolated: obj.isIsolated,
+            isSynchronized: obj.isSynchronized,
+            hasDeinit: obj.hasDeinit,
+            typeParams: obj.typeParams,
+            fieldTypes: obj.fields.map(\.type)
+        )
+    }
+
+    private static func reflectStructDescriptor(_ st: ReflectStructMeta) -> NominalDeclDescriptor {
+        NominalDeclDescriptor(
+            kind: .struct,
+            name: st.name,
+            isLocal: st.isLocal,
+            isIsolated: false,
+            isSynchronized: false,
+            hasDeinit: st.hasDeinit,
+            typeParams: st.typeParams,
+            fieldTypes: st.fields.map(\.type)
+        )
+    }
+
+    private static func reflectUnionDescriptor(_ u: ReflectUnionMeta) -> NominalDeclDescriptor {
+        NominalDeclDescriptor(
+            kind: .union,
+            name: u.name,
+            isLocal: false,
+            isIsolated: false,
+            isSynchronized: false,
+            hasDeinit: false,
+            typeParams: u.typeParams,
+            fieldTypes: u.variants.flatMap { $0.fields.map(\.type) }
+        )
+    }
+
+    private static func nominalLookupTables(for source: NominalLookupSource) -> NominalLookupTables {
+        switch source {
+        case .env(let env):
+            return NominalLookupTables(
+                alias: { env.lookupTypeAlias($0) },
+                newtype: { name in
+                    env.lookupNewtype(name).map { ($0.immediateUnderlying, $0.baseRuntimeType) }
+                },
+                object: { name in env.lookupObject(name).map(objectDescriptor) },
+                structure: { name in env.lookupStruct(name).map(structDescriptor) },
+                union: { name in env.lookupUnion(name).map(unionDescriptor) },
+                instantiatedObject: { name in env.instantiatedObjects[name].map(objectDescriptor) },
+                instantiatedStruct: { name in env.instantiatedStructs[name].map(structDescriptor) },
+                instantiatedUnion: { name in env.instantiatedUnions[name].map(unionDescriptor) }
+            )
+        case .reflect(let metadata):
+            return NominalLookupTables(
+                alias: { metadata.typeAliases[$0] },
+                newtype: { name in
+                    metadata.newtypes[name].map { ($0.immediateUnderlying, $0.baseRuntimeType) }
+                },
+                object: { name in metadata.objects[name].map(reflectObjectDescriptor) },
+                structure: { name in metadata.structs[name].map(reflectStructDescriptor) },
+                union: { name in metadata.unions[name].map(reflectUnionDescriptor) },
+                instantiatedObject: { name in metadata.objects[name].map(reflectObjectDescriptor) },
+                instantiatedStruct: { name in metadata.structs[name].map(reflectStructDescriptor) },
+                instantiatedUnion: { name in metadata.unions[name].map(reflectUnionDescriptor) }
+            )
+        }
+    }
+
+    private static func nominalInfo(
+        from decl: NominalDeclDescriptor,
         name: String,
-        st: CheckedStructDef,
         fieldTypes: [LilaType]
     ) -> ResolvedNominalInfo {
-        nominalInfo(
-            kind: .struct,
-            name: name,
-            isLocal: st.isLocal,
-            hasDeinit: st.deinitBody != nil,
+        .nominal(
+            flags: NominalTypeFlags(
+                kind: decl.kind,
+                name: name,
+                isLocal: decl.isLocal,
+                isIsolated: decl.isIsolated,
+                isSynchronized: decl.isSynchronized,
+                hasDeinit: decl.hasDeinit
+            ),
             fieldTypes: fieldTypes
         )
-    }
-
-    private static func unionNominalInfo(name: String, fieldTypes: [LilaType]) -> ResolvedNominalInfo {
-        nominalInfo(kind: .union, name: name, fieldTypes: fieldTypes)
     }
 
     private static func substitutedFieldTypes(
@@ -494,11 +679,111 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         includeFields: Bool = true
     ) -> ResolvedNominalInfo? {
+        resolveNominalInfo(
+            type,
+            source: .env(env),
+            activeTypeParams: activeTypeParams,
+            includeFields: includeFields
+        )
+    }
+
+    static func resolveNominalInfo(
+        _ type: LilaType,
+        source: NominalLookupSource,
+        activeTypeParams: [String: LilaTypespecExpr?] = [:],
+        includeFields: Bool = true
+    ) -> ResolvedNominalInfo? {
+        let tables = nominalLookupTables(for: source)
         switch type {
         case .custom(let name):
-            return resolveCustomNominalInfo(name: name, env: env, activeTypeParams: activeTypeParams, includeFields: includeFields)
+            if activeTypeParams[name] != nil {
+                return .activeTypeParam
+            }
+            if let aliasT = tables.alias(name) {
+                return .alias(aliasT)
+            }
+            if let nt = tables.newtype(name) {
+                return .newtype(immediateUnderlying: nt.immediate, baseRuntimeType: nt.base)
+            }
+            if let obj = tables.object(name) {
+                return nominalInfo(
+                    from: obj,
+                    name: name,
+                    fieldTypes: includeFields ? obj.fieldTypes : []
+                )
+            }
+            if let st = tables.structure(name) {
+                return nominalInfo(
+                    from: st,
+                    name: name,
+                    fieldTypes: includeFields ? st.fieldTypes : []
+                )
+            }
+            if let u = tables.union(name) {
+                return nominalInfo(
+                    from: u,
+                    name: name,
+                    fieldTypes: includeFields ? u.fieldTypes : []
+                )
+            }
+            return nil
+
         case .generic(let baseName, let args):
-            return resolveGenericNominalInfo(type, baseName: baseName, args: args, env: env, includeFields: includeFields)
+            let selfType = type
+            if let obj = tables.object(baseName) {
+                let fields = substitutedFieldTypes(
+                    obj.fieldTypes,
+                    typeParams: obj.typeParams,
+                    args: args,
+                    selfType: selfType,
+                    includeFields: includeFields
+                )
+                return nominalInfo(from: obj, name: baseName, fieldTypes: fields)
+            }
+            if let st = tables.structure(baseName) {
+                let fields = substitutedFieldTypes(
+                    st.fieldTypes,
+                    typeParams: st.typeParams,
+                    args: args,
+                    selfType: selfType,
+                    includeFields: includeFields
+                )
+                return nominalInfo(from: st, name: baseName, fieldTypes: fields)
+            }
+            if let u = tables.union(baseName) {
+                let fields = substitutedFieldTypes(
+                    u.fieldTypes,
+                    typeParams: u.typeParams,
+                    args: args,
+                    selfType: selfType,
+                    includeFields: includeFields
+                )
+                return nominalInfo(from: u, name: baseName, fieldTypes: fields)
+            }
+            let mangled = mangleType(type)
+            if let obj = tables.instantiatedObject(mangled) {
+                return nominalInfo(
+                    from: obj,
+                    name: baseName,
+                    fieldTypes: includeFields ? obj.fieldTypes : []
+                )
+            }
+            if let st = tables.instantiatedStruct(mangled) {
+                return nominalInfo(
+                    from: st,
+                    name: baseName,
+                    fieldTypes: includeFields ? st.fieldTypes : []
+                )
+            }
+            if let u = tables.instantiatedUnion(mangled) {
+                return nominalInfo(
+                    from: u,
+                    name: baseName,
+                    fieldTypes: includeFields ? u.fieldTypes : []
+                )
+            }
+            return nil
+
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void,
@@ -507,103 +792,6 @@ extension LilaTypeChecker {
              .localComposite, .inferred:
             return nil
         }
-    }
-
-    private static func resolveCustomNominalInfo(
-        name: String,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?],
-        includeFields: Bool
-    ) -> ResolvedNominalInfo? {
-        if activeTypeParams[name] != nil {
-            return .activeTypeParam
-        }
-        if let aliasT = env.lookupTypeAlias(name) {
-            return .alias(aliasT)
-        }
-        if let nt = env.lookupNewtype(name) {
-            return .newtype(immediateUnderlying: nt.immediateUnderlying, baseRuntimeType: nt.baseRuntimeType)
-        }
-        // `lookupObject`/`lookupStruct`/`lookupUnion` already prefer `instantiated*` entries.
-        if let obj = env.lookupObject(name) {
-            return objectNominalInfo(
-                name: name,
-                obj: obj,
-                fieldTypes: includeFields ? obj.fields.map(\.type) : []
-            )
-        }
-        if let st = env.lookupStruct(name) {
-            return structNominalInfo(
-                name: name,
-                st: st,
-                fieldTypes: includeFields ? st.fields.map(\.type) : []
-            )
-        }
-        if let u = env.lookupUnion(name) {
-            let fields = includeFields ? u.variants.flatMap { $0.fields.map(\.type) } : []
-            return unionNominalInfo(name: name, fieldTypes: fields)
-        }
-        return nil
-    }
-
-    private static func resolveGenericNominalInfo(
-        _ type: LilaType,
-        baseName: String,
-        args: [LilaType],
-        env: LilaTypeEnv,
-        includeFields: Bool
-    ) -> ResolvedNominalInfo? {
-        if let obj = env.lookupObject(baseName) {
-            let fields = substitutedFieldTypes(
-                obj.fields.map(\.type),
-                typeParams: obj.typeParams,
-                args: args,
-                selfType: type,
-                includeFields: includeFields
-            )
-            return objectNominalInfo(name: baseName, obj: obj, fieldTypes: fields)
-        }
-        if let st = env.lookupStruct(baseName) {
-            let fields = substitutedFieldTypes(
-                st.fields.map(\.type),
-                typeParams: st.typeParams,
-                args: args,
-                selfType: type,
-                includeFields: includeFields
-            )
-            return structNominalInfo(name: baseName, st: st, fieldTypes: fields)
-        }
-        if let u = env.lookupUnion(baseName) {
-            let variantFields = u.variants.flatMap { $0.fields.map(\.type) }
-            let fields = substitutedFieldTypes(
-                variantFields,
-                typeParams: u.typeParams,
-                args: args,
-                selfType: type,
-                includeFields: includeFields
-            )
-            return unionNominalInfo(name: baseName, fieldTypes: fields)
-        }
-        let mangled = mangleType(type)
-        if let obj = env.instantiatedObjects[mangled] {
-            return objectNominalInfo(
-                name: baseName,
-                obj: obj,
-                fieldTypes: includeFields ? obj.fields.map(\.type) : []
-            )
-        }
-        if let st = env.instantiatedStructs[mangled] {
-            return structNominalInfo(
-                name: baseName,
-                st: st,
-                fieldTypes: includeFields ? st.fields.map(\.type) : []
-            )
-        }
-        if let u = env.instantiatedUnions[mangled] {
-            let fields = includeFields ? u.variants.flatMap { $0.fields.map(\.type) } : []
-            return unionNominalInfo(name: baseName, fieldTypes: fields)
-        }
-        return nil
     }
 
     /// Follows aliases (and, when requested, unwraps `local ...` markers) to the flags of the
@@ -700,6 +888,7 @@ extension LilaTypeChecker {
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
         localTypeParams: Set<String> = []
     ) -> Bool {
+        let childPolicy = CompositeChildPolicy.full
         var walker = NominalCycleWalker(source: source, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -707,8 +896,6 @@ extension LilaTypeChecker {
                 return kind.isLocal ? .stop(true) : .descend([pointee])
             case .localComposite:
                 return .stop(true)
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 if case .custom(let name) = current, localTypeParams.contains(name) {
                     return .stop(true)
@@ -729,9 +916,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .function, .invocation, .threadHandle,
-                 .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .function, .invocation, .threadHandle,
+                 .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
@@ -748,6 +935,7 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> Bool {
+        let childPolicy = CompositeChildPolicy.full
         var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -756,10 +944,6 @@ extension LilaTypeChecker {
                     return kind.isMutable ? .stop(true) : .skip
                 }
                 return .skip
-            case .localComposite(let inner):
-                return .descend([inner])
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 let nonConstArgs = nonConstantGenericArgs(of: current)
                 switch info {
@@ -777,9 +961,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .function, .invocation, .threadHandle,
-                 .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
@@ -796,6 +980,7 @@ extension LilaTypeChecker {
     /// `Invocation`, `LiThreadHandle`, or `isolated object`), distinguishing ownership/deinit-bearing
     /// non-copyable types from borrow-only mutable local types.
     static func hasOwnershipOrDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
+        let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -808,10 +993,6 @@ extension LilaTypeChecker {
                 case .local, .multiple, .sync:
                     return .skip
                 }
-            case .localComposite(let inner):
-                return .descend([inner])
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 switch info {
                 case .activeTypeParam, .none:
@@ -828,8 +1009,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .function, .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .associated,
+                 .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
@@ -910,6 +1092,7 @@ extension LilaTypeChecker {
     }
 
     static func containsIsolatedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        let childPolicy = CompositeChildPolicy.full
         var walker = NominalCycleWalker(env: env)
         return walker.search(type) { current, info in
             switch current {
@@ -927,21 +1110,20 @@ extension LilaTypeChecker {
                     }
                     return .skip
                 }
-            case .buffer(let elem):
-                return .descend([elem])
             case .pointer(_, let pointee):
                 return .descend([pointee])
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .invocation, .threadHandle, .associated, .function,
-                 .constant, .reflectDescriptor, .localComposite, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
 
     static func containsUnwrappedIsolatedObject(_ type: LilaType, env: LilaTypeEnv) -> Bool {
+        let childPolicy = CompositeChildPolicy.full
         var walker = NominalCycleWalker(env: env)
         return walker.search(type) { current, info in
             switch current {
@@ -961,8 +1143,6 @@ extension LilaTypeChecker {
                     }
                     return .skip
                 }
-            case .buffer(let elem):
-                return .descend([elem])
             case .pointer(let kind, let pointee):
                 switch kind {
                 case .single, .sync, .local:
@@ -973,9 +1153,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .invocation, .threadHandle, .associated, .function,
-                 .constant, .reflectDescriptor, .localComposite, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
@@ -989,17 +1169,12 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> String? {
+        let childPolicy = CompositeChildPolicy.full
         var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
                 return kind.isLink ? .stop(current.descriptionName) : .descend([inner])
-            case .buffer(let elem), .localComposite(let elem):
-                return .descend([elem])
-            case .invocation(let ret, _, _), .threadHandle(let ret):
-                return .descend([ret])
-            case .function(let params, let ret, _, _):
-                return .descend(params + [ret])
             case .custom, .generic:
                 let children = nominalLookupChildTypes(current, info: info) { flags in
                     !flags.isSynchronized && !flags.isIsolated
@@ -1008,8 +1183,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         }
     }
@@ -1100,50 +1276,25 @@ extension LilaTypeChecker {
         env: LilaTypeEnv,
         activeTypeParams: [String: LilaTypespecExpr?] = [:]
     ) -> String? {
+        // Sync-pointer containment describes stored/shareable value structure.
+        // Invocation/thread-handle result payloads, function signatures, and
+        // associated projections are transient metadata: e.g. `single const ptr
+        // Invocation<sync (const | mut) ptr T>` and `LiThreadHandle<sync (const | mut) ptr T>` are valid
+        // worker transfer types.
+        let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(let kind, let inner):
                 return kind.isSync ? .stop(current.descriptionName) : .descend([inner])
-            case .buffer(let elem), .localComposite(let elem):
-                return .descend([elem])
-            case .invocation, .threadHandle, .function:
-                return .skip
             case .custom, .generic:
                 return .descend(nominalLookupChildTypes(current, info: info) { !$0.isSynchronized })
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .constant, .reflectDescriptor, .inferred:
-                return .skip
-            }
-        }
-    }
-
-    static func containsSyncMutPtr(
-        _ type: LilaType,
-        env: LilaTypeEnv,
-        activeTypeParams: [String: LilaTypespecExpr?] = [:]
-    ) -> String? {
-        var walker = NominalCycleWalker(env: env, activeTypeParams: activeTypeParams)
-        return walker.search(type) { current, info in
-            switch current {
-            case .pointer(let kind, let inner):
-                if case .sync(isMutable: true) = kind {
-                    return .stop(current.descriptionName)
-                }
-                return .descend([inner])
-            case .buffer(let elem), .localComposite(let elem):
-                return .descend([elem])
-            case .invocation, .threadHandle, .function:
-                return .skip
-            case .custom, .generic:
-                return .descend(nominalLookupChildTypes(current, info: info) { !$0.isSynchronized })
-            case .int8, .int16, .int32, .int64,
-                 .uint8, .uint16, .uint32, .uint64,
-                 .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         }
     }
@@ -1222,7 +1373,7 @@ extension LilaTypeChecker {
             }
             if isSynchronizedObjectType(optPointee, env: ctx.program.env) {
                 throw LilaCompileError.pointerError(
-                    "synchronized object '\(optPointee.descriptionName)' must use 'sync mut ptr \(optPointee.descriptionName)'"
+                    "synchronized object '\(optPointee.descriptionName)' must use 'sync (const | mut) ptr \(optPointee.descriptionName)'"
                 )
             }
             try validatePointerType(type, position: .other(context: "parameter"), isTake: false, ctx: ctx)
@@ -1244,9 +1395,6 @@ extension LilaTypeChecker {
                     "'take' is not allowed on '\(type.descriptionName)' ('multiple mut ptr \(pointee.descriptionName)')"
                 )
             }
-            if case .sync(isMutable: false) = kind {
-                throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
-            }
             throw LilaCompileError.pointerError(
                 "'take' is not allowed on '\(kind.modifierDescription)'"
             )
@@ -1258,7 +1406,7 @@ extension LilaTypeChecker {
         }
         if isSynchronizedObjectType(pointee, env: ctx.program.env) {
             throw LilaCompileError.pointerError(
-                "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync mut ptr \(pointee.descriptionName)'"
+                "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync (const | mut) ptr \(pointee.descriptionName)'"
             )
         }
         if !kind.isMutable, let offending = containsSyncPtr(pointee, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
@@ -1284,9 +1432,6 @@ extension LilaTypeChecker {
             }
             try validateLinkPtrPointee(pointee: pointee, pointerType: type, ctx: ctx)
         }
-        if case .sync(isMutable: false) = kind {
-            throw LilaCompileError.pointerError("'sync const ptr' is reserved and not yet supported; use 'sync mut ptr'")
-        }
         if case .pointer(let innerKind, _) = pointee {
             let allowedNested = kind.isLocal && (innerKind.isSingle || innerKind.isMultiple)
             if !allowedNested {
@@ -1298,7 +1443,7 @@ extension LilaTypeChecker {
         if kind.isSync {
             if !isSynchronizedObjectType(pointee, env: ctx.program.env) && ctx.callable.activeTypeParams[pointee.descriptionName] == nil {
                 throw LilaCompileError.pointerError(
-                    "'sync mut ptr' pointee must be a 'synchronized object', found '\(pointee.descriptionName)'"
+                    "'\(kind.modifierDescription)' pointee must be a 'synchronized object', found '\(pointee.descriptionName)'"
                 )
             }
             try validatePointerType(pointee, position: .syncPointee, isTake: false, ctx: ctx)
@@ -1306,7 +1451,7 @@ extension LilaTypeChecker {
         }
         if isSynchronizedObjectType(pointee, env: ctx.program.env) {
             throw LilaCompileError.pointerError(
-                "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync mut ptr \(pointee.descriptionName)'"
+                "synchronized object '\(pointee.descriptionName)' cannot be wrapped in '\(kind.modifierDescription)'; use 'sync (const | mut) ptr \(pointee.descriptionName)'"
             )
         }
         if kind.isLocal {
@@ -1362,11 +1507,11 @@ extension LilaTypeChecker {
     ) throws {
         guard isSynchronizedObjectType(type, env: ctx.program.env) else { return }
         if case .syncPointee = position {
-            // Valid as direct pointee of `sync mut ptr`
+            // Valid as direct pointee of `sync (const | mut) ptr`
             return
         }
         throw LilaCompileError.pointerError(
-            "synchronized object '\(type.descriptionName)' cannot be used as a bare value type; use 'sync mut ptr \(type.descriptionName)'"
+            "synchronized object '\(type.descriptionName)' cannot be used as a bare value type; use 'sync (const | mut) ptr \(type.descriptionName)'"
         )
     }
 
@@ -1391,7 +1536,7 @@ extension LilaTypeChecker {
             )
         case .syncPointee:
             throw LilaCompileError.pointerError(
-                "local type '\(type.descriptionName)' cannot be used as a 'sync mut ptr' pointee"
+                "local type '\(type.descriptionName)' cannot be used as a 'sync (const | mut) ptr' pointee"
             )
         case .other(let context):
             throw LilaCompileError.pointerError(
@@ -1485,7 +1630,7 @@ extension LilaTypeChecker {
                 case .single(isMutable: true):
                     return .stop("contains mutable 'single mut ptr' field of type '\(current.descriptionName)'")
                 case .sync:
-                    return .stop("contains 'sync mut ptr' field of type '\(current.descriptionName)'")
+                    return .stop("contains '\(kind.modifierDescription)' field of type '\(current.descriptionName)'")
                 case .multiple(isMutable: true), .local:
                     return .stop("contains '\(kind.modifierDescription)' field of type '\(current.descriptionName)'")
                 }
@@ -1534,13 +1679,12 @@ extension LilaTypeChecker {
     }
 
     static func typeHasDeinit(_ type: LilaType, ctx: CheckContext) -> Bool {
+        let childPolicy = CompositeChildPolicy.payload
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
             case .pointer(_, let inner):
                 return .descend([inner])
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 switch info {
                 case .activeTypeParam:
@@ -1560,14 +1704,15 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .invocation, .threadHandle, .associated, .function,
-                 .constant, .reflectDescriptor, .localComposite, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
 
     static func isNonCopyable(_ type: LilaType, ctx: CheckContext) -> Bool {
+        let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -1580,10 +1725,6 @@ extension LilaTypeChecker {
                 case .local(isMutable: false), .multiple, .sync:
                     return .skip
                 }
-            case .localComposite(let inner):
-                return .descend([inner])
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 switch info {
                 case .activeTypeParam, .none:
@@ -1600,8 +1741,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .function, .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .associated,
+                 .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? false
     }
@@ -1627,6 +1769,7 @@ extension LilaTypeChecker {
         allowLink: Bool = false,
         ctx: CheckContext
     ) -> String? {
+        let childPolicy = CompositeChildPolicy.full
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -1638,10 +1781,6 @@ extension LilaTypeChecker {
                     return .skip
                 }
                 return .descend([inner])
-            case .buffer(let elem):
-                return .descend([elem])
-            case .invocation(let ret, _, _), .threadHandle(let ret):
-                return .descend([ret])
             case .custom, .generic:
                 let children = nominalLookupChildTypes(current, info: info) { flags in
                     !(flags.kind == .object && flags.isSynchronized)
@@ -1650,14 +1789,15 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .function, .constant, .reflectDescriptor,
-                 .localComposite, .inferred:
-                return .skip
+                 .selfType, .buffer, .localComposite, .function, .invocation,
+                 .threadHandle, .associated, .constant, .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         }
     }
 
     private static func isPointerFree(_ type: LilaType, ctx: CheckContext) -> Bool {
+        let childPolicy = CompositeChildPolicy.value
         var walker = NominalCycleWalker(env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams)
         return walker.search(type) { current, info in
             switch current {
@@ -1665,8 +1805,6 @@ extension LilaTypeChecker {
                 return kind == .multiple(isMutable: false) ? .skip : .stop(false)
             case .invocation, .threadHandle, .localComposite:
                 return .stop(false)
-            case .buffer(let elem):
-                return .descend([elem])
             case .custom, .generic:
                 var children: [LilaType] = []
                 if case .generic(let baseName, let args) = current,
@@ -1697,8 +1835,9 @@ extension LilaTypeChecker {
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
                  .float32, .float64, .string, .bool, .void,
-                 .selfType, .associated, .function, .constant, .reflectDescriptor, .inferred:
-                return .skip
+                 .selfType, .buffer, .function, .associated, .constant,
+                 .reflectDescriptor, .inferred:
+                return .descend(compositeChildren(of: current, policy: childPolicy))
             }
         } ?? true
     }

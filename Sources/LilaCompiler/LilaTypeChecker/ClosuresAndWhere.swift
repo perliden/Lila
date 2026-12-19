@@ -167,6 +167,7 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) throws -> (capturesLocalPtr: Bool, capturesSinglePtr: Bool) {
         try forbidComptimeOnlyTypeAtRuntime(capType, contextDesc: "closure capture '\(pathDesc)'", allowComptimeOnly: ctx.callable.isInComptimeContext)
+        try PureReadConditionValidator.forbidSyncPtrArgument(type: capType, ctx: ctx)
         if let syncHit = containsSyncPtr(capType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             throw LilaCompileError.closureError(
                 "closures in v1 cannot capture '\(syncHit)' ('\(pathDesc)')"
@@ -607,7 +608,6 @@ extension LilaTypeChecker {
             bodyCtx.callable.violatesPurity = resolvedParams.contains {
                 $0.isMutable || ($0.type.pointerKind?.isMutable == true)
             }
-            bodyCtx.callable.whereHelperEffectUsage = [:]
             bodyCtx.callable.returnType = resolvedExplicitReturnType ?? .inferred
             bodyCtx.closureInferredReturnTypes = (resolvedExplicitReturnType == nil) ? [] : nil
 
@@ -1019,7 +1019,6 @@ extension LilaTypeChecker {
         let declStmt = LilaStmt.letDecl(name: pending.mangledName, type: erasedType, value: loweredExpr)
         ctx.emittedStatementWhereStmts.append(declStmt)
 
-        pending.resolvedStmt = declStmt
         pending.resolvedType = resolvedType
         ctx.pendingStatementWhereDecls[name] = pending
 

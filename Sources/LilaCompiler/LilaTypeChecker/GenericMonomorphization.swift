@@ -313,6 +313,11 @@ extension LilaTypeChecker {
                 ctx.callable.allowedEffects = .all
                 ctx.callable.isPure = false
                 ctx.callable.isInComptimeContext = isComptimeOnlyMono
+                configureStructDeinitIsolatedLinkContext(
+                    isIsolatedWhere: stDef.isIsolatedWhereType,
+                    typeArgs: args,
+                    ctx: &ctx
+                )
                 ctx.program.env.pushScope()
                 defer { ctx.popScope() }
                 let fieldScopeIdx = ctx.program.env.scopes.count - 1
@@ -379,28 +384,25 @@ extension LilaTypeChecker {
         )
         let subAssoc = try substituteAssociatedTypes(uDef.associatedTypes, map: map, selfType: type, ctx: ctx)
 
-        let skipAllBuiltInMethods = uDef.isBuiltIn && args.contains(where: { containsComptimeOnlyType($0) })
         let isResultVoidT = uDef.isBuiltIn && isVoidResultType(baseName: baseName, args: args, ctx: ctx)
 
         var subMethodMap: [String: LilaObjectMethod] = [:]
         var subMethodList: [LilaObjectMethod] = []
-        if !skipAllBuiltInMethods {
-            for m in uDef.rawMethods {
-                if shouldSkipBuiltInUnionMethod(m.name, uDef: uDef, baseName: baseName, args: args, isResultVoidT: isResultVoidT, ctx: ctx) {
-                    continue
-                }
-                let sm = try substituteMonomorphizedMethod(
-                    m,
-                    ownerName: uDef.name,
-                    mangled: mangled,
-                    forceNonMutating: true,
-                    map: map,
-                    selfType: type,
-                    ctx: ctx
-                )
-                subMethodMap[m.name] = sm
-                subMethodList.append(sm)
+        for m in uDef.rawMethods {
+            if shouldSkipBuiltInUnionMethod(m.name, uDef: uDef, baseName: baseName, args: args, isResultVoidT: isResultVoidT, ctx: ctx) {
+                continue
             }
+            let sm = try substituteMonomorphizedMethod(
+                m,
+                ownerName: uDef.name,
+                mangled: mangled,
+                forceNonMutating: true,
+                map: map,
+                selfType: type,
+                ctx: ctx
+            )
+            subMethodMap[m.name] = sm
+            subMethodList.append(sm)
         }
         var subOperatorMap: [OperatorKey: LilaOperatorDecl] = [:]
         var subOperatorList: [LilaOperatorDecl] = []
@@ -683,20 +685,23 @@ extension LilaTypeChecker {
         guard uDef.isBuiltIn else { return false }
         let tArg = args.count >= 1 ? args[0] : .void
         let eArg = args.count >= 2 ? args[1] : .void
+        let hasComptimeOnlyArg = args.contains(where: { containsComptimeOnlyType($0) })
         let tRestricted = isNonCopyable(tArg, ctx: ctx) || containsLocalType(tArg, ctx: ctx)
             || containsLinkPtr(tArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+            || containsComptimeOnlyType(tArg)
         let eRestricted = isNonCopyable(eArg, ctx: ctx) || containsLocalType(eArg, ctx: ctx)
             || containsLinkPtr(eArg, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+            || containsComptimeOnlyType(eArg)
+        // Tag-only predicates never copy or return the payload, so keep them available
+        // through the normal union-method pipeline even for non-copyable/comptime-only payloads.
         if baseName == "Optional" {
-            if methodName == "isSome" || methodName == "isNone" {
-                return isNonCopyable(tArg, ctx: ctx)
-            }
+            if methodName == "isSome" || methodName == "isNone" { return false }
             return tRestricted
         }
         if baseName == "Result" {
             switch methodName {
             case "isOk", "isErr":
-                return args.contains(where: { isNonCopyable($0, ctx: ctx) })
+                return false
             case "unwrapOr", "expect", "ok":
                 return isResultVoidT || tRestricted
             case "unwrapOrElse":
@@ -707,7 +712,9 @@ extension LilaTypeChecker {
                 return tRestricted || eRestricted
             }
         }
-        return args.contains(where: { isNonCopyable($0, ctx: ctx) })
+        if hasComptimeOnlyArg { return true }
+        return args.contains(where: { isNonCopyable($0, ctx: ctx) || containsLocalType($0, ctx: ctx)
+            || containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil })
     }
 
     private static func monomorphizeObject(
@@ -1135,7 +1142,6 @@ extension LilaTypeChecker {
         let initStateVal = InitDefiniteState(
             objectName: type.descriptionName,
             allFieldNames: subFields.map(\.name),
-            letFieldNames: Set(subFields.filter { !$0.isMutable }.map(\.name)),
             definitelyInitialized: defaultInitFields,
             maybeAssignedLetFields: []
         )
@@ -1968,31 +1974,17 @@ extension LilaTypeChecker {
         )
         let subAssoc = try substituteAssociatedTypes(uDef.associatedTypes, map: map, selfType: type, ctx: ctx)
         let isResultVoidT = uDef.isBuiltIn && isVoidResultType(baseName: baseName, args: args, ctx: ctx)
-        let tArgAbstract = args.count >= 1 ? args[0] : .void
-        let eArgAbstract = args.count >= 2 ? args[1] : .void
-        let tRestrictedAbs = isNonCopyable(tArgAbstract, ctx: ctx) || containsLocalType(tArgAbstract, ctx: ctx)
-        let eRestrictedAbs = isNonCopyable(eArgAbstract, ctx: ctx) || containsLocalType(eArgAbstract, ctx: ctx)
         var subMethodMap: [String: LilaObjectMethod] = [:]
         for (mName, m) in uDef.methods.sorted(by: { $0.key < $1.key }) {
-            if uDef.isBuiltIn && baseName == "Optional" {
-                if (mName == "isSome" || mName == "isNone") {
-                    if isNonCopyable(tArgAbstract, ctx: ctx) { continue }
-                } else if tRestrictedAbs {
-                    continue
-                }
-            } else if uDef.isBuiltIn && baseName == "Result" {
-                switch mName {
-                case "isOk", "isErr":
-                    if args.contains(where: { isNonCopyable($0, ctx: ctx) }) { continue }
-                case "unwrapOr", "expect", "ok":
-                    if isResultVoidT || tRestrictedAbs { continue }
-                case "unwrapOrElse":
-                    if isResultVoidT || tRestrictedAbs || eRestrictedAbs { continue }
-                case "err":
-                    if eRestrictedAbs { continue }
-                default:
-                    if tRestrictedAbs || eRestrictedAbs { continue }
-                }
+            if shouldSkipBuiltInUnionMethod(
+                mName,
+                uDef: uDef,
+                baseName: baseName,
+                args: args,
+                isResultVoidT: isResultVoidT,
+                ctx: ctx
+            ) {
+                continue
             }
             subMethodMap[mName] = try substituteMonomorphizedMethod(
                 m,
@@ -2226,6 +2218,12 @@ extension LilaTypeChecker {
         }
         guard !sig.isComptime else {
             throw LilaCompileError.invalidInvocation("compile-time function '\(fnName)' cannot be used in an invocation")
+        }
+        if sig.definingScopeDepth > 0,
+           ctx.program.capturedNestedFunctionCanonicals.contains(sig.canonicalName) {
+            throw LilaCompileError.invalidInvocation(
+                "nested function '\(fnName)' is captured by another nested function and cannot be targeted by an invocation; call it directly or hoist it to module scope"
+            )
         }
         guard !sig.params.contains(where: \.isComptime) else {
             throw LilaCompileError.invalidInvocation("function '\(fnName)' with 'comptime' invocation parameter cannot be used in an invocation")

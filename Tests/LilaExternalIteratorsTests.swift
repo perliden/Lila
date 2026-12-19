@@ -648,7 +648,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
         fn main() {}
         """, matching: { if case .pointerError = $0 { return true }; return false }, containing: "exclusively borrowed")
 
-        // Level 1: concrete it.next() inside if, else if, match guard, and RHS of and/or
+        // Pure-Read Condition: concrete it.next() inside if, else if, match guard, and RHS of and/or
         await assertCompileError("""
         fn main() {
             let nums := [1, 2]
@@ -695,7 +695,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
         }
         """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "'and'")
 
-        // Level 1: generic I: Iterator<Item> calling it.next() inside condition/RHS
+        // Pure-Read Condition: generic I: Iterator<Item> calling it.next() inside condition/RHS
         await assertCompileError("""
         fn badGenericCond<local? Item, I: Iterator<Item>>(it: mut I, ready: Bool) -> Bool {
             if ready or it.next().isSome() {
@@ -706,7 +706,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
         fn main() {}
         """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "mutating method 'next'")
 
-        // Level 1: arr.iterMut() and iterMut(mut arr) in conditions
+        // Pure-Read Condition: arr.iterMut() and iterMut(mut arr) in conditions
         await assertCompileError("""
         fn main() {
             var nums := [1, 2]
@@ -726,7 +726,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
         }
         """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false })
 
-        // Level 1: passing MutSliceIter<Int> by value under Exclusive reborrow in condition
+        // Pure-Read Condition: passing MutSliceIter<Int> by value under Exclusive reborrow in condition
         await assertCompileError("""
         fn peekNonEmpty(it: local MutSliceIter<Int>) -> Bool {
             return true
@@ -741,7 +741,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
         """, matching: { if case .pureReadConditionViolation = $0 { return true }; return false }, containing: "mut")
     }
 
-    // MARK: - 2. Accept: SliceIter, MutSliceIter, 3-Category Lowering, State, Level 1 & Reflection
+    // MARK: - 2. Accept: SliceIter, MutSliceIter, 3-Category Lowering, State, Pure-Read Conditions & Reflection
 
     func testAcceptSliceIterAndMutSliceReads() async throws {
         let out = try await run("""

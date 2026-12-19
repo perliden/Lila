@@ -248,15 +248,122 @@ public enum LilaRuntimeError: Error, Equatable, Sendable, CustomStringConvertibl
 // MARK: - REPL Session
 
 /// Persistent compile and VM state across interactive REPL turns.
-/// Caller-serialized (`@unchecked Sendable`): no internal lock protects `typeEnv` or `vmState`,
-/// so REPL turns using the same session must be awaited one at a time.
-public final class LilaREPLSession: @unchecked Sendable {
-    public var typeEnv: LilaTypeEnv
-    let vmState: LilaVMReplState
+///
+/// Actor-isolated so `typeEnv` and `vmState` are private to the session. Turns
+/// are also serialized non-reentrantly: because `runTurn` awaits VM execution,
+/// a concurrent turn enters the actor during that suspension and waits in
+/// `beginTurn()` instead of observing partially updated state.
+public actor LilaREPLSession {
+    private var typeEnv = LilaTypeEnv()
+    private let vmState = LilaVMReplState()
+    private var turnInProgress = false
+    private var queuedTurnWaiters: [CheckedContinuation<Void, Never>] = []
 
-    public init() {
-        self.typeEnv = LilaTypeEnv()
-        self.vmState = LilaVMReplState()
+    public init() {}
+
+    /// Runs one complete parse/type-check/execute turn while holding exclusive
+    /// access to the session state. On execution failure the VM state is rolled
+    /// back to its pre-turn snapshot and `typeEnv` remains unchanged.
+    func runTurn(
+        source: String,
+        strictness: LilaStrictnessLevel,
+        outputHandler: @escaping LilaRuntimeHost.OutputHandler,
+        warningHandler: @escaping LilaRunner.WarningHandler,
+        runtimeHost: LilaRuntimeHost
+    ) async throws -> VMValue? {
+        await beginTurn()
+        defer { endTurn() }
+
+        let statements = try parseLila(source: source)
+        let checked = try LilaTypeChecker.checkAndLowerInteractive(
+            statements,
+            in: typeEnv,
+            defaultStrictness: strictness
+        )
+        for warning in checked.warnings {
+            warningHandler(warning)
+        }
+        let coordinator = LilaThreadCoordinator()
+        let lastValue = try await LilaTaskContext.$coordinator.withValue(coordinator) {
+            try await LilaTaskContext.$threadName.withValue("main") {
+                defer { coordinator.cancelAllRemaining() }
+                return try await executeTurn(
+                    lowered: checked.lowered,
+                    exprTypes: checked.exprTypes,
+                    coordinator: coordinator,
+                    outputHandler: outputHandler,
+                    runtimeHost: runtimeHost
+                )
+            }
+        }
+        typeEnv = checked.nextTypeEnv
+        return lastValue
+    }
+
+    /// Waits until any in-flight turn has finished. Holding a continuation while
+    /// `turnInProgress` stays true prevents actor reentrancy from starting a
+    /// second turn during a suspended first turn.
+    private func beginTurn() async {
+        if !turnInProgress {
+            turnInProgress = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            queuedTurnWaiters.append(continuation)
+        }
+    }
+
+    private func endTurn() {
+        if queuedTurnWaiters.isEmpty {
+            turnInProgress = false
+        } else {
+            let next = queuedTurnWaiters.removeFirst()
+            next.resume()
+        }
+    }
+
+    /// Executes one already type-checked interactive turn, rolling back the
+    /// session VM state on failure. Caller holds the turn serialization gate.
+    private func executeTurn(
+        lowered: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable,
+        coordinator: LilaThreadCoordinator,
+        outputHandler: @escaping LilaRuntimeHost.OutputHandler,
+        runtimeHost: LilaRuntimeHost
+    ) async throws -> VMValue? {
+        let snap = vmState.snapshot()
+        do {
+            let turn = try vmState.lowerer.lowerInteractiveTurn(
+                statements: lowered,
+                exprTypes: exprTypes
+            )
+            LilaBytecodeCompiler.sync(from: turn.module, into: &vmState.bytecode)
+            vmState.globals.ensureCapacity(vmState.bytecode.globals.count)
+            var lastValue: VMValue? = nil
+            if let entryID = turn.entryFuncID {
+                let vm = LilaVM(
+                    module: vmState.bytecode,
+                    mode: .runtime(output: outputHandler),
+                    globals: vmState.globals,
+                    runtimeHost: runtimeHost
+                )
+                let val = try await vm.runAsync(funcID: entryID)
+                if turn.printsLastExpr {
+                    lastValue = val
+                    if val != .void {
+                        let str = try val.format(in: vmState.bytecode) { ref in
+                            try LilaVM.readRefStatic(ref)
+                        }
+                        outputHandler(str + "\n")
+                    }
+                }
+            }
+            try coordinator.checkFatalError()
+            return lastValue
+        } catch {
+            vmState.restore(snap)
+            throw error
+        }
     }
 }
 
@@ -365,69 +472,13 @@ public final class LilaRunner: Sendable {
         session: LilaREPLSession,
         strictness: LilaStrictnessLevel? = nil
     ) async throws -> VMValue? {
-        let statements = try parseLila(source: source)
-        let checked = try LilaTypeChecker.checkAndLowerInteractive(
-            statements,
-            in: session.typeEnv,
-            defaultStrictness: strictness ?? self.strictness
+        try await session.runTurn(
+            source: source,
+            strictness: strictness ?? self.strictness,
+            outputHandler: outputHandler,
+            warningHandler: warningHandler,
+            runtimeHost: runtimeHost
         )
-        emitWarnings(checked.warnings)
-        let coordinator = LilaThreadCoordinator()
-        return try await LilaTaskContext.$coordinator.withValue(coordinator) {
-            try await LilaTaskContext.$threadName.withValue("main") {
-                defer { coordinator.cancelAllRemaining() }
-                let lastValue = try await executeInteractiveTurn(
-                    lowered: checked.lowered,
-                    exprTypes: checked.exprTypes,
-                    state: session.vmState,
-                    coordinator: coordinator
-                )
-                session.typeEnv = checked.nextTypeEnv
-                return lastValue
-            }
-        }
-    }
-
-    /// Executes one already type-checked interactive turn, rolling back the session VM state on failure.
-    private func executeInteractiveTurn(
-        lowered: [LoweredStmt],
-        exprTypes: CheckedExprTypeTable,
-        state: LilaVMReplState,
-        coordinator: LilaThreadCoordinator
-    ) async throws -> VMValue? {
-        let snap = state.snapshot()
-        do {
-            let turn = try state.lowerer.lowerInteractiveTurn(
-                statements: lowered,
-                exprTypes: exprTypes
-            )
-            LilaBytecodeCompiler.sync(from: turn.module, into: &state.bytecode)
-            state.globals.ensureCapacity(state.bytecode.globals.count)
-            var lastValue: VMValue? = nil
-            if let entryID = turn.entryFuncID {
-                let vm = LilaVM(
-                    module: state.bytecode,
-                    mode: .runtime(output: outputHandler),
-                    globals: state.globals,
-                    runtimeHost: runtimeHost
-                )
-                let val = try await vm.runAsync(funcID: entryID)
-                if turn.printsLastExpr {
-                    lastValue = val
-                    if val != .void {
-                        let str = val.format(in: state.bytecode) { ref in
-                            (try? LilaVM.readRefStatic(ref)) ?? .void
-                        }
-                        outputHandler(str + "\n")
-                    }
-                }
-            }
-            try coordinator.checkFatalError()
-            return lastValue
-        } catch {
-            state.restore(snap)
-            throw error
-        }
     }
 
     // MARK: - Static Utilities

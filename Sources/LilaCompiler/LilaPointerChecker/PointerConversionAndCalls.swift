@@ -128,7 +128,8 @@ extension LilaTypeChecker {
             case .local(true): return .mut
             case .multiple(false): return .multipleConstPtr
             case .multiple(true): return .linkPtr
-            case .sync: return .syncMutPtr
+            case .sync(false): return .syncConstPtr
+            case .sync(true): return .syncMutPtr
             case .single(false): return .takeSingleConstPtr
             case .single(true): return .takeSingleMutPtr
             }
@@ -148,7 +149,7 @@ extension LilaTypeChecker {
         switch (source, target) {
         // Row: ordinary var
         case (.ordinaryVar, .view), (.ordinaryVar, .mut): return nil
-        case (.ordinaryVar, .multipleConstPtr), (.ordinaryVar, .linkPtr), (.ordinaryVar, .syncMutPtr),
+        case (.ordinaryVar, .multipleConstPtr), (.ordinaryVar, .linkPtr), (.ordinaryVar, .syncConstPtr), (.ordinaryVar, .syncMutPtr),
              (.ordinaryVar, .takeSingleConstPtr), (.ordinaryVar, .takeSingleMutPtr),
              (.ordinaryVar, .takeOptionalSinglePtr):
             return "cannot implicitly create persistent pointer '\(targetType.descriptionName)' from existing ordinary value '\(sourceType.descriptionName)'"
@@ -159,7 +160,7 @@ extension LilaTypeChecker {
         case (.ordinaryLet, .view): return nil
         case (.ordinaryLet, .mut):
             return "cannot obtain mutable borrow '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
-        case (.ordinaryLet, .multipleConstPtr), (.ordinaryLet, .linkPtr), (.ordinaryLet, .syncMutPtr),
+        case (.ordinaryLet, .multipleConstPtr), (.ordinaryLet, .linkPtr), (.ordinaryLet, .syncConstPtr), (.ordinaryLet, .syncMutPtr),
              (.ordinaryLet, .takeSingleConstPtr), (.ordinaryLet, .takeSingleMutPtr),
              (.ordinaryLet, .takeOptionalSinglePtr):
             return "cannot implicitly create persistent pointer '\(targetType.descriptionName)' from existing ordinary value '\(sourceType.descriptionName)'"
@@ -168,7 +169,7 @@ extension LilaTypeChecker {
 
         // Row: temporary (newly constructed / rvalue)
         case (.temporary, .view),
-             (.temporary, .multipleConstPtr), (.temporary, .linkPtr), (.temporary, .syncMutPtr),
+             (.temporary, .multipleConstPtr), (.temporary, .linkPtr), (.temporary, .syncConstPtr), (.temporary, .syncMutPtr),
              (.temporary, .takeSingleConstPtr), (.temporary, .takeSingleMutPtr),
              (.temporary, .takeOptionalSinglePtr),
              (.temporary, .borrowed), (.temporary, .byValue):
@@ -185,7 +186,7 @@ extension LilaTypeChecker {
             return "cannot obtain mutable access '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
         case (.singleConstPtr, .linkPtr):
             return "cannot absorb read-only '\(sourceType.descriptionName)' into '\(targetType.descriptionName)' ('multiple mut ptr') for parameter '\(paramName)'"
-        case (.singleConstPtr, .syncMutPtr), (.singleConstPtr, .takeOptionalSinglePtr),
+        case (.singleConstPtr, .syncConstPtr), (.singleConstPtr, .syncMutPtr), (.singleConstPtr, .takeOptionalSinglePtr),
              (.singleConstPtr, .borrowed), (.singleConstPtr, .byValue):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
@@ -194,7 +195,7 @@ extension LilaTypeChecker {
              (.singleMutPtr, .multipleConstPtr), (.singleMutPtr, .linkPtr),
              (.singleMutPtr, .takeSingleConstPtr), (.singleMutPtr, .takeSingleMutPtr):
             return nil
-        case (.singleMutPtr, .syncMutPtr), (.singleMutPtr, .takeOptionalSinglePtr),
+        case (.singleMutPtr, .syncConstPtr), (.singleMutPtr, .syncMutPtr), (.singleMutPtr, .takeOptionalSinglePtr),
              (.singleMutPtr, .borrowed), (.singleMutPtr, .byValue):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
@@ -206,7 +207,7 @@ extension LilaTypeChecker {
         case (.multipleConstPtr, .takeSingleConstPtr), (.multipleConstPtr, .takeSingleMutPtr),
              (.multipleConstPtr, .takeOptionalSinglePtr):
             return "'take' on parameter '\(paramName)' requires 'single const ptr', 'single mut ptr', or 'Optional<single ptr>', found '\(sourceType.descriptionName)'"
-        case (.multipleConstPtr, .syncMutPtr), (.multipleConstPtr, .linkPtr),
+        case (.multipleConstPtr, .syncConstPtr), (.multipleConstPtr, .syncMutPtr), (.multipleConstPtr, .linkPtr),
              (.multipleConstPtr, .borrowed), (.multipleConstPtr, .byValue):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
@@ -220,14 +221,16 @@ extension LilaTypeChecker {
         case (.linkPtr, .takeSingleConstPtr), (.linkPtr, .takeSingleMutPtr),
              (.linkPtr, .takeOptionalSinglePtr):
             return "'take' on parameter '\(paramName)' requires 'single const ptr', 'single mut ptr', or 'Optional<single ptr>', found '\(sourceType.descriptionName)'"
-        case (.linkPtr, .multipleConstPtr), (.linkPtr, .syncMutPtr),
+        case (.linkPtr, .multipleConstPtr), (.linkPtr, .syncConstPtr), (.linkPtr, .syncMutPtr),
              (.linkPtr, .borrowed), (.linkPtr, .byValue):
             return "cannot convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
-        // Row: sync mut ptr
-        case (.syncMutPtr, .syncMutPtr):
+        // Row: sync (const | mut) ptr
+        case (.syncMutPtr, .syncMutPtr), (.syncMutPtr, .syncConstPtr), (.syncConstPtr, .syncConstPtr):
             return nil
-        case (.syncMutPtr, _):
+        case (.syncConstPtr, .syncMutPtr):
+            return "Cannot convert read-only '\(sourceType.descriptionName)' to '\(targetType.descriptionName)'."
+        case (.syncMutPtr, _), (.syncConstPtr, _):
             return "cannot borrow or convert '\(sourceType.descriptionName)' to '\(targetType.descriptionName)' for parameter '\(paramName)'"
 
         // Row: view
@@ -235,7 +238,7 @@ extension LilaTypeChecker {
             return nil
         case (.view, .mut):
             return "cannot obtain mutable borrow '\(targetType.descriptionName)' for parameter '\(paramName)' from read-only '\(sourceType.descriptionName)'"
-        case (.view, .multipleConstPtr), (.view, .linkPtr), (.view, .syncMutPtr),
+        case (.view, .multipleConstPtr), (.view, .linkPtr), (.view, .syncConstPtr), (.view, .syncMutPtr),
              (.view, .takeSingleConstPtr), (.view, .takeSingleMutPtr),
              (.view, .takeOptionalSinglePtr):
             return "borrow '\(sourceType.descriptionName)' cannot escape to parameter '\(paramName)' ('\(targetType.descriptionName)')"
@@ -245,7 +248,7 @@ extension LilaTypeChecker {
         // Row: mut
         case (.mut, .view), (.mut, .mut):
             return nil
-        case (.mut, .multipleConstPtr), (.mut, .linkPtr), (.mut, .syncMutPtr),
+        case (.mut, .multipleConstPtr), (.mut, .linkPtr), (.mut, .syncConstPtr), (.mut, .syncMutPtr),
              (.mut, .takeSingleConstPtr), (.mut, .takeSingleMutPtr),
              (.mut, .takeOptionalSinglePtr):
             return "borrow '\(sourceType.descriptionName)' cannot escape to parameter '\(paramName)' ('\(targetType.descriptionName)')"
@@ -413,7 +416,7 @@ extension LilaTypeChecker {
                 if !ptrKind.isMutable {
                     return .ordinaryLet
                 }
-                if let objDef = try? lookupCheckedObjectReadOnly(for: pointee, ctx: ctx),
+                if let objDef = lookupCheckedObjectReadOnly(for: pointee, ctx: ctx),
                    let fieldDef = objDef.fields.first(where: { $0.name == member }),
                    !fieldDef.isMutable {
                     return .ordinaryLet
@@ -421,7 +424,7 @@ extension LilaTypeChecker {
                 return .ordinaryVar
             }
             if innerKind == .ordinaryLet { return .ordinaryLet }
-            if let objDef = try? lookupCheckedObjectReadOnly(for: innerType, ctx: ctx),
+            if let objDef = lookupCheckedObjectReadOnly(for: innerType, ctx: ctx),
                let fieldDef = objDef.fields.first(where: { $0.name == member }),
                !fieldDef.isMutable {
                 return .ordinaryLet
@@ -474,11 +477,11 @@ extension LilaTypeChecker {
                 return false
             }
             let target = innerType.pointeeType ?? innerType
-            if let st = try? lookupCheckedStructReadOnly(for: target, ctx: ctx),
+            if let st = lookupCheckedStructReadOnly(for: target, ctx: ctx),
                st.fields.contains(where: { $0.name == member }) {
                 return true
             }
-            if let obj = try? lookupCheckedObjectReadOnly(for: target, ctx: ctx),
+            if let obj = lookupCheckedObjectReadOnly(for: target, ctx: ctx),
                let f = obj.fields.first(where: { $0.name == member }) {
                 return f.isMutable
             }
@@ -506,10 +509,10 @@ extension LilaTypeChecker {
         case .memberAccess(let inner, let member):
             guard let innerType = inferredPathType(inner, ctx: ctx) else { return nil }
             let target = innerType.pointeeType ?? innerType
-            if let st = try? lookupCheckedStructReadOnly(for: target, ctx: ctx) {
+            if let st = lookupCheckedStructReadOnly(for: target, ctx: ctx) {
                 return st.fields.first(where: { $0.name == member })?.type
             }
-            if let obj = try? lookupCheckedObjectReadOnly(for: target, ctx: ctx) {
+            if let obj = lookupCheckedObjectReadOnly(for: target, ctx: ctx) {
                 return obj.fields.first(where: { $0.name == member })?.type
             }
             return nil
@@ -527,7 +530,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func lookupCheckedStructReadOnly(for type: LilaType, ctx: CheckContext) throws -> CheckedStructDef? {
+    static func lookupCheckedStructReadOnly(for type: LilaType, ctx: CheckContext) -> CheckedStructDef? {
         switch type {
         case .custom(let name):
             return ctx.program.env.lookupStruct(name)
@@ -542,7 +545,7 @@ extension LilaTypeChecker {
         }
     }
 
-    static func lookupCheckedObjectReadOnly(for type: LilaType, ctx: CheckContext) throws -> CheckedObjectDef? {
+    static func lookupCheckedObjectReadOnly(for type: LilaType, ctx: CheckContext) -> CheckedObjectDef? {
         switch type {
         case .custom(let name):
             return ctx.program.env.lookupObject(name)
@@ -664,8 +667,8 @@ extension LilaTypeChecker {
                 result = try checkMultipleConstPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
             case .linkPtr:
                 result = try checkLinkPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
-            case .syncMutPtr:
-                result = try checkSyncMutPtrArgument(&argState, ctx: &ctx)
+            case .syncConstPtr, .syncMutPtr:
+                result = try checkSyncPtrArgument(&argState, targetMode: targetMode, ctx: &ctx)
             case .localMutableView:
                 result = try checkLocalMutableViewArgument(&argState, ctx: &ctx)
             case .view, .borrowed, .byValue:
@@ -678,7 +681,7 @@ extension LilaTypeChecker {
             let isBorrowOnlyReborrow = result.isBorrowOnlyReborrow
             let capturedArgProvenance = argState.capturedProvenance
 
-            try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
+            try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
 
             if !targetMode.isLocal && !containsLocalType(param.type, ctx: ctx) {
                 recordVariableEscape(arg.expr, type: valType, context: "non-local parameter '\(param.name)'", ctx: &ctx)
@@ -1273,8 +1276,9 @@ extension LilaTypeChecker {
         return CheckedCallArgument(expr: evaluated.expr, type: valType)
     }
 
-    private static func checkSyncMutPtrArgument(
+    private static func checkSyncPtrArgument(
         _ state: inout CallArgEvaluationState,
+        targetMode: ParamAccessMode,
         ctx: inout CheckContext
     ) throws -> CheckedCallArgument {
         let param = state.param
@@ -1288,10 +1292,13 @@ extension LilaTypeChecker {
                 action: "cannot be passed to parameter '\(param.name)'"
             )
         }
-        guard case .pointer(.sync(isMutable: true), _) = valType else {
+        guard case .pointer(.sync(let srcMut), _) = valType else {
             throw LilaCompileError.pointerError(
                 "cannot convert '\(valType.descriptionName)' to '\(param.type.descriptionName)' for parameter '\(param.name)'"
             )
+        }
+        if targetMode == .syncMutPtr && !srcMut {
+            throw DiagnosticBuilder.cannotUpgradeSyncConstPtr(from: valType, to: param.type)
         }
         return CheckedCallArgument(expr: evaluated.expr, type: valType)
     }
@@ -1583,6 +1590,16 @@ extension LilaTypeChecker {
             && !a.overlaps(b)
     }
 
+    /// Returns true when `ancestor` is the same root path or a prefix of `path`.
+    private static func pathIsAncestorOrSame(_ ancestor: AccessPath, of path: AccessPath) -> Bool {
+        guard ancestor.rootScopeDepth == path.rootScopeDepth,
+              ancestor.rootName == path.rootName,
+              ancestor.fields.count <= path.fields.count else {
+            return false
+        }
+        return Array(path.fields.prefix(ancestor.fields.count)) == ancestor.fields
+    }
+
     /// Unified call-site borrow & exclusivity checker.
     /// Enforces all four overlap rules through `BorrowCapability` so `view`/`mut` parameters,
     /// automatic borrows, `mutating self`, and destructive `Optional` `take`
@@ -1694,8 +1711,29 @@ extension LilaTypeChecker {
             let effI = effectiveBorrowAccesses(args[i])
             guard !effI.isEmpty else { continue }
             for j in (i + 1)..<args.count {
-                // Same-variable disjoint fields bypass provenance-root checks below.
                 if areDisjointFieldsOnSameVariable(args[i].path, args[j].path) {
+                    // Disjoint direct fields on the same variable are non-overlapping; still
+                    // reject if a non-ancestor provenance root overlaps the other direct path.
+                    let directI = args[i].path!
+                    let directJ = args[j].path!
+                    for root in args[i].provenance.allRoots
+                    where root.path.rootScopeDepth != tempRootDepth
+                        && !pathIsAncestorOrSame(root.path, of: directI) {
+                        if root.path.overlaps(directJ) && (root.mode == .exclusive || args[j].isExclusive) {
+                            throw LilaCompileError.pointerError(
+                                "conflicting access to overlapping path '\(root.path.rootName)' in function call"
+                            )
+                        }
+                    }
+                    for root in args[j].provenance.allRoots
+                    where root.path.rootScopeDepth != tempRootDepth
+                        && !pathIsAncestorOrSame(root.path, of: directJ) {
+                        if root.path.overlaps(directI) && (root.mode == .exclusive || args[i].isExclusive) {
+                            throw LilaCompileError.pointerError(
+                                "conflicting access to overlapping path '\(root.path.rootName)' in function call"
+                            )
+                        }
+                    }
                     continue
                 }
                 let effJ = effectiveBorrowAccesses(args[j])
@@ -1729,6 +1767,28 @@ extension LilaTypeChecker {
                 if case .valueCopy = access.capability, access.provenance.isEmpty { continue }
                 if case .sharedBorrow(isExplicitLocal: false) = access.capability, access.isTemp, access.provenance.isEmpty { continue }
                 if areDisjointFieldsOnSameVariable(receiverPath, access.path) {
+                    let receiverDirect = receiverPath!
+                    let argDirect = access.path!
+                    for root in receiverProvenance.allRoots
+                    where root.path.rootScopeDepth != tempRootDepth
+                        && !pathIsAncestorOrSame(root.path, of: receiverDirect) {
+                        if root.path.overlaps(argDirect)
+                            && (root.mode == .exclusive || receiverCapability.isExclusive || access.isExclusive) {
+                            throw LilaCompileError.pointerError(
+                                "conflicting access to overlapping path '\(root.path.rootName)' between method receiver and argument"
+                            )
+                        }
+                    }
+                    for root in access.provenance.allRoots
+                    where root.path.rootScopeDepth != tempRootDepth
+                        && !pathIsAncestorOrSame(root.path, of: argDirect) {
+                        if root.path.overlaps(receiverDirect)
+                            && (root.mode == .exclusive || access.isExclusive || receiverCapability.isExclusive) {
+                            throw LilaCompileError.pointerError(
+                                "conflicting access to overlapping path '\(root.path.rootName)' between method receiver and argument"
+                            )
+                        }
+                    }
                     continue
                 }
                 let effArgs = effectiveBorrowAccesses(access)

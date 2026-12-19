@@ -114,6 +114,7 @@ extension FunctionLowerer {
     private func lowerMemberAssignment(target: LoweredExpr, member: String, valueExpr: LoweredExpr) throws {
         pushTempFrame()
         let (valReg, valType) = try lowerExpr(valueExpr)
+        try guardTempBufferNotEscaping(valReg, context: "member assignment")
         let savedPartial = activePartialTemps.count
         // Keep the rvalue being stored guarded while the target expression evaluates;
         // the target may unwind via `try` or fail at runtime.
@@ -130,6 +131,7 @@ extension FunctionLowerer {
         let (valReg, valIRType) = isLet
             ? try lowerLetValue(type: type, valueExpr: valueExpr)
             : try lowerExpr(valueExpr)
+        try guardTempBufferNotEscaping(valReg, context: "binding '\(name)'")
         flushCurrentTempFrame(excludingReg: valReg)
         let resolvedType = (type != .void) ? type : inferLilaType(from: valIRType)
         let irType = (valIRType != .any) ? valIRType : lowerer.module.lowerType(resolvedType)
@@ -145,6 +147,7 @@ extension FunctionLowerer {
     private func lowerAssignment(name: String, valueExpr: LoweredExpr) throws {
         pushTempFrame()
         let (valReg, _) = try lowerExpr(valueExpr)
+        try guardTempBufferNotEscaping(valReg, context: "assignment to '\(name)'")
         flushCurrentTempFrame(excludingReg: valReg)
         switch lookupBinding(name) {
         case .variable(let v):
@@ -259,6 +262,7 @@ extension FunctionLowerer {
             } else {
                 (retReg, _) = try lowerExpr(expr)
             }
+            try guardTempBufferNotEscaping(retReg, context: "return statement")
             flushCurrentTempFrame(excludingReg: retReg)
             emitCleanupAllScopes(excludingReg: retReg)
             emitUnlockHeldMonitors()

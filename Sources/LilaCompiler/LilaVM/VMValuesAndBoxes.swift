@@ -61,9 +61,19 @@ public struct VMReflectParamInfo: Equatable, Sendable {
 
 // MARK: - Runtime & VM Boxes
 
-/// Heap box for a `single ptr` allocation. Sendability is unchecked because the
-/// box is VM-task-confined; ownership crosses tasks only through unique `single ptr`
-/// moves, so no two tasks mutate the same box concurrently.
+/// Task-transfer contract for the unchecked-`Sendable` VM value/box types below:
+/// mutable boxes, cells, refs, and frames are owned by one task at a time and are
+/// never accessed concurrently. Cross-task handoff is legal only by consuming a
+/// one-shot invocation payload under `VMInvocationBox.lock` or by using the
+/// lock-protected handles (`VMThreadHandleBox`, `VMSynchronizedBox`,
+/// `VMGlobalStorage`); after handoff the sender must drop every alias to moved
+/// boxes/cells/values. See `LilaVM.spawnUncheckedThread` for the runtime boundary.
+
+/// Heap box for a `single ptr` allocation or invocation/thread payload.
+/// Sendability is unchecked because the box is VM-task-confined: `value` and
+/// `isCleanedUp` have no internal lock, so ownership may cross tasks only by a
+/// unique move/consume and no two tasks may mutate the same box concurrently.
+/// Shared state must be reached through lock-protected boxes stored inside it.
 public final class VMHeapBox: @unchecked Sendable {
     public var value: VMValue
     public var isCleanedUp: Bool = false
@@ -73,8 +83,10 @@ public final class VMHeapBox: @unchecked Sendable {
     }
 }
 
-/// Mutable cell captured by a closure. Sendability is unchecked because a closure
-/// and its cells are task-confined and moved (never shared) when transferred.
+/// Mutable cell captured by a closure. Sendability is unchecked because cells
+/// are task-confined and move (never share) with a closure/invocation payload;
+/// after `VMInvocationBox.consume()` hands cells to a worker task, the sender
+/// must not read or write them, so mutation stays single-task at all times.
 public final class VMCaptureCell: @unchecked Sendable {
     public var value: VMValue
 
@@ -95,15 +107,21 @@ public final class VMSynchronizedBox: @unchecked Sendable {
         self.fields = fields
     }
 
-    public func getField(_ index: Int) -> VMValue {
+    public func getField(_ index: Int) throws -> VMValue {
         fieldsLock.lock()
         defer { fieldsLock.unlock() }
+        guard fields.indices.contains(index) else {
+            throw LilaRuntimeError.invalidControlFlow("synchronized object field index \(index) out of bounds")
+        }
         return fields[index]
     }
 
-    public func setField(_ index: Int, value: VMValue) {
+    public func setField(_ index: Int, value: VMValue) throws {
         fieldsLock.lock()
         defer { fieldsLock.unlock() }
+        guard fields.indices.contains(index) else {
+            throw LilaRuntimeError.invalidControlFlow("synchronized object field index \(index) out of bounds")
+        }
         fields[index] = value
     }
 
@@ -116,11 +134,14 @@ public final class VMSynchronizedBox: @unchecked Sendable {
 }
 
 /// One-shot invocation payload. Sendability is unchecked because all metadata is
-/// immutable after init and the mutable `consumed` flag is guarded by `lock`.
+/// immutable after init, the mutable `consumed` flag is guarded by `lock`, and
+/// `consume()` is the single cross-task ownership-transfer point for the
+/// task-confined `captures`/`args` payloads (at most one consumer ever receives
+/// them).
 public final class VMInvocationBox: @unchecked Sendable {
     public let funcID: IRFuncID
-    public let captures: [VMCaptureCell]
-    public let args: [VMValue]
+    private let captures: [VMCaptureCell]
+    private let args: [VMValue]
     public let returnType: LilaType
     public let effects: LilaEffectSet
     public let isPure: Bool
@@ -157,6 +178,16 @@ public final class VMInvocationBox: @unchecked Sendable {
         guard !consumed else { return nil }
         consumed = true
         return args
+    }
+
+    /// Snapshots payload roots while this invocation is still owned by the
+    /// scanning VM. Once consumed, a worker task owns `captures`/`args`, so
+    /// GC must not traverse their task-confined cells concurrently.
+    func unconsumedPayloadForGC() -> (captures: [VMCaptureCell], args: [VMValue])? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !consumed else { return nil }
+        return (captures, args)
     }
 }
 
@@ -386,7 +417,9 @@ public struct VMRegionSlotRef: Equatable, Sendable {
 
 /// Reference into VM-owned storage (frame registers, globals, capture cells, heap
 /// boxes, or region slots). Sendability is unchecked because refs stay confined to
-/// the owning VM task; borrow refs cannot escape it.
+/// the owning VM task for their whole lifetime; `frameReg` refs in particular
+/// alias a frame owned by that task and must never be retained or dereferenced
+/// from another task.
 public indirect enum VMRef: @unchecked Sendable, Equatable {
     case frameReg(frame: VMCallFrame, reg: IRReg)
     case global(storage: VMGlobalStorage, id: IRGlobalID)
@@ -422,7 +455,8 @@ public indirect enum VMRef: @unchecked Sendable, Equatable {
 }
 
 /// Target of a VM pointer. Sendability is unchecked for the same reason as `VMRef`:
-/// targets are task-confined except for heap boxes moved across tasks by ownership.
+/// targets are task-confined, and any cross-task payload moves through a unique
+/// `single ptr`/one-shot invocation handoff rather than concurrent aliasing.
 public enum VMPointerTarget: @unchecked Sendable, Equatable {
     case heapBox(VMHeapBox)
     case regionSlot(VMRegionSlotRef)
@@ -546,8 +580,11 @@ public final class VMGlobalStorage: @unchecked Sendable {
 // MARK: - VMValue
 
 /// Runtime/comptime VM value. Sendability is unchecked because payloads include
-/// task-confined mutable boxes (`VMHeapBox`, `VMInvocationBox`, ...); values are
-/// only shared across tasks when the moved payload itself is a thread-safe box.
+/// task-confined mutable boxes (`VMHeapBox`, `VMCaptureCell`, `VMInvocationBox`,
+/// ...). Moving a value across tasks is valid only under VM ownership/move rules:
+/// scalar payloads copy freely, lock-protected handles (`VMSynchronizedBox`,
+/// `VMThreadHandleBox`, `VMGlobalStorage`) share safely, and task-confined pointers,
+/// closures, captures, and refs transfer only as unique moved/consumed payloads.
 public enum VMValue: @unchecked Sendable, Equatable {
     case int8(Int8)
     case int16(Int16)
@@ -584,12 +621,12 @@ public enum VMValue: @unchecked Sendable, Equatable {
 
     private static func dereferencePointerTarget(
         _ target: VMPointerTarget,
-        readRef: ((VMRef) -> VMValue)?
-    ) -> VMValue? {
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> VMValue? {
         switch target {
         case .heapBox(let box): return box.value
         case .regionSlot(let s): return s.region.readSlotIfAlive(s.slotID)
-        case .ref(let r): return readRef?(r)
+        case .ref(let r): return try readRef?(r)
         }
     }
 
@@ -599,8 +636,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
         fields1 f1: [VMValue],
         fields2 f2: [VMValue],
         module: BytecodeModule,
-        readRef: ((VMRef) -> VMValue)?
-    ) -> Bool {
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> Bool {
         guard t1 == t2 else { return false }
         if t1 >= 0 && t1 < module.objects.count {
             let layout = module.objects[t1]
@@ -618,7 +655,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                     switch (e1[i], e2[i]) {
                     case (.none, .none): continue
                     case (.some(let a), .some(let b)):
-                        if !equals(a, b, module: module, readRef: readRef) { return false }
+                        if try !equals(a, b, module: module, readRef: readRef) { return false }
                     default:
                         return false
                     }
@@ -635,8 +672,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
                case .int64(let len2) = f2[lenIdx],
                case .pointer(_, let ptr1) = f1[bufIdx],
                case .pointer(_, let ptr2) = f2[bufIdx],
-               let bufVal1 = dereferencePointerTarget(ptr1, readRef: readRef),
-               let bufVal2 = dereferencePointerTarget(ptr2, readRef: readRef),
+               let bufVal1 = try dereferencePointerTarget(ptr1, readRef: readRef),
+               let bufVal2 = try dereferencePointerTarget(ptr2, readRef: readRef),
                case .buffer(let b1, _) = bufVal1,
                case .buffer(let b2, _) = bufVal2 {
                 guard len1 == len2, len1 >= 0, off1 >= 0, off2 >= 0 else { return false }
@@ -649,7 +686,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
                     switch (b1[start1 + i], b2[start2 + i]) {
                     case (.none, .none): continue
                     case (.some(let a), .some(let b)):
-                        if !equals(a, b, module: module, readRef: readRef) { return false }
+                        if try !equals(a, b, module: module, readRef: readRef) { return false }
                     default:
                         return false
                     }
@@ -657,37 +694,50 @@ public enum VMValue: @unchecked Sendable, Equatable {
                 return true
             }
         }
-        return f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
+        guard f1.count == f2.count else { return false }
+        for (a, b) in zip(f1, f2) {
+            if try !equals(a, b, module: module, readRef: readRef) { return false }
+        }
+        return true
     }
 
     private func formatFieldList(
         _ fields: [VMValue],
         fieldNames: [String],
         in module: BytecodeModule,
-        readRef: ((VMRef) -> VMValue)?
-    ) -> String {
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> String {
         let pairs = zip(fieldNames, fields).sorted { $0.0 < $1.0 }
-        return pairs.map { "\($0.0): \($0.1.format(in: module, readRef: readRef))" }.joined(separator: ", ")
+        var parts: [String] = []
+        parts.reserveCapacity(pairs.count)
+        for (name, value) in pairs {
+            parts.append("\(name): \(try value.format(in: module, readRef: readRef))")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func formatStruct(
         typeID tid: IRTypeID,
         fields: [VMValue],
         in module: BytecodeModule,
-        readRef: ((VMRef) -> VMValue)?
-    ) -> String {
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> String {
         let layout = module.structs[tid]
         if layout.name.hasPrefix("\(LilaStdlibNames.range)__mono<"),
            let startIdx = layout.fieldIndex(named: "start"),
            let endIdx = layout.fieldIndex(named: "end") {
-            return "\(fields[startIdx].format(in: module, readRef: readRef))..<\(fields[endIdx].format(in: module, readRef: readRef))"
+            let start = try fields[startIdx].format(in: module, readRef: readRef)
+            let end = try fields[endIdx].format(in: module, readRef: readRef)
+            return "\(start)..<\(end)"
         }
         if layout.name.hasPrefix("\(LilaStdlibNames.closedRange)__mono<"),
            let startIdx = layout.fieldIndex(named: "start"),
            let endIdx = layout.fieldIndex(named: "end") {
-            return "\(fields[startIdx].format(in: module, readRef: readRef))..\(fields[endIdx].format(in: module, readRef: readRef))"
+            let start = try fields[startIdx].format(in: module, readRef: readRef)
+            let end = try fields[endIdx].format(in: module, readRef: readRef)
+            return "\(start)..\(end)"
         }
-        let str = formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
+        let str = try formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
         return "\(layout.name)(\(str))"
     }
 
@@ -695,8 +745,8 @@ public enum VMValue: @unchecked Sendable, Equatable {
         typeID tid: IRTypeID,
         fields: [VMValue],
         in module: BytecodeModule,
-        readRef: ((VMRef) -> VMValue)?
-    ) -> String {
+        readRef: ((VMRef) throws -> VMValue)?
+    ) throws -> String {
         let layout = module.objects[tid]
         if layout.name.hasPrefix("\(LilaStdlibNames.array)__mono<"),
            let storageIdx = layout.fieldIndex(named: "storage"),
@@ -704,16 +754,32 @@ public enum VMValue: @unchecked Sendable, Equatable {
            case .int64(let len) = fields[lenIdx],
            case .buffer(let elems, _) = fields[storageIdx] {
             let count = max(0, min(Int(len), elems.count))
-            let parts = (0..<count).map { elems[$0]?.format(in: module, readRef: readRef) ?? "<uninit>" }
+            var parts: [String] = []
+            parts.reserveCapacity(count)
+            for i in 0..<count {
+                if let elem = elems[i] {
+                    parts.append(try elem.format(in: module, readRef: readRef))
+                } else {
+                    parts.append("<uninit>")
+                }
+            }
             return "[\(parts.joined(separator: ", "))]"
         }
         if layout.name.hasPrefix("\(LilaStdlibNames.fixedArray)__mono<"),
            let storageIdx = layout.fieldIndex(named: "storage"),
            case .buffer(let elems, _) = fields[storageIdx] {
-            let parts = elems.map { $0?.format(in: module, readRef: readRef) ?? "<uninit>" }
+            var parts: [String] = []
+            parts.reserveCapacity(elems.count)
+            for elem in elems {
+                if let elem {
+                    parts.append(try elem.format(in: module, readRef: readRef))
+                } else {
+                    parts.append("<uninit>")
+                }
+            }
             return "[\(parts.joined(separator: ", "))]"
         }
-        let str = formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
+        let str = try formatFieldList(fields, fieldNames: layout.fields.map(\.name), in: module, readRef: readRef)
         return "\(layout.name)(\(str))"
     }
 
@@ -762,11 +828,11 @@ public enum VMValue: @unchecked Sendable, Equatable {
         _ lhs: VMValue,
         _ rhs: VMValue,
         module: BytecodeModule,
-        readRef: ((VMRef) -> VMValue)? = nil
-    ) -> Bool {
+        readRef: ((VMRef) throws -> VMValue)? = nil
+    ) throws -> Bool {
         switch (lhs, rhs) {
         case (.objectVal(let t1, let f1, _), .objectVal(let t2, let f2, _)):
-            return equalsObject(
+            return try equalsObject(
                 typeID1: t1,
                 typeID2: t2,
                 fields1: f1,
@@ -776,15 +842,23 @@ public enum VMValue: @unchecked Sendable, Equatable {
             )
 
         case (.structVal(let t1, let f1), .structVal(let t2, let f2)):
-            return t1 == t2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
+            guard t1 == t2, f1.count == f2.count else { return false }
+            for (a, b) in zip(f1, f2) {
+                if try !equals(a, b, module: module, readRef: readRef) { return false }
+            }
+            return true
 
         case (.unionVal(let t1, let v1, let f1), .unionVal(let t2, let v2, let f2)):
-            return t1 == t2 && v1 == v2 && f1.count == f2.count && zip(f1, f2).allSatisfy { equals($0, $1, module: module, readRef: readRef) }
+            guard t1 == t2, v1 == v2, f1.count == f2.count else { return false }
+            for (a, b) in zip(f1, f2) {
+                if try !equals(a, b, module: module, readRef: readRef) { return false }
+            }
+            return true
 
         case (.pointer(let k1, let target1), .pointer(let k2, let target2)) where k1.isLocal && k2.isLocal:
-            if let v1 = dereferencePointerTarget(target1, readRef: readRef),
-               let v2 = dereferencePointerTarget(target2, readRef: readRef) {
-                return equals(v1, v2, module: module, readRef: readRef)
+            if let v1 = try dereferencePointerTarget(target1, readRef: readRef),
+               let v2 = try dereferencePointerTarget(target2, readRef: readRef) {
+                return try equals(v1, v2, module: module, readRef: readRef)
             }
             return target1 == target2
 
@@ -843,7 +917,10 @@ public enum VMValue: @unchecked Sendable, Equatable {
         }
     }
 
-    public func format(in module: BytecodeModule, readRef: ((VMRef) -> VMValue)? = nil) -> String {
+    public func format(
+        in module: BytecodeModule,
+        readRef: ((VMRef) throws -> VMValue)? = nil
+    ) throws -> String {
         switch self {
         case .int8(let v): return String(v)
         case .int16(let v): return String(v)
@@ -859,17 +936,24 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .bool(let v): return String(v)
         case .void, .uninitialized: return ""
         case .structVal(let tid, let fields):
-            return formatStruct(typeID: tid, fields: fields, in: module, readRef: readRef)
+            return try formatStruct(typeID: tid, fields: fields, in: module, readRef: readRef)
         case .objectVal(let tid, let fields, _):
-            return formatObject(typeID: tid, fields: fields, in: module, readRef: readRef)
+            return try formatObject(typeID: tid, fields: fields, in: module, readRef: readRef)
         case .syncObject(let tid, _):
+            guard module.objects.indices.contains(tid) else { return "<synchronized ?>" }
             return "<synchronized \(module.objects[tid].name)>"
         case .unionVal(let tid, let vIdx, let fieldValues):
-            let variant = module.unions[tid].variants[vIdx]
+            let variants = module.unions[tid].variants
+            guard variants.indices.contains(vIdx) else { return "<invalid-union>" }
+            let variant = variants[vIdx]
             if fieldValues.isEmpty {
                 return variant.name
             }
-            let fieldStrs = zip(variant.fields.map(\.name), fieldValues).map { "\($0): \($1.format(in: module, readRef: readRef))" }
+            var fieldStrs: [String] = []
+            fieldStrs.reserveCapacity(min(fieldValues.count, variant.fields.count))
+            for (field, value) in zip(variant.fields.map(\.name), fieldValues) {
+                fieldStrs.append("\(field): \(try value.format(in: module, readRef: readRef))")
+            }
             return "\(variant.name)(\(fieldStrs.joined(separator: ", ")))"
         case .buffer(_, let cap):
             return "<buffer capacity=\(cap)>"
@@ -878,11 +962,15 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .pointer(_, let target):
             switch target {
             case .heapBox(let box):
-                return box.value.format(in: module, readRef: readRef)
+                return try box.value.format(in: module, readRef: readRef)
             case .regionSlot(let s):
-                return s.region.readSlotIfAlive(s.slotID)?.format(in: module, readRef: readRef) ?? "<link>"
+                return try s.region.readSlotIfAlive(s.slotID)?.format(in: module, readRef: readRef) ?? "<link>"
             case .ref(let r):
-                return readRef?(r).format(in: module, readRef: readRef) ?? "<ref>"
+                if let readRef {
+                    let value = try readRef(r)
+                    return try value.format(in: module, readRef: readRef)
+                }
+                return "<ref>"
             }
         case .invocation(let box):
             let fnName = strippedFunctionName(box.funcID, in: module)
@@ -990,9 +1078,11 @@ public enum VMExecutionMode: Sendable {
     }
 }
 
-/// One activation frame on a single VM task's call stack. Sendability is unchecked
-/// because mutable frame state is only touched by the owning task (`frameReg` refs
-/// stay confined to that frame/task).
+/// One activation frame on a single VM task's call stack. Sendability is
+/// unchecked because all mutable frame state (`pc`, `registers`, `captures`,
+/// monitor/drop bookkeeping) is touched only by the owning task; the conformance
+/// lets `VMRef.frameReg` carry a frame reference, but such refs must stay confined
+/// to that task and are never shared across tasks.
 public final class VMCallFrame: @unchecked Sendable {
     public let funcID: IRFuncID
     public let function: BytecodeFunction

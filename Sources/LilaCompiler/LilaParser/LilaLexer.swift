@@ -297,64 +297,6 @@ public enum LilaLexer {
         }
     }
 
-    private static func scanDigits(
-        in rest: Substring,
-        isValidDigit: (Character) -> Bool,
-        invalidMessage: String,
-        startSpan: SourceSpan
-    ) throws -> (digits: Substring, after: Substring) {
-        guard let first = rest.first, isValidDigit(first) else {
-            throw LilaParseError(message: invalidMessage, span: startSpan)
-        }
-        let scanned = rest.prefix(while: { isValidDigit($0) || $0 == "_" })
-        if scanned.last == "_" {
-            throw LilaParseError(message: invalidMessage, span: startSpan)
-        }
-        return (scanned, rest[scanned.endIndex...])
-    }
-
-    private static func scanRadixNumericToken(
-        from input: Substring,
-        isValidDigit: (Character) -> Bool,
-        invalidMessage: String,
-        startSpan: SourceSpan
-    ) throws -> (LilaTokenKind, Substring) {
-        let prefix = input.prefix(2)
-        let afterPrefix = input.dropFirst(2)
-        let (digits, afterInt) = try scanDigits(
-            in: afterPrefix,
-            isValidDigit: isValidDigit,
-            invalidMessage: invalidMessage,
-            startSpan: startSpan
-        )
-        if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
-            throw LilaParseError(message: invalidMessage, span: startSpan)
-        }
-        return (.intLiteral(String(prefix) + String(digits)), afterInt)
-    }
-
-    private static func scanFloatExponent(
-        from cursor: Substring,
-        startSpan: SourceSpan
-    ) throws -> (exponent: String, after: Substring) {
-        guard let expChar = cursor.first, expChar == "e" || expChar == "E" else {
-            return ("", cursor)
-        }
-        var expCursor = cursor.dropFirst()
-        var expSign = ""
-        if let signChar = expCursor.first, signChar == "+" || signChar == "-" {
-            expSign = String(signChar)
-            expCursor = expCursor.dropFirst()
-        }
-        let (expDigits, afterExp) = try scanDigits(
-            in: expCursor,
-            isValidDigit: LilaLexicon.isDigit,
-            invalidMessage: "invalid floating-point literal",
-            startSpan: startSpan
-        )
-        return ("\(expChar)\(expSign)\(expDigits)", afterExp)
-    }
-
     private static func scanNumericToken(
         from input: Substring,
         lineIndex: SourceLineIndex,
@@ -363,60 +305,98 @@ public enum LilaLexer {
     ) throws -> (LilaTokenKind, Substring) {
         let start = input.startIndex
         let startSpan = lineIndex.span(from: start, to: start, in: source, file: fileName)
-
-        if input.hasPrefix("0b") || input.hasPrefix("0B") {
-            return try scanRadixNumericToken(
-                from: input,
-                isValidDigit: LilaLexicon.isBinaryDigit,
-                invalidMessage: "invalid binary integer literal",
-                startSpan: startSpan
-            )
-        }
-        if input.hasPrefix("0o") || input.hasPrefix("0O") {
-            return try scanRadixNumericToken(
-                from: input,
-                isValidDigit: LilaLexicon.isOctalDigit,
-                invalidMessage: "invalid octal integer literal",
-                startSpan: startSpan
-            )
-        }
-        if input.hasPrefix("0x") || input.hasPrefix("0X") {
-            return try scanRadixNumericToken(
-                from: input,
-                isValidDigit: LilaLexicon.isHexDigit,
-                invalidMessage: "invalid hexadecimal integer literal",
-                startSpan: startSpan
-            )
-        }
-
-        let (intDigits, afterInt) = try scanDigits(
-            in: input,
-            isValidDigit: LilaLexicon.isDigit,
-            invalidMessage: "invalid integer literal",
-            startSpan: startSpan
-        )
-
-        // Float literal (avoiding `..` range operator such as `1..5`).
-        if afterInt.first == ".", !afterInt.hasPrefix("..") {
-            let afterDot = afterInt.dropFirst()
-            if let nextAfterDot = afterDot.first, LilaLexicon.isDigit(nextAfterDot) {
-                let (fracDigits, afterFrac) = try scanDigits(
-                    in: afterDot,
-                    isValidDigit: LilaLexicon.isDigit,
-                    invalidMessage: "invalid floating-point literal",
-                    startSpan: startSpan
-                )
-                let (exponentPart, cursor) = try scanFloatExponent(from: afterFrac, startSpan: startSpan)
-                if let trailing = cursor.first, LilaLexicon.isIdentifierContinue(trailing) {
-                    throw LilaParseError(message: "invalid floating-point literal", span: startSpan)
-                }
-                return (.floatLiteral("\(intDigits).\(fracDigits)\(exponentPart)"), cursor)
+        do {
+            let result = try LilaNumericLiteralScanner.scan(input)
+            switch result.kind {
+            case .integer(let literal):
+                return (.intLiteral(literal), result.remaining)
+            case .float(let literal):
+                return (.floatLiteral(literal), result.remaining)
             }
+        } catch let error as LilaNumericLiteralScanError {
+            throw LilaParseError(message: error.message, span: startSpan)
         }
-
-        if let next = afterInt.first, LilaLexicon.isIdentifierContinue(next) {
-            throw LilaParseError(message: "invalid integer literal", span: startSpan)
-        }
-        return (.intLiteral(String(intDigits)), afterInt)
     }
+
+    /// Result of the shared lexer-level completeness probe used by the REPL to
+    /// decide whether accumulated input should continue onto another line.
+    public struct InputCompleteness: Equatable, Sendable {
+        /// True when the source ends inside an unterminated string/block comment
+        /// or with an unmatched opening grouping delimiter.
+        public let isIncomplete: Bool
+        /// Source with comments removed (used for trailing-keyword checks).
+        public let cleanedSource: String
+    }
+
+    /// Scans `source` with the same lexical rules as `tokenize` (strings, escapes,
+    /// nested block comments, delimiter nesting) without throwing. The returned
+    /// `cleanedSource` omits comments so callers can inspect the trailing token.
+    public static func inputCompleteness(_ source: String) -> InputCompleteness {
+        var braceDepth = 0
+        var parenDepth = 0
+        var bracketDepth = 0
+        var inString = false
+        var escaped = false
+        var cleaned = ""
+        var cursor = source[...]
+        while let ch = cursor.first {
+            if inString {
+                if ch == "\n" || ch == "\r" {
+                    inString = false
+                    escaped = false
+                    cleaned.append(ch)
+                    cursor = cursor.dropFirst()
+                    continue
+                }
+                cleaned.append(ch)
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+                cursor = cursor.dropFirst()
+                continue
+            }
+            if cursor.hasPrefix("//") {
+                var sub = cursor
+                LilaLexicon.skipLineComment(&sub)
+                cursor = sub
+                continue
+            }
+            if cursor.hasPrefix("/*") {
+                var sub = cursor
+                let res = LilaLexicon.scanBlockComment(&sub)
+                guard res.closed else {
+                    return InputCompleteness(isIncomplete: true, cleanedSource: cleaned)
+                }
+                cursor = sub
+                continue
+            }
+            switch ch {
+            case "\"":
+                inString = true
+            case "{":
+                braceDepth += 1
+            case "}":
+                braceDepth = max(0, braceDepth - 1)
+            case "(":
+                parenDepth += 1
+            case ")":
+                parenDepth = max(0, parenDepth - 1)
+            case "[":
+                bracketDepth += 1
+            case "]":
+                bracketDepth = max(0, bracketDepth - 1)
+            default:
+                break
+            }
+            cleaned.append(ch)
+            cursor = cursor.dropFirst()
+        }
+        let incomplete = braceDepth > 0 || parenDepth > 0 || bracketDepth > 0 || inString
+        return InputCompleteness(isIncomplete: incomplete, cleanedSource: cleaned)
+    }
+
 }

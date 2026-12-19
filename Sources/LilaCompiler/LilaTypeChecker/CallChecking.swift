@@ -1222,6 +1222,12 @@ extension LilaTypeChecker {
         tryErrorHint: LilaType? = nil,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
+        if sig.definingScopeDepth > 0,
+           let callableDepth = ctx.callable.scopeDepth,
+           callableDepth > sig.definingScopeDepth,
+           ctx.callable.key != "func:\(sig.callGraphID)" {
+            ctx.program.capturedNestedFunctionCanonicals.insert(sig.canonicalName)
+        }
         if !sig.typeParams.isEmpty {
             return try checkGenericFunctionCall(sig: sig, explicitTypeArgs: explicitTypeArgs, args: args, expectedType: expectedType, tryErrorHint: tryErrorHint, ctx: &ctx)
         }

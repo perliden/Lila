@@ -348,11 +348,7 @@ public struct ResolvedProgram: Sendable {
         self.entryGlobalStmts = entryGlobalStmts
         self.otherDeclStmts = otherDeclStmts
         self.moduleTree = moduleTree
-        self.symbolIndex = symbolIndex ?? ProgramSymbolIndex(
-            tree: moduleTree,
-            stdlibCanonicalNames: stdlibCanonicalNames,
-            canonicalAliasTargets: canonicalAliasTargets
-        )
+        self.symbolIndex = symbolIndex ?? ProgramSymbolIndex(tree: moduleTree)
         self.canonicalAliasTargets = canonicalAliasTargets
         self.stdlibCanonicalNames = stdlibCanonicalNames
         self.warnings = warnings

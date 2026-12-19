@@ -104,7 +104,7 @@ final class LilaPointerModelV2Tests: XCTestCase {
         // 41 + 12 + 1 + 7 + 5 + 12 = 78
         try await assertEqualAsync(try await run(validDisambiguation), "78\n")
 
-        // Omitted modifiers, multiple mut ptr, sync const ptr, and local ... ptr forms rejected everywhere
+        // Omitted modifiers, multiple mut ptr, and local ... ptr forms rejected everywhere
         let invalidTypes = [
             "struct D { x: Int }\nfn f(p: ptr D) {}\nfn main() {}",
             "struct D { x: Int }\nfn f(p: mut ptr D) {}\nfn main() {}",
@@ -113,7 +113,6 @@ final class LilaPointerModelV2Tests: XCTestCase {
             "struct D { x: Int }\nfn f(p: multiple ptr D) {}\nfn main() {}",
             "struct D { x: Int }\nfn f(p: sync ptr D) {}\nfn main() {}",
             "struct D { x: Int }\nfn f(p: multiple mut ptr D) {}\nfn main() {}",
-            "@sideEffects(none) synchronized object C { isolated var v: Int := 0 }\nfn f(p: sync const ptr C) {}\nfn main() {}",
             "struct D { x: Int }\nfn f(p: local ptr D) {}\nfn main() {}",
             "struct D { x: Int }\nfn f(p: local mut ptr D) {}\nfn main() {}",
             "struct D { x: Int }\nfn f(p: local multiple ptr D) {}\nfn main() {}",

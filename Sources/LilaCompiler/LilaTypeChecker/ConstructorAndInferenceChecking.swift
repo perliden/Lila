@@ -767,7 +767,7 @@ extension LilaTypeChecker {
         } else {
             (checkedExpr, valType, valIso) = try checkExprFull(rawExpr, expectedType: expectedExprType, ctx: &ctx)
         }
-        try PureReadConditionValidator.forbidSyncMutPtrArgument(type: valType, ctx: ctx)
+        try PureReadConditionValidator.forbidSyncPtrArgument(type: valType, ctx: ctx)
         if case .selfRef = rawExpr, (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing) {
             throw DiagnosticBuilder.selfCannotEscape(selfMode: ctx.callable.selfMode)
         }
@@ -818,12 +818,11 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> [LilaCallArg] {
         let name = structDef.name
-        if !ctx.callable.isInsideIsolatedObject {
-            if structDef.isIsolatedWhereType || structDef.fields.contains(where: { containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
-                throw LilaCompileError.isolationError(
-                    "cannot construct 'link'-bearing struct '\(name)' outside an 'isolated object'"
-                )
-            }
+        if !ctx.callable.isInsideIsolatedObject,
+           structDef.fields.contains(where: { containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }) {
+            throw LilaCompileError.isolationError(
+                "cannot construct 'link'-bearing struct '\(name)' outside an 'isolated object'"
+            )
         }
         let hasLabels = args.contains { $0.label != nil }
 

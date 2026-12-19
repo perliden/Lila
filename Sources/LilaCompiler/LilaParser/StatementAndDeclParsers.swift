@@ -308,20 +308,6 @@ private struct ModuleDeclarationParser: Parser {
         if sameLineProbe.first == LilaLexicon.blockOpen {
             input = sameLineProbe
             let body = try BlockParser(captureDocComments: true).parse(&input)
-            for rawStmt in body {
-                let stmt = rawStmt.unwrappingDoc.stmt
-                if case .moduleHeader(_, let nestedPath) = stmt {
-                    throw LilaSyntaxError(
-                        "braceless module '\(nestedPath.joined(separator: "."))' is only allowed at the start of a file",
-                        at: input
-                    )
-                }
-                if case .strictnessDirective = stmt {
-                    throw LilaCompileError.strictnessNotAllowed(
-                        "'@strictness' is only allowed at the start of a file or on an inline 'module' declaration"
-                    )
-                }
-            }
             return .moduleDecl(visibility: visibility ?? .private, path: segments, body: body, strictness: strictness)
         }
 
@@ -2037,9 +2023,27 @@ private func parseSealedTypespecDeclaration(
 /// Statement dispatcher.
 struct StatementParser: Parser {
     var allowStatementWhere: Bool = false
+    /// Only the file-level `StatementList` may produce `.moduleHeader` or
+    /// `.strictnessDirective`; all nested statement parsers reject them at the
+    /// statement's own start span.
+    var allowsTopLevelDirectives: Bool = false
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        var startProbe = input
+        if !LilaLexicon.skipSpacesNonThrowing(&startProbe) {
+            startProbe = input
+        }
         let parsed = try parseCore(&input)
+        if !allowsTopLevelDirectives {
+            switch parsed {
+            case .moduleHeader(_, let path):
+                throw LilaSyntaxError(misplacedBracelessModuleMessage(path), at: startProbe)
+            case .strictnessDirective:
+                throw LilaCompileError.strictnessNotAllowed(strictnessPlacementErrorMessage())
+            default:
+                break
+            }
+        }
         if allowStatementWhere && isStatementWhereEligible(parsed) {
             let whereDecls = try parseOptionalStatementWhereClause(&input)
             if !whereDecls.isEmpty {

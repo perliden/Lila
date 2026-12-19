@@ -68,7 +68,6 @@ public enum LilaTypeChecker {
     struct InitDefiniteState: Equatable {
         let objectName: String
         let allFieldNames: [String]
-        let letFieldNames: Set<String>
         var definitelyInitialized: Set<String>
         var maybeAssignedLetFields: Set<String>
 
@@ -92,7 +91,6 @@ public enum LilaTypeChecker {
     struct PendingStmtWhereDecl {
         let mangledName: String
         let decl: LilaStmt
-        var resolvedStmt: LilaStmt? = nil
         var resolvedType: LilaType? = nil
     }
 
@@ -110,6 +108,9 @@ public enum LilaTypeChecker {
         var didDeferInstantiation: Bool = false
         var capabilitiesCache = CapabilitiesCache()
         var closureCounter: Int = 0
+        /// Nested functions referenced from a deeper nested callable are boxed into
+        /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
+        var capturedNestedFunctionCanonicals: Set<String> = []
         var unannotatedWhereHelperUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)] = [:]
 
         init(env: LilaTypeEnv) {
@@ -129,7 +130,6 @@ public enum LilaTypeChecker {
         var isPure: Bool = false
         var usedEffects: LilaEffectSet = .none
         var violatesPurity: Bool = false
-        var whereHelperEffectUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)] = [:]
         var paramNames: Set<String> = []
         var params: [LilaParam] = []
         var paramScopeDepth: Int? = nil
@@ -707,4 +707,54 @@ public enum LilaTypeChecker {
         )
     }
 
+}
+
+
+extension LilaTypeChecker {
+    /// Shared newtype/generic runtime erasure used by both the live type environment
+    /// and reflection metadata snapshots.
+    static func eraseToRuntimeType(
+        _ type: LilaType,
+        lookupNewtypeBase: (String) -> LilaType?
+    ) -> LilaType {
+        var activeNewtypes = Set<String>()
+        return eraseToRuntimeType(type, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes)
+    }
+
+    private static func eraseToRuntimeType(
+        _ type: LilaType,
+        lookupNewtypeBase: (String) -> LilaType?,
+        activeNewtypes: inout Set<String>
+    ) -> LilaType {
+        switch type {
+        case .custom(let name):
+            guard !activeNewtypes.contains(name),
+                  let base = lookupNewtypeBase(name) else {
+                return type
+            }
+            activeNewtypes.insert(name)
+            defer { activeNewtypes.remove(name) }
+            return eraseToRuntimeType(base, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes)
+        case .generic:
+            return .custom(mangleType(type))
+        case .buffer(let elem):
+            return .buffer(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
+        case .pointer(let kind, let pointee):
+            return .pointer(kind, eraseToRuntimeType(pointee, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
+        case .invocation(let returnType, let effects, let isPure):
+            return .invocation(
+                returnType: eraseToRuntimeType(returnType, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes),
+                effects: effects,
+                isPure: isPure
+            )
+        case .threadHandle(let returnType):
+            return .threadHandle(returnType: eraseToRuntimeType(returnType, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .selfType, .associated, .function, .constant,
+             .reflectDescriptor, .localComposite, .inferred:
+            return type
+        }
+    }
 }

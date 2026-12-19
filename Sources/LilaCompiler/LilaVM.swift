@@ -6,9 +6,11 @@
 
 import Foundation
 
-/// Not internally synchronized: each REPL state is confined to its session,
-/// which serializes turns (the REPL runs one compile/execute turn at a time).
-public final class LilaVMReplState: @unchecked Sendable {
+/// Not internally synchronized and not `Sendable`: each REPL state is private
+/// state of its owning `LilaREPLSession` actor, which serializes compile and
+/// execution turns (one compile/execute turn at a time). `globals` itself is
+/// lock-protected but snapshot/restore requires exclusive access to the state.
+public final class LilaVMReplState {
     public let lowerer: LilaIRLowerer
     public var bytecode: BytecodeModule
     public let globals: VMGlobalStorage
@@ -50,9 +52,11 @@ public protocol ComptimeVMHostProtocol: AnyObject, Sendable {
 
 // MARK: - LilaVM
 
-/// Not internally synchronized: each VM instance is driven by one task at a
-/// time; only `globals` is shared between VMs and it is lock-protected.
-public final class LilaVM: @unchecked Sendable {
+/// Not internally synchronized and not `Sendable`: each VM instance is confined
+/// to the single task that executes it (`runSync` or `runAsync`). Only its
+/// `globals` storage is shared, and that storage is lock-protected; spawned
+/// threads construct their own `LilaVM` instead of sharing one instance.
+public final class LilaVM {
     public internal(set) var module: BytecodeModule
     public let mode: VMExecutionMode
     public let globals: VMGlobalStorage
@@ -211,17 +215,22 @@ public final class LilaVM: @unchecked Sendable {
         }
         let mainResult = try await runAsync(funcID: mainID)
         try LilaTaskContext.coordinator?.checkFatalError()
-        switch mainResult {
-        case .int32(let code):
+        if case .int32(let code) = mainResult {
             return code
-        case .int64(let code):
+        }
+        if case .int64(let code) = mainResult {
             guard let exitCode = Int32(exactly: code) else {
                 throw LilaRuntimeError.conversionOverflow(from: "Int64", to: "Int32")
             }
             return exitCode
-        default:
+        }
+        if case .void = mainResult {
             return 0
         }
+        throw LilaRuntimeError.typeMismatch(
+            expected: "Int32, Int64, or Void",
+            actual: mainResult.typeName(in: module)
+        )
     }
 
     private func pushEntryFrame(funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue]) throws {

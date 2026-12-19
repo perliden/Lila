@@ -425,13 +425,23 @@ public enum LoweredASTBuilder {
             switch stmt {
             case .letDecl(let vis, let name, let type, let value):
                 let loweredVal = try convertExpr(value)
-                let resolvedType = type ?? exprTypes[loweredVal.id] ?? .void
+                let resolvedType: LilaType
+                if let type {
+                    resolvedType = type
+                } else {
+                    resolvedType = try requireExprType(loweredVal.id, context: "binding '\(name)'")
+                }
                 bindVar(name, type: resolvedType)
                 return .letDecl(visibility: vis, name: name, type: resolvedType, value: loweredVal)
 
             case .varDecl(let name, let type, let value):
                 let loweredVal = try convertExpr(value)
-                let resolvedType = type ?? exprTypes[loweredVal.id] ?? .void
+                let resolvedType: LilaType
+                if let type {
+                    resolvedType = type
+                } else {
+                    resolvedType = try requireExprType(loweredVal.id, context: "binding '\(name)'")
+                }
                 bindVar(name, type: resolvedType)
                 return .varDecl(name: name, type: resolvedType, value: loweredVal)
 
@@ -568,7 +578,7 @@ public enum LoweredASTBuilder {
         ) throws -> LoweredStmt {
             let loweredStart = try convertExpr(start)
             let loweredEnd = try convertExpr(end)
-            let loopType = exprTypes[loweredStart.id] ?? .int64
+            let loopType = try requireExprType(loweredStart.id, context: "for-range loop start")
             let loweredBody = try convertScopedStmts(
                 body,
                 bindings: [ScopeBinding(name: varName, type: loopType)]
@@ -738,7 +748,12 @@ public enum LoweredASTBuilder {
                 let deinitBody = try convertScopedStmts(deinitDecl.body)
                 return LoweredObjectDeinit(annotations: deinitDecl.annotations, body: deinitBody)
             }
-            let loweredMethods = try methods.map { try convertObjectMethod($0) }
+            let loweredMethods = try methods.map { method in
+                if isSynchronized {
+                    currentSelfType = .pointer(.sync(isMutable: method.isMutating), .custom(name))
+                }
+                return try convertObjectMethod(method)
+            }
             return .objectDecl(
                 visibility: visibility,
                 annotations: annotations,
@@ -755,7 +770,7 @@ public enum LoweredASTBuilder {
 
         private mutating func convertMatchStmt(subject: LilaExpr, arms: [LilaMatchArm]) throws -> LoweredStmt {
             let loweredSubject = try convertExpr(subject)
-            let subjectType = exprTypes[loweredSubject.id] ?? .void
+            let subjectType = try requireExprType(loweredSubject.id, context: "match subject")
             var loweredArms: [LoweredMatchArm] = []
             loweredArms.reserveCapacity(arms.count)
             for arm in arms {
@@ -809,6 +824,13 @@ public enum LoweredASTBuilder {
             )
         }
 
+        private func requireExprType(_ id: LoweredExprID, context: String) throws -> LilaType {
+            guard let type = exprTypes[id] else {
+                throw LilaIRLowererError.invalidState("missing expression type for \(context)")
+            }
+            return type
+        }
+
         mutating func convertExpr(_ expr: LilaExpr) throws -> LoweredExpr {
             switch expr {
             case .intLiteral(let s):
@@ -844,19 +866,37 @@ public enum LoweredASTBuilder {
                 return allocExpr(.boolean(b), type: .bool)
 
             case .variable(let name):
-                let varType = lookupVar(name) ?? functions[name] ?? .void
-                return allocExpr(.variable(name), type: varType)
+                if let varType = lookupVar(name) ?? functions[name] {
+                    return allocExpr(.variable(name), type: varType)
+                }
+                if let env = typeEnv, let binding = env.lookupVariable(name) {
+                    return allocExpr(.variable(name), type: env.eraseToRuntimeType(binding.type))
+                }
+                // Canonical `where` constants and compiler-generated invocation
+                // metadata are resolved by the IR lowerer against module globals or
+                // comptime literal tables rather than this builder's lexical scopes.
+                if name.contains(".where.") || name.hasPrefix("__inv_meta#") {
+                    return allocExpr(.variable(name), type: .void)
+                }
+                throw LilaIRLowererError.invalidState("undefined variable '\(name)'")
 
             case .functionRef(let canonical):
-                let fnType = functions[canonical] ?? .function(params: [], returnType: .void)
+                guard let fnType = functions[canonical] else {
+                    throw LilaIRLowererError.invalidState("undefined function '\(canonical)'")
+                }
                 return allocExpr(.functionRef(canonical), type: fnType)
 
             case .selfRef:
-                return allocExpr(.selfRef, type: currentSelfType ?? .void)
+                guard let selfType = currentSelfType else {
+                    throw LilaIRLowererError.invalidState("'self' outside object/struct/union context")
+                }
+                return allocExpr(.selfRef, type: selfType)
 
             case .unary(let op, let inner):
                 let loweredInner = try convertExpr(inner)
-                let resType: LilaType = (op == .not) ? .bool : (exprTypes[loweredInner.id] ?? .void)
+                let resType: LilaType = (op == .not)
+                    ? .bool
+                    : try requireExprType(loweredInner.id, context: "unary \(op) operand")
                 return allocExpr(.unary(op: op, expr: loweredInner), type: resType)
 
             case .binary(let op, let lhs, let rhs):
@@ -871,46 +911,50 @@ public enum LoweredASTBuilder {
                     resType = .string
                 case .add, .subtract, .multiply, .divide, .intDivide, .intModulo,
                      .bitAnd, .bitOr, .bitXor, .shl, .shr:
-                    resType = exprTypes[loweredLhs.id] ?? .void
+                    resType = try requireExprType(loweredLhs.id, context: "binary \(op) lhs")
                 }
                 return allocExpr(.binary(op: op, lhs: loweredLhs, rhs: loweredRhs), type: resType)
 
             case .call(let name, let args):
                 let loweredArgs = try convertCallArgs(args)
-                return allocExpr(.call(name: name, args: loweredArgs), type: callResultType(forCallee: name))
+                return allocExpr(
+                    .call(name: name, args: loweredArgs),
+                    type: try callResultType(forCallee: name)
+                )
 
             case .memberAccess(let target, let member):
                 let loweredTarget = try convertExpr(target)
-                let targetType = exprTypes[loweredTarget.id] ?? .void
-                let fieldType: LilaType
-                if let typeName = unwrappedNominalName(of: targetType) {
-                    fieldType = objectFields[typeName]?[member] ?? structFields[typeName]?[member] ?? .void
-                } else {
-                    fieldType = .void
+                let targetType = try requireExprType(loweredTarget.id, context: "member access '\(member)' target")
+                guard let typeName = unwrappedNominalName(of: targetType) else {
+                    throw LilaIRLowererError.invalidState(
+                        "member access '\(member)' on non-nominal type '\(targetType.descriptionName)'"
+                    )
+                }
+                guard let fieldType = objectFields[typeName]?[member] ?? structFields[typeName]?[member] else {
+                    throw LilaIRLowererError.invalidState("missing field '\(member)' on '\(typeName)'")
                 }
                 return allocExpr(.memberAccess(target: loweredTarget, member: member), type: fieldType)
 
             case .methodCall(let target, let method, let args):
                 let loweredTarget = try convertExpr(target)
                 let loweredArgs = try convertCallArgs(args)
-                let targetType = exprTypes[loweredTarget.id] ?? .void
+                let targetType = try requireExprType(loweredTarget.id, context: "method call '\(method)' target")
                 return allocExpr(
                     .methodCall(target: loweredTarget, method: method, args: loweredArgs),
-                    type: methodCallResultType(targetType: targetType, method: method)
+                    type: try methodCallResultType(targetType: targetType, method: method)
                 )
 
             case .callValue(let callee, let args):
                 let loweredCallee = try convertExpr(callee)
                 let loweredArgs = try convertCallArgs(args)
-                let rawCalleeType = exprTypes[loweredCallee.id] ?? .void
+                let rawCalleeType = try requireExprType(loweredCallee.id, context: "indirect call callee")
                 let fnType = rawCalleeType.pointeeType ?? rawCalleeType
-                let resType: LilaType
-                if case .function(_, let ret, _, _) = fnType {
-                    resType = ret
-                } else {
-                    resType = .void
+                guard case .function(_, let ret, _, _) = fnType else {
+                    throw LilaIRLowererError.invalidState(
+                        "callValue target is not a function: '\(rawCalleeType.descriptionName)'"
+                    )
                 }
-                return allocExpr(.callValue(callee: loweredCallee, args: loweredArgs), type: resType)
+                return allocExpr(.callValue(callee: loweredCallee, args: loweredArgs), type: ret)
 
             case .constructUnion(let typeName, let variant, let args):
                 let loweredArgs = try convertCallArgs(args)
@@ -944,7 +988,7 @@ public enum LoweredASTBuilder {
                     throw LilaIRLowererError.unsupportedConstruct("unlowered AST expression '\(expr)'")
                 }
                 let loweredInner = try convertExpr(inner)
-                let t = exprTypes[loweredInner.id] ?? .void
+                let t = try requireExprType(loweredInner.id, context: "comptime expression")
                 return allocExpr(.comptimeExpr(loweredInner), type: t)
 
             case .compileError(let msg):
@@ -955,26 +999,26 @@ public enum LoweredASTBuilder {
                 let loweredArgs = try args.map { try convertExpr($0) }
                 return allocExpr(
                     .reflectCall(method: method, targetType: targetType, args: loweredArgs),
-                    type: reflectCallReturnType(method)
+                    type: try reflectCallReturnType(method)
                 )
 
             case .take(let inner):
                 let loweredInner = try convertExpr(inner)
-                return allocExpr(.take(loweredInner), type: exprTypes[loweredInner.id] ?? .void)
+                return allocExpr(.take(loweredInner), type: try requireExprType(loweredInner.id, context: "take target"))
 
             case .mutBorrow(let inner):
                 let loweredInner = try convertExpr(inner)
-                let innerType = exprTypes[loweredInner.id] ?? .void
+                let innerType = try requireExprType(loweredInner.id, context: "mut borrow target")
                 return allocExpr(.mutBorrow(loweredInner), type: .pointer(.local(isMutable: true), innerType))
 
             case .allocPointer(let kind, let value):
                 let loweredVal = try convertExpr(value)
-                let valType = exprTypes[loweredVal.id] ?? .void
+                let valType = try requireExprType(loweredVal.id, context: "pointer allocation value")
                 return allocExpr(.allocPointer(kind: kind, value: loweredVal), type: .pointer(kind, valType))
 
             case .convertPointer(let kind, let inner):
                 let loweredInner = try convertExpr(inner)
-                let innerType = exprTypes[loweredInner.id] ?? .void
+                let innerType = try requireExprType(loweredInner.id, context: "pointer conversion source")
                 return allocExpr(
                     .convertPointer(kind: kind, expr: loweredInner),
                     type: .pointer(kind, innerType.pointeeType ?? innerType)
@@ -982,12 +1026,10 @@ public enum LoweredASTBuilder {
 
             case .createInvocation(let fnName, let args, let movedVars):
                 let loweredArgs = try args.map { try convertExpr($0) }
-                let resType: LilaType
-                if case .function(_, let ret, let eff, let isPure) = (lookupVar(fnName) ?? functions[fnName]) {
-                    resType = .invocation(returnType: ret, effects: eff, isPure: isPure)
-                } else {
-                    resType = .invocation(returnType: .void)
+                guard case .function(_, let ret, let eff, let isPure) = (lookupVar(fnName) ?? functions[fnName]) else {
+                    throw LilaIRLowererError.invalidState("undefined invocation target '\(fnName)'")
                 }
+                let resType: LilaType = .invocation(returnType: ret, effects: eff, isPure: isPure)
                 return allocExpr(
                     .createInvocation(functionName: fnName, args: loweredArgs, movedVars: movedVars),
                     type: resType
@@ -995,15 +1037,14 @@ public enum LoweredASTBuilder {
 
             case .tryExpr(let inner, let targetResultType):
                 let loweredInner = try convertExpr(inner)
-                let innerType = exprTypes[loweredInner.id] ?? .void
-                let okType: LilaType
-                if let uName = unwrappedNominalName(of: innerType),
-                   let okVariant = unionVariants[uName]?["Ok"],
-                   let firstField = okVariant.first {
-                    okType = firstField.type
-                } else {
-                    okType = .void
+                let innerType = try requireExprType(loweredInner.id, context: "try operand")
+                guard let uName = unwrappedNominalName(of: innerType),
+                      let okVariant = unionVariants[uName]?["Ok"] else {
+                    throw LilaIRLowererError.invalidState(
+                        "try operand has no Result union layout: '\(innerType.descriptionName)'"
+                    )
                 }
+                let okType = okVariant.first?.type ?? .void
                 return allocExpr(.tryExpr(loweredInner, targetResultType: targetResultType), type: okType)
 
             case .loweredClosure(let name, let ann, let captures, let params, let ret, let body):
@@ -1077,7 +1118,7 @@ public enum LoweredASTBuilder {
             )
         }
 
-        private func callResultType(forCallee name: String) -> LilaType {
+        private func callResultType(forCallee name: String) throws -> LilaType {
             if structFields[name] != nil {
                 return .custom(name)
             }
@@ -1086,30 +1127,30 @@ public enum LoweredASTBuilder {
                     ? .pointer(.sync(isMutable: true), .custom(name))
                     : .custom(name)
             }
-            if case .function(_, let ret, _, _) = (lookupVar(name) ?? functions[name]) {
+            if let fn = lookupVar(name) ?? functions[name] {
+                guard case .function(_, let ret, _, _) = fn else {
+                    throw LilaIRLowererError.invalidState(
+                        "call target '\(name)' has non-function type '\(fn.descriptionName)'"
+                    )
+                }
                 return ret
             }
-            return .void
+            throw LilaIRLowererError.invalidState("undefined function '\(name)'")
         }
 
-        private func methodCallResultType(targetType: LilaType, method: String) -> LilaType {
+        private func methodCallResultType(targetType: LilaType, method: String) throws -> LilaType {
             if case .reflectDescriptor = targetType {
-                return reflectMethodType(method)
+                return try reflectMethodType(method)
             }
             guard let typeName = unwrappedNominalName(of: targetType) else {
-                return .void
+                throw LilaIRLowererError.invalidState(
+                    "method call '\(method)' on non-nominal type '\(targetType.descriptionName)'"
+                )
             }
             if let mRet = objectMethods[typeName]?[method] ?? unionMethods[typeName]?[method] {
                 return mRet
             }
-            // Tag-only Optional probes bypass the union method table for non-copyable payloads
-            // (see docs/CODE_HEALTH.md #3).
-            if method == "isSome" || method == "isNone",
-               let variants = unionVariants[typeName],
-               variants["Some"] != nil, variants["None"] != nil {
-                return .bool
-            }
-            return .void
+            throw LilaIRLowererError.invalidState("unknown method '\(method)' on '\(typeName)'")
         }
 
         private func intrinsicReturnType(
@@ -1127,48 +1168,18 @@ public enum LoweredASTBuilder {
             return try op.resultLilaType(typeArgs: typeArgs, firstArgIsPointer: firstArgIsPointer)
         }
 
-        private func reflectCallReturnType(_ method: String) -> LilaType {
-            switch method {
-            case "typeOf", "pointee", "elementType", "underlyingType", "returnType":
-                return .reflectDescriptor(.typeInfo)
-            case "name", "kind":
-                return .string
-            case "pointerAccess":
-                return .custom("ReflectPointerAccess")
-            case "isStruct", "isObject", "isSynchronized", "isIsolated", "isLocal",
-                 "hasDeinit", "isNoDeinit", "isFrozen", "isUnion", "isNewtype",
-                 "isFunction", "isPointer", "isArray", "isInvocation", "isThreadHandle",
-                 "isVoid", "isConcrete", "isPointerMutable", "isPure",
-                 "hasAnnotation", "hasSideEffect", "callerPermitsSideEffect":
-                return .bool
-            case "fields":
-                return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.fieldInfo)])))
-            case "variants":
-                return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.variantInfo)])))
-            case "params", "args":
-                return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.reflectDescriptor(.paramInfo)])))
-            case "annotations":
-                return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.string])))
-            case "getFuncSideEffects", "getObjSideEffects", "sideEffects", "callerSideEffects":
-                return .custom(LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [.custom("ReflectSideEffect")])))
-            default:
-                return .void
+        private func reflectCallReturnType(_ method: String) throws -> LilaType {
+            guard let descriptor = ReflectMethodTable.descriptor(named: method) else {
+                throw LilaIRLowererError.invalidState("unknown reflect method '\(method)'")
             }
+            return descriptor.returnShape.loweredBuilderLilaType
         }
 
-        private func reflectMethodType(_ method: String) -> LilaType {
-            switch method {
-            case "name", "typeName", "fieldName", "fieldType", "access":
-                return .string
-            case "type", "fieldTypeHandle":
-                return .reflectDescriptor(.typeInfo)
-            case "fieldCount":
-                return .int64
-            case "isMutable", "isPublic", "isIsolated", "isTransferred":
-                return .bool
-            default:
-                return .void
+        private func reflectMethodType(_ method: String) throws -> LilaType {
+            guard let descriptor = ReflectDescriptorMethodTable.descriptor(named: method) else {
+                throw LilaIRLowererError.invalidState("unknown reflection descriptor method '\(method)'")
             }
+            return descriptor.returnShape.loweredBuilderLilaType
         }
     }
 }
