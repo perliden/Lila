@@ -354,23 +354,27 @@ extension FunctionLowerer {
             throw LilaIRLowererError.unsupportedConstruct("unknown object '\(typeName)'")
         }
         let objLayout = lowerer.module.objects[oid]
+        let savedPartial = activePartialTemps.count
         var fieldRegsByIndex = Array<IRReg?>(repeating: nil, count: objLayout.fields.count)
         for fInit in fieldInits {
             guard let fIdx = objLayout.fieldIndex(named: fInit.name) else {
                 throw LilaIRLowererError.unsupportedConstruct("unknown field '\(fInit.name)' on '\(typeName)'")
             }
-            let (fReg, _) = try lowerExpr(fInit.expr)
+            let (fReg, fType) = try lowerExpr(fInit.expr)
             fieldRegsByIndex[fIdx] = fReg
+            pushPartialTempIfRvalue(fReg, expr: fInit.expr, irType: fType)
         }
         let orderedRegs = try fieldRegsByIndex.enumerated().map { idx, r -> IRReg in
             if let r { return r }
             if let defFn = objLayout.fields[idx].defaultFunc {
                 let defReg = allocReg(type: objLayout.fields[idx].irType)
                 emit(.callDirect(dst: defReg, funcID: defFn, args: []))
+                pushPartialTemp(defReg, needsDrop: needsDropForIRType(objLayout.fields[idx].irType))
                 return defReg
             }
             throw LilaIRLowererError.unsupportedConstruct("missing field '\(objLayout.fields[idx].name)' in constructObjectDirect")
         }
+        popPartialTemps(downTo: savedPartial)
         let objIRType: IRType = .objectType(oid)
         let dst = allocReg(type: objIRType)
         emit(.constructObject(dst: dst, typeID: oid, fields: orderedRegs))
@@ -790,9 +794,15 @@ extension FunctionLowerer {
         switch lookupBinding(fnName) {
         case .nestedFunc(let nested):
             fid = nested.funcID
-            captureRegs = []
+            captureRegs = nested.captureRegs
             paramTypes = lowerer.module.functions[fid].params.map(\.lilaType)
-        case .variable:
+        case .variable(let v):
+            let baseType = v.lilaType.pointeeType ?? v.lilaType
+            if case .function = baseType {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "invocation target '\(fnName)' is a captured function value; only directly declared nested or top-level functions are supported"
+                )
+            }
             throw LilaIRLowererError.unsupportedConstruct("invocation target '\(fnName)' is a variable, not a function")
         case nil:
             if let found = lowerer.module.funcIDByName[fnName] {
@@ -1237,18 +1247,21 @@ extension FunctionLowerer {
                 recordIfTemp: recordIfTemp
             )
         }
+        let savedFieldPartial = activePartialTemps.count
         var initFieldRegs: [IRReg] = []
         initFieldRegs.reserveCapacity(obj.fields.count)
         for f in obj.fields {
             if let defFn = f.defaultFunc {
                 let r = allocReg(type: f.irType)
                 emit(.callDirect(dst: r, funcID: defFn, args: []))
+                pushPartialTemp(r, needsDrop: needsDropForIRType(f.irType))
                 initFieldRegs.append(r)
             } else {
                 initFieldRegs.append(emitConst(.uninitialized, type: .any))
             }
         }
         let argRegs = try lowerCallArgs(args, paramTypes: obj.initParams.map(\.type))
+        popPartialTemps(downTo: savedFieldPartial)
         let objReg = allocReg(type: objIRType)
         if obj.isSynchronized {
             emit(.constructSyncObject(dst: objReg, typeID: oid, fields: initFieldRegs))
@@ -1258,8 +1271,11 @@ extension FunctionLowerer {
             emit(.constructObject(dst: objReg, typeID: oid, fields: initFieldRegs))
             let selfRef = allocReg(type: .ref(objIRType))
             emit(.refLocal(dst: selfRef, target: objReg))
+            let savedObjectPartial = activePartialTemps.count
+            pushPartialTemp(objReg, needsDrop: obj.needsDrop)
             let dummyRet = allocReg(type: .void)
             emit(.callDirect(dst: dummyRet, funcID: initFuncID, args: [selfRef] + argRegs))
+            popPartialTemps(downTo: savedObjectPartial)
         }
         if recordIfTemp && obj.needsDrop { recordTemp(objReg, needsDrop: true) }
         return (objReg, objIRType)
@@ -1276,6 +1292,8 @@ extension FunctionLowerer {
         let uninitRegs = obj.fields.map { _ in emitConst(.uninitialized, type: .any) }
         let objReg = allocReg(type: objIRType)
         emit(.constructObject(dst: objReg, typeID: oid, fields: uninitRegs))
+        let savedObjectPartial = activePartialTemps.count
+        pushPartialTemp(objReg, needsDrop: obj.needsDrop)
         let selfRef = allocReg(type: .ref(objIRType))
         emit(.refLocal(dst: selfRef, target: objReg))
         // Default field initializers run before `init`, so keep the not-yet-constructed object
@@ -1294,6 +1312,7 @@ extension FunctionLowerer {
         let argRegs = try lowerCallArgs(args, paramTypes: obj.initParams.map(\.type))
         let dummyRet = allocReg(type: .void)
         emit(.callDirect(dst: dummyRet, funcID: initFuncID, args: [selfRef] + argRegs))
+        popPartialTemps(downTo: savedObjectPartial)
         if recordIfTemp && obj.needsDrop { recordTemp(objReg, needsDrop: true) }
         return (objReg, objIRType)
     }
@@ -1306,7 +1325,8 @@ extension FunctionLowerer {
         recordIfTemp: Bool
     ) throws -> (reg: IRReg, irType: IRType) {
         // Memberwise construction: evaluate args left-to-right, then fill defaults for omitted fields.
-        let ordered = try orderNamedOrPositionalArgs(
+        let savedPartial = activePartialTemps.count
+        let ordered = try lowerOrderedArgsGuarded(
             args,
             items: obj.fields,
             name: \.name,
@@ -1318,10 +1338,12 @@ extension FunctionLowerer {
             if let defFn = obj.fields[idx].defaultFunc {
                 let defReg = allocReg(type: obj.fields[idx].irType)
                 emit(.callDirect(dst: defReg, funcID: defFn, args: []))
+                pushPartialTemp(defReg, needsDrop: needsDropForIRType(obj.fields[idx].irType))
                 return defReg
             }
             throw LilaIRLowererError.unsupportedConstruct("missing field '\(obj.fields[idx].name)' in constructor for '\(obj.name)'")
         }
+        popPartialTemps(downTo: savedPartial)
         let objReg = allocReg(type: objIRType)
         if obj.isSynchronized {
             emit(.constructSyncObject(dst: objReg, typeID: oid, fields: finalFields))
@@ -1389,20 +1411,11 @@ extension FunctionLowerer {
              .loweredClosure, .optionalTake:
             if isPointerTypedExpr(expr) {
                 let (rawPtrReg, rawPtrIR) = try lowerExpr(expr, recordIfTemp: true)
-                var curReg = rawPtrReg
-                var curIR = rawPtrIR
-                while case .pointer(_, let inner) = curIR, case .pointer = inner {
-                    let deref = allocReg(type: inner)
-                    emit(.derefPointer(dst: deref, ptr: curReg))
-                    curReg = deref
-                    curIR = inner
-                }
-                guard case .pointer(_, let pointeeIR) = curIR else {
-                    throw LilaIRLowererError.unsupportedConstruct("expected pointer in mutable ref")
-                }
-                let refReg = allocReg(type: .ref(pointeeIR))
-                emit(.refPointer(dst: refReg, ptr: curReg))
-                return (refReg, pointeeIR, exprLilaType(expr)?.pointeeType)
+                let (refReg, targetIR) = try emitRefPointerToInnermostPointee(
+                    ptrReg: rawPtrReg,
+                    ptrIRType: rawPtrIR
+                )
+                return (refReg, targetIR, Self.unwrapAllPointerLilaType(exprLilaType(expr)))
             }
             throw LilaIRLowererError.unsupportedConstruct("cannot take mutable reference to non-addressable expression")
         }
@@ -1439,19 +1452,13 @@ extension FunctionLowerer {
     ) throws -> (refReg: IRReg, targetIRType: IRType, targetLilaType: LilaType?) {
         switch lookupBinding(name) {
         case .variable(let v):
-            if allowShallowPointerDeref, case .pointer(_, var pointeeIR) = v.irType {
-                var ptrValReg = emitLoadVar(v)
-                var ptrLila = v.lilaType.pointeeType
-                while case .pointer(_, let innerPt) = pointeeIR {
-                    let deref = allocReg(type: pointeeIR)
-                    emit(.derefPointer(dst: deref, ptr: ptrValReg))
-                    ptrValReg = deref
-                    pointeeIR = innerPt
-                    ptrLila = ptrLila?.pointeeType
-                }
-                let refReg = allocReg(type: .ref(pointeeIR))
-                emit(.refPointer(dst: refReg, ptr: ptrValReg))
-                return (refReg, pointeeIR, ptrLila)
+            if allowShallowPointerDeref, case .pointer = v.irType {
+                let ptrValReg = emitLoadVar(v)
+                let (refReg, targetIR) = try emitRefPointerToInnermostPointee(
+                    ptrReg: ptrValReg,
+                    ptrIRType: v.irType
+                )
+                return (refReg, targetIR, Self.unwrapAllPointerLilaType(v.lilaType))
             }
             if v.isCaptured {
                 let refReg = allocReg(type: .ref(v.irType))
@@ -1468,12 +1475,14 @@ extension FunctionLowerer {
         }
         if let gid = lowerer.module.globalIDByName[name] {
             let g = lowerer.module.globals[gid]
-            if allowShallowPointerDeref, case .pointer(_, let pointeeIR) = g.irType {
+            if allowShallowPointerDeref, case .pointer = g.irType {
                 let ptrValReg = allocReg(type: g.irType)
                 emit(.loadGlobal(dst: ptrValReg, globalID: gid))
-                let refReg = allocReg(type: .ref(pointeeIR))
-                emit(.refPointer(dst: refReg, ptr: ptrValReg))
-                return (refReg, pointeeIR, g.type.pointeeType)
+                let (refReg, targetIR) = try emitRefPointerToInnermostPointee(
+                    ptrReg: ptrValReg,
+                    ptrIRType: g.irType
+                )
+                return (refReg, targetIR, Self.unwrapAllPointerLilaType(g.type))
             }
             let refReg = allocReg(type: .ref(g.irType))
             emit(.refGlobal(dst: refReg, globalID: gid))
@@ -1487,17 +1496,49 @@ extension FunctionLowerer {
             return try resolveMutableRefTyped(expr, allowShallowPointerDeref: true)
         }
         let (valReg, valType) = try lowerExpr(expr, recordIfTemp: true)
-        if case .pointer(_, let pointeeIR) = valType {
-            let refReg = allocReg(type: .ref(pointeeIR))
-            emit(.refPointer(dst: refReg, ptr: valReg))
-            return (refReg, pointeeIR, nil)
+        if case .pointer = valType {
+            let (refReg, targetIR) = try emitRefPointerToInnermostPointee(
+                ptrReg: valReg,
+                ptrIRType: valType
+            )
+            return (refReg, targetIR, Self.unwrapAllPointerLilaType(exprLilaType(expr)))
         }
         let refReg = allocReg(type: .ref(valType))
         emit(.refLocal(dst: refReg, target: valReg))
-        return (refReg, valType, nil)
+        return (refReg, valType, exprLilaType(expr))
+    }
+
+    /// Walks all pointer layers to the innermost pointee and returns a mutable `Ref` to it.
+    /// For an `N`-layer pointer this emits `N - 1` `derefPointer` instructions followed by `refPointer`.
+    private func emitRefPointerToInnermostPointee(
+        ptrReg: IRReg,
+        ptrIRType: IRType
+    ) throws -> (refReg: IRReg, targetIRType: IRType) {
+        guard case .pointer(_, let firstInner) = ptrIRType else {
+            throw LilaIRLowererError.unsupportedConstruct("expected pointer in mutable ref")
+        }
+        var curReg = ptrReg
+        var curType = firstInner
+        while case .pointer(_, let inner) = curType {
+            let deref = allocReg(type: curType)
+            emit(.derefPointer(dst: deref, ptr: curReg))
+            curReg = deref
+            curType = inner
+        }
+        let refReg = allocReg(type: .ref(curType))
+        emit(.refPointer(dst: refReg, ptr: curReg))
+        return (refReg, curType)
     }
 
     // MARK: - Helpers
+
+    static func unwrapAllPointerLilaType(_ type: LilaType?) -> LilaType? {
+        var current = type
+        while let pointee = current?.pointeeType {
+            current = pointee
+        }
+        return current
+    }
 
     static func isAddressableExpr(_ expr: LoweredExpr) -> Bool {
         if case .variable = expr.kind { return true }
@@ -1704,7 +1745,7 @@ extension FunctionLowerer {
         }
     }
 
-    private func pushPartialTempIfRvalue(_ reg: IRReg, expr: LoweredExpr, irType: IRType) {
+    func pushPartialTempIfRvalue(_ reg: IRReg, expr: LoweredExpr, irType: IRType) {
         if !Self.isAddressableExpr(expr) && needsDropForIRType(irType) {
             pushPartialTemp(reg, needsDrop: true)
         }
@@ -1816,6 +1857,27 @@ extension FunctionLowerer {
         unknownLabelError: (String) -> String
     ) throws -> [IRReg?] {
         let savedPartial = activePartialTemps.count
+        let ordered = try lowerOrderedArgsGuarded(
+            args,
+            items: items,
+            name: name,
+            type: type,
+            unknownLabelError: unknownLabelError
+        )
+        popPartialTemps(downTo: savedPartial)
+        return ordered
+    }
+
+    /// Lowers named/positional aggregate arguments with partial-temp guards left active so
+    /// callers can keep already-evaluated values protected while evaluating defaults or
+    /// constructing the aggregate, then pop guards with `popPartialTemps(downTo:)`.
+    private func lowerOrderedArgsGuarded<Field>(
+        _ args: [LoweredCallArg],
+        items: [Field],
+        name: (Field) -> String,
+        type: (Field) -> LilaType,
+        unknownLabelError: (String) -> String
+    ) throws -> [IRReg?] {
         var ordered = Array<IRReg?>(repeating: nil, count: items.count)
         let hasLabels = args.contains { $0.label != nil }
         for (i, arg) in args.enumerated() {
@@ -1833,7 +1895,6 @@ extension FunctionLowerer {
             }
             ordered[fIdx] = try lowerArgValue(arg, paramType: type(items[fIdx]), pushPartial: true)
         }
-        popPartialTemps(downTo: savedPartial)
         return ordered
     }
 
