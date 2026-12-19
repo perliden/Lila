@@ -62,7 +62,7 @@ final class LilaSideEffectsTests: XCTestCase {
     func testEffectHierarchyAndCombinedCategories() async throws {
         // IO subsumes IO.Console, IO.FileSystem, IO.Network
         let ioSubsumes = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn logConsole(msg: String) {
             println(msg)
         }
@@ -71,7 +71,7 @@ final class LilaSideEffectsTests: XCTestCase {
         @sideEffects(IO.Network)
         fn pingNet() -> Int { return 2 }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn doAllIO() -> Int {
             logConsole("io-ok")
             return touchFile() + pingNet()
@@ -80,7 +80,7 @@ final class LilaSideEffectsTests: XCTestCase {
         @sideEffects(Environment, Time, Random, Globals)
         fn miscEffects() -> Int { return 42 }
 
-        @sideEffects(IO, Environment, Time, Random, Globals)
+        @sideEffects(IO, Environment, Time, Random, Blocking, Globals)
         fn orchestrate() -> Int {
             return doAllIO() + miscEffects()
         }
@@ -192,7 +192,7 @@ final class LilaSideEffectsTests: XCTestCase {
         XCTAssertEqual(out1, "repl-ok\n")
 
         let (_, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
-            source: "@sideEffects(IO.Console) fn sayHi() { println(\"hi\") }",
+            source: "@sideEffects(IO.Console, Blocking) fn sayHi() { println(\"hi\") }",
             session: env
         )
         let (out2, _) = try await LilaRunner.runInteractiveAndCaptureOutput(
@@ -326,7 +326,7 @@ final class LilaSideEffectsTests: XCTestCase {
         let validObj = """
         var logCount: Int := 0
 
-        @sideEffects(IO.Console, Globals)
+        @sideEffects(IO.Console, Blocking, Globals)
         object Service {
             public let id: Int
             public fn init(id: Int) {
@@ -339,8 +339,8 @@ final class LilaSideEffectsTests: XCTestCase {
                 logCount := logCount + 1
                 return logCount
             }
-            // Narrows to IO.Console only
-            @sideEffects(IO.Console)
+            // Narrows to IO.Console, Blocking only
+            @sideEffects(IO.Console, Blocking)
             public fn greet() {
                 println("hello")
             }
@@ -348,7 +348,7 @@ final class LilaSideEffectsTests: XCTestCase {
             public fn getId() -> Int {
                 return self.id
             }
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             public operator +(a: Self, b: Self) -> Self {
                 println("adding")
                 return Service(a.id + b.id)
@@ -356,20 +356,20 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         typespec Dumpable = object {
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             fn dump()
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object IntPrinter implements Dumpable {
             public let value: Int
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             public fn dump() {
                 println(self.value)
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn callerIOOnly() -> Int {
             let x := IntPrinter(value: 10)
             x.dump()
@@ -394,14 +394,14 @@ final class LilaSideEffectsTests: XCTestCase {
                 return
             }
             XCTAssertTrue(req.contains("Globals"))
-            XCTAssertEqual(allowed, "IO.Console")
+            XCTAssertEqual(allowed, "IO.Console, Blocking")
         }
 
         // Now fix operator + to omit init with Globals, e.g. pure init or IO.Console+Globals operator
         let validFixed = """
         var logCount: Int := 0
 
-        @sideEffects(IO.Console, Globals)
+        @sideEffects(IO.Console, Blocking, Globals)
         object Service {
             public let id: Int
             @pure
@@ -413,7 +413,7 @@ final class LilaSideEffectsTests: XCTestCase {
                 logCount := logCount + 1
                 return logCount
             }
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             public fn greet() {
                 println("hello")
             }
@@ -421,14 +421,14 @@ final class LilaSideEffectsTests: XCTestCase {
             public fn getId() -> Int {
                 return self.id
             }
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             public operator +(a: Self, b: Self) -> Self {
                 println("adding")
                 return Service(a.id + b.id)
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn doConsole() {
             let s := Service(3)
             s.greet()
@@ -468,15 +468,15 @@ final class LilaSideEffectsTests: XCTestCase {
         @pure
         fn dbl(x: Int) -> Int { return x * 2 }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn logVal(x: Int) { println(x) }
 
         fn applyPure(f: @pure (Int) -> Int, x: Int) -> Int {
             return f(x)
         }
 
-        @sideEffects(IO)
-        fn runLogger(f: @sideEffects(IO) (Int) -> Void, x: Int) {
+        @sideEffects(IO, Blocking)
+        fn runLogger(f: @sideEffects(IO, Blocking) (Int) -> Void, x: Int) {
             f(x)
         }
 
@@ -492,8 +492,8 @@ final class LilaSideEffectsTests: XCTestCase {
             println(applyPure(dbl, 5))
             println(useFn(p, 6))
             println(n(7))
-            // @sideEffects(IO.Console) function satisfies @sideEffects(IO) parameter
-            let ioFn: @sideEffects(IO) (Int) -> Void := logVal
+            // @sideEffects(IO.Console, Blocking) function satisfies @sideEffects(IO, Blocking) parameter
+            let ioFn: @sideEffects(IO, Blocking) (Int) -> Void := logVal
             runLogger(ioFn, 99)
         }
         """
@@ -531,7 +531,7 @@ final class LilaSideEffectsTests: XCTestCase {
 
         // Assigning @sideEffects(IO.Console) fn to @sideEffects(none) variable fails
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn noisy(x: Int) -> Int {
             println(x)
             return x
@@ -548,7 +548,7 @@ final class LilaSideEffectsTests: XCTestCase {
 
         // Unannotated function type (Outside) accepts @sideEffects(IO.Console) fn and can be invoked from unannotated fn
         let outsideFnTypeOk = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn say(x: Int) { println(x) }
         fn invoke(f: (Int) -> Void, x: Int) {
             f(x)
@@ -563,7 +563,7 @@ final class LilaSideEffectsTests: XCTestCase {
         // Calling @sideEffects(IO.Console) function variable inside @sideEffects(none) function fails
         await assertCompileError("""
         @sideEffects(none)
-        fn invoke(f: @sideEffects(IO.Console) (Int) -> Void, x: Int) {
+        fn invoke(f: @sideEffects(IO.Console, Blocking) (Int) -> Void, x: Int) {
             f(x)
         }
         fn main() {}
@@ -582,7 +582,7 @@ final class LilaSideEffectsTests: XCTestCase {
             fn digest() -> Int
         }
         typespec Printable = object {
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             fn display()
         }
 
@@ -629,7 +629,7 @@ final class LilaSideEffectsTests: XCTestCase {
         typespec Describable = object {
             fn describe() -> String
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Noisy implements Describable {
             public fn describe() -> String {
                 println("side effect")
@@ -649,7 +649,7 @@ final class LilaSideEffectsTests: XCTestCase {
             @sideEffects(none)
             fn describe() -> String
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Noisy implements Describable {
             public fn describe() -> String {
                 println("side effect")
@@ -716,7 +716,7 @@ final class LilaSideEffectsTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "IO.Console")
+            XCTAssertEqual(req, "IO.Console, Blocking")
             XCTAssertEqual(allowed, "Time")
         }
 
@@ -729,13 +729,13 @@ final class LilaSideEffectsTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "IO.Console")
+            XCTAssertEqual(req, "IO.Console, Blocking")
             XCTAssertEqual(allowed, "Globals.Read")
         }
 
         let exactPairOk = """
         var gVal: Int := 41
-        @sideEffects(IO.Console, Globals.Read)
+        @sideEffects(IO.Console, Blocking, Globals.Read)
         fn f() {
             println(gVal + 1)
         }
@@ -977,7 +977,7 @@ final class LilaSideEffectsTests: XCTestCase {
             if a.compare(b) <= 0 { return a }
             return b
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object NoisyKey implements Comparable {
             public let k: Int
             public fn compare(other: NoisyKey) -> Int {
@@ -1001,7 +1001,7 @@ final class LilaSideEffectsTests: XCTestCase {
         fn takeOne<I: Iterator<Int>>(it: mut I) -> Optional<Int> {
             return it.next()
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object NoisyIter implements Iterator<Int> {
             public mutating fn next() -> Optional<Int> {
                 println("next")
@@ -1146,7 +1146,7 @@ final class LilaSideEffectsTests: XCTestCase {
         try await assertEqualAsync(try await run(comptimeOk), "-2\n")
 
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object IoNum implements Comparable {
             public let v: Int
             public fn compare(other: IoNum) -> Int {
@@ -1179,7 +1179,7 @@ final class LilaSideEffectsTests: XCTestCase {
                 @pure
                 fn run() -> Int
             }
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             object BadImpl implements Agnostic, PureReq {
                 public fn run() -> Int {
                     println("boom")
@@ -1249,7 +1249,7 @@ final class LilaSideEffectsTests: XCTestCase {
             @sideEffects(Time, Random)
             fn act() -> Int
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object TooWide implements A, B {
             public fn act() -> Int {
                 println("io")
@@ -1300,7 +1300,7 @@ final class LilaSideEffectsTests: XCTestCase {
             public let v: Int
         }
 
-        @forbidSideEffects(Globals)
+        @forbidSideEffects(Globals, Blocking)
         synchronized object SyncBox {
             isolated var v: Int := 0
             public mutating fn set(x: Int) { self.v := x }
@@ -1325,7 +1325,7 @@ final class LilaSideEffectsTests: XCTestCase {
             return execute(take inv)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn makeNum() -> Int { return 2 }
 
         @forbidSideEffects(Globals.Write)
@@ -1364,7 +1364,7 @@ final class LilaSideEffectsTests: XCTestCase {
             )
         }
 
-        // 3. synchronized object rejects @forbidSideEffects(Time) (still allows Globals)
+        // 3. synchronized object rejects @forbidSideEffects(Time) (still allows Blocking, Globals)
         await assertCompileError("""
         @forbidSideEffects(Time)
         synchronized object BadSync {
@@ -1376,7 +1376,7 @@ final class LilaSideEffectsTests: XCTestCase {
                 XCTFail("expected synchronizedObjectError, got \(err)")
                 return
             }
-            XCTAssertTrue(msg.contains("Globals"), "got: \(msg)")
+            XCTAssertTrue(msg.contains("Globals") && msg.contains("Blocking"), "got: \(msg)")
         }
 
         // 4. Top-level fn main() ceiling rejects Globals calls

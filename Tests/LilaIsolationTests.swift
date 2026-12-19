@@ -922,7 +922,7 @@ final class LilaIsolationTests: XCTestCase {
             id: Int
             deinit { println(id) }
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Box {
             isolated let first: Tag
             isolated var second: single mut ptr Tag

@@ -886,6 +886,25 @@ extension LilaTypeChecker {
         return (byKey: operatorMap, rawOperators: resolvedRawOperators)
     }
 
+    private static func validateSynchronizedObjectEffects(
+        annotations: LilaAnnotations,
+        subject: String
+    ) throws {
+        guard let se = annotations.sideEffects,
+              se.violatesForbiddenMask(.synchronizedObjectForbidden) else {
+            return
+        }
+        let offending = se.intersection(.synchronizedObjectForbidden).canonicalString
+        if annotations.isForbidSideEffects {
+            throw LilaCompileError.synchronizedObjectError(
+                "\(subject) cannot allow '\(offending)' side effects; effective set is '@sideEffects(\(se.canonicalString))'"
+            )
+        }
+        throw LilaCompileError.synchronizedObjectError(
+            "\(subject) cannot declare '\(offending)' side effects, found '@sideEffects(\(se.canonicalString))'"
+        )
+    }
+
     private static func validateSynchronizedObjectHeader(
         objectName: String,
         rawObj: RawObjectDecl
@@ -896,16 +915,10 @@ extension LilaTypeChecker {
                 "synchronized object '\(objectName)' cannot be marked '@pure'"
             )
         }
-        if let se = rawObj.annotations.sideEffects, se.violatesForbiddenMask(.synchronizedObjectForbidden) {
-            if rawObj.annotations.isForbidSideEffects {
-                throw LilaCompileError.synchronizedObjectError(
-                    "synchronized object '\(objectName)' cannot allow 'Globals' side effects; effective set is '@sideEffects(\(se.canonicalString))'"
-                )
-            }
-            throw LilaCompileError.synchronizedObjectError(
-                "synchronized object '\(objectName)' cannot declare 'Globals' side effects, found '@sideEffects(\(se.canonicalString))'"
-            )
-        }
+        try validateSynchronizedObjectEffects(
+            annotations: rawObj.annotations,
+            subject: "synchronized object '\(objectName)'"
+        )
         if rawObj.deinitDecl != nil {
             throw LilaCompileError.synchronizedObjectError(
                 "synchronized object '\(objectName)' cannot declare 'deinit'"
@@ -1133,6 +1146,12 @@ extension LilaTypeChecker {
                 "initializer of synchronized object '\(objectName)' cannot be marked '@pure'"
             )
         }
+        if rawObj.isSynchronized {
+            try validateSynchronizedObjectEffects(
+                annotations: initDef.annotations,
+                subject: "initializer of synchronized object '\(objectName)'"
+            )
+        }
         _ = try validateAndResolveObjectMemberEffects(
             annotations: initDef.annotations,
             objectName: objectName,
@@ -1189,6 +1208,12 @@ extension LilaTypeChecker {
             if rawObj.isSynchronized && method.annotations.isPure {
                 throw LilaCompileError.synchronizedObjectError(
                     "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@pure'"
+                )
+            }
+            if rawObj.isSynchronized {
+                try validateSynchronizedObjectEffects(
+                    annotations: method.annotations,
+                    subject: "method '\(objectName).\(method.name)' of synchronized object"
                 )
             }
             if rawObj.isSynchronized && method.annotations.lifetime != nil {

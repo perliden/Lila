@@ -498,7 +498,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn peek(r: Res) -> Int {
             print("peek:")
             println(r.id)

@@ -103,6 +103,7 @@ public enum LilaTypeChecker {
     final class ProgramCheckState {
         var env: LilaTypeEnv
         var entryStrictness: LilaStrictnessLevel = .easy
+        var buildMode: LilaBuildMode = .debug
         var declStrictness: [String: LilaStrictnessLevel] = [:]
         var topLevelComptimeStrictness: [Int: LilaStrictnessLevel] = [:]
         var strictness = LilaStrictnessTracker()
@@ -410,13 +411,17 @@ public enum LilaTypeChecker {
     public static func checkAndLowerProgram(
         _ statements: [LilaStmt],
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> CheckedProgram {
         let checked = try checkAndLowerProgram(
             files: [LilaParsedFile(name: "main.lila", statements: statements)],
             requireEntryFile: true,
             stdlibPath: stdlibPath,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         guard checked.mainName != nil else {
             throw LilaCompileError.missingEntryPoint("main")
@@ -428,12 +433,16 @@ public enum LilaTypeChecker {
     public static func checkProgram(
         _ statements: [LilaStmt],
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType) {
         let checked = try checkProgramWithWarnings(
             statements,
             stdlibPath: stdlibPath,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         return (checked.statements, checked.mainName, checked.mainReturnType)
     }
@@ -441,12 +450,16 @@ public enum LilaTypeChecker {
     public static func checkProgramWithWarnings(
         _ statements: [LilaStmt],
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (statements: [LilaStmt], mainName: String, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let checked = try checkAndLowerProgram(
             statements,
             stdlibPath: stdlibPath,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         guard let mainName = checked.mainName else {
             throw LilaCompileError.missingEntryPoint("main")
@@ -460,14 +473,18 @@ public enum LilaTypeChecker {
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType) {
         let checked = try checkProgramWithWarnings(
             files: files,
             requireEntryFile: requireEntryFile,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         return (checked.statements, checked.mainName, checked.mainReturnType)
     }
@@ -477,14 +494,18 @@ public enum LilaTypeChecker {
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (statements: [LilaStmt], mainName: String?, mainReturnType: LilaType, warnings: [LilaCompileWarning]) {
         let checked = try checkAndLowerProgram(
             files: files,
             requireEntryFile: requireEntryFile,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         return (checked.statements, checked.mainName, checked.mainReturnType, checked.warnings)
     }
@@ -495,7 +516,9 @@ public enum LilaTypeChecker {
         requireEntryFile: Bool = true,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> CheckedProgram {
         let resolved = try LilaModuleSystem.compileFiles(
             files,
@@ -512,6 +535,7 @@ public enum LilaTypeChecker {
         var ctx = CheckContext(env: env)
         ctx.program.declStrictness = resolved.declStrictness
         ctx.program.entryStrictness = resolved.entryStrictness
+        ctx.program.buildMode = buildMode
         ctx.callable.strictness = resolved.entryStrictness
         // Map comptime-block strictness indices onto positions in the flattened declaration list.
         let comptimeOffset = resolved.moduleConstStmts.count + resolved.entryGlobalStmts.count
@@ -564,7 +588,11 @@ public enum LilaTypeChecker {
             mainReturnType = mainSig.returnType
         }
 
-        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.program.env)
+        lowered = try LilaVMComptimeEvaluator.evaluatePass(
+            statements: lowered,
+            typeEnv: ctx.program.env,
+            runtimeHost: runtimeHost
+        )
         let loweredProgram = try LoweredASTBuilder.lowerProgram(
             statements: lowered,
             mainName: mainName,
@@ -586,13 +614,17 @@ public enum LilaTypeChecker {
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv) {
         let checked = try checkInteractiveWithWarnings(
             statements,
             in: typeEnv,
             stdlibPath: stdlibPath,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         return (checked.statements, checked.nextTypeEnv)
     }
@@ -601,13 +633,17 @@ public enum LilaTypeChecker {
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (statements: [LilaStmt], nextTypeEnv: LilaTypeEnv, warnings: [LilaCompileWarning]) {
         let checked = try checkAndLowerInteractive(
             statements,
             in: typeEnv,
             stdlibPath: stdlibPath,
-            defaultStrictness: defaultStrictness
+            defaultStrictness: defaultStrictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         return (checked.statements, checked.nextTypeEnv, checked.warnings)
     }
@@ -649,7 +685,9 @@ public enum LilaTypeChecker {
         _ statements: [LilaStmt],
         in typeEnv: LilaTypeEnv,
         stdlibPath: String? = nil,
-        defaultStrictness: LilaStrictnessLevel = .easy
+        defaultStrictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> (
         lowered: [LoweredStmt],
         exprTypes: CheckedExprTypeTable,
@@ -665,6 +703,7 @@ public enum LilaTypeChecker {
         )
 
         var ctx = CheckContext(env: typeEnv)
+        ctx.program.buildMode = buildMode
         var warnings: [LilaCompileWarning] = []
         var preludeLowered: [LilaStmt] = []
         if let preludeProg {
@@ -690,7 +729,11 @@ public enum LilaTypeChecker {
                 ctx.program.env.cachedComptimeDecls.append(stmt)
             }
         }
-        lowered = try LilaVMComptimeEvaluator.evaluatePass(statements: lowered, typeEnv: ctx.program.env)
+        lowered = try LilaVMComptimeEvaluator.evaluatePass(
+            statements: lowered,
+            typeEnv: ctx.program.env,
+            runtimeHost: runtimeHost
+        )
         // Cache remaining declarations after comptime evaluation for later turns' comptime VM.
         for stmt in lowered {
             switch stmt {

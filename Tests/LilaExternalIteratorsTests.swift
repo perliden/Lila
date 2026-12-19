@@ -490,7 +490,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             deinit {}
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let arr: local Slice<Int>
             private var idx: Int := 0
@@ -526,7 +526,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             deinit {}
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let arr: local Slice<Int>
             private var idx: Int := 0
@@ -1065,7 +1065,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             return total
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard<local? T> {
             private let target: T
 
@@ -1080,7 +1080,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         local object GuardIter implements Iterator<Guard<view Int>> {
             private let slice: local Slice<Int>
             private var idx: Int := 0
@@ -1097,7 +1097,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn testGuardEarlyReturn(nums: view Array<Int>) -> Int {
             var git := GuardIter(nums.asSlice())
             for g in git {
@@ -1155,7 +1155,7 @@ final class LilaExternalIteratorsTests: XCTestCase {
             }
         }
 
-        @sideEffects(Globals, IO.Console)
+        @sideEffects(Globals, IO.Console, Blocking)
         fn main() {
             println(sumGlobalWithReadHelper())
 

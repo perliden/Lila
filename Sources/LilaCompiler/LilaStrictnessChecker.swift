@@ -165,7 +165,7 @@ public struct LilaStrictnessTracker: Sendable {
         present: Set<LilaEffect>
     ) -> LilaEffect? {
         switch token {
-        case .io, .environment, .time, .random:
+        case .io, .environment, .time, .random, .blocking:
             return present.contains(.outside) ? .outside : nil
         case .ioConsole, .ioFileSystem, .ioNetwork:
             if present.contains(.outside) { return .outside }
@@ -279,6 +279,15 @@ public struct LilaStrictnessTracker: Sendable {
         warnings.append(
             LilaCompileWarning(
                 message: "[implicitNewtypeConversion] Implicit conversion from '\(sourceType)' to '\(targetType)'; use explicit '\(targetType)(...)' conversion"
+            )
+        )
+    }
+
+    public mutating func recordDebugPrintInReleaseWarning(suppress: Bool) {
+        guard !suppress else { return }
+        warnings.append(
+            LilaCompileWarning(
+                message: "[debugPrintInRelease] Debug.println(...) is stripped as a no-op in release builds; remove it or use println(...)"
             )
         )
     }

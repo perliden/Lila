@@ -76,7 +76,7 @@ final class LilaStrictnessTests: XCTestCase {
 
     func testUnusedLocalMatrixAndSuppressions() async throws {
         let unusedSrc = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let x := 10
             var y := 20
@@ -110,7 +110,7 @@ final class LilaStrictnessTests: XCTestCase {
         @strictness(laborious)
         let entryGlobal := 99
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let _ := 123
             let _unusedPrefix := 456
@@ -191,12 +191,12 @@ final class LilaStrictnessTests: XCTestCase {
 
     func testUnusedParameterMatrixAndExemptions() async throws {
         let src = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn greet(name: String, extra: Int) {
             println(name)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             greet("Lila", 42)
         }
@@ -297,7 +297,7 @@ final class LilaStrictnessTests: XCTestCase {
         let selectiveSrc = """
         open mathlib as M
         open mathlib { dbl, trp as tripleFn }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             println(dbl(3))
         }
@@ -330,7 +330,7 @@ final class LilaStrictnessTests: XCTestCase {
         // Local var never mutated + entry global var never mutated
         let unmutatedVarSrc = """
         var globalCounter := 10
-        @sideEffects(IO.Console, Globals)
+        @sideEffects(IO.Console, Blocking, Globals)
         fn main() {
             var localX := 5
             println(localX + globalCounter)
@@ -364,7 +364,7 @@ final class LilaStrictnessTests: XCTestCase {
         fn addOne(p: mut Point) {
             p.x := p.x + 1
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             var a := 1
             a := 2
@@ -555,7 +555,7 @@ final class LilaStrictnessTests: XCTestCase {
         let wildcardMatchSrc = """
         @pure
         fn f() -> Result<Int, String> = Ok(1)
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             match f() {
                 _ => { println("ignored") }
@@ -695,7 +695,7 @@ final class LilaStrictnessTests: XCTestCase {
                 }
             }
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             match forward(true) {
                 Ok(v) => { println(v) }
@@ -893,7 +893,7 @@ final class LilaStrictnessTests: XCTestCase {
         let stdSource = """
         module std.prelude
         /// Prints a value followed by a newline.
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         public fn println<T>(value: T) -> Void {
             __ioWriteLine(__formatValue<T>(value))
         }
@@ -947,7 +947,7 @@ final class LilaStrictnessTests: XCTestCase {
         """
         let mainSrc = """
         open strictness
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let strictness := getStrictness(41)
             println(strictness)
@@ -1097,7 +1097,7 @@ final class LilaStrictnessTests: XCTestCase {
         @pure
         fn singleExprUnwrap(c: Customer) -> Int = c
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let c1: Customer := 100
             let c2 := makeCustomer(200)
@@ -1154,7 +1154,7 @@ final class LilaStrictnessTests: XCTestCase {
             return Customer(id)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let id: Int := 123
             let customer: Customer := Customer(id)
@@ -1188,7 +1188,7 @@ final class LilaStrictnessTests: XCTestCase {
         union Wrapper =
             | Val(value: SmallId)
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let f: Flag := true
             var count: Int := 0
@@ -1261,7 +1261,7 @@ final class LilaStrictnessTests: XCTestCase {
         let explicitRoundTrip = """
         newtype CustomerId = Int
         newtype ProductId = Int
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let customer: CustomerId := CustomerId(123)
             let product: ProductId := ProductId(Int(customer))
@@ -1302,7 +1302,7 @@ final class LilaStrictnessTests: XCTestCase {
         let singleStepNested = """
         newtype CustomerId = Int
         newtype SpecialCustomerId = CustomerId
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let base := CustomerId(42)
             let special: SpecialCustomerId := base
@@ -1468,7 +1468,7 @@ final class LilaStrictnessTests: XCTestCase {
         struct Plain { x: Int }
         object FieldOnly { public let x: Int }
         union VariantOnly = | A | B
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object AnnotatedObj {
             public fn m1() { println("m1") }
             public fn m2() { println("m2") }
@@ -1516,7 +1516,7 @@ final class LilaStrictnessTests: XCTestCase {
         """
         let (_, modWarnings) = try await run(modMatrixSrc, strictness: .moderate)
         let modMsgs = modWarnings.map(\.description)
-        XCTAssertTrue(modMsgs.contains { $0.contains("'doAllIOAndTime'") && $0.contains("@sideEffects(IO, Time)") && $0.contains("@sideEffects(Outside)") }, "msgs: \(modMsgs)")
+        XCTAssertTrue(modMsgs.contains { $0.contains("'doAllIOAndTime'") && $0.contains("@sideEffects(IO, Time, Blocking)") && $0.contains("@sideEffects(Outside)") }, "msgs: \(modMsgs)")
         XCTAssertTrue(modMsgs.contains { $0.contains("'callsUnannotated'") && $0.contains("body uses Outside") && $0.contains("add '@sideEffects(Outside)'") }, "msgs: \(modMsgs)")
         XCTAssertTrue(modMsgs.contains { $0.contains("'bumpLocal'") && $0.contains("body uses no external effects") && $0.contains("add '@sideEffects(none)'") }, "msgs: \(modMsgs)")
         XCTAssertTrue(modMsgs.contains { $0.contains("'computeSquare'") && $0.contains("satisfies purity requirements") && $0.contains("@pure") && $0.contains("@sideEffects(none)") }, "msgs: \(modMsgs)")
@@ -1567,7 +1567,7 @@ final class LilaStrictnessTests: XCTestCase {
         fn formatNum(x: Int) -> Int = x + 1
 
         // Broad @sideEffects(IO) and @sideEffects(Globals) do NOT emit broad-umbrella warnings
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn ioWrapper() { println("wrap") }
         @sideEffects(Globals)
         fn globalsWrapper() -> Int {
@@ -1579,7 +1579,7 @@ final class LilaStrictnessTests: XCTestCase {
         @sideEffects(Time, Time)
         fn dupWarn() {}
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object CleanObj {
             public fn speak() { println("hi") }
         }

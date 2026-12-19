@@ -35,6 +35,7 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case environment = "Environment"
     case time = "Time"
     case random = "Random"
+    case blocking = "Blocking"
     case globals = "Globals"
     case globalsRead = "Globals.Read"
     case globalsWrite = "Globals.Write"
@@ -64,6 +65,7 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
         case .environment: return "Environment"
         case .time: return "Time"
         case .random: return "Random"
+        case .blocking: return "Blocking"
         case .globals: return "Globals"
         case .globalsRead: return "GlobalsRead"
         case .globalsWrite: return "GlobalsWrite"
@@ -80,6 +82,7 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
         case .environment: return .environment
         case .time: return .time
         case .random: return .random
+        case .blocking: return .blocking
         case .globals: return .globals
         case .globalsRead: return .globalsRead
         case .globalsWrite: return .globalsWrite
@@ -104,10 +107,11 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
     public static let random       = LilaEffectSet(rawValue: 1 << 5)
     public static let globalsRead  = LilaEffectSet(rawValue: 1 << 6)
     public static let globalsWrite = LilaEffectSet(rawValue: 1 << 7)
+    public static let blocking     = LilaEffectSet(rawValue: 1 << 8)
 
     public static let none: LilaEffectSet    = []
     public static let io: LilaEffectSet      = [.ioConsole, .ioFileSystem, .ioNetwork]
-    public static let outside: LilaEffectSet = [.io, .environment, .time, .random]
+    public static let outside: LilaEffectSet = [.io, .environment, .time, .random, .blocking]
     public static let globals: LilaEffectSet = [.globalsRead, .globalsWrite]
     public static let all: LilaEffectSet     = [.outside, .globals]
 
@@ -116,7 +120,7 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
     public static let pureReadConditionForbidden: LilaEffectSet = .globalsWrite
     public static let sharedGlobalBorrowForbidden: LilaEffectSet = .globalsWrite
     public static let exclusiveGlobalBorrowForbidden: LilaEffectSet = .globals
-    public static let synchronizedObjectForbidden: LilaEffectSet = .globals
+    public static let synchronizedObjectForbidden: LilaEffectSet = [.globals, .blocking]
 
     public static func forbidding(_ forbidden: LilaEffectSet) -> LilaEffectSet {
         all.subtracting(forbidden)
@@ -178,6 +182,7 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         if contains(.environment) { result.append(.environment) }
         if contains(.time) { result.append(.time) }
         if contains(.random) { result.append(.random) }
+        if contains(.blocking) { result.append(.blocking) }
         return result
     }
 
@@ -340,6 +345,12 @@ public enum LilaStrictnessLevel: String, Equatable, Hashable, Sendable, CaseIter
             return false
         }
     }
+}
+
+/// Compilation build mode controlling debug-only helpers such as `Debug.println(...)`.
+public enum LilaBuildMode: String, Equatable, Hashable, Sendable, CaseIterable {
+    case debug
+    case release
 }
 
 /// Returns `true` when an attached documentation comment contains at least one non-whitespace character.

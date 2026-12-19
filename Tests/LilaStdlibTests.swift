@@ -601,7 +601,7 @@ final class LilaStdlibTests: XCTestCase {
         struct Info { a: Int, b: String }
         union Opt = | None | Some(v: Int)
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn log(msg: String) { println(msg) }
 
         comptime {

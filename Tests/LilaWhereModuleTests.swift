@@ -632,20 +632,20 @@ final class LilaWhereModuleTests: XCTestCase {
                 fn combine(x, y) = x + y
         }
 
-        @sideEffects(IO.Console) object Resource {
+        @sideEffects(IO.Console, Blocking) object Resource {
             private var id: Int
             public fn init(id: Int) { self.id := id }
-            @sideEffects(IO.Console) deinit {
+            @sideEffects(IO.Console, Blocking) deinit {
                 logCleanup(self.id)
             }
             where
-                @sideEffects(IO.Console) fn logCleanup(v: Int) {
+                @sideEffects(IO.Console, Blocking) fn logCleanup(v: Int) {
                     print("deinit ")
                     println(v)
                 }
         }
 
-        @sideEffects(IO.Console) fn runScoped() {
+        @sideEffects(IO.Console, Blocking) fn runScoped() {
             let _ := Resource(id: 99)
         }
 
@@ -733,7 +733,7 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testSideEffectsAndPurityInheritance() async throws {
         let validSource = """
-        @sideEffects(IO.Console) fn logIt(msg: String) {
+        @sideEffects(IO.Console, Blocking) fn logIt(msg: String) {
             emit(msg)
         }
         where {
@@ -764,7 +764,7 @@ final class LilaWhereModuleTests: XCTestCase {
         await assertCompileError("""
         @pure fn badPure(x: Int) -> Int = noisy(x)
         where {
-            @sideEffects(IO.Console) fn noisy(v: Int) -> Int {
+            @sideEffects(IO.Console, Blocking) fn noisy(v: Int) -> Int {
                 println(v)
                 return v
             }

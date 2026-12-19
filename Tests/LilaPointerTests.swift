@@ -95,7 +95,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA1TemporaryReadOnlyAccessToOrdinaryVariable() async throws {
         let src = commonDecls + """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn inspect(d: view Data) { println(d.value) }
 
         fn main() {
@@ -121,7 +121,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA3SinglePtrTransferAndReceiverCleanup() async throws {
         let src = commonDecls + """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn consume(take r: single const ptr Resource) { println(100) }
 
         fn main() {
@@ -152,7 +152,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA5ViewInferredImmutableAliases() async throws {
         let src = commonDecls + """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn show(d: view Data) {
             let a := d
             let b := d
@@ -184,7 +184,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA7SameSourceTwiceReadOnly() async throws {
         let src = commonDecls + """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn compare(a: view Data, b: view Data) { println(a.value) }
 
         fn main() {
@@ -233,7 +233,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA11SharedConstPointerPassedAsView() async throws {
         let src = commonDecls + """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn readIt(d: view Data) { println(d.value) }
 
         fn main() {
@@ -322,7 +322,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA18DeinitOnAnObject() async throws {
         let src = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard {
             let id: Int
             deinit { println(self.id) }
@@ -338,7 +338,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testA19CleanupOrderOwnDeinitFirstThenFieldsReverseOrder() async throws {
         let src = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard {
             let id: Int
             deinit { println(self.id) }
@@ -693,7 +693,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testR29CopyingObjectWithDeinit() async throws {
         let src = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard {
             let id: Int
             deinit { println(self.id) }
@@ -709,7 +709,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testR30ObjectWithDeinitBehindMultiplePtr() async throws {
         let src = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard {
             let id: Int
             deinit { println(self.id) }
@@ -724,7 +724,7 @@ final class LilaPointerTests: XCTestCase {
 
     func testR31StructContainingObjectWithDeinitBehindMultiplePtr() async throws {
         let src = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard {
             let id: Int
             deinit { println(self.id) }
@@ -1048,7 +1048,7 @@ final class LilaPointerTests: XCTestCase {
         let earlyReturnMove = commonDecls + """
         @sideEffects(none)
         fn eat(take r: single const ptr Resource) {}
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn test(flag: Bool) {
             var r: single const ptr Resource := Resource(id: 10)
             if flag {
@@ -1261,9 +1261,9 @@ final class LilaPointerTests: XCTestCase {
         let selfLocalAllowed = """
         @sideEffects(none)
         fn bump(c: mut Counter) { c.n := c.n + 1 }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn inspect(c: view Counter) { println(c.n) }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Counter {
             public var n: Int
             public fn init(n: Int) {
@@ -1354,7 +1354,7 @@ final class LilaPointerTests: XCTestCase {
         @sideEffects(none)
         object Bounded {
             let id: Int
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             deinit { println(self.id) }
         }
         fn main() {}
@@ -1362,10 +1362,10 @@ final class LilaPointerTests: XCTestCase {
         await assertThrowsAsync(try await run(badExplicitDeinitEffect))
 
         let validExplicitDeinitEffect = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Loud {
             let id: Int
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             deinit { println(self.id) }
         }
         fn main() {
@@ -1384,7 +1384,7 @@ final class LilaPointerTests: XCTestCase {
             item: T
             deinit { println(500) }
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object GenObj<T> {
             public let first: T
             public let tag: Tag
@@ -1487,7 +1487,7 @@ final class LilaPointerTests: XCTestCase {
 
         // 8. Temporary object deinit on method call
         let tempMethodDeinit = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Guard {
             let id: Int
             public fn ping() { println(self.id * 10) }
@@ -1527,7 +1527,7 @@ final class LilaPointerTests: XCTestCase {
             id: Int
             deinit { println(id) }
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn makeItem(n: Int) -> Item {
             println(n * 100)
             return Item(id: n)

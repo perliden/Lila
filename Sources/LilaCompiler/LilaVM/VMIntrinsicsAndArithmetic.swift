@@ -92,6 +92,17 @@ extension LilaVM {
             }
             throw trapOrComptime(msg)
 
+        case .debugPrintln:
+            let val = try unwrapPointerOrSelf(args[0])
+            guard case .string(let text) = val else {
+                throw LilaRuntimeError.typeMismatch(expected: "String", actual: val.typeName(in: module))
+            }
+            runtimeHost.errorOutput(text + "\n")
+            frame.registers[dstReg] = .void
+
+        case .debugNoOp:
+            frame.registers[dstReg] = .void
+
         case .bufAlloc:
             guard case .int64(let cap) = args[0] else {
                 throw LilaRuntimeError.typeMismatch(expected: "Int64", actual: args[0].typeName(in: module))

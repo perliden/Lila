@@ -695,6 +695,7 @@ public enum LilaVMComptimeEvaluator {
         let statements: [LilaStmt]
         let typeEnv: LilaTypeEnv
         let host: ComptimeVMHost
+        let runtimeHost: LilaRuntimeHost?
         var lowererBox: LilaIRLowerer? = nil
         var bcModule = BytecodeModule()
         var vmBox: LilaVM? = nil
@@ -732,7 +733,8 @@ public enum LilaVMComptimeEvaluator {
             bcModule = LilaBytecodeCompiler.compile(lowerer.module)
             let vm = LilaVM(
                 module: bcModule,
-                mode: .comptime(host: host, maxSteps: maxSteps, maxCallDepth: maxCallDepth)
+                mode: .comptime(host: host, maxSteps: maxSteps, maxCallDepth: maxCallDepth),
+                runtimeHost: runtimeHost
             )
             lowererBox = lowerer
             vmBox = vm
@@ -990,10 +992,11 @@ public enum LilaVMComptimeEvaluator {
     /// using the unified `LilaIR` -> `LilaBytecode` -> `LilaVM (.comptime)` pipeline.
     public static func evaluatePass(
         statements: [LilaStmt],
-        typeEnv: LilaTypeEnv
+        typeEnv: LilaTypeEnv,
+        runtimeHost: LilaRuntimeHost? = nil
     ) throws -> [LilaStmt] {
         let host = ComptimeVMHost(reflectMetadata: typeEnv.exportReflectMetadata())
-        var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host)
+        var rewriter = ComptimeRewriter(statements: statements, typeEnv: typeEnv, host: host, runtimeHost: runtimeHost)
         return try rewriter.rewriteStmts(statements)
     }
 

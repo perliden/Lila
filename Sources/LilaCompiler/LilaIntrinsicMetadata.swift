@@ -112,7 +112,8 @@ extension IRIntrinsic {
             return IntrinsicDescriptor(result: .bool, bufferArgumentMode: nil)
         case .rngNext, .rngMix, .randUInt64:
             return IntrinsicDescriptor(result: .uint64, bufferArgumentMode: nil)
-        case .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioFlush, .timeSleepMillis:
+        case .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioFlush, .timeSleepMillis,
+             .debugPrintln, .debugNoOp:
             return IntrinsicDescriptor(result: .void, bufferArgumentMode: nil)
         case .ioReadLine, .fsReadText, .fsWriteText, .fsAppendText,
              .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,

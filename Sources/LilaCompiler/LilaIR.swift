@@ -397,6 +397,8 @@ public enum IRIntrinsic: String, Equatable, Hashable, Sendable {
     case ioWriteErrLine = "__ioWriteErrLine"
     case ioReadLine = "__ioReadLine"
     case ioFlush = "__ioFlush"
+    case debugPrintln = "__debugPrintln"
+    case debugNoOp = "__debugNoOp"
 
     // File System
     case fsReadText = "__fsReadText"

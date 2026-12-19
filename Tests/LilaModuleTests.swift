@@ -786,7 +786,7 @@ final class LilaModuleTests: XCTestCase {
         await assertCompileError([
             ("a.lila", """
             module A
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             fn sideEffect() -> Int {
                 println("hi")
                 return 1
@@ -1173,7 +1173,7 @@ final class LilaModuleTests: XCTestCase {
         let stdDir = tempRoot.appendingPathComponent("custom_stdlib")
         try writeTempFile("custom_stdlib/std/prelude/prelude.lila", """
         module std.prelude
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         public fn println<T>(value: T) -> Void {
             __ioWriteLine(__formatValue<T>(value))
         }
@@ -1522,7 +1522,7 @@ final class LilaModuleTests: XCTestCase {
         try fm.createDirectory(at: preludeFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
         module std.prelude
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         public fn println<T>(value: T) -> Void {
             __ioWriteLine(__formatValue<T>(value))
         }

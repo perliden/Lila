@@ -439,12 +439,12 @@ final class LilaPointerModelV2Tests: XCTestCase {
             deinit { println("drop:" ++ intToString(id)) }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn releaseRes(take r: single const ptr OwnedRes) {
             println("released:" ++ intToString(r.id))
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object SlotHolder {
             var slot: Optional<single const ptr OwnedRes>
             deinit {

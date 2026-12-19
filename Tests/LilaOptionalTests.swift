@@ -27,7 +27,7 @@ final class LilaOptionalTests: XCTestCase {
         let source = """
         alias MaybeInt = Optional<Int>
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn show(opt: Optional<Int>) {
             match opt {
                 Some(v) => { println(v) }

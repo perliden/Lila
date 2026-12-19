@@ -2155,6 +2155,15 @@ extension LilaTypeChecker {
         changed: inout Bool,
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
+        if case .variable("Debug") = target,
+           method == "println",
+           localVars["Debug"] == nil,
+           ctx.program.env.lookupVariable("Debug") == nil,
+           ctx.program.env.lookupFunctionOrAlias("Debug") == nil,
+           ctx.program.env.lookupUnion("Debug") == nil {
+            try inferWalkUnknownArgs(args, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            return .concrete(.void)
+        }
         if case .variable(let uName) = target,
            let uDef = ctx.program.env.lookupUnion(uName),
            let variant = uDef.variants.first(where: { $0.name == method }),

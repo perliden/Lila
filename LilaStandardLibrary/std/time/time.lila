@@ -109,7 +109,7 @@ public fn unixTimestampMs() -> Int64 {
     return __timeNowUnixNanos() div 1000000
 }
 
-@sideEffects(Time)
+@sideEffects(Time, Blocking)
 public fn sleep(duration: Duration) -> Void {
     __timeSleepMillis(duration.asMilliseconds())
 }

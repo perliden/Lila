@@ -1204,7 +1204,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
             id: Int
             deinit { println("done") }
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn makeRes() -> Res {
             println("make")
             return Res(id: 1)
@@ -1221,7 +1221,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
             id: Int
             deinit { println("joined") }
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn work() -> Res {
             println("work")
             return Res(id: 1)

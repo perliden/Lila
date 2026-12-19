@@ -566,7 +566,7 @@ final class LilaLinkPointerTests: XCTestCase {
 
         // print on link rejected
         let printBad = """
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         isolated object Pool {
             var p: link Node
             public fn init() { self.p := Node(v: 1) }
@@ -940,7 +940,7 @@ final class LilaLinkPointerTests: XCTestCase {
             tag: String
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         isolated object GraphEngine {
             var sentinel: link ItemNode := ItemNode(val: -1, note: None, next: None)
             var absorbedNote: Optional<link OwnedNote>
@@ -1051,7 +1051,7 @@ final class LilaLinkPointerTests: XCTestCase {
         let validSource = """
         open std.threads
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         isolated object WorkerGraph {
             var head: Optional<link Node>
 

@@ -118,6 +118,7 @@ fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String 
         ReflectSideEffect.Environment => { return "Environment" }
         ReflectSideEffect.Time => { return "Time" }
         ReflectSideEffect.Random => { return "Random" }
+        ReflectSideEffect.Blocking => { return "Blocking" }
         ReflectSideEffect.Globals => { return "Globals" }
         ReflectSideEffect.GlobalsRead => { return "Globals.Read" }
         ReflectSideEffect.GlobalsWrite => { return "Globals.Write" }
@@ -149,7 +150,7 @@ public fn launch<R>(
     return __spawnUnchecked(take function)
 }
 
-@sideEffects(none)
+@sideEffects(Blocking)
 public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R {
     return __joinThread(take handle)
 }

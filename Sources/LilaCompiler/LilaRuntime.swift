@@ -267,6 +267,7 @@ public actor LilaREPLSession {
     func runTurn(
         source: String,
         strictness: LilaStrictnessLevel,
+        buildMode: LilaBuildMode = .debug,
         outputHandler: @escaping LilaRuntimeHost.OutputHandler,
         warningHandler: @escaping LilaRunner.WarningHandler,
         runtimeHost: LilaRuntimeHost
@@ -278,7 +279,9 @@ public actor LilaREPLSession {
         let checked = try LilaTypeChecker.checkAndLowerInteractive(
             statements,
             in: typeEnv,
-            defaultStrictness: strictness
+            defaultStrictness: strictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         for warning in checked.warnings {
             warningHandler(warning)
@@ -378,14 +381,17 @@ public final class LilaRunner: Sendable {
     private let outputHandler: OutputHandler
     private let warningHandler: WarningHandler
     public let strictness: LilaStrictnessLevel
+    public let buildMode: LilaBuildMode
     public let runtimeHost: LilaRuntimeHost
 
     public init(
         strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
         output: @escaping OutputHandler = { Swift.print($0, terminator: "") },
         warningHandler: @escaping WarningHandler = { _ in }
     ) {
         self.strictness = strictness
+        self.buildMode = buildMode
         self.outputHandler = output
         self.warningHandler = warningHandler
         self.runtimeHost = LilaRuntimeHost(output: output)
@@ -393,10 +399,12 @@ public final class LilaRunner: Sendable {
 
     public init(
         strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug,
         runtimeHost: LilaRuntimeHost,
         warningHandler: @escaping WarningHandler = { _ in }
     ) {
         self.strictness = strictness
+        self.buildMode = buildMode
         self.runtimeHost = runtimeHost
         self.outputHandler = runtimeHost.output
         self.warningHandler = warningHandler
@@ -408,7 +416,9 @@ public final class LilaRunner: Sendable {
     public func run(statements: [LilaStmt]) async throws -> Int32 {
         let checked = try LilaTypeChecker.checkAndLowerProgram(
             statements,
-            defaultStrictness: strictness
+            defaultStrictness: strictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         emitWarnings(checked.warnings)
         return try await executeCheckedProgram(checked.lowered)
@@ -427,7 +437,9 @@ public final class LilaRunner: Sendable {
             requireEntryFile: true,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            defaultStrictness: strictness
+            defaultStrictness: strictness,
+            buildMode: buildMode,
+            runtimeHost: runtimeHost
         )
         emitWarnings(checked.warnings)
         guard checked.mainName != nil else {
@@ -470,11 +482,13 @@ public final class LilaRunner: Sendable {
     public func runInteractive(
         source: String,
         session: LilaREPLSession,
-        strictness: LilaStrictnessLevel? = nil
+        strictness: LilaStrictnessLevel? = nil,
+        buildMode: LilaBuildMode? = nil
     ) async throws -> VMValue? {
         try await session.runTurn(
             source: source,
             strictness: strictness ?? self.strictness,
+            buildMode: buildMode ?? self.buildMode,
             outputHandler: outputHandler,
             warningHandler: warningHandler,
             runtimeHost: runtimeHost
@@ -496,9 +510,16 @@ public final class LilaRunner: Sendable {
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) throws {
-        _ = try checkOnlyWithWarnings(files: files, stdlibPath: stdlibPath, sourceRoot: sourceRoot, strictness: strictness)
+        _ = try checkOnlyWithWarnings(
+            files: files,
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
+            strictness: strictness,
+            buildMode: buildMode
+        )
     }
 
     /// Parses and type-checks a set of LILA files without executing `main()`, returning compile warnings.
@@ -506,7 +527,8 @@ public final class LilaRunner: Sendable {
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) throws -> [LilaCompileWarning] {
         let parsedFiles = try Self.parseSourceFiles(files)
         let checked = try LilaTypeChecker.checkProgramWithWarnings(
@@ -514,7 +536,8 @@ public final class LilaRunner: Sendable {
             requireEntryFile: false,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            defaultStrictness: strictness
+            defaultStrictness: strictness,
+            buildMode: buildMode
         )
         return checked.warnings
     }
@@ -525,7 +548,8 @@ public final class LilaRunner: Sendable {
         includeBytecode: Bool = false,
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) throws -> String {
         let parsedFiles = try Self.parseSourceFiles(files)
         let checked = try LilaTypeChecker.checkAndLowerProgram(
@@ -533,7 +557,8 @@ public final class LilaRunner: Sendable {
             requireEntryFile: false,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            defaultStrictness: strictness
+            defaultStrictness: strictness,
+            buildMode: buildMode
         )
         let irModule = try LilaIRLowerer.lowerProgram(checked.lowered)
         if includeBytecode {
@@ -548,9 +573,16 @@ public final class LilaRunner: Sendable {
         source: String,
         includeBytecode: Bool = false,
         stdlibPath: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) throws -> String {
-        try dumpIR(files: [LilaSourceFile(name: "main.lila", source: source)], includeBytecode: includeBytecode, stdlibPath: stdlibPath, strictness: strictness)
+        try dumpIR(
+            files: [LilaSourceFile(name: "main.lila", source: source)],
+            includeBytecode: includeBytecode,
+            stdlibPath: stdlibPath,
+            strictness: strictness,
+            buildMode: buildMode
+        )
     }
 
     /// Safe as `@unchecked Sendable`: `lock` guards all reads and inout mutations of `value`.
@@ -596,25 +628,29 @@ public final class LilaRunner: Sendable {
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) async throws -> String {
         try await runAndCaptureOutputWithWarnings(
             files: files,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot,
-            strictness: strictness
+            strictness: strictness,
+            buildMode: buildMode
         ).output
     }
 
     /// Builds a runner capturing stdout and warnings into lock-protected collectors, runs `body`, and returns both.
     private static func captureOutputAndWarnings(
         strictness: LilaStrictnessLevel,
+        buildMode: LilaBuildMode = .debug,
         run body: (LilaRunner) async throws -> Void
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
         let collector = LockedBox("")
         let warningCollector = LockedBox<[LilaCompileWarning]>([])
         let runner = LilaRunner(
             strictness: strictness,
+            buildMode: buildMode,
             output: { text in
                 collector.withLock { $0.append(text) }
             },
@@ -631,9 +667,10 @@ public final class LilaRunner: Sendable {
         files: [LilaSourceFile],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        try await captureOutputAndWarnings(strictness: strictness) { runner in
+        try await captureOutputAndWarnings(strictness: strictness, buildMode: buildMode) { runner in
             _ = try await runner.run(
                 files: files,
                 stdlibPath: stdlibPath,
@@ -647,13 +684,15 @@ public final class LilaRunner: Sendable {
         source: String,
         stdinLines: [String] = [],
         programArgs: [String] = [],
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) async throws -> (stdout: String, stderr: String) {
         try await runAndCaptureIO(
             files: [LilaSourceFile(name: "main.lila", source: source)],
             stdinLines: stdinLines,
             programArgs: programArgs,
-            strictness: strictness
+            strictness: strictness,
+            buildMode: buildMode
         )
     }
 
@@ -664,10 +703,51 @@ public final class LilaRunner: Sendable {
         programArgs: [String] = [],
         stdlibPath: String? = nil,
         sourceRoot: String? = nil,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) async throws -> (stdout: String, stderr: String) {
+        let captured = try await runAndCaptureIOWithWarnings(
+            files: files,
+            stdinLines: stdinLines,
+            programArgs: programArgs,
+            stdlibPath: stdlibPath,
+            sourceRoot: sourceRoot,
+            strictness: strictness,
+            buildMode: buildMode
+        )
+        return (captured.stdout, captured.stderr)
+    }
+
+    /// Convenience utility to run a program and capture stdout, stderr, and compile warnings.
+    public static func runAndCaptureIOWithWarnings(
+        source: String,
+        stdinLines: [String] = [],
+        programArgs: [String] = [],
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
+    ) async throws -> (stdout: String, stderr: String, warnings: [LilaCompileWarning]) {
+        try await runAndCaptureIOWithWarnings(
+            files: [LilaSourceFile(name: "main.lila", source: source)],
+            stdinLines: stdinLines,
+            programArgs: programArgs,
+            strictness: strictness,
+            buildMode: buildMode
+        )
+    }
+
+    /// Convenience utility to run multi-file programs and capture stdout, stderr, and compile warnings.
+    public static func runAndCaptureIOWithWarnings(
+        files: [LilaSourceFile],
+        stdinLines: [String] = [],
+        programArgs: [String] = [],
+        stdlibPath: String? = nil,
+        sourceRoot: String? = nil,
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
+    ) async throws -> (stdout: String, stderr: String, warnings: [LilaCompileWarning]) {
         let outCollector = LockedBox("")
         let errCollector = LockedBox("")
+        let warningCollector = LockedBox<[LilaCompileWarning]>([])
         let stdinBox = StdinLineFeed(lines: stdinLines)
         let host = LilaRuntimeHost(
             output: { text in outCollector.withLock { $0.append(text) } },
@@ -676,29 +756,40 @@ public final class LilaRunner: Sendable {
             flushHandler: {},
             programArgs: programArgs
         )
-        let runner = LilaRunner(strictness: strictness, runtimeHost: host)
+        let runner = LilaRunner(
+            strictness: strictness,
+            buildMode: buildMode,
+            runtimeHost: host,
+            warningHandler: { warning in warningCollector.withLock { $0.append(warning) } }
+        )
         _ = try await runner.run(
             files: files,
             stdlibPath: stdlibPath,
             sourceRoot: sourceRoot
         )
-        return (outCollector.read(), errCollector.read())
+        return (outCollector.read(), errCollector.read(), warningCollector.read())
     }
 
     /// Convenience utility to run a program and capture its output as a string.
     public static func runAndCaptureOutput(
         source: String,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) async throws -> String {
-        try await runAndCaptureOutputWithWarnings(source: source, strictness: strictness).output
+        try await runAndCaptureOutputWithWarnings(
+            source: source,
+            strictness: strictness,
+            buildMode: buildMode
+        ).output
     }
 
     /// Convenience utility to run a program and capture both stdout output and compile warnings.
     public static func runAndCaptureOutputWithWarnings(
         source: String,
-        strictness: LilaStrictnessLevel = .easy
+        strictness: LilaStrictnessLevel = .easy,
+        buildMode: LilaBuildMode = .debug
     ) async throws -> (output: String, warnings: [LilaCompileWarning]) {
-        try await captureOutputAndWarnings(strictness: strictness) { runner in
+        try await captureOutputAndWarnings(strictness: strictness, buildMode: buildMode) { runner in
             _ = try await runner.run(source: source)
         }
     }

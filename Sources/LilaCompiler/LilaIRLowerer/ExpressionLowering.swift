@@ -674,6 +674,9 @@ extension FunctionLowerer {
         guard let op = IRIntrinsic(rawValue: name) else {
             throw LilaIRLowererError.unsupportedConstruct("unknown intrinsic '\(name)'")
         }
+        if op == .debugNoOp {
+            return (emitConst(.void, type: .void), .void)
+        }
         let descriptor = op.descriptor
         let savedPartial = activePartialTemps.count
         var argRegs: [IRReg] = []

@@ -44,10 +44,10 @@ private func requireSourcePaths(from args: ArraySlice<String>, subcommand: Strin
     return paths
 }
 
-private func runFiles(paths: [String], strictness: LilaStrictnessLevel, programArgs: [String] = []) async {
+private func runFiles(paths: [String], strictness: LilaStrictnessLevel, buildMode: LilaBuildMode, programArgs: [String] = []) async {
     let loaded = loadSourceFiles(paths: paths)
     let host = LilaRuntimeHost.standard(programArgs: programArgs)
-    let runner = LilaRunner(strictness: strictness, runtimeHost: host, warningHandler: { printError($0.description) })
+    let runner = LilaRunner(strictness: strictness, buildMode: buildMode, runtimeHost: host, warningHandler: { printError($0.description) })
     do {
         let exitCode = try await runner.run(files: loaded.files, sourceRoot: loaded.sourceRoot)
         if exitCode != 0 {
@@ -59,13 +59,14 @@ private func runFiles(paths: [String], strictness: LilaStrictnessLevel, programA
     }
 }
 
-private func checkFiles(paths: [String], strictness: LilaStrictnessLevel) {
+private func checkFiles(paths: [String], strictness: LilaStrictnessLevel, buildMode: LilaBuildMode) {
     let loaded = loadSourceFiles(paths: paths)
     do {
         let warnings = try LilaRunner.checkOnlyWithWarnings(
             files: loaded.files,
             sourceRoot: loaded.sourceRoot,
-            strictness: strictness
+            strictness: strictness,
+            buildMode: buildMode
         )
         for warning in warnings {
             printError(warning.description)
@@ -76,14 +77,15 @@ private func checkFiles(paths: [String], strictness: LilaStrictnessLevel) {
     }
 }
 
-private func dumpIRFiles(paths: [String], includeBytecode: Bool, strictness: LilaStrictnessLevel) {
+private func dumpIRFiles(paths: [String], includeBytecode: Bool, strictness: LilaStrictnessLevel, buildMode: LilaBuildMode) {
     let loaded = loadSourceFiles(paths: paths)
     do {
         let dumped = try LilaRunner.dumpIR(
             files: loaded.files,
             includeBytecode: includeBytecode,
             sourceRoot: loaded.sourceRoot,
-            strictness: strictness
+            strictness: strictness,
+            buildMode: buildMode
         )
         print(dumped)
     } catch {
@@ -104,6 +106,8 @@ private func printUsage() {
 
     Options:
       --strictness=easy|moderate|laborious    Set compiler strictness level (default: easy)
+      -O, --release                           Build in release mode (strips Debug.println with warning)
+      --debug                                 Build in debug mode (default; enables Debug.println on stderr)
       --bytecode                              Include disassembled register bytecode in 'dump-ir'
       -h, --help                              Show this help message and exit
     """
@@ -139,10 +143,10 @@ private func handleStrictnessCommand(_ trimmed: String, currentStrictness: inout
     }
 }
 
-private func runREPL(strictness: LilaStrictnessLevel) async {
+private func runREPL(strictness: LilaStrictnessLevel, buildMode: LilaBuildMode) async {
     print("LILA Interactive REPL (type 'exit' to quit, ':cancel' to abort multi-line input, ':strictness' to view/set strictness)")
     var currentStrictness = strictness
-    let runner = LilaRunner(strictness: strictness, warningHandler: { printError($0.description) })
+    let runner = LilaRunner(strictness: strictness, buildMode: buildMode, warningHandler: { printError($0.description) })
     let session = LilaREPLSession()
     var buffer = ""
 
@@ -197,6 +201,7 @@ private func runREPL(strictness: LilaStrictnessLevel) async {
 
 private struct ParsedArguments {
     var strictness: LilaStrictnessLevel = .easy
+    var buildMode: LilaBuildMode = .debug
     var includeBytecode = false
     var positional: [String] = []
     var forwardedProgramArgs: [String] = []
@@ -215,6 +220,10 @@ private func parseArguments(_ rawArgs: [String]) -> ParsedArguments {
             exit(0)
         } else if arg == "--bytecode" {
             parsed.includeBytecode = true
+        } else if arg == "-O" || arg == "--release" {
+            parsed.buildMode = .release
+        } else if arg == "--debug" {
+            parsed.buildMode = .debug
         } else if arg.hasPrefix("--strictness=") {
             let val = String(arg.dropFirst("--strictness=".count))
             parsed.strictness = parseStrictnessValue(val)
@@ -239,19 +248,19 @@ private func parseArguments(_ rawArgs: [String]) -> ParsedArguments {
 private let args = parseArguments(Array(CommandLine.arguments.dropFirst()))
 
 if args.positional.isEmpty {
-    await runREPL(strictness: args.strictness)
+    await runREPL(strictness: args.strictness, buildMode: args.buildMode)
 } else {
     switch args.positional[0] {
     case "run":
         let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "run")
-        await runFiles(paths: paths, strictness: args.strictness, programArgs: args.forwardedProgramArgs)
+        await runFiles(paths: paths, strictness: args.strictness, buildMode: args.buildMode, programArgs: args.forwardedProgramArgs)
     case "check":
         let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "check")
-        checkFiles(paths: paths, strictness: args.strictness)
+        checkFiles(paths: paths, strictness: args.strictness, buildMode: args.buildMode)
     case "dump-ir":
         let paths = requireSourcePaths(from: args.positional.dropFirst(), subcommand: "dump-ir")
-        dumpIRFiles(paths: paths, includeBytecode: args.includeBytecode, strictness: args.strictness)
+        dumpIRFiles(paths: paths, includeBytecode: args.includeBytecode, strictness: args.strictness, buildMode: args.buildMode)
     default:
-        await runFiles(paths: args.positional, strictness: args.strictness, programArgs: args.forwardedProgramArgs)
+        await runFiles(paths: args.positional, strictness: args.strictness, buildMode: args.buildMode, programArgs: args.forwardedProgramArgs)
     }
 }

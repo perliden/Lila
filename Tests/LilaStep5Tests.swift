@@ -726,25 +726,25 @@ final class LilaStep5Tests: XCTestCase {
         let assocInFunctionType = """
         typespec Container = object {
             type Element
-            @sideEffects(IO.Console)
-            fn forEach(f: @sideEffects(IO.Console) (Element) -> Void)
+            @sideEffects(IO.Console, Blocking)
+            fn forEach(f: @sideEffects(IO.Console, Blocking) (Element) -> Void)
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object Pair<T> implements Container {
             type Element = T
             public let a: T
             public let b: T
-            @sideEffects(IO.Console)
-            public fn forEach(f: @sideEffects(IO.Console) (T) -> Void) {
+            @sideEffects(IO.Console, Blocking)
+            public fn forEach(f: @sideEffects(IO.Console, Blocking) (T) -> Void) {
                 f(self.a)
                 f(self.b)
             }
         }
-        @sideEffects(IO.Console)
-        fn applyFirst<C: Container>(c: C, f: @sideEffects(IO.Console) (C.Element) -> Void) {
+        @sideEffects(IO.Console, Blocking)
+        fn applyFirst<C: Container>(c: C, f: @sideEffects(IO.Console, Blocking) (C.Element) -> Void) {
             c.forEach(f)
         }
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn show(n: Int32) { println(n) }
         fn main() {
             applyFirst(Pair<Int32>(a: 3, b: 4), show)
@@ -799,7 +799,7 @@ final class LilaStep5Tests: XCTestCase {
             public fn ping() -> Int { return 9 }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn tweak<T: HasXRead & HasXWrite & HasElem & NumElem & PingMut & PingConst>(v: T) -> Int {
             var local := v
             local.x := 10
@@ -1027,7 +1027,7 @@ final class LilaStep5Tests: XCTestCase {
 
     func testLocalNominalDeclarationsInsideGenericFunctionsMonomorphize() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn summarizeLocal<T>(item: T, label: String) -> String {
             alias ValueType = T
             struct Box { val: ValueType }

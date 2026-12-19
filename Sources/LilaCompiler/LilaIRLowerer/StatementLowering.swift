@@ -103,6 +103,10 @@ extension FunctionLowerer {
             break
 
         case .expr(let expr):
+            if case .intrinsicCall(let name, _, _) = expr.kind,
+               name == IRIntrinsic.debugNoOp.rawValue {
+                break
+            }
             pushTempFrame()
             _ = try lowerExpr(expr, recordIfTemp: true)
             flushCurrentTempFrame()

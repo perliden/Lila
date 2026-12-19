@@ -639,7 +639,7 @@ final class LilaRuntimeTests: XCTestCase {
 
     func testVoidFunction() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn greet(name: String) {
             println("Hello, " ++ name ++ "!")
         }
@@ -1322,7 +1322,7 @@ final class LilaRuntimeTests: XCTestCase {
         }
 
         let globalInitFailure = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn boom() -> Int {
             println("before boom")
             return 1 div 0
@@ -1500,7 +1500,7 @@ final class LilaRuntimeTests: XCTestCase {
         fn add(a: Int32, b: Int32) -> Int32 =
             a + b
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn printHello() -> Void = println("Hello!")
 
         fn identity<T>(x: T) -> T = x

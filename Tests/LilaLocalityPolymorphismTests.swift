@@ -660,7 +660,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             second: B
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         object Guard<local? T> {
             public let val: T
             public fn init(val: T) { self.val := val }

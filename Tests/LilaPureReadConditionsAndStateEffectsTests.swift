@@ -174,7 +174,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         @sideEffects(Globals)
         fn runInv(take inv: single const ptr @sideEffects(Globals) Invocation<Int>) -> Int = execute(take inv)
 
-        @sideEffects(IO.Console, Globals)
+        @sideEffects(IO.Console, Blocking, Globals)
         fn main() {
             println(applyWithState(readG))
             println(applyWithPair(readG))
@@ -507,7 +507,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         @sideEffects(Globals.Read)
         fn isThresholdReached() -> Bool = gHits > gLimit
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn logCheck(tag: String) -> Bool {
             println(tag)
             return true
@@ -1047,7 +1047,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
     func testShortCircuitRHSDroppableTemporary() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object DroppableProbe {
             public let tag: String
             public fn init(tag: String) { self.tag := tag }
@@ -1055,13 +1055,13 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
                 println("ok:" ++ self.tag)
                 return true
             }
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             deinit {
                 println("drop:" ++ self.tag)
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn makeDroppable(tag: String) -> DroppableProbe = DroppableProbe(tag: tag)
 
         fn main() {

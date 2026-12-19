@@ -579,11 +579,16 @@ if count > 0 {
     }
     ```
 
-### Console Output Functions (`print` / `println`)
-- `print<local? T>(value: T) -> Void` and `println<local? T>(value: T) -> Void` are regular `@sideEffects(IO.Console)` locality-polymorphic generic functions defined in `std.io` and auto-opened via `std.prelude` (not parser keywords):
-  - They can be qualified (`std.io.println(x)`), shadowed by user declarations (`fn println`, `let println`), aliased (`alias log = std.io.println<String>`), and passed as `@sideEffects(IO.Console) (T) -> Void` first-class function values.
+### Console Output Functions (`print` / `println`) & `Debug.println`
+- `print<local? T>(value: T) -> Void` and `println<local? T>(value: T) -> Void` are regular `@sideEffects(IO.Console, Blocking)` locality-polymorphic generic functions defined in `std.io` (along with `write`, `writeLine`, `eprint`, `eprintln`, `readLine`, and `flush`) and auto-opened via `std.prelude` (not parser keywords):
+  - They can be qualified (`std.io.println(x)`), shadowed by user declarations (`fn println`, `let println`), aliased (`alias log = std.io.println<String>`), and passed as `@sideEffects(IO.Console, Blocking) (T) -> Void` first-class function values.
   - Passing a `view T`, `mut T`, or conditionally local composite (`Optional<view T>`, `Optional<mut T>`, `Pair<...>`) is supported (exclusively reborrowing borrow-only mutable local arguments for the duration of the call and formatting `view`/`mut` payloads by pointed-to value whenever `T` is printable).
   - `print` writes the formatted representation of `value` without a trailing newline; `println` appends `\n`.
+- **`Debug.println(value)`**: Built-in debug-only helper (available without imports) that accepts the same printable single-argument forms as `println(...)` and enforces the same non-printable type bans:
+  - Writes to `stderr` in debug builds (default / `--debug`), and prints at compile time during `comptime` evaluation.
+  - Bypasses effect, purity, monitor, pure-read condition, and `comptime` restrictions for the `Debug.println` call itself, while still fully type-checking, borrow-checking, and effect-checking its argument expression under the enclosing context.
+  - Contributes zero effects to inferred effect sets in debug builds (never alters `[missingSideEffects]` or `[broadSideEffects]` suggestions).
+  - In release builds (`-O` / `--release`), emits `[debugPrintInRelease]` for each call and strips the entire call—including its argument expression—to a no-op (while still running full static checks on the argument expression).
 
 - **Printable Types & Formats**:
   - Integers, `Float32`/`Float64`, `Bool` (`true`/`false`), and `String` (raw characters) format directly.
@@ -1151,7 +1156,7 @@ LILA verifies memory-safety and external side effects statically at compile time
 | Function types (`(P) -> R`), `Invocation<R>`, and standalone closures | `@sideEffects(Outside)` (`@forbidSideEffects(Globals)`) | Allows external effects (`IO`, `Time`, etc.) while rejecting `Globals` |
 | Local argument closures (`map(...)`, `withSlice(...)`, etc.) | Body allows `Outside`; infers `@pure` or narrowed `usedEffects` | Keeps effect-free callbacks `@pure` while allowing `println(...)` in `withSlice` |
 | `where` helper functions | Inherits enclosing declaration's bound | May explicitly narrow (`@pure`, `@sideEffects(none)`); cannot widen |
-| `synchronized object` | `@sideEffects(none)` | May opt in to `Outside`-subset `@sideEffects(...)` or `@forbidSideEffects(...)` whose lowered set excludes `Globals`; forbids `@pure` & `Globals` |
+| `synchronized object` | `@sideEffects(none)` | May opt in to non-blocking `Outside`-subset `@sideEffects(...)` or `@forbidSideEffects(...)` whose lowered set excludes both `Globals` and `Blocking`; forbids `@pure`, `Globals`, and `Blocking` |
 | Top-level `fn main()` & REPL statements | `@sideEffects(Outside, Globals)` | Full permissions by default; explicit `@sideEffects(...)`, `@forbidSideEffects(...)`, or `@pure` restricts `main()` |
 | `comptime` functions / blocks / expressions | `@sideEffects(none)` | Rejects both `Globals` and `Outside` |
 
@@ -1167,7 +1172,7 @@ An explicit `@sideEffects(...)` annotation replaces the default completely (it n
 - Behavioral `typespec` method and operator requirements.
 - First-class function types / callback parameters (e.g., `cb: @forbidSideEffects(Globals.Write) (Int) -> Bool`, `view @forbidSideEffects(Globals.Write) (Int) -> Bool`).
 - `Invocation<R>` type annotations (e.g., `single const ptr @forbidSideEffects(Globals) Invocation<Int>`).
-- Type declaration headers (`object`, `local object`, `isolated object`, `synchronized object`, and `union`). On `synchronized object`, the lowered allowed set must still exclude `Globals` (e.g., `@forbidSideEffects(Time)` is rejected; `@forbidSideEffects(Globals)` is valid).
+- Type declaration headers (`object`, `local object`, `isolated object`, `synchronized object`, and `union`). On `synchronized object`, the lowered allowed set must exclude both `Globals` and `Blocking` (e.g., `@forbidSideEffects(Time)` and `@forbidSideEffects(Globals)` are rejected; `@forbidSideEffects(Globals, Blocking)` is valid).
 - Top-level entry `fn main()` (whole-program architectural ceiling).
 
 **Forbidden positions**: Ordinary concrete `fn` declarations (including non-entry/nested/module `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, object/union operators, and closures. Concrete bodies use allowlist `@sideEffects(...)` or `@pure`.
@@ -1182,7 +1187,7 @@ LILA's built-in effect restrictions share this exact forbidden-effect mask model
 | Level 1 pure-read conditions (`if` / `else if`, `match` guards, `and`/`or` RHS) | `@forbidSideEffects(Globals.Write)` |
 | Active mutable-global Read (`view`) borrow lock | `@forbidSideEffects(Globals.Write)` |
 | Active mutable-global Exclusive (`mut`) borrow lock | `@forbidSideEffects(Globals)` |
-| `synchronized object` ceiling (validates header & members) | `@forbidSideEffects(Globals)` |
+| `synchronized object` ceiling (validates header & members) | `@forbidSideEffects(Globals, Blocking)` |
 | `std.threads.launch` invocation parameter | `@forbidSideEffects(Globals)` |
 
 ### Effect Hierarchy
@@ -1190,11 +1195,12 @@ Built-in effect categories are partitioned into two disjoint top-level domains (
 
 - `none` — permits neither `Globals` nor `Outside` (still allows local variables, `mut` parameters, and `mutating fn` `self` mutation, unlike `@pure`). Cannot be combined with any other category.
 - `Outside` — umbrella covering all external effects:
-  - `IO` (subsumes `IO.Console` [required for built-in `print` / `println`], `IO.FileSystem`, `IO.Network`)
+  - `IO` (subsumes `IO.Console`, `IO.FileSystem`, `IO.Network`; built-in console functions such as `print`/`println` require `IO.Console, Blocking`)
   - `Environment`
-  - `Time`
+  - `Time` (`std.time.sleep` requires `Time, Blocking`)
   - `Random`
-  - **Flat child spelling**: Write `@sideEffects(Outside)`, `@sideEffects(IO)`, `@sideEffects(IO.Console)`, `@sideEffects(Time)`, etc. Writing `Outside.IO` or `Outside.Time` is a compile-time syntax error with a hint to omit `Outside.`.
+  - `Blocking` (any operation that may park, sleep, or block waiting on external I/O, timers, thread completion such as `std.threads.join`, or channels)
+  - **Flat child spelling**: Write `@sideEffects(Outside)`, `@sideEffects(IO)`, `@sideEffects(IO.Console)`, `@sideEffects(Time)`, `@sideEffects(Blocking)`, etc. Writing `Outside.IO`, `Outside.Time`, or `Outside.Blocking` is a compile-time syntax error with a hint to omit `Outside.`.
 - `Globals` — internal global mutable memory (renamed from `State`; writing `State` / `State.Read` / `State.Write` emits a targeted migration error):
   - `Globals.Read` (reading or read-only borrowing a mutable top-level `var` global via reads, indexing/slicing, non-mutating methods, `view`, `for` / `for view`, or read-only `match`)
   - `Globals.Write` (whole-variable reassignment `g := expr` on a mutable `var` global when `expr` does not read `g`, or mutating through an immutable `let` global owning a `single mut ptr T`; compound read-modify-write ops such as `g.f := v`, `g[i] := v`, `mutating fn` on `g`, `mut g`, `for mut`, and `take g` / `take g.slot` require both `Globals.Read` and `Globals.Write`, canonically formatted as `Globals`)
@@ -1202,17 +1208,17 @@ Built-in effect categories are partitioned into two disjoint top-level domains (
   - Reading immutable top-level `let` globals requires no effect (except mutating through a `let` global owning `single mut ptr T`, which requires `Globals.Write`). `std.threads.launch`, `@pure`, `synchronized object`, and `comptime` reject all `Globals` effects (`Globals`, `Globals.Read`, and `Globals.Write`).
 
 ### Canonical Formatting & Redundancy Rules
-All diagnostics, function types, and strictness suggestions format effect sets deterministically: `Outside` domain before `Globals` (`IO` if all 3 `IO.*` bits are set, else `IO.Console`, `IO.FileSystem`, `IO.Network`, then `Environment`, `Time`, `Random`, or collapsed to `Outside` if all external bits are set; then `Globals` or `Globals.Read` / `Globals.Write`). Combining `none` with any category or `@pure` with any non-empty `@sideEffects(...)` is a compile error. Overlapping/duplicate lists normalize via set union; under `@strictness(moderate)` and `@strictness(laborious)`, duplicates (`@sideEffects(Time, Time)`) and subsumed children (`@sideEffects(Outside, IO)`, `@sideEffects(Globals, Globals.Read)`) emit `[redundantSideEffects]` warnings, whereas explicit sibling lists (`@sideEffects(Globals.Read, Globals.Write)`) normalize silently.
+All diagnostics, function types, and strictness suggestions format effect sets deterministically: `Outside` domain before `Globals` (`IO` if all 3 `IO.*` bits are set, else `IO.Console`, `IO.FileSystem`, `IO.Network`, then `Environment`, `Time`, `Random`, `Blocking`, or collapsed to `Outside` if all five `Outside` siblings are set; then `Globals` or `Globals.Read` / `Globals.Write`). Combining `none` with any category or `@pure` with any non-empty `@sideEffects(...)` is a compile error. Overlapping/duplicate lists normalize via set union; under `@strictness(moderate)` and `@strictness(laborious)`, duplicates (`@sideEffects(Time, Time)`, `@sideEffects(Blocking, Blocking)`) and subsumed children (`@sideEffects(Outside, IO)`, `@sideEffects(Outside, Blocking)`, `@sideEffects(Globals, Globals.Read)`) emit `[redundantSideEffects]` warnings, whereas explicit sibling lists (`@sideEffects(IO, Environment, Time, Random, Blocking)`, `@sideEffects(Globals.Read, Globals.Write)`) normalize silently.
 
 ### Object Effect Bounds & Inheritance
 An `object` or `union` declaration specifies an upper bound on effects permitted to its members (`@sideEffects(Outside)` if omitted):
 ```lila
-@sideEffects(IO.Console, Globals)
+@sideEffects(IO.Console, Blocking, Globals)
 object Logger {
-    public fn log(msg: String) {        // inherits IO.Console, Globals
+    public fn log(msg: String) {        // inherits IO.Console, Blocking, Globals
         println(msg)
     }
-    @sideEffects(IO.Console)
+    @sideEffects(IO.Console, Blocking)
     public fn printOnly(msg: String) {  // restricts further
         println(msg)
     }
@@ -1253,7 +1259,7 @@ LILA executes compile-time code in **Pass 5**, after static type checking and ge
 - **`compileError(msg)`**: Valid only in `comptime` contexts; halts compilation with a user-defined `String` error message if executed.
 
 ### Restrictions & Resource Bounds
-- Runtime I/O (`print`/`println`) and reading/writing mutable `var` globals are rejected inside `comptime` contexts (immutable `let` globals and ordinary effect-free functions may be evaluated at compile time).
+- Runtime I/O (`print`/`println`), blocking operations (`Blocking`), and reading/writing mutable `var` globals are rejected inside `comptime` contexts (immutable `let` globals, ordinary effect-free functions, and `Debug.println(...)` may be evaluated at compile time).
 - Compile-time evaluation enforces a step limit (`100,000` steps) and call recursion depth limit (`128`).
 - Reflection descriptor values (`ReflectType`, `ReflectFieldInfo`, `ReflectVariantInfo`, `ReflectParamInfo`) cannot escape a `comptime` context to runtime variables, fields, parameters, or return values.
 
@@ -1273,9 +1279,9 @@ Inside `comptime` contexts (and abstractly inside generic functions or `take com
 | `reflect.params(f)` / `reflect.args(target)` | `Array<ReflectParamInfo>` (`.name()`, `.typeName()`, `.type() -> ReflectType`, `.access()` returning `"value"`, `"view"`, `"mut"`, `"take"`, `"isolated"`, etc., `.isMutable()`, `.isTransferred()`) |
 | `reflect.returnType(target)` | `ReflectType` return type handle of function or `Invocation` |
 | `reflect.annotations(target)` | `Array<String>` annotation names |
-| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(f)` / `reflect.getObjSideEffects(T)` | `Array<ReflectSideEffect>` (`Pure \| NoneEffect \| Outside \| IO \| IOConsole \| IOFileSystem \| IONetwork \| Environment \| Time \| Random \| Globals \| GlobalsRead \| GlobalsWrite`; returns `[ReflectSideEffect.Pure]` for `@pure`, `[ReflectSideEffect.NoneEffect]` for non-pure `@sideEffects(none)`, otherwise canonically collapsed variants) |
+| `reflect.sideEffects(target)` / `reflect.getFuncSideEffects(f)` / `reflect.getObjSideEffects(T)` | `Array<ReflectSideEffect>` (`Pure \| NoneEffect \| Outside \| IO \| IOConsole \| IOFileSystem \| IONetwork \| Environment \| Time \| Random \| Blocking \| Globals \| GlobalsRead \| GlobalsWrite`; returns `[ReflectSideEffect.Pure]` for `@pure`, `[ReflectSideEffect.NoneEffect]` for non-pure `@sideEffects(none)`, otherwise canonically collapsed variants) |
 | `reflect.hasAnnotation(target, name)` | `Bool` |
-| `reflect.hasSideEffect(target, effect)` | `Bool` (takes `ReflectSideEffect`; hierarchy-aware: `Outside` covers all `IO*`/`Environment`/`Time`/`Random`, `IO` covers `IO*`, `Globals` covers `GlobalsRead`/`GlobalsWrite`, `Pure` satisfies `Pure` and `NoneEffect`, `NoneEffect` matches when effective effects are empty) |
+| `reflect.hasSideEffect(target, effect)` | `Bool` (takes `ReflectSideEffect`; hierarchy-aware: `Outside` covers all `IO*`/`Environment`/`Time`/`Random`/`Blocking`, `IO` covers `IO*`, `Globals` covers `GlobalsRead`/`GlobalsWrite`, `Pure` satisfies `Pure` and `NoneEffect`, `NoneEffect` matches when effective effects are empty) |
 | `reflect.callerSideEffects()` | `Array<ReflectSideEffect>` permitted in the enclosing caller (`[ReflectSideEffect.Pure]` when `@pure`) |
 | `reflect.callerPermitsSideEffect(effect)` | `Bool` (takes `ReflectSideEffect`; hierarchy-aware check against the enclosing caller's permissions) |
 | `reflect.isPure(target)` | `Bool` |
@@ -1512,7 +1518,7 @@ LILA provides built-in deferred call invocations (`invocation`, `Invocation<R>`,
 - **`public fn launch<R>(take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>) -> single const ptr LiThreadHandle<R>`**: Consumes a `single const ptr @forbidSideEffects(Globals) Invocation<R>` and runs it concurrently, returning a unique `single const ptr LiThreadHandle<R>`.
   - **Globals & Transferability**: The `@forbidSideEffects(Globals)` parameter type lowers to `SideEffectSet.outside`, rejecting `Globals`, `Globals.Read`, and `Globals.Write` invocations during normal type checking (`Outside` effects remain allowed). Compile-time `comptime` reflection checks in `std.threads` enforce cross-thread transferability (`view`/`mut`/`local` arguments, `Invocation` / `LiThreadHandle` values, bare `isolated object` values, standalone `ReflectPointerAccess.Isolated` (`link T`) handles, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members are rejected; `single (const | mut) ptr` including `single (const | mut) ptr` to an `isolated object` whose internal `link T` graph is sealed and whose external fields are transferable, `multiple const ptr` of `Frozen`, and `sync (const | mut) ptr` handles transfer cleanly).
   - **Effects**: Callers must be permitted the invocation's side effects (checked via `reflect.callerPermitsSideEffect`, and `@pure` callers cannot call `std.threads.launch`).
-- **`std.threads.join(take handle) -> R`**: Consumes a `single const ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
+- **`@sideEffects(Blocking) std.threads.join(take handle) -> R`**: Consumes a `single const ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`. Requires `Blocking`.
 - **Detachment & Thread Errors**: Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is cleaned up automatically when the thread completes. An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker thread (`LiThread-N`).
 
 ```lila
@@ -1536,14 +1542,14 @@ fn main() {
 ### Synchronized Objects (`synchronized object` and `sync (const | mut) ptr T`)
 A `synchronized object` provides shared, heap-allocated mutable state protected by a per-instance reentrant monitor across threads:
 
-- **Declaration & Default Effect Discipline**: Declared with `[ @sideEffects(...) | @forbidSideEffects(...) ] [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Unannotated `synchronized object` headers default to `@sideEffects(none)`; explicit opt-in to any `Outside`-subset `@sideEffects(...)` (such as `@sideEffects(IO.Console)`) or `@forbidSideEffects(...)` whose lowered set excludes `Globals` (such as `@forbidSideEffects(Globals)`) is permitted, while `@pure` and any header or method allowing `Globals` (`Globals`, `Globals.Read`, `Globals.Write`, e.g., `@forbidSideEffects(Time)`) are rejected. *(Future note: in a future language revision, `synchronized object` I/O opt-in will be restricted to **non-blocking I/O** so monitor locks cannot stall worker threads on blocking operations.)*
+- **Declaration & Default Effect Discipline**: Declared with `[ @sideEffects(...) | @forbidSideEffects(...) ] [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Unannotated `synchronized object` headers default to `@sideEffects(none)`; explicit opt-in to any non-blocking `Outside`-subset `@sideEffects(...)` (such as `@sideEffects(Time)` or `@sideEffects(Random)`) or `@forbidSideEffects(...)` whose lowered set excludes both `Globals` and `Blocking` (such as `@forbidSideEffects(Globals, Blocking)`) is permitted, while `@pure` and any header or method allowing `Globals` or `Blocking` (including `@sideEffects(Outside)`, `@sideEffects(Blocking)`, `@sideEffects(IO.Console, Blocking)`, and `@forbidSideEffects(Globals)` / `@forbidSideEffects(Time)`) are rejected.
 - **Explicit `sync (const | mut) ptr T` Handle Form**: There is no bare value form for `synchronized object` (except as the pointee of `sync (const | mut) ptr T`, `reflect.*` targets, and `self` inside the object's own methods). Instantiating `Counter()` returns `sync mut ptr Counter` directly, which implicitly downgrades one-way (without `take`) to read-only `sync const ptr Counter` (permitting only non-mutating `public fn` calls and lock-free `public let` reads; upgrading `sync const ptr T -> sync mut ptr T` is always rejected). Inside a `synchronized object`'s own methods, `self` has type `sync mut ptr Self` in `mutating fn` and `sync const ptr Self` in non-mutating `fn`.
 - **Containers, Borrowing & Operations**:
   - Forbidden directly or transitively as a field or variant payload of any user-defined `struct`, `union`, `object`, `isolated object`, `local struct`, `local object`, or `synchronized object`.
   - Allowed as type arguments to `Array<T>`, `FixedArray<T, N>`, `Optional<T>`, and `Result<T, E>` (atomic refcounted handle semantics; containers are invariant so `Array<sync mut ptr C>` does not convert to `Array<sync const ptr C>`). Built-in `==`/`!=` and `print`/`println` are rejected on `sync (const | mut) ptr T` and containers holding it. Passing containers holding `sync (const | mut) ptr T` to value parameters copies O(N).
   - Any `view` or `mut` targeting `sync (const | mut) ptr T` or containers holding it, as well as borrow-returning container APIs (`at`, `atMut`, `tryAt`, `tryAtMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`), are rejected. No method on a `synchronized object` (neither `public` nor `isolated`) may declare `@lifetime(...)` or return `view T`, `mut T`, or any local composite type. Calling mutating methods on `sync mut ptr` rvalues (`counters[i].increment()`, `getCounter().increment()`) is permitted; calling mutating methods on `sync const ptr` bindings or rvalues is rejected.
 - **Fields & Members**: `private` is forbidden on both fields and methods; omitted visibility defaults to `isolated` on both fields and methods (`fn init` defaults to `public` and is `public`-only). `public` fields are restricted to `public let` with `T: Frozen` (readable lock-free from any thread without acquiring the monitor). All fields must satisfy `NoDeinit` (allowing `NoDeinit` `isolated object` fields). `deinit`, `sync (const | mut) ptr` fields, and `operator` declarations are disallowed.
-- **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` and `self.isolatedHelper(...)` calls execute without re-locking or deadlocking, contending threads wait asynchronously in FIFO order, and monitors release on every exit path. Calling methods on any other synchronized object (including another instance of the same type) or `std.threads.launch`/`join` is rejected directly and transitively at compile time.
+- **Automatic Synchronization & Deadlock Prevention**: Receivers and arguments evaluate before locking, reentrant `self.method(...)` and `self.isolatedHelper(...)` calls execute without re-locking or deadlocking, contending threads wait asynchronously in FIFO order, and monitors release on every exit path. Blocking operations (such as `std.threads.join`, `print`/`println`, and `std.time.sleep`) are rejected automatically by `Blocking` effect checking. Calling methods on any other synchronized object (including another instance of the same type) or `std.threads.launch` remains rejected directly and transitively by the compile-time structural monitor validator.
 
 See [Specifications/SYNCHRONIZED_OBJECTS.md](../Specifications/SYNCHRONIZED_OBJECTS.md) and [Specifications/POINTER_MODEL_AND_OWNERSHIP_V2.md](../Specifications/POINTER_MODEL_AND_OWNERSHIP_V2.md).
 

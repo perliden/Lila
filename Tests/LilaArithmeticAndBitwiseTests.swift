@@ -450,13 +450,13 @@ final class LilaArithmeticAndBitwiseTests: XCTestCase {
         let source = """
         var evalCount: Int := 0
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn hitTrue() -> Bool {
             println("hitTrue")
             return true
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn hitFalse() -> Bool {
             println("hitFalse")
             return false

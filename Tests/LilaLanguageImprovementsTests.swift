@@ -472,7 +472,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
         fn idTag<D: Describable>(d: D) -> D.Tag = d.tag()
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn printDesc<D: Describable>(d: D) {
             println(d.describe())
         }
@@ -726,8 +726,8 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         let source = """
         alias printStr = std.io.println<String>
 
-        @sideEffects(IO.Console)
-        fn callLogger(f: @sideEffects(IO.Console) (String) -> Void, msg: String) {
+        @sideEffects(IO.Console, Blocking)
+        fn callLogger(f: @sideEffects(IO.Console, Blocking) (String) -> Void, msg: String) {
             f(msg)
         }
 
@@ -738,7 +738,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             std.io.println(123)
             std.prelude.println("prelude")
             printStr("aliased")
-            let logger: @sideEffects(IO.Console) (String) -> Void := println
+            let logger: @sideEffects(IO.Console, Blocking) (String) -> Void := println
             logger("first-class")
             callLogger(println, "higher-order")
             let p := shadowedByParam(41)
@@ -746,7 +746,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
             // Shadowed by local variable & inner scope fn
             if true {
-                @sideEffects(IO.Console)
+                @sideEffects(IO.Console, Blocking)
                 fn println(x: String) {
                     std.io.println("shadowed-fn:" ++ x)
                 }
@@ -791,7 +791,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
 
         let printViewToFunction = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn applyAndFail(f: view (Int) -> Int) {
             println(f)
         }
@@ -905,7 +905,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn commaSeparatedVoidReturn(opt: Optional<Int>) {
             match opt {
                 Some(_) => return,
@@ -940,7 +940,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             return acc
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn divergeViaPanicOrLoop(mode: Int, opt: Optional<Int>) -> Int {
             match opt {
                 Some(v) => return v
@@ -953,7 +953,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn loopBreakContinueInMatch() -> Int {
             var sum := 0
             var i := 0
@@ -984,7 +984,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             return sum
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn ownershipAndNonCopyableIsSome() {
             var slot: Optional<single mut ptr DropItem> := Some(DropItem(id: 7))
             // Read-only borrow match
@@ -1005,7 +1005,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             println("after-rvalue-checks")
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn panicArmStmt(opt: Optional<Int>) -> Int {
             match opt {
                 Some(v) => return v

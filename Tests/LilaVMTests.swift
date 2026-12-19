@@ -24,19 +24,19 @@ final class LilaVMTests: XCTestCase {
 
     func testVMArithmeticConversionsAndShortCircuit() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn bumpAndTrue() -> Bool {
             println("bumpTrue")
             return true
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn bumpAndFalse() -> Bool {
             println("bumpFalse")
             return false
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() -> Int32 {
             let a: Int16 := Int16(12)
             let b: Int16 := Int16(5)
@@ -77,7 +77,7 @@ final class LilaVMTests: XCTestCase {
             ptrField: single mut ptr Counter
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             var v := Vec2(x: 3, y: 4)
             v.x := v.x + 7
@@ -113,24 +113,24 @@ final class LilaVMTests: XCTestCase {
             v: Int
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn bump(p: mut NumBox) {
             p.v := p.v + 5
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn failStep() -> Result<Int, String> {
             return Err("bad")
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn runWithTry() -> Result<Int, String> {
             let t1 := Outer(a: Tag(id: 1), b: Tag(id: 2))
             let x := try failStep()
             return Ok(x)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             var num := NumBox(v: 10)
             bump(mut num)
@@ -167,7 +167,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             var nums: Array<Int> := [1, 2, 3, 4, 5, 6]
             println(sumEvens(nums))
@@ -212,7 +212,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let c1 := makeCounter(10)
             let c2 := makeCounter(100)
@@ -271,7 +271,7 @@ final class LilaVMTests: XCTestCase {
             return count
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let s := SafeSum()
             let h1 := launch(invocation worker(s, 10))
@@ -334,7 +334,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let f := makeAdder(10)
             println(f(5))
@@ -440,7 +440,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             let o := Outer(inner: Inner(id: 7))
             println("main")
@@ -455,7 +455,7 @@ final class LilaVMTests: XCTestCase {
             id: Int
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         isolated object Engine {
             var node: link Node
 
@@ -477,7 +477,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @sideEffects(IO)
+        @sideEffects(IO, Blocking)
         fn main() {
             let e := Engine()
             println("main")

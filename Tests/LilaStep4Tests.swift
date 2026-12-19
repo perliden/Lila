@@ -637,7 +637,7 @@ final class LilaStep4Tests: XCTestCase {
         alias calculate = calculateSomething
         alias dbl = calculate
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn start() -> Int {
             let id: CustomerID := 42
             let value: Int := id

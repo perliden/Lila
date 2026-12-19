@@ -425,8 +425,8 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         try requireStdThreadsModuleIntrinsic(name, ctx: ctx)
+        try requireEffects(.blocking, operation: "calling '__joinThread'", ctx: &ctx)
         try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: &ctx)
-        recordThreadOperationViolation(name, ctx: ctx)
         guard args.count == 1 else {
             throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
         }
@@ -625,12 +625,12 @@ extension LilaTypeChecker {
     struct StdlibIntrinsicSig: Sendable {
         let params: [LilaType]
         let returnType: LilaType
-        let effect: LilaEffect?
+        let effects: LilaEffectSet
 
-        init(_ params: [LilaType], _ returnType: LilaType, _ effect: LilaEffect? = nil) {
+        init(_ params: [LilaType], _ returnType: LilaType, _ effects: LilaEffectSet = .none) {
             self.params = params
             self.returnType = returnType
-            self.effect = effect
+            self.effects = effects
         }
     }
 
@@ -690,12 +690,12 @@ extension LilaTypeChecker {
         "__rngToUnitFloat": StdlibIntrinsicSig([.uint64], .float64),
 
         // Console I/O intrinsics
-        "__ioWrite": StdlibIntrinsicSig([.string], .void, .ioConsole),
-        "__ioWriteLine": StdlibIntrinsicSig([.string], .void, .ioConsole),
-        "__ioWriteErr": StdlibIntrinsicSig([.string], .void, .ioConsole),
-        "__ioWriteErrLine": StdlibIntrinsicSig([.string], .void, .ioConsole),
-        "__ioReadLine": StdlibIntrinsicSig([], .buffer(.string), .ioConsole),
-        "__ioFlush": StdlibIntrinsicSig([], .void, .ioConsole),
+        "__ioWrite": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
+        "__ioWriteLine": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
+        "__ioWriteErr": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
+        "__ioWriteErrLine": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
+        "__ioReadLine": StdlibIntrinsicSig([], .buffer(.string), [.ioConsole, .blocking]),
+        "__ioFlush": StdlibIntrinsicSig([], .void, [.ioConsole, .blocking]),
 
         // File system intrinsics
         "__fsReadText": StdlibIntrinsicSig([.string], .buffer(.string), .ioFileSystem),
@@ -720,7 +720,7 @@ extension LilaTypeChecker {
         // Time & system random intrinsics
         "__timeNowUnixNanos": StdlibIntrinsicSig([], .int64, .time),
         "__timeMonotonicNanos": StdlibIntrinsicSig([], .int64, .time),
-        "__timeSleepMillis": StdlibIntrinsicSig([.int64], .void, .time),
+        "__timeSleepMillis": StdlibIntrinsicSig([.int64], .void, [.time, .blocking]),
         "__randUInt64": StdlibIntrinsicSig([], .uint64, .random),
     ]
 
@@ -926,11 +926,11 @@ extension LilaTypeChecker {
             if let ta = explicitTypeArgs, !ta.isEmpty {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: ta.count)
             }
-            if let eff = sig.effect {
+            if !sig.effects.isEmpty {
                 if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation("effectful intrinsic '\(name)' cannot execute at compile time")
                 }
-                try requireEffects(LilaEffectSet(effects: [eff]), operation: "calling '\(name)'", ctx: &ctx)
+                try requireEffects(sig.effects, operation: "calling '\(name)'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: false, operation: "'\(name)'", ctx: &ctx)
             }
             guard args.count == sig.params.count else {
@@ -1148,8 +1148,8 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func isThreadsOperation(_ canonicalName: String) -> Bool {
-        canonicalName == LilaStdlibNames.threadsLaunch || canonicalName == LilaStdlibNames.threadsJoin
+    private static func isThreadLaunchOperation(_ canonicalName: String) -> Bool {
+        canonicalName == LilaStdlibNames.threadsLaunch
     }
 
     private static func initialTypeBindingsFromTryHint(
@@ -1241,7 +1241,7 @@ extension LilaTypeChecker {
         }
         let fnEff = effectiveEffects(for: sig)
         try checkDirectCallableEffects(sig: sig, operation: "calling '\(callName)'", pureOperation: "'\(callName)'", ctx: &ctx)
-        if isThreadsOperation(sig.canonicalName) {
+        if isThreadLaunchOperation(sig.canonicalName) {
             recordThreadOperationViolation(sig.canonicalName, ctx: ctx)
         } else {
             let fnKey = "func:\(sig.callGraphID)"
@@ -1465,7 +1465,7 @@ extension LilaTypeChecker {
         if checkEffectsAtCallSite {
             try checkDirectCallableEffects(sig: sig, operation: "calling '\(sig.canonicalName)'", pureOperation: "'\(sig.canonicalName)'", ctx: &ctx)
         }
-        if isThreadsOperation(sig.canonicalName) {
+        if isThreadLaunchOperation(sig.canonicalName) {
             recordThreadOperationViolation(sig.canonicalName, ctx: ctx)
         }
         guard args.count == sig.params.count else {
@@ -1691,7 +1691,7 @@ extension LilaTypeChecker {
         }
         let monoKey = "func:\(monoName)"
         ctx.program.env.syncCallGraph.setDisplayName(monoName, for: monoKey)
-        if !isThreadsOperation(sig.canonicalName) {
+        if !isThreadLaunchOperation(sig.canonicalName) {
             ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: monoKey)
         }
 

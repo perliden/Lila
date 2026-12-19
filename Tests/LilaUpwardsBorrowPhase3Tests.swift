@@ -214,7 +214,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         try await runAndAssert("""
         var GLOB: Array<Int> := [10, 20, 30]
         @pure fn pureHelper(x: Int) -> Int = x + 1
-        @sideEffects(IO.Console) fn logVal(x: Int) { println(x) }
+        @sideEffects(IO.Console, Blocking) fn logVal(x: Int) { println(x) }
         fn main() {
             let s := GLOB.slice(0, 2)
             logVal(pureHelper(s[0]))
@@ -258,7 +258,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         // `invocation` lock inheritance blocks mutation while invocation is in scope
         await assertPointerError("""
         @pure fn sumSlice(s: local Slice<Int>) -> Int = s[0] + s[1]
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
             var nums: Array<Int> := [1, 2, 3]
             var inv := invocation sumSlice(nums.slice(0, 2))
@@ -281,10 +281,10 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
     func testSection2AtAtMutSwapAndNonCopyableElements() async throws {
         try await runAndAssert("""
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         object WorkItem {
             public var id: Int
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             deinit {
                 println("drop")
                 println(self.id)

@@ -560,9 +560,9 @@ final class LilaClosureTests: XCTestCase {
 
         // `@sideEffects(IO.Console)` is allowed on v1 closures; `@sideEffects(Globals)` / `Globals.Read` / `Globals.Write` are disallowed
         let ioOkSrc = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn main() {
-            let f := @sideEffects(IO.Console) fn () {
+            let f := @sideEffects(IO.Console, Blocking) fn () {
                 println(1)
             }
             f()

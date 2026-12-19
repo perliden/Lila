@@ -63,19 +63,19 @@ final class LilaConcurrencyTests: XCTestCase {
 
     func testInvocationCreationLeftToRightEvalAndExecute() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn trace(label: String, val: Int) -> Int {
             println("eval:" ++ label)
             return val
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn combine(a: Int, b: Int) -> Int {
             println("body")
             return a + b
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn ping(msg: String) {
             println("ping:" ++ msg)
         }
@@ -86,7 +86,7 @@ final class LilaConcurrencyTests: XCTestCase {
             let sum := execute(take inv)
             println(sum)
 
-            let voidInv: single const ptr @sideEffects(IO.Console) Invocation<Void> := invocation ping("ok")
+            let voidInv: single const ptr @sideEffects(IO.Console, Blocking) Invocation<Void> := invocation ping("ok")
             execute(take voidInv)
         }
         """
@@ -201,21 +201,21 @@ final class LilaConcurrencyTests: XCTestCase {
         let validEffects = """
         @pure fn p() -> Int { return 5 }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn log(msg: String) { println(msg) }
 
         @pure fn runPure(take inv: single const ptr @pure Invocation<Int>) -> Int {
             return execute(take inv)
         }
 
-        @sideEffects(IO)
-        fn runIO(take inv: single const ptr @sideEffects(IO) Invocation<Void>) {
+        @sideEffects(IO, Blocking)
+        fn runIO(take inv: single const ptr @sideEffects(IO, Blocking) Invocation<Void>) {
             execute(take inv)
         }
 
         fn main() {
             let i1: single const ptr @pure Invocation<Int> := invocation p()
-            let i2: single const ptr @sideEffects(IO.Console) Invocation<Int> := invocation p()
+            let i2: single const ptr @sideEffects(IO.Console, Blocking) Invocation<Int> := invocation p()
             println(runPure(take i1))
             println(execute(take i2))
 
@@ -226,7 +226,7 @@ final class LilaConcurrencyTests: XCTestCase {
         try await assertEqualAsync(try await run(validEffects), "5\n5\nsubtyped\n")
 
         let pureRejectsIO = """
-        @sideEffects(IO.Console) fn say() { println("hi") }
+        @sideEffects(IO.Console, Blocking) fn say() { println("hi") }
         @pure fn bad() {
             let inv := invocation say()
             execute(take inv)
@@ -236,8 +236,8 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError(pureRejectsIO)
 
         let noneRejectsIO = """
-        @sideEffects(IO.Console) fn say() { println("hi") }
-        fn bad(inv: single const ptr @sideEffects(IO.Console) Invocation<Void>) {
+        @sideEffects(IO.Console, Blocking) fn say() { println("hi") }
+        fn bad(inv: single const ptr @sideEffects(IO.Console, Blocking) Invocation<Void>) {
             execute(take inv)
         }
         fn main() {}
@@ -327,7 +327,7 @@ final class LilaConcurrencyTests: XCTestCase {
             return execute(take job)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn logAndExec<R>(take comptime job: single const ptr @pure Invocation<R>) -> R {
             comptime {
                 let args := reflect.args(job)
@@ -492,7 +492,7 @@ final class LilaConcurrencyTests: XCTestCase {
             return Packet(id: p.id + 10)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn logWorker(msg: String) {
             println(msg)
         }
@@ -728,7 +728,7 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError(pureCallerRejected)
 
         let smugglingIORejected = """
-        @sideEffects(IO.Console) fn talk() { println("hi") }
+        @sideEffects(IO.Console, Blocking) fn talk() { println("hi") }
         @sideEffects(none) fn smuggle() {
             let _ := std.threads.launch(invocation talk())
         }
@@ -757,18 +757,18 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         object Logger {
-            @sideEffects(IO.Console)
+            @sideEffects(IO.Console, Blocking)
             public fn log(msg: String) {
                 println(msg)
             }
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn handleClient(take conn: single const ptr Connection, logger: multiple const ptr Logger) {
             logger.log("handled")
         }
 
-        @sideEffects(none)
+        @sideEffects(Blocking)
         fn acceptLoop(take conn: single const ptr Connection, logger: multiple const ptr Logger) {
             let handle := std.threads.launch(
                 invocation handleClient(take conn, logger)
@@ -950,12 +950,12 @@ final class LilaConcurrencyTests: XCTestCase {
             return "ok"
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn talk(msg: String) {
             println(msg)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn allowedLauncher() {
             let h := std.threads.launch(invocation talk("allowed"))
             std.threads.join(take h)
@@ -970,12 +970,12 @@ final class LilaConcurrencyTests: XCTestCase {
 
         // Specialization cache distinguishes caller effects for the exact same worker function
         let mixedCallerEffects = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn talk(msg: String) {
             println(msg)
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn okCaller() {
             let h := std.threads.launch(invocation talk("ok"))
             std.threads.join(take h)

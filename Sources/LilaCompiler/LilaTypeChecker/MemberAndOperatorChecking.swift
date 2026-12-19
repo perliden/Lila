@@ -244,6 +244,14 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         if preCheckedTarget == nil,
+           case .variable(let targetName) = targetExpr,
+           targetName == "Debug",
+           ctx.program.env.lookupVariable(targetName) == nil,
+           ctx.program.env.lookupFunctionOrAlias(targetName) == nil,
+           resolveUnionReference(targetName, ctx: ctx) == nil {
+            return try checkDebugBuiltinMethodCall(methodName: methodName, args: args, ctx: &ctx)
+        }
+        if preCheckedTarget == nil,
            case .variable(let typeName) = targetExpr,
            ctx.program.env.lookupVariable(typeName) == nil,
            ctx.program.env.lookupFunctionOrAlias(typeName) == nil,
@@ -433,6 +441,46 @@ extension LilaTypeChecker {
             throw LilaCompileError.undefinedMember(type: targetType.descriptionName, member: methodName)
         }
         throw LilaCompileError.typeMismatch(expected: "object", actual: targetType.descriptionName)
+    }
+
+    private static func checkDebugBuiltinMethodCall(
+        methodName: String,
+        args: [LilaCallArg],
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        guard methodName == "println" else {
+            throw LilaCompileError.undefinedMember(type: "Debug", member: methodName)
+        }
+        guard args.count == 1 else {
+            throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
+        }
+        if let label = args[0].label, label != "value" {
+            throw LilaCompileError.typeMismatch(expected: "value", actual: label)
+        }
+        ctx.lastExprProvenance = .empty
+        let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: nil, ctx: &ctx)
+        let argProv = ctx.lastExprProvenance
+        try validatePrintableType(argType, operation: "Debug.println", ctx: ctx)
+        let param = LilaParam(name: "value", type: argType)
+        let loweredArgs = try checkPointerAwareCallArguments(
+            args,
+            params: [param],
+            preChecked: [(checkedArg, argType, argIso)],
+            preCheckedProvenances: [argProv],
+            calleeEffects: .none,
+            ctx: &ctx
+        )
+        ctx.lastExprProvenance = .empty
+        if ctx.program.buildMode == .release {
+            ctx.program.strictness.recordDebugPrintInReleaseWarning(suppress: ctx.callable.isCheckingMonomorphizedCopy)
+            return (.intrinsicCall(name: IRIntrinsic.debugNoOp.rawValue, typeArgs: [], args: []), .void, nil)
+        }
+        let formatted: LilaExpr = .intrinsicCall(
+            name: IRIntrinsic.formatValue.rawValue,
+            typeArgs: [argType],
+            args: [loweredArgs[0].expr]
+        )
+        return (.intrinsicCall(name: IRIntrinsic.debugPrintln.rawValue, typeArgs: [], args: [formatted]), .void, nil)
     }
 
     private static func checkWithSliceMethodCall(

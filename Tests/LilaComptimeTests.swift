@@ -251,7 +251,7 @@ final class LilaComptimeTests: XCTestCase {
             return a > 0
         }
 
-        @sideEffects(IO.Console, Globals)
+        @sideEffects(IO.Console, Blocking, Globals)
         fn writeLog(msg: String) {
             println(msg)
         }
@@ -285,10 +285,10 @@ final class LilaComptimeTests: XCTestCase {
                 compileError("writeLog annotations failed")
             }
             let logEff := reflect.sideEffects(writeLog)
-            if logEff.count() != 2 or not reflect.hasSideEffect(writeLog, ReflectSideEffect.IOConsole) or not reflect.hasSideEffect(writeLog, ReflectSideEffect.Globals) {
+            if logEff.count() != 3 or not reflect.hasSideEffect(writeLog, ReflectSideEffect.IOConsole) or not reflect.hasSideEffect(writeLog, ReflectSideEffect.Blocking) or not reflect.hasSideEffect(writeLog, ReflectSideEffect.Globals) {
                 compileError("writeLog effects failed")
             }
-            if reflect.getFuncSideEffects(writeLog).count() != 2 {
+            if reflect.getFuncSideEffects(writeLog).count() != 3 {
                 compileError("getFuncSideEffects failed")
             }
 

@@ -133,19 +133,29 @@ final class LilaSynchronizedObjectTests: XCTestCase {
         """
         await assertCompileError(unannotatedSyncConsoleRejected, containing: "IO.Console")
 
-        // Synchronized object can opt in to Outside effects such as IO.Console, while Globals is still rejected.
-        let ioOptInAccepted = """
-        @sideEffects(IO.Console)
+        // Synchronized object can opt in to non-blocking Outside effects such as Time, while Blocking/IO.Console+Blocking and Globals are rejected.
+        let timeOptInAccepted = """
+        @sideEffects(Time)
+        synchronized object Counter {
+            isolated var v: Int := 0
+            public fn stamp() -> Int64 { return std.time.unixTimestampMs() }
+        }
+        fn main() {
+            let c := Counter()
+            println(c.stamp() > 0)
+        }
+        """
+        try await assertEqualAsync(try await run(timeOptInAccepted), "true\n")
+
+        let ioBlockingRejected = """
+        @sideEffects(IO.Console, Blocking)
         synchronized object Counter {
             isolated var v: Int := 0
             public fn log() { println(self.v) }
         }
-        fn main() {
-            let c := Counter()
-            c.log()
-        }
+        fn main() {}
         """
-        try await assertEqualAsync(try await run(ioOptInAccepted), "0\n")
+        await assertCompileError(ioBlockingRejected, containing: "Blocking")
 
         let globalsRejected = """
         @sideEffects(Globals)

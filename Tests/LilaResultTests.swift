@@ -27,7 +27,7 @@ final class LilaResultTests: XCTestCase {
         let source = """
         alias IntResult = Result<Int, String>
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn show(r: Result<Int, String>) {
             match r {
                 Ok(v) => { println(v) }
@@ -172,7 +172,7 @@ final class LilaResultTests: XCTestCase {
 
     func testResultVoidSuccess() async throws {
         let source = """
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn validate(flag: Bool) -> Result<Void, String> {
             if not flag {
                 return Err("validation failed")
@@ -181,7 +181,7 @@ final class LilaResultTests: XCTestCase {
             return Ok()
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn runAll(flag: Bool) -> Result<Int, String> {
             try validate(flag)
             let direct := Result<Void, String>.Ok()
@@ -556,7 +556,7 @@ final class LilaResultTests: XCTestCase {
         try await assertEqualAsync(try await run(validSource), "150\n10\nneg\n")
 
         await assertCompileError("""
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn noisy() -> Result<Int, String> {
             println("hi")
             return Ok(1)
@@ -605,7 +605,7 @@ final class LilaResultTests: XCTestCase {
             return n
         }
 
-        @sideEffects(IO.Console)
+        @sideEffects(IO.Console, Blocking)
         fn runEarlyExit() -> Result<Int, String> {
             let g1 := Guard(id: 1)
             if true {
