@@ -961,11 +961,46 @@ extension LilaTypeChecker {
         res.isNoDeinit = a.isNoDeinit || b.isNoDeinit
         res.isFrozen = a.isFrozen || b.isFrozen
         for (name, methods) in b.methods {
-            res.methods[name, default: []].append(contentsOf: methods)
+            var mergedList = res.methods[name] ?? []
+            for incoming in methods {
+                if let idx = mergedList.firstIndex(where: { existing in
+                    existing.params.map(\.type) == incoming.params.map(\.type) &&
+                    existing.returnType == incoming.returnType
+                }) {
+                    let existing = mergedList[idx]
+                    mergedList[idx] = LilaObjectMethod(
+                        annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations),
+                        visibility: existing.visibility,
+                        isMutating: existing.isMutating && incoming.isMutating,
+                        name: existing.name,
+                        params: existing.params,
+                        returnType: existing.returnType,
+                        body: existing.body
+                    )
+                } else {
+                    mergedList.append(incoming)
+                }
+            }
+            res.methods[name] = mergedList
         }
         res.fields = mergeCapabilityFields(a.fields, b.fields, policy: .join)
         for (key, sigs) in b.operators {
-            res.operators[key, default: []].append(contentsOf: sigs)
+            var mergedList = res.operators[key] ?? []
+            for incoming in sigs {
+                if let idx = mergedList.firstIndex(where: { existing in
+                    existing.params == incoming.params && existing.returnType == incoming.returnType
+                }) {
+                    let existing = mergedList[idx]
+                    mergedList[idx] = (
+                        params: existing.params,
+                        returnType: existing.returnType,
+                        annotations: intersectRequirementAnnotations(existing.annotations, incoming.annotations)
+                    )
+                } else {
+                    mergedList.append(incoming)
+                }
+            }
+            res.operators[key] = mergedList
         }
         for (name, constraint) in b.associatedTypes {
             if let existingOpt = res.associatedTypes[name] {
@@ -1007,7 +1042,7 @@ extension LilaTypeChecker {
                         am.returnType == bm.returnType
                     }) {
                         common.append(LilaObjectMethod(
-                            annotations: mergedCapabilityAnnotations(am.annotations, bm.annotations),
+                            annotations: unionRequirementAnnotations(am.annotations, bm.annotations),
                             visibility: am.visibility,
                             isMutating: am.isMutating,
                             name: am.name,
@@ -1031,7 +1066,7 @@ extension LilaTypeChecker {
                         common.append((
                             params: aSig.params,
                             returnType: aSig.returnType,
-                            annotations: mergedCapabilityAnnotations(aSig.annotations, bSig.annotations)
+                            annotations: unionRequirementAnnotations(aSig.annotations, bSig.annotations)
                         ))
                     }
                 }
@@ -1087,13 +1122,44 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func mergedCapabilityAnnotations(
-        _ a: LilaAnnotations,
-        _ b: LilaAnnotations
+    private static func intersectRequirementAnnotations(
+        _ lhs: LilaAnnotations,
+        _ rhs: LilaAnnotations
     ) -> LilaAnnotations {
-        let mergedEffects = a.effectiveEffects(default: .outside)
-            .union(b.effectiveEffects(default: .outside))
-        return LilaAnnotations(sideEffects: mergedEffects, isPure: a.isPure && b.isPure)
+        let lifetime = lhs.lifetime ?? rhs.lifetime
+        switch (lhs.typespecEffectConstraint, rhs.typespecEffectConstraint) {
+        case (nil, nil):
+            return LilaAnnotations(lifetime: lifetime)
+        case (let c?, nil), (nil, let c?):
+            return LilaAnnotations(
+                sideEffects: c.isPure ? nil : c.effects,
+                isPure: c.isPure,
+                lifetime: lifetime
+            )
+        case (let a?, let b?):
+            let merged = a.intersecting(b)
+            return LilaAnnotations(
+                sideEffects: merged.isPure ? nil : merged.effects,
+                isPure: merged.isPure,
+                lifetime: lifetime
+            )
+        }
+    }
+
+    private static func unionRequirementAnnotations(
+        _ lhs: LilaAnnotations,
+        _ rhs: LilaAnnotations
+    ) -> LilaAnnotations {
+        let lifetime = lhs.lifetime == rhs.lifetime ? lhs.lifetime : nil
+        guard let a = lhs.typespecEffectConstraint, let b = rhs.typespecEffectConstraint else {
+            return LilaAnnotations(lifetime: lifetime)
+        }
+        let merged = a.unioning(b)
+        return LilaAnnotations(
+            sideEffects: merged.isPure ? nil : merged.effects,
+            isPure: merged.isPure,
+            lifetime: lifetime
+        )
     }
 
 }

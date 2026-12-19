@@ -605,6 +605,7 @@ extension LilaTypeChecker {
             bodyCtx.callable.allowedEffects = closureAllowedEffects
             bodyCtx.callable.isPure = hasExplicitPure
             bodyCtx.callable.usedEffects = .none
+            bodyCtx.callable.invokedEffectAgnosticRequirement = false
             bodyCtx.callable.violatesPurity = resolvedParams.contains {
                 $0.isMutable || ($0.type.pointerKind?.isMutable == true)
             }

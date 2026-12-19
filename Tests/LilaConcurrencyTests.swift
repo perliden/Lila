@@ -575,7 +575,46 @@ final class LilaConcurrencyTests: XCTestCase {
             let _ := std.threads.launch(invocation bump())
         }
         """
-        await assertCompileError(stateRejected, containing: "Globals")
+        await assertThrowsAsync(try await run(stateRejected)) { err in
+            guard let compileErr = err as? LilaCompileError,
+                  case .typeMismatch(let expected, let actual) = compileErr else {
+                XCTFail("expected typeMismatch from @forbidSideEffects(Globals) on std.threads.launch, got \(err)")
+                return
+            }
+            XCTAssertTrue(actual.contains("Globals"), "expected Globals in actual type, got expected='\(expected)' actual='\(actual)'")
+        }
+
+        let globalsReadRejected = """
+        var counter := 0
+        @sideEffects(Globals.Read) fn peek() -> Int { return counter }
+        fn main() {
+            let _ := std.threads.launch(invocation peek())
+        }
+        """
+        await assertThrowsAsync(try await run(globalsReadRejected)) { err in
+            guard let compileErr = err as? LilaCompileError,
+                  case .typeMismatch(_, let actual) = compileErr else {
+                XCTFail("expected typeMismatch for Globals.Read invocation, got \(err)")
+                return
+            }
+            XCTAssertTrue(actual.contains("Globals.Read"), "actual: \(actual)")
+        }
+
+        let globalsWriteRejected = """
+        var counter := 0
+        @sideEffects(Globals.Write) fn overwrite() { counter := 1 }
+        fn main() {
+            let _ := std.threads.launch(invocation overwrite())
+        }
+        """
+        await assertThrowsAsync(try await run(globalsWriteRejected)) { err in
+            guard let compileErr = err as? LilaCompileError,
+                  case .typeMismatch(_, let actual) = compileErr else {
+                XCTFail("expected typeMismatch for Globals.Write invocation, got \(err)")
+                return
+            }
+            XCTAssertTrue(actual.contains("Globals.Write"), "actual: \(actual)")
+        }
 
         let localRejected = """
         struct Box { val: Int }

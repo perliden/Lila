@@ -976,7 +976,8 @@ func isInlineBracedModuleHeader(_ input: Substring) -> Bool {
     return cursor.first == LilaLexicon.blockOpen
 }
 
-/// Parses one or more `@pure` / `@sideEffects(...)` annotations before declarations or function types.
+/// Parses one or more `@pure` / `@sideEffects(...)` / `@forbidSideEffects(...)` / `@lifetime(...)`
+/// annotations before declarations, requirements, or function/`Invocation<R>` types.
 struct AnnotationListParser: Parser {
     var allowNewlinesBetween = true
 
@@ -984,6 +985,7 @@ struct AnnotationListParser: Parser {
         let firstPos = input
         var sideEffects: LilaEffectSet? = nil
         var rawSideEffectTokens: [LilaEffect]? = nil
+        var forbiddenSideEffectTokens: [LilaEffect]? = nil
         var isPure = false
         var lifetime: [LilaLifetimeSource]? = nil
         var rawNames: [String] = []
@@ -1007,6 +1009,9 @@ struct AnnotationListParser: Parser {
                 guard !isPure else {
                     throw LilaSyntaxError("duplicate '@pure' annotation", at: annPos)
                 }
+                guard forbiddenSideEffectTokens == nil else {
+                    throw LilaSyntaxError("'@pure' cannot be combined with '@forbidSideEffects'", at: annPos)
+                }
                 var parenCheck = afterWord
                 try Spaces(includesLineBreaks: false).parse(&parenCheck)
                 if afterWord.first == "(" || (allowNewlinesBetween && parenCheck.first == "(") {
@@ -1017,14 +1022,34 @@ struct AnnotationListParser: Parser {
                 input = afterWord
 
             case "sideEffects":
-                guard sideEffects == nil else {
+                guard rawSideEffectTokens == nil else {
                     throw LilaSyntaxError("duplicate '@sideEffects' annotation", at: annPos)
                 }
+                guard forbiddenSideEffectTokens == nil else {
+                    throw LilaSyntaxError("'@sideEffects' cannot be combined with '@forbidSideEffects'", at: annPos)
+                }
                 var cursor = afterWord
-                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos)
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "sideEffects", allowNone: true)
                 sideEffects = parsed.effects
                 rawSideEffectTokens = parsed.rawTokens
                 rawNames.append("sideEffects")
+                input = cursor
+
+            case "forbidSideEffects":
+                guard forbiddenSideEffectTokens == nil else {
+                    throw LilaSyntaxError("duplicate '@forbidSideEffects' annotation", at: annPos)
+                }
+                guard rawSideEffectTokens == nil else {
+                    throw LilaSyntaxError("'@forbidSideEffects' cannot be combined with '@sideEffects'", at: annPos)
+                }
+                guard !isPure else {
+                    throw LilaSyntaxError("'@forbidSideEffects' cannot be combined with '@pure'", at: annPos)
+                }
+                var cursor = afterWord
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "forbidSideEffects", allowNone: false)
+                sideEffects = LilaEffectSet.forbidding(parsed.effects)
+                forbiddenSideEffectTokens = parsed.rawTokens
+                rawNames.append("forbidSideEffects")
                 input = cursor
 
             case "lifetime":
@@ -1055,6 +1080,7 @@ struct AnnotationListParser: Parser {
         return LilaAnnotations(
             sideEffects: sideEffects,
             rawSideEffectTokens: rawSideEffectTokens,
+            forbiddenSideEffectTokens: forbiddenSideEffectTokens,
             isPure: isPure,
             lifetime: lifetime,
             rawNames: rawNames
@@ -1068,16 +1094,22 @@ struct AnnotationListParser: Parser {
 
     private func parseSideEffectsArguments(
         _ cursor: inout Substring,
-        annPos: Substring
+        annPos: Substring,
+        annotationName: String,
+        allowNone: Bool
     ) throws -> SideEffectArguments {
         try Spaces(includesLineBreaks: false).parse(&cursor)
         guard cursor.first == "(" else {
-            throw LilaSyntaxError("expected '(' after '@sideEffects'", at: cursor)
+            throw LilaSyntaxError("expected '(' after '@\(annotationName)'", at: cursor)
         }
         cursor = cursor.dropFirst()
         try Spaces(includesLineBreaks: true).parse(&cursor)
         guard cursor.first != ")" else {
-            throw LilaSyntaxError("expected side-effect category or 'none' in '@sideEffects(...)'", at: cursor)
+            if allowNone {
+                throw LilaSyntaxError("expected side-effect category or 'none' in '@\(annotationName)(...)'", at: cursor)
+            } else {
+                throw LilaSyntaxError("'@\(annotationName)' requires at least one side effect category", at: cursor)
+            }
         }
 
         var sawNone = false
@@ -1111,6 +1143,9 @@ struct AnnotationListParser: Parser {
             }
 
             if fullName == "none" {
+                if !allowNone {
+                    throw LilaSyntaxError("'@\(annotationName)(none)' is not allowed; omit the annotation or list specific forbidden side effects", at: itemPos)
+                }
                 sawNone = true
             } else if let effect = LilaEffect(sourceName: fullName) {
                 rawTokens.append(effect)
@@ -1123,13 +1158,13 @@ struct AnnotationListParser: Parser {
                 cursor = cursor.dropFirst()
                 try Spaces(includesLineBreaks: true).parse(&cursor)
                 if cursor.first == ")" {
-                    throw LilaSyntaxError("expected side-effect category after ',' in '@sideEffects(...)'", at: cursor)
+                    throw LilaSyntaxError("expected side-effect category after ',' in '@\(annotationName)(...)'", at: cursor)
                 }
             } else if cursor.first == ")" {
                 cursor = cursor.dropFirst()
                 break
             } else {
-                throw LilaSyntaxError("expected ',' or ')' in '@sideEffects(...)'", at: cursor)
+                throw LilaSyntaxError("expected ',' or ')' in '@\(annotationName)(...)'", at: cursor)
             }
         }
 

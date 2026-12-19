@@ -558,9 +558,15 @@ extension LilaTypeChecker {
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
-        let reqEffects = method.annotations.effectiveEffects(default: .outside)
-        try requireEffects(reqEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
-        try requirePureCall(calleeIsPure: method.annotations.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+        let reqEffects: LilaEffectSet
+        if let constraint = method.annotations.typespecEffectConstraint {
+            reqEffects = constraint.effects
+            try requireEffects(constraint.effects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+            try requirePureCall(calleeIsPure: constraint.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
+        } else {
+            reqEffects = .none
+            ctx.callable.invokedEffectAgnosticRequirement = true
+        }
         if method.isMutating {
             _ = try checkMutableLValue(targetExpr, operation: .mutatingMethod(methodName), ctx: &ctx)
         }

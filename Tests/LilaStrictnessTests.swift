@@ -1705,4 +1705,90 @@ final class LilaStrictnessTests: XCTestCase {
         let implicit = warnings.filter { $0.description.contains("[implicitNewtypeConversion]") }
         XCTAssertEqual(implicit.count, 1, "unexpected warnings: \(warnings)")
     }
+
+    func testEffectAgnosticGenericsSuppressBroadSideEffects() throws {
+        let src = """
+        typespec Measurable = object {
+            fn measure() -> Int
+        }
+
+        @sideEffects(Outside)
+        fn measureTwice<T: Measurable>(x: T) -> Int {
+            return x.measure() + x.measure()
+        }
+
+        @sideEffects(Outside)
+        object Wrapper<T: Measurable> {
+            public let item: T
+            public fn total() -> Int {
+                return self.item.measure()
+            }
+        }
+
+        @pure
+        object Fixed implements Measurable {
+            public fn measure() -> Int { return 5 }
+        }
+
+        fn main() {
+            let w := Wrapper<Fixed>(item: Fixed())
+            println(measureTwice(Fixed()) + w.total())
+        }
+        """
+        let warnings = try check(src, strictness: .laborious)
+        let broad = warnings.filter { $0.description.contains("[broadSideEffects]") }
+        XCTAssertTrue(broad.isEmpty, "unexpected [broadSideEffects] warnings: \(broad)")
+    }
+
+    func testForbidSideEffectsStrictnessHeadersMainAndRedundancy() throws {
+        // 1. Header @forbidSideEffects satisfies [missingSideEffects] and emits no [broadSideEffects]
+        //    on either the header or fn main() under laborious.
+        let headerAndMain = """
+        @forbidSideEffects(Globals)
+        object Service {
+            public fn value() -> Int { return 42 }
+        }
+        @forbidSideEffects(Globals)
+        fn main() {
+            let s := Service()
+            println(s.value())
+        }
+        """
+        let headerWarnings = try check(headerAndMain, strictness: .laborious)
+        XCTAssertTrue(headerWarnings.isEmpty, "unexpected warnings: \(headerWarnings)")
+
+        // 2. Full-universe subtraction is valid in all levels; silent in easy; warns in moderate/laborious.
+        let fullUniverse = """
+        @forbidSideEffects(Outside, Globals)
+        fn main() {}
+        """
+        XCTAssertTrue(try check(fullUniverse, strictness: .easy).isEmpty)
+        for level in [LilaStrictnessLevel.moderate, .laborious] {
+            let warnings = try check(fullUniverse, strictness: level)
+            XCTAssertTrue(
+                warnings.contains { $0.description.contains("[redundantSideEffects]") && $0.description.contains("@sideEffects(none)") },
+                "expected full-universe [redundantSideEffects] warning in \(level), got: \(warnings)"
+            )
+        }
+
+        // 3. Duplicate and subsumed entries emit [redundantSideEffects] in moderate/laborious (silent in easy).
+        let redundant = """
+        typespec Spec = object {
+            @forbidSideEffects(Time, Time)
+            fn a() -> Int
+        }
+        @forbidSideEffects(Outside, IO)
+        object SubObj {
+            public fn b() -> Int { return 1 }
+        }
+        @forbidSideEffects(Globals, Globals.Read)
+        fn main() {}
+        """
+        XCTAssertTrue(try check(redundant, strictness: .easy).isEmpty)
+        for level in [LilaStrictnessLevel.moderate, .laborious] {
+            let warnings = try check(redundant, strictness: level)
+            let red = warnings.filter { $0.description.contains("[redundantSideEffects]") }
+            XCTAssertGreaterThanOrEqual(red.count, 3, "expected >=3 redundant warnings in \(level), got: \(warnings)")
+        }
+    }
 }

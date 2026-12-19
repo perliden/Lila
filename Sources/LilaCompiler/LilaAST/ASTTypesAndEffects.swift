@@ -111,6 +111,25 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
     public static let globals: LilaEffectSet = [.globalsRead, .globalsWrite]
     public static let all: LilaEffectSet     = [.outside, .globals]
 
+    // Shared built-in forbidden-effect masks defining LILA's unified ceiling model.
+    public static let unannotatedForbidden: LilaEffectSet = .globals
+    public static let pureReadConditionForbidden: LilaEffectSet = .globalsWrite
+    public static let sharedGlobalBorrowForbidden: LilaEffectSet = .globalsWrite
+    public static let exclusiveGlobalBorrowForbidden: LilaEffectSet = .globals
+    public static let synchronizedObjectForbidden: LilaEffectSet = .globals
+
+    public static func forbidding(_ forbidden: LilaEffectSet) -> LilaEffectSet {
+        all.subtracting(forbidden)
+    }
+
+    public func violatesForbiddenMask(_ forbidden: LilaEffectSet) -> Bool {
+        !intersection(forbidden).isEmpty
+    }
+
+    public func satisfiesForbiddenMask(_ forbidden: LilaEffectSet) -> Bool {
+        !violatesForbiddenMask(forbidden)
+    }
+
     public init(effects: some Sequence<LilaEffect>) {
         var mask: LilaEffectSet = []
         for eff in effects {
@@ -123,8 +142,8 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         isSuperset(of: required.effectSet)
     }
 
-    public var permitsGlobalsWrite: Bool { contains(.globalsWrite) }
-    public var hasAnyGlobals: Bool { !intersection(.globals).isEmpty }
+    public var permitsGlobalsWrite: Bool { violatesForbiddenMask(.pureReadConditionForbidden) }
+    public var hasAnyGlobals: Bool { violatesForbiddenMask(.exclusiveGlobalBorrowForbidden) }
 
     public func isStrictSubset(of other: LilaEffectSet) -> Bool {
         isSubset(of: other) && self != other
@@ -207,10 +226,39 @@ public struct LilaLifetimeSource: Equatable, Hashable, Sendable {
     }
 }
 
+/// Explicit effect and purity contract on a behavioral typespec requirement.
+/// An unannotated requirement has a `nil` constraint (effect-agnostic).
+public struct LilaEffectConstraint: Equatable, Hashable, Sendable {
+    public let effects: LilaEffectSet
+    public let isPure: Bool
+
+    public init(effects: LilaEffectSet, isPure: Bool) {
+        self.effects = isPure ? .none : effects
+        self.isPure = isPure
+    }
+
+    public func intersecting(_ other: LilaEffectConstraint) -> LilaEffectConstraint {
+        let pure = isPure || other.isPure
+        return LilaEffectConstraint(
+            effects: pure ? .none : effects.intersection(other.effects),
+            isPure: pure
+        )
+    }
+
+    public func unioning(_ other: LilaEffectConstraint) -> LilaEffectConstraint {
+        let pure = isPure && other.isPure
+        return LilaEffectConstraint(
+            effects: pure ? .none : effects.union(other.effects),
+            isPure: pure
+        )
+    }
+}
+
 /// Annotations attached to a function, object, member, or function type.
 public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let sideEffects: LilaEffectSet?
     public let rawSideEffectTokens: [LilaEffect]?
+    public let forbiddenSideEffectTokens: [LilaEffect]?
     public let isPure: Bool
     public let lifetime: [LilaLifetimeSource]?
     public let rawNames: [String]
@@ -220,18 +268,25 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public init(
         sideEffects: LilaEffectSet? = nil,
         rawSideEffectTokens: [LilaEffect]? = nil,
+        forbiddenSideEffectTokens: [LilaEffect]? = nil,
         isPure: Bool = false,
         lifetime: [LilaLifetimeSource]? = nil,
         rawNames: [String] = []
     ) {
         // Keep the canonical mask and parser-only ordered tokens paired: a synthetic
         // annotation carrying only raw tokens still declares explicit effects.
-        if let rawSideEffectTokens {
+        if let forbiddenSideEffectTokens {
+            self.sideEffects = sideEffects ?? LilaEffectSet.forbidding(LilaEffectSet(effects: forbiddenSideEffectTokens))
+            self.rawSideEffectTokens = nil
+            self.forbiddenSideEffectTokens = forbiddenSideEffectTokens
+        } else if let rawSideEffectTokens {
             self.sideEffects = sideEffects ?? LilaEffectSet(effects: rawSideEffectTokens)
             self.rawSideEffectTokens = rawSideEffectTokens
+            self.forbiddenSideEffectTokens = nil
         } else {
             self.sideEffects = sideEffects
             self.rawSideEffectTokens = nil
+            self.forbiddenSideEffectTokens = nil
         }
         self.isPure = isPure
         self.lifetime = lifetime
@@ -239,11 +294,25 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     }
 
     public var isEmpty: Bool {
-        sideEffects == nil && rawSideEffectTokens == nil && !isPure && lifetime == nil && rawNames.isEmpty
+        sideEffects == nil
+            && rawSideEffectTokens == nil
+            && forbiddenSideEffectTokens == nil
+            && !isPure
+            && lifetime == nil
+            && rawNames.isEmpty
+    }
+
+    public var isForbidSideEffects: Bool {
+        forbiddenSideEffectTokens != nil
     }
 
     public var hasExplicitEffectAnnotation: Bool {
-        isPure || sideEffects != nil || rawSideEffectTokens != nil
+        isPure || sideEffects != nil || rawSideEffectTokens != nil || forbiddenSideEffectTokens != nil
+    }
+
+    public var typespecEffectConstraint: LilaEffectConstraint? {
+        guard hasExplicitEffectAnnotation else { return nil }
+        return LilaEffectConstraint(effects: effectiveEffects(default: .none), isPure: isPure)
     }
 
     public var declaredOutsideUmbrella: Bool {

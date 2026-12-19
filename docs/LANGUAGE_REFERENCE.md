@@ -639,11 +639,12 @@ Both `Array<T>` and `FixedArray<T, comptime N: Int>` support scoped zero-copy vi
 
 - **Callback Slicing (`withSlice` / `withMutSlice`)**: Invokes a non-escaping callback directly with a `local Slice<T>` (`withSlice(start, end, body)`) or `local MutSlice<T>` (`withMutSlice(start, end, body)`), locking the container for the duration of the callback and forbidding the view from returning or capturing into escaping closures.
 - **`Contiguous<T>` and `MutContiguous<T>`**: Behavioral typespecs in `std.collections` (implemented explicitly by `Array<T>`, `FixedArray<T, N>`, `Slice<T>`, and `MutSlice<T>`):
-  - `Contiguous<T>` requires `count() -> Int`, `@lifetime(self) fn asSlice() -> local Slice<T>`, `@lifetime(self) fn at(index: Int) -> view T`, and `@lifetime(self) fn splitAt(mid: Int) -> local SlicePair<T>`.
-  - `MutContiguous<T>` refines `Contiguous<T>` and adds `@lifetime(mut self) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) mutating fn atMut(index: Int) -> mut T`, `mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>`.
+  - `Contiguous<T>` explicitly annotates its requirements with `@pure`: `@pure count() -> Int`, `@lifetime(self) @pure fn asSlice() -> local Slice<T>`, `@lifetime(self) @pure fn at(index: Int) -> view T`, and `@lifetime(self) @pure fn splitAt(mid: Int) -> local SlicePair<T>`.
+  - `MutContiguous<T>` refines `Contiguous<T>` and explicitly annotates its added requirements with `@sideEffects(none)`: `@lifetime(mut self) @sideEffects(none) mutating fn asMutSlice() -> local MutSlice<T>`, `@lifetime(mut self) @sideEffects(none) mutating fn atMut(index: Int) -> mut T`, `@sideEffects(none) mutating fn swap(i: Int, j: Int)`, and `@lifetime(mut self) @sideEffects(none) mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T>`.
+  - Because these requirements carry explicit effect contracts, generic helpers such as `iter<T, C: Contiguous<T>>` and `iterMut<T, C: MutContiguous<T>>` remain `@sideEffects(none)` parametrically.
 - **Zero-Copy Element Borrowing, Fallible Access & Swapping (`at`, `atMut`, `tryAt`, `tryAtMut`, `swap`)**: `at(i)` returns a read-locked `view T`, `atMut(i)` returns an exclusively locked `mut T` (forbidding `take` on the borrowed element), and `swap(i, j)` exchanges slots directly in place with zero copies or `deinit` calls—enabling `Array` and `MutSlice` of non-copyable elements (`single const ptr WorkItem`, `deinit` types). `Array<T>`, `FixedArray<T, N>`, `Slice<T>`, and `MutSlice<T>` also expose direct fallible methods `tryAt(index: Int) -> Optional<view T>` (and `tryAtMut(index: Int) -> Optional<mut T>` on mutable types) returning `None` on out-of-bounds indices instead of trapping; free generic helpers `tryAt<T, C: Contiguous<T>>(c: view C, index: Int)` and `tryAtMut<T, C: MutContiguous<T>>(c: mut C, index: Int)` are also exported by `std.collections` and `std.prelude` for custom escapable `Contiguous`/`MutContiguous` implementors. Borrow APIs (`at`, `atMut`, `tryAt`, `tryAtMut`, `slice*`, `mutSlice`, `asSlice`, `asMutSlice`, `splitAt`, `splitAtMut`, `iter`, `iterMut`, `withSlice`, `withMutSlice`, `for view`, `for mut`) are disallowed on containers directly or indirectly holding `sync (const | mut) ptr T`. Calling value-copying methods (`get`, `tryGet`, `first`, `last`, `clone`, `appendAll`, `toArray`) on collections of non-copyable elements remains rejected.
 - **External Borrowed Iterators (`Iterator<local? Item>`, `SliceIter<T>`, `MutSliceIter<T>`, `iter`, `iterMut`)**:
-  - `typespec Iterator<local? Item> = object { @lifetime(mut self) mutating fn next() -> Optional<Item> }` defines the standard iterator protocol in `std.collections` (re-exported via `std.prelude`).
+  - `typespec Iterator<local? Item> = object { @lifetime(mut self) mutating fn next() -> Optional<Item> }` defines the standard iterator protocol in `std.collections` (re-exported via `std.prelude`). Because `next()` has no effect annotation, it is **effect-agnostic**: conforming iterators may have any valid effect set (`@pure`, `@sideEffects(none)`, `Outside`, or `Globals`), and generic callers are effect-checked at monomorphization against the concrete iterator's `next()` implementation.
   - `local object SliceIter<T> implements Iterator<view T>` and `local object MutSliceIter<T> implements Iterator<mut T>` expose explicit `@pure public fn init(slice: ...)` (hiding the private `index: Int := 0` cursor) and `@lifetime(copy self) @sideEffects(none) public mutating fn next()`. `SliceIter<T>` has no mutable local fields (`containsMutableLocal == false`), so multiple concurrent `let a := it.next(); let b := it.next()` views coexist under a Read lock (`cursorLock` on `ms` when created via `ms.iter()`, permitting concurrent reads of `ms` and blocking writes until `it` drops). `MutSliceIter<T>` places an Exclusive `cursorLock` on `self` during each live `Optional<mut T>` element (use `for item in ms.iterMut()` or `while true { match it.next() { ... } }`).
   - Direct entry points: `Array<T>`, `FixedArray<T, N>`, `Slice<T>`, and `MutSlice<T>` expose `@pure` `.iter() -> local SliceIter<T>`; `Array<T>`, `FixedArray<T, N>`, and `MutSlice<T>` expose `.iterMut() -> local MutSliceIter<T>` (carrying `@lifetime(copy self)` on `Slice`/`MutSlice`).
   - Free generic helpers `iter<T, C: Contiguous<T>>(c: view C)` (`@sideEffects(none) @lifetime(c)`) and `iterMut<T, C: MutContiguous<T>>(c: mut C)` (`@sideEffects(none) @lifetime(mut c)`) accept custom escapable `Contiguous`/`MutContiguous` types without modifying `Contiguous<T>`/`MutContiguous<T>`.
@@ -888,6 +889,7 @@ typespec Describable = object {
 - Inside a behavioral typespec, `Self` refers to the conforming type.
 - Requirements in a typespec cannot be marked `private`, field requirements cannot specify `:=` default values, and method/operator requirements cannot specify `{ ... }` bodies or `init`.
 - Typespec requirements are satisfied by `public` members of a conforming type. A `var` field requirement requires a `var` field, while a `let` field requirement is satisfied by either `let` or `var`. A non-`mutating` method requirement requires a non-`mutating` method, while a `mutating` method requirement is satisfied by either `mutating` or non-`mutating`.
+- **Effect-Agnostic Requirements & Explicit Contracts**: An unannotated method or operator requirement in a behavioral typespec is **effect-agnostic**: it imposes no effect or purity constraint at `implements` time, allowing implementors with any valid effect set (`@pure`, `@sideEffects(none)`, `Outside`, `Globals`, etc.) to conform. During generic declaration checking, calls to effect-agnostic requirements are deferred; because generics are statically monomorphized, all soundness checks (enclosing `@sideEffects`/`@pure` bounds, Level 1 pure-read conditions, mutable-global borrow locks, `synchronized object` restrictions, and `comptime`) are enforced at monomorphization against the resolved concrete implementation. An explicit `@pure`, `@sideEffects(...)`, or `@forbidSideEffects(...)` requirement remains a hard contract checked both at `implements` time (`implEffects ⊆ reqEffects`, plus `@pure` when required) and parametrically inside generic bodies.
 
 ### Built-In Typespecs & Built-In Type Conformances
 LILA pre-defines seven **sealed** built-in typespecs (`NoDeinit`, `Frozen`, and five numeric categories):
@@ -904,15 +906,15 @@ LILA pre-defines seven **sealed** built-in typespecs (`NoDeinit`, `Frozen`, and 
 
 Built-in sealed typespecs cannot be redefined or manually implemented by user types (`Frozen => NoDeinit`, and `Number => Frozen => NoDeinit`).
 
-LILA also pre-defines three **behavioral** typespecs (which cannot be redefined, and may be implemented inline by user-defined types; their built-in requirements declare `@sideEffects(none)`):
+LILA also pre-defines three **behavioral** typespecs (which cannot be redefined, and may be implemented inline by user-defined types; their requirements are unannotated and therefore **effect-agnostic**):
 
 | Built-In Typespec | Required Members |
 |---|---|
-| `Equatable` | `@sideEffects(none) operator ==(a: Self, b: Self) -> Bool`, `@sideEffects(none) operator !=(a: Self, b: Self) -> Bool` |
-| `Comparable` | `@sideEffects(none) fn compare(other: Self) -> Int` |
-| `Hashable` | `@sideEffects(none) fn hash() -> UInt64` |
+| `Equatable` | `operator ==(a: Self, b: Self) -> Bool`, `operator !=(a: Self, b: Self) -> Bool` |
+| `Comparable` | `fn compare(other: Self) -> Int` |
+| `Hashable` | `fn hash() -> UInt64` |
 
-Built-in value types are a special case whose implementations and conformances are provided directly by the compiler and runtime:
+Built-in value types (`Int8`–`Int64`, `UInt8`–`UInt64`, `Float32`, `Float64`, `String`, `Bool`) retain `@pure` implementations of `==`, `!=`, `compare`, and `hash`, so `@pure` generic callers (such as `@pure fn min<T: Comparable>(a: T, b: T) -> T`) continue to pass at monomorphization. Built-in value types are a special case whose implementations and conformances are provided directly by the compiler and runtime:
 
 | Built-In Types | Compiler-Registered Conformances |
 |---|---|
@@ -925,13 +927,13 @@ Built-in value types expose `.compare(other: Self) -> Int` (returning `-1`, `0`,
 
 ### Hierarchical Composition (`&`, `|`) & Transitive Conformance
 Typespecs compose using intersection (`&`, higher precedence), union (`|`, lower precedence), and parentheses `( ... )`:
-- **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { fn clear() }`. Generic parameters can combine constraints directly:
+- **Intersection (`A & B`)**: A type must satisfy both `A` and `B`. Behavioral refinements can also be composed inline: `typespec RichContainer = Container & object { fn clear() }`. When both typespecs declare the same method or operator requirement, an explicit effect contract (`@pure`, `@sideEffects(...)`, or `@forbidSideEffects(...)`) takes precedence over an effect-agnostic requirement, and two explicit contracts combine by intersection (`reqA ∩ reqB`, requiring `@pure` if either specifies `@pure`). Generic parameters can combine constraints directly:
   ```lila
   fn process<T: Container & Comparable>(value: T) -> Int {
       return value.count()
   }
   ```
-- **Union Typespecs (`A | B`)**: A type satisfies either `A` or `B`. Union typespecs cannot be implemented directly via `implements`; types implement one of the constituent typespecs. *(Note: union typespecs `A | B` are compile-time constraint compositions, distinct from algebraic `union` value types in Section 8.)*
+- **Union Typespecs (`A | B`)**: A type satisfies either `A` or `B`. Union typespecs cannot be implemented directly via `implements`; types implement one of the constituent typespecs. For shared requirements, if either branch is effect-agnostic the combined requirement is effect-agnostic; if both are explicit their allowed effect sets union (`reqA ∪ reqB`, `@pure` only if both are `@pure`). *(Note: union typespecs `A | B` are compile-time constraint compositions, distinct from algebraic `union` value types in Section 8.)*
 - **Transitive Conformance**: If `Sequence = Container & Iterable`, any type implementing `Sequence` automatically satisfies `Container` and `Iterable` without re-declaring them. Similarly, `SignedInt` implies `Integer`, `Integer` and `FloatingPoint` imply `Number`, and `Number` implies `Equatable`, `Comparable`, and `Hashable`.
 
 ### Semantic / Marker Typespecs
@@ -1030,7 +1032,7 @@ Both built-in types (via built-in operators and compiler-registered conformances
 
 ## 7. First-Class Functions & Closures
 
-Named functions and closures are first-class values. A function type is written `[@pure | @sideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(none) (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). When omitted, a function type defaults to `@sideEffects(Outside)` (forbidding `Globals`, allowing external effects).
+Named functions and closures are first-class values. A function type is written `[@pure | @sideEffects(...) | @forbidSideEffects(...)] (P1, P2) -> R` (`() -> Int`, `(Int) -> Void`, `@pure (Int) -> Int`, `@sideEffects(none) (Int) -> Int`, `@sideEffects(IO.Console) (String) -> Void`, `@forbidSideEffects(Globals.Write) (Int) -> Bool`); parameter names are not part of the type, and `->` is right-associative (`() -> (Int) -> Int`). `@forbidSideEffects(...)` lowers directly to the subtracted `SideEffectSet` (e.g., `@forbidSideEffects(Globals.Write)` lowers to and prints canonically as `@sideEffects(Outside, Globals.Read)`). When omitted, a function type defaults to `@sideEffects(Outside)` (equivalently `@forbidSideEffects(Globals)`).
 
 ```lila
 alias IntOperation = (Int, Int) -> Int
@@ -1137,23 +1139,51 @@ union List<T> =
 
 ## 9. Side-Effect & Purity System
 
-LILA verifies memory-safety and external side effects statically at compile time via `@sideEffects(...)` and `@pure` annotations. Type-system effect semantics are identical across all `@strictness(...)` levels; `@strictness(...)` governs only missing-annotation, broad-umbrella, and redundancy diagnostics.
+LILA verifies memory-safety and external side effects statically at compile time via `@sideEffects(...)`, `@forbidSideEffects(...)`, and `@pure` annotations. Type-system effect semantics are identical across all `@strictness(...)` levels; `@strictness(...)` governs only missing-annotation, broad-umbrella, and redundancy diagnostics.
 
 ### Default Permissions & Exact-Allowlist Rule
 
 | Declaration / Context | Unannotated Default | Notes |
 |---|---|---|
-| Top-level / nested `fn`, methods on normal / `local` / `isolated` `object`, `union` methods | `@sideEffects(Outside)` | Forbids `Globals`; permits all external effects |
-| Normal / `local` / `isolated` `object` / `union` headers | `@sideEffects(Outside)` | Members inherit the type's bound unless explicitly narrowed |
-| Behavioral `typespec` method / operator requirements | `@sideEffects(Outside)` (`Equatable`, `Comparable`, `Hashable` declare `@sideEffects(none)`) | Implementations must satisfy a subset of the requirement's effective bound |
-| Function types (`(P) -> R`), `Invocation<R>`, and standalone closures | `@sideEffects(Outside)` | Allows external effects (`IO`, `Time`, etc.) while rejecting `Globals` |
+| Top-level / nested `fn`, methods on normal / `local` / `isolated` `object`, `union` methods | `@sideEffects(Outside)` (`@forbidSideEffects(Globals)`) | Forbids `Globals`; permits all external effects |
+| Normal / `local` / `isolated` `object` / `union` headers | `@sideEffects(Outside)` (`@forbidSideEffects(Globals)`) | Members inherit the type's bound unless explicitly narrowed |
+| Behavioral `typespec` method / operator requirements | **Effect-agnostic** (unconstrained) | Checked at monomorphization against concrete implementor; explicit annotations remain hard contracts |
+| Function types (`(P) -> R`), `Invocation<R>`, and standalone closures | `@sideEffects(Outside)` (`@forbidSideEffects(Globals)`) | Allows external effects (`IO`, `Time`, etc.) while rejecting `Globals` |
 | Local argument closures (`map(...)`, `withSlice(...)`, etc.) | Body allows `Outside`; infers `@pure` or narrowed `usedEffects` | Keeps effect-free callbacks `@pure` while allowing `println(...)` in `withSlice` |
 | `where` helper functions | Inherits enclosing declaration's bound | May explicitly narrow (`@pure`, `@sideEffects(none)`); cannot widen |
-| `synchronized object` | `@sideEffects(none)` | May opt in to `Outside`-subset `@sideEffects(...)` (in the future restricted to non-blocking I/O); forbids `@pure` & `Globals` |
-| Top-level `fn main()` & REPL statements | `@sideEffects(Outside, Globals)` | Full permissions by default; explicit annotation restricts `main()` |
+| `synchronized object` | `@sideEffects(none)` | May opt in to `Outside`-subset `@sideEffects(...)` or `@forbidSideEffects(...)` whose lowered set excludes `Globals`; forbids `@pure` & `Globals` |
+| Top-level `fn main()` & REPL statements | `@sideEffects(Outside, Globals)` | Full permissions by default; explicit `@sideEffects(...)`, `@forbidSideEffects(...)`, or `@pure` restricts `main()` |
 | `comptime` functions / blocks / expressions | `@sideEffects(none)` | Rejects both `Globals` and `Outside` |
 
 An explicit `@sideEffects(...)` annotation replaces the default completely (it never merges with `Outside`): e.g., `@sideEffects(Time)` forbids `IO.Console`, and `@sideEffects(Globals.Read)` forbids `Outside` and `Globals.Write`.
+
+### Forbidden-Effect Ceilings (`@forbidSideEffects(...)`) & Unified Rules
+`@forbidSideEffects(E1, E2, ...)` defines an allowed effect set by subtracting the listed categories from the full effect universe (`SideEffectSet.all - {E1, E2, ...}`):
+- `@forbidSideEffects(Globals)` is equivalent to `@sideEffects(Outside)`.
+- `@forbidSideEffects(Globals.Write)` is equivalent to `@sideEffects(Outside, Globals.Read)`.
+- Diagnostics and pretty-printed types display the canonical `@sideEffects(...)` form.
+
+**Allowed positions** (contract and upper-bound ceiling positions):
+- Behavioral `typespec` method and operator requirements.
+- First-class function types / callback parameters (e.g., `cb: @forbidSideEffects(Globals.Write) (Int) -> Bool`, `view @forbidSideEffects(Globals.Write) (Int) -> Bool`).
+- `Invocation<R>` type annotations (e.g., `single const ptr @forbidSideEffects(Globals) Invocation<Int>`).
+- Type declaration headers (`object`, `local object`, `isolated object`, `synchronized object`, and `union`). On `synchronized object`, the lowered allowed set must still exclude `Globals` (e.g., `@forbidSideEffects(Time)` is rejected; `@forbidSideEffects(Globals)` is valid).
+- Top-level entry `fn main()` (whole-program architectural ceiling).
+
+**Forbidden positions**: Ordinary concrete `fn` declarations (including non-entry/nested/module `fn main()` and `comptime fn`), `where` helpers, object/union methods, `init`, `deinit`, object/union operators, and closures. Concrete bodies use allowlist `@sideEffects(...)` or `@pure`.
+
+**Validation & redundancy**: `@forbidSideEffects(...)` cannot be combined with `@pure` or `@sideEffects(...)`. Empty `@forbidSideEffects()` and `@forbidSideEffects(none)` are compile errors. Subtracting the entire universe (e.g., `@forbidSideEffects(Outside, Globals)`) lowers cleanly to `SideEffectSet.none` and emits a `[redundantSideEffects]` warning under `moderate` and `laborious` suggesting `@sideEffects(none)`. Duplicates and subsumed children inside `@forbidSideEffects(...)` likewise emit `[redundantSideEffects]` warnings in `moderate` and `laborious` (silent in `easy`).
+
+LILA's built-in effect restrictions share this exact forbidden-effect mask model:
+
+| Language Rule / Context | Equivalent Forbidden-Effect Mask |
+|---|---|
+| Unannotated `fn`, `object`, `union`, closures, function types, `Invocation<R>` | `@forbidSideEffects(Globals)` |
+| Level 1 pure-read conditions (`if` / `else if`, `match` guards, `and`/`or` RHS) | `@forbidSideEffects(Globals.Write)` |
+| Active mutable-global Read (`view`) borrow lock | `@forbidSideEffects(Globals.Write)` |
+| Active mutable-global Exclusive (`mut`) borrow lock | `@forbidSideEffects(Globals)` |
+| `synchronized object` ceiling (validates header & members) | `@forbidSideEffects(Globals)` |
+| `std.threads.launch` invocation parameter | `@forbidSideEffects(Globals)` |
 
 ### Effect Hierarchy
 Built-in effect categories are partitioned into two disjoint top-level domains (`Outside` and `Globals`), plus `none`:
@@ -1205,7 +1235,9 @@ Functions, methods, `fn init`, operators, and function types marked `@pure` enfo
 Under `@strictness(...)`:
 - **`easy`**: Unannotated declarations (`Outside` default), explicit `@sideEffects(Outside)`, and duplicate/subsumed effect lists produce zero effect-documentation warnings.
 - **`moderate`**: Emits `[missingSideEffects]` warnings with exact canonical suggestions on unannotated functions and once per unannotated method-bearing `object`/`union` (exempting `where` helpers, single-expression `= expr` functions, members of annotated objects/unions, `synchronized object`, field-only objects, variant-only unions, and `fn main()`), plus `[redundantSideEffects]` warnings on duplicate/subsumed entries.
-- **`laborious`**: Promotes `[missingSideEffects]` to a compile error (including single-expression `= expr` functions, while preserving `where`, annotated-parent, `synchronized`, and `fn main()` exemptions), emits `[broadSideEffects]` warnings on explicit `@sideEffects(Outside)` whose body uses a strictly narrower effect set (without warning on `@sideEffects(IO)` or `@sideEffects(Globals)`), and emits `[redundantSideEffects]` warnings on duplicate/subsumed entries.
+- **`laborious`**: Promotes `[missingSideEffects]` to a compile error (including single-expression `= expr` functions, while preserving `where`, annotated-parent, `synchronized`, and `fn main()` exemptions), emits `[broadSideEffects]` warnings on explicit `@sideEffects(Outside)` whose body uses a strictly narrower effect set (without warning on `@sideEffects(IO)` or `@sideEffects(Globals)`, and suppressing `[broadSideEffects]` on generic declarations/types whose bodies invoke effect-agnostic typespec requirements as well as on `@forbidSideEffects(...)` headers and `fn main()`), and emits `[redundantSideEffects]` warnings on duplicate/subsumed entries and full-universe `@forbidSideEffects(...)`.
+- Explicit `@forbidSideEffects(...)` on a type header counts as an explicit effect annotation (satisfying `[missingSideEffects]` on the header and its unannotated members in `moderate` and `laborious`).
+- During parametric strictness analysis, calls to effect-agnostic typespec requirements contribute `none` to `usedEffects`.
 
 ---
 
@@ -1467,17 +1499,18 @@ LILA provides built-in deferred call invocations (`invocation`, `Invocation<R>`,
   - Passing `isolated` fields or isolated object state into an `invocation` is rejected at compile time. Targeting a nested local function that is captured by another nested function is also rejected at compile time (call it directly or hoist it to module scope).
   - Capturing `view` arguments taints the invocation so it cannot escape the local scope.
   - If an `Invocation<R>` is dropped without being consumed by `execute` or `std.threads.launch`, its captured owned resources are deterministically cleaned up (`deinit`) in reverse argument order.
-- **Effect Annotations on `Invocation<R>`**: Effect annotations attach directly to `Invocation<R>` (never to pointer modifiers):
+- **Effect Annotations on `Invocation<R>`**: Effect annotations (`@pure`, `@sideEffects(...)`, or `@forbidSideEffects(...)`) attach directly to `Invocation<R>` (never to pointer modifiers):
   - `single const ptr @pure Invocation<Int>`
   - `single const ptr @sideEffects(IO.Console) Invocation<Void>`
-  - Unannotated `Invocation<R>` defaults to `@sideEffects(Outside)`.
+  - `single const ptr @forbidSideEffects(Globals) Invocation<Int>`
+  - Unannotated `Invocation<R>` defaults to `@sideEffects(Outside)` (equivalently `@forbidSideEffects(Globals)`).
   - Subtyping permits passing a narrower-effect or `@pure` invocation where a wider `@sideEffects(...)` invocation is expected.
   - `multiple const ptr Invocation<R>` is rejected (an invocation is single-use and must have exactly one owner), and `Invocation<R>` cannot be compared with `==` or printed.
 - **`execute(take inv)`**: Consumes a `single const ptr Invocation<R>`, runs the bound call on the current thread, requires the caller's permitted `@sideEffects` (or `@pure`) to cover the invocation's effects, and returns `R`.
 
 ### Launching & Joining Threads (`std.threads.launch`, `LiThreadHandle<R>`, `std.threads.join`)
-- **`std.threads.launch(take inv) -> single const ptr LiThreadHandle<R>`**: Consumes a `single const ptr Invocation<R>` and runs it concurrently, returning a unique `single const ptr LiThreadHandle<R>`.
-  - **Transferability**: Compile-time `comptime` reflection checks in `std.threads` reject `Globals` effects (`ReflectSideEffect.Globals`, `ReflectSideEffect.GlobalsRead`, `ReflectSideEffect.GlobalsWrite` — `Outside` effects remain allowed), `view`/`mut`/`local` arguments, `Invocation` / `LiThreadHandle` values crossing threads, bare `isolated object` values, standalone `ReflectPointerAccess.Isolated` (`link T`) handles, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members (`single (const | mut) ptr` including `single (const | mut) ptr` to an `isolated object` whose internal `link T` graph is sealed and whose external fields are transferable, `multiple const ptr` of `Frozen`, and `sync (const | mut) ptr` handles transfer cleanly).
+- **`public fn launch<R>(take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>) -> single const ptr LiThreadHandle<R>`**: Consumes a `single const ptr @forbidSideEffects(Globals) Invocation<R>` and runs it concurrently, returning a unique `single const ptr LiThreadHandle<R>`.
+  - **Globals & Transferability**: The `@forbidSideEffects(Globals)` parameter type lowers to `SideEffectSet.outside`, rejecting `Globals`, `Globals.Read`, and `Globals.Write` invocations during normal type checking (`Outside` effects remain allowed). Compile-time `comptime` reflection checks in `std.threads` enforce cross-thread transferability (`view`/`mut`/`local` arguments, `Invocation` / `LiThreadHandle` values, bare `isolated object` values, standalone `ReflectPointerAccess.Isolated` (`link T`) handles, and any `struct`/`object`/`union`/`Array`/`newtype` containing non-transferable members are rejected; `single (const | mut) ptr` including `single (const | mut) ptr` to an `isolated object` whose internal `link T` graph is sealed and whose external fields are transferable, `multiple const ptr` of `Frozen`, and `sync (const | mut) ptr` handles transfer cleanly).
   - **Effects**: Callers must be permitted the invocation's side effects (checked via `reflect.callerPermitsSideEffect`, and `@pure` callers cannot call `std.threads.launch`).
 - **`std.threads.join(take handle) -> R`**: Consumes a `single const ptr LiThreadHandle<R>`, waits for the launched thread to finish, and returns its result `R`.
 - **Detachment & Thread Errors**: Dropping an unjoined `LiThreadHandle<R>` detaches the thread cleanly; any owned result produced by a detached thread is cleaned up automatically when the thread completes. An unhandled runtime error in a worker thread fails the program with a `threadError` identifying the worker thread (`LiThread-N`).
@@ -1503,7 +1536,7 @@ fn main() {
 ### Synchronized Objects (`synchronized object` and `sync (const | mut) ptr T`)
 A `synchronized object` provides shared, heap-allocated mutable state protected by a per-instance reentrant monitor across threads:
 
-- **Declaration & Default Effect Discipline**: Declared with `[ @sideEffects(...) ] [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Unannotated `synchronized object` headers default to `@sideEffects(none)`; explicit opt-in to any `Outside`-subset `@sideEffects(...)` (such as `@sideEffects(IO.Console)`) is permitted, while `@pure` and all `Globals` effects (`Globals`, `Globals.Read`, `Globals.Write`) on headers or methods are rejected. *(Future note: in a future language revision, `synchronized object` I/O opt-in will be restricted to **non-blocking I/O** so monitor locks cannot stall worker threads on blocking operations.)*
+- **Declaration & Default Effect Discipline**: Declared with `[ @sideEffects(...) | @forbidSideEffects(...) ] [public | private] synchronized object Name[<T, ...>] [implements ...] { ... }`. Unannotated `synchronized object` headers default to `@sideEffects(none)`; explicit opt-in to any `Outside`-subset `@sideEffects(...)` (such as `@sideEffects(IO.Console)`) or `@forbidSideEffects(...)` whose lowered set excludes `Globals` (such as `@forbidSideEffects(Globals)`) is permitted, while `@pure` and any header or method allowing `Globals` (`Globals`, `Globals.Read`, `Globals.Write`, e.g., `@forbidSideEffects(Time)`) are rejected. *(Future note: in a future language revision, `synchronized object` I/O opt-in will be restricted to **non-blocking I/O** so monitor locks cannot stall worker threads on blocking operations.)*
 - **Explicit `sync (const | mut) ptr T` Handle Form**: There is no bare value form for `synchronized object` (except as the pointee of `sync (const | mut) ptr T`, `reflect.*` targets, and `self` inside the object's own methods). Instantiating `Counter()` returns `sync mut ptr Counter` directly, which implicitly downgrades one-way (without `take`) to read-only `sync const ptr Counter` (permitting only non-mutating `public fn` calls and lock-free `public let` reads; upgrading `sync const ptr T -> sync mut ptr T` is always rejected). Inside a `synchronized object`'s own methods, `self` has type `sync mut ptr Self` in `mutating fn` and `sync const ptr Self` in non-mutating `fn`.
 - **Containers, Borrowing & Operations**:
   - Forbidden directly or transitively as a field or variant payload of any user-defined `struct`, `union`, `object`, `isolated object`, `local struct`, `local object`, or `synchronized object`.

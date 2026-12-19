@@ -404,12 +404,30 @@ extension LilaTypeChecker {
         context: String,
         isComptime: Bool = false,
         isMutating: Bool = false,
-        allowLifetime: Bool = false
+        allowLifetime: Bool = false,
+        allowForbidSideEffects: Bool = false
     ) throws {
         if !allowLifetime, annotations.lifetime != nil {
             throw LilaCompileError.invalidAnnotation(
                 "'@lifetime(...)' is only valid on functions and methods, not \(context)"
             )
+        }
+        if annotations.isForbidSideEffects {
+            if !allowForbidSideEffects {
+                throw LilaCompileError.invalidAnnotation(
+                    "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()', not \(context)"
+                )
+            }
+            if annotations.isPure {
+                throw LilaCompileError.invalidAnnotation(
+                    "\(context) cannot combine '@pure' with '@forbidSideEffects(...)'"
+                )
+            }
+            if annotations.rawSideEffectTokens != nil {
+                throw LilaCompileError.invalidAnnotation(
+                    "\(context) cannot combine '@sideEffects(...)' with '@forbidSideEffects(...)'"
+                )
+            }
         }
         if isComptime, let se = annotations.sideEffects, se != .none {
             throw LilaCompileError.invalidAnnotation(
@@ -631,6 +649,9 @@ extension LilaTypeChecker {
             ctx.callable.usedEffects.formUnion(helperUsage.usedEffects)
             if helperUsage.violatesPurity {
                 ctx.callable.violatesPurity = true
+            }
+            if helperUsage.invokedEffectAgnosticRequirement {
+                ctx.callable.invokedEffectAgnosticRequirement = true
             }
             return
         }

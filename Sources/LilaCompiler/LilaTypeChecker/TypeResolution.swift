@@ -774,7 +774,11 @@ extension LilaTypeChecker {
                         throw LilaCompileError.duplicateMember(type: "typespec", member: name)
                     }
                     try LilaTypeChecker.validateAnnotations(
-                        annotations, context: "typespec method '\(name)'", isMutating: isMutating, allowLifetime: true
+                        annotations,
+                        context: "typespec method '\(name)'",
+                        isMutating: isMutating,
+                        allowLifetime: true,
+                        allowForbidSideEffects: true
                     )
                     let contextDesc = "typespec method '\(name)'"
                     var seenP = Set<String>()
@@ -815,7 +819,8 @@ extension LilaTypeChecker {
                     try LilaTypeChecker.validateAnnotations(
                         annotations,
                         context: "typespec operator '\(op.rawValue)'",
-                        allowLifetime: true
+                        allowLifetime: true,
+                        allowForbidSideEffects: true
                     )
                     let contextDesc = "typespec operator '\(op.rawValue)'"
                     var seenP = Set<String>()

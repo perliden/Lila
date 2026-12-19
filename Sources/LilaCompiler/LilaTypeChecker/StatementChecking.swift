@@ -1348,6 +1348,7 @@ extension LilaTypeChecker {
             ctx.callable.allowedEffects = isComptime ? .none : sig.annotations.effectiveEffects(default: defaultEffects)
             ctx.callable.isPure = sig.annotations.isPure
             ctx.callable.usedEffects = .none
+            ctx.callable.invokedEffectAgnosticRequirement = false
             ctx.callable.violatesPurity = sig.params.contains {
                 $0.isMutable || ($0.type.pointerKind?.isMutable == true)
             }
@@ -1457,9 +1458,10 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) {
         if sig.isUnannotatedWhereHelper && !ctx.callable.isCheckingMonomorphizedCopy {
-            ctx.program.unannotatedWhereHelperUsage[sig.callGraphID] = (
+            ctx.program.unannotatedWhereHelperUsage[sig.callGraphID] = UnannotatedWhereHelperUsage(
                 usedEffects: ctx.callable.usedEffects,
-                violatesPurity: ctx.callable.violatesPurity
+                violatesPurity: ctx.callable.violatesPurity,
+                invokedEffectAgnosticRequirement: ctx.callable.invokedEffectAgnosticRequirement
             )
         }
         ctx.program.strictness.checkCallableSideEffectStrictness(
@@ -1470,7 +1472,8 @@ extension LilaTypeChecker {
             isSingleExprBody: sig.isSingleExprBody,
             isExempt: isComptime || isTopLevelMain || isWhereHelper,
             level: ctx.callable.strictness,
-            suppress: ctx.callable.isCheckingMonomorphizedCopy
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement
         )
     }
 

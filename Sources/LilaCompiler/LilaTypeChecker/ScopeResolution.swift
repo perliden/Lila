@@ -648,7 +648,7 @@ extension LilaTypeChecker {
         scopeIdx: Int,
         ctx: inout CheckContext
     ) throws {
-        try validateAnnotations(rawUnion.annotations, context: "union '\(unionName)'")
+        try validateAnnotations(rawUnion.annotations, context: "union '\(unionName)'", allowForbidSideEffects: true)
         let unionDefault = rawUnion.annotations.effectiveEffects(default: .outside)
         let resolvedTypeParams = try rawLookup.resolveTypeParams(rawUnion.typeParams, ctx: ctx)
         try ctx.withSavedState { ctx in
@@ -896,7 +896,12 @@ extension LilaTypeChecker {
                 "synchronized object '\(objectName)' cannot be marked '@pure'"
             )
         }
-        if let se = rawObj.annotations.sideEffects, se.hasAnyGlobals {
+        if let se = rawObj.annotations.sideEffects, se.violatesForbiddenMask(.synchronizedObjectForbidden) {
+            if rawObj.annotations.isForbidSideEffects {
+                throw LilaCompileError.synchronizedObjectError(
+                    "synchronized object '\(objectName)' cannot allow 'Globals' side effects; effective set is '@sideEffects(\(se.canonicalString))'"
+                )
+            }
             throw LilaCompileError.synchronizedObjectError(
                 "synchronized object '\(objectName)' cannot declare 'Globals' side effects, found '@sideEffects(\(se.canonicalString))'"
             )
@@ -920,7 +925,7 @@ extension LilaTypeChecker {
         scopeIdx: Int,
         ctx: inout CheckContext
     ) throws {
-        try validateAnnotations(rawObj.annotations, context: "object '\(objectName)'")
+        try validateAnnotations(rawObj.annotations, context: "object '\(objectName)'", allowForbidSideEffects: true)
         try validateSynchronizedObjectHeader(objectName: objectName, rawObj: rawObj)
         let objDefault = rawObj.annotations.effectiveEffects(default: rawObj.isSynchronized ? .none : .outside)
         let resolvedTypeParams = try rawLookup.resolveTypeParams(rawObj.typeParams, ctx: ctx)
@@ -1446,6 +1451,33 @@ extension LilaTypeChecker {
         try ensureTypeReady(returnType, ctx: &ctx)
     }
 
+    private static func checkTypespecRedundantSideEffects(
+        in expr: LilaTypespecExpr,
+        level: LilaStrictnessLevel,
+        ctx: inout CheckContext
+    ) {
+        switch expr {
+        case .named:
+            return
+        case .intersection(let lhs, let rhs), .union(let lhs, let rhs):
+            checkTypespecRedundantSideEffects(in: lhs, level: level, ctx: &ctx)
+            checkTypespecRedundantSideEffects(in: rhs, level: level, ctx: &ctx)
+        case .behavioral(let members):
+            for member in members {
+                switch member {
+                case .method(let annotations, _, _, _, _), .operatorReq(let annotations, _, _, _):
+                    ctx.program.strictness.checkRedundantSideEffects(
+                        annotations: annotations,
+                        level: level,
+                        suppress: ctx.callable.isInsideStdlib
+                    )
+                case .associatedType, .field:
+                    break
+                }
+            }
+        }
+    }
+
     private static func validateResolvedTypeDeclarations(
         raw: RawScopeDecls,
         rawLookup: RawDeclLookup,
@@ -1463,6 +1495,8 @@ extension LilaTypeChecker {
             }
             if let body = tsDef.body {
                 try validateTypespecExprGenerics(body, activeTypeParams: paramMap, ctx: &ctx)
+                let level = ctx.program.declStrictness[tsName] ?? ctx.callable.strictness
+                checkTypespecRedundantSideEffects(in: body, level: level, ctx: &ctx)
             }
         }
         for aliasTypeName in raw.aliasTypeOrder {
@@ -1772,7 +1806,14 @@ extension LilaTypeChecker {
             guard let rawFn = raw.funcs[funcName] else {
                 throw LilaCompileError.invalidControlFlow("missing raw function declaration '\(funcName)'")
             }
-            try validateAnnotations(rawFn.annotations, context: "fn '\(funcName)'", isComptime: rawFn.isComptime, allowLifetime: true)
+            let isTopLevelEntryMain = (funcName == "main" && scopeIdx == 0 && !rawFn.isComptime && ctx.whereCheckContext == nil)
+            try validateAnnotations(
+                rawFn.annotations,
+                context: "fn '\(funcName)'",
+                isComptime: rawFn.isComptime,
+                allowLifetime: true,
+                allowForbidSideEffects: isTopLevelEntryMain
+            )
             var effectiveAnnotations = rawFn.annotations
             var isUnannotatedWhereHelper = false
             // comptime functions remain effect-free; @pure restricts any enclosing bound.

@@ -624,7 +624,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // Unannotated typespec method defaults to Outside, so IO.Console implementation conforms
+        // Unannotated typespec method is effect-agnostic, so IO.Console implementation conforms
         let outsideSpecOk = """
         typespec Describable = object {
             fn describe() -> String
@@ -852,5 +852,567 @@ final class LilaSideEffectsTests: XCTestCase {
         }
         """
         try await assertEqualAsync(try await run(reflectUnionSrc), "true\n7\n")
+    }
+
+    func testEffectAgnosticBuiltInAndUserTypespecs() async throws {
+        // 1. Unannotated object implementing Comparable & Hashable works in easy mode
+        let unannotatedComparable = """
+        object UserId implements Comparable, Hashable {
+            public let raw: Int
+            public fn compare(other: UserId) -> Int {
+                if self.raw < other.raw { return -1 }
+                if self.raw > other.raw { return 1 }
+                return 0
+            }
+            public fn hash() -> UInt64 {
+                return UInt64(self.raw)
+            }
+        }
+        fn pickSmaller<T: Comparable>(a: T, b: T) -> T {
+            if a.compare(b) <= 0 { return a }
+            return b
+        }
+        fn main() {
+            let a := UserId(raw: 10)
+            let b := UserId(raw: 2)
+            println(pickSmaller(a, b).raw)
+        }
+        """
+        try await assertEqualAsync(try await run(unannotatedComparable), "2\n")
+
+        // 2. Globals implementor conforms to Comparable and Iterator (effect-agnostic)
+        let globalsImplementor = """
+        var compares: Int := 0
+        var nextCalls: Int := 0
+
+        @sideEffects(Globals)
+        object CountingId implements Comparable, Equatable, Hashable {
+            public let v: Int
+            public fn compare(other: CountingId) -> Int {
+                compares := compares + 1
+                if self.v < other.v { return -1 }
+                if self.v > other.v { return 1 }
+                return 0
+            }
+            public operator ==(a: CountingId, b: CountingId) -> Bool {
+                compares := compares + 1
+                return a.v == b.v
+            }
+            public operator !=(a: CountingId, b: CountingId) -> Bool {
+                compares := compares + 1
+                return a.v != b.v
+            }
+            public fn hash() -> UInt64 {
+                compares := compares + 1
+                return UInt64(self.v)
+            }
+        }
+
+        @sideEffects(Globals)
+        object GlobalIter implements Iterator<Int> {
+            private var cur: Int := 0
+            public mutating fn next() -> Optional<Int> {
+                nextCalls := nextCalls + 1
+                if self.cur >= 2 { return None }
+                let out := self.cur
+                self.cur := self.cur + 1
+                return Some(out)
+            }
+        }
+
+        @sideEffects(Globals)
+        fn sumFirst<I: Iterator<Int>>(it: mut I) -> Int {
+            var acc := 0
+            match it.next() {
+                Some(x) => { acc := acc + x }
+                None => {}
+            }
+            match it.next() {
+                Some(x) => { acc := acc + x }
+                None => {}
+            }
+            return acc
+        }
+
+        fn main() {
+            let a := CountingId(v: 1)
+            let b := CountingId(v: 2)
+            var it := GlobalIter()
+            let s := sumFirst(mut it)
+            println(a.compare(b) < 0)
+            println(a == b)
+            println(a.hash())
+            println(s)
+            println(compares)
+            println(nextCalls)
+        }
+        """
+        try await assertEqualAsync(try await run(globalsImplementor), "true\nfalse\n1\n1\n3\n2\n")
+
+        // 3. @pure generic body compiles parametrically & passes with @pure built-ins and custom @pure
+        let pureGenericOk = """
+        @pure fn minVal<T: Comparable>(a: T, b: T) -> T {
+            if a.compare(b) <= 0 { return a }
+            return b
+        }
+        @pure fn sameVal<T: Equatable>(a: T, b: T) -> Bool {
+            return a == b
+        }
+        @pure object PureKey implements Comparable {
+            public let k: Int
+            public fn compare(other: PureKey) -> Int { return self.k - other.k }
+        }
+        fn main() {
+            println(minVal(7, 3))
+            println(minVal("b", "a"))
+            println(minVal(PureKey(k: 9), PureKey(k: 4)).k)
+            println(sameVal(5, 5))
+        }
+        """
+        try await assertEqualAsync(try await run(pureGenericOk), "3\na\n4\ntrue\n")
+
+        // 4. Parametric acceptance + monomorphization-time rejection in @pure caller
+        await assertCompileError("""
+        @pure fn minVal<T: Comparable>(a: T, b: T) -> T {
+            if a.compare(b) <= 0 { return a }
+            return b
+        }
+        @sideEffects(IO.Console)
+        object NoisyKey implements Comparable {
+            public let k: Int
+            public fn compare(other: NoisyKey) -> Int {
+                println("cmp")
+                return self.k - other.k
+            }
+        }
+        fn main() {
+            let _ := minVal(NoisyKey(k: 1), NoisyKey(k: 2))
+        }
+        """) { err in
+            guard case .pureViolation = err else {
+                XCTFail("expected pureViolation, got \(err)")
+                return
+            }
+        }
+
+        // 5. Generic Iterator fails at monomorphization in @sideEffects(none) caller with IO iterator
+        await assertCompileError("""
+        @sideEffects(none)
+        fn takeOne<I: Iterator<Int>>(it: mut I) -> Optional<Int> {
+            return it.next()
+        }
+        @sideEffects(IO.Console)
+        object NoisyIter implements Iterator<Int> {
+            public mutating fn next() -> Optional<Int> {
+                println("next")
+                return None
+            }
+        }
+        fn main() {
+            var it := NoisyIter()
+            let _ := takeOne(mut it)
+        }
+        """) { err in
+            guard case .sideEffectNotPermitted = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+        }
+
+        // 6. Monomorphization-time rejection in Level 1 pure-read conditions
+        for (label, condUse) in [
+            ("if", "if a.compare(b) <= 0 { return a }\nreturn b"),
+            ("else if", "if false { return a } else if a.compare(b) <= 0 { return a }\nreturn b"),
+            ("match guard", "match Some(a.compare(b)) { Some(x) if a.compare(b) <= 0 => { return a }, _ => { return b } }"),
+            ("and RHS", "if true and (a.compare(b) <= 0) { return a }\nreturn b"),
+        ] {
+            let base = """
+            var hits: Int := 0
+            @sideEffects(Globals)
+            object MutKey implements Comparable {
+                public let k: Int
+                public fn compare(other: MutKey) -> Int {
+                    hits := hits + 1
+                    return self.k - other.k
+                }
+            }
+            @sideEffects(Globals)
+            fn pick<T: Comparable>(a: T, b: T) -> T {
+                \(condUse)
+            }
+            fn main() {
+                let _ := pick(MutKey(k: 1), MutKey(k: 2))
+            }
+            """
+            await assertCompileError(base) { err in
+                guard case .pureReadConditionViolation = err else {
+                    XCTFail("[\(label)] expected pureReadConditionViolation, got \(err)")
+                    return
+                }
+            }
+        }
+
+        // 7. Monomorphization-time rejection under global Read / Exclusive borrow locks
+        await assertCompileError("""
+        var g: Int := 1
+        @sideEffects(Globals.Write)
+        object WriterKey implements Comparable {
+            public let k: Int
+            public fn compare(other: WriterKey) -> Int {
+                g := 2
+                return self.k - other.k
+            }
+        }
+        @sideEffects(Globals)
+        fn callUnderReadLock<T: Comparable>(x: view Int, a: T, b: T) -> Int {
+            let _ := x
+            return a.compare(b)
+        }
+        fn main() {
+            let _ := callUnderReadLock(g, WriterKey(k: 1), WriterKey(k: 2))
+        }
+        """) { err in
+            guard case .pointerError(let msg) = err else {
+                XCTFail("expected pointerError for Read borrow lock conflict, got \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("g"), "unexpected message: \(msg)")
+        }
+
+        await assertCompileError("""
+        var g: Int := 1
+        @sideEffects(Globals.Read)
+        object ReaderKey implements Comparable {
+            public let k: Int
+            public fn compare(other: ReaderKey) -> Int {
+                return g + self.k - other.k
+            }
+        }
+        @sideEffects(Globals)
+        fn callUnderWriteLock<T: Comparable>(x: mut Int, a: T, b: T) -> Int {
+            return a.compare(b)
+        }
+        fn main() {
+            let _ := callUnderWriteLock(mut g, ReaderKey(k: 1), ReaderKey(k: 2))
+        }
+        """) { err in
+            guard case .pointerError(let msg) = err else {
+                XCTFail("expected pointerError for Exclusive borrow lock conflict, got \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("g"), "unexpected message: \(msg)")
+        }
+
+        // 8. Monomorphization-time rejection in synchronized object & comptime
+        await assertCompileError("""
+        var g: Int := 0
+        @sideEffects(Globals)
+        object GlobKey implements Comparable {
+            public let k: Int
+            public fn compare(other: GlobKey) -> Int {
+                g := g + 1
+                return self.k - other.k
+            }
+        }
+        synchronized object SyncCmp<T: Comparable> {
+            public fn check(a: T, b: T) -> Int {
+                return a.compare(b)
+            }
+        }
+        fn main() {
+            let s := SyncCmp<GlobKey>()
+            let _ := s.check(GlobKey(k: 1), GlobKey(k: 2))
+        }
+        """) { err in
+            guard case .sideEffectNotPermitted = err else {
+                XCTFail("expected sideEffectNotPermitted in synchronized object, got \(err)")
+                return
+            }
+        }
+
+        let comptimeOk = """
+        @pure object PureNum implements Comparable {
+            public let v: Int
+            public fn compare(other: PureNum) -> Int { return self.v - other.v }
+        }
+        comptime fn ctMin<T: Comparable>(a: T, b: T) -> Int {
+            return a.compare(b)
+        }
+        fn main() {
+            let r := comptime ctMin(PureNum(v: 3), PureNum(v: 5))
+            println(r)
+        }
+        """
+        try await assertEqualAsync(try await run(comptimeOk), "-2\n")
+
+        await assertCompileError("""
+        @sideEffects(IO.Console)
+        object IoNum implements Comparable {
+            public let v: Int
+            public fn compare(other: IoNum) -> Int {
+                println("io")
+                return self.v - other.v
+            }
+        }
+        comptime fn ctMin<T: Comparable>(a: T, b: T) -> Int {
+            return a.compare(b)
+        }
+        fn main() {
+            let _ := comptime ctMin(IoNum(v: 3), IoNum(v: 5))
+        }
+        """) { err in
+            guard case .comptimeUnsupportedOperation = err else {
+                XCTFail("expected comptimeUnsupportedOperation, got \(err)")
+                return
+            }
+        }
+    }
+
+    func testTypespecCompositionEffectIntersection() async throws {
+        // Explicit contract overrides effect-agnostic in BOTH orderings (A & B and B & A).
+        for bound in ["Agnostic & PureReq", "PureReq & Agnostic"] {
+            await assertCompileError("""
+            typespec Agnostic = object {
+                fn run() -> Int
+            }
+            typespec PureReq = object {
+                @pure
+                fn run() -> Int
+            }
+            @sideEffects(IO.Console)
+            object BadImpl implements Agnostic, PureReq {
+                public fn run() -> Int {
+                    println("boom")
+                    return 1
+                }
+            }
+            fn main() {}
+            """) { err in
+                guard case .conformanceViolation = err else {
+                    XCTFail("[\(bound)] expected conformanceViolation, got \(err)")
+                    return
+                }
+            }
+
+            // Inside a generic body, the explicit @pure contract takes precedence parametrically.
+            let parametricOk = """
+            typespec Agnostic = object {
+                fn run() -> Int
+            }
+            typespec PureReq = object {
+                @pure
+                fn run() -> Int
+            }
+            @pure fn callRun<T: \(bound)>(x: T) -> Int {
+                return x.run()
+            }
+            @pure object GoodImpl implements Agnostic, PureReq {
+                public fn run() -> Int { return 9 }
+            }
+            fn main() {
+                println(callRun(GoodImpl()))
+            }
+            """
+            try await assertEqualAsync(try await run(parametricOk), "9\n")
+        }
+
+        // Two explicit contracts intersect (IO.Console, Time) ∩ (Time, Random) = Time.
+        let intersectOk = """
+        typespec A = object {
+            @sideEffects(IO.Console, Time)
+            fn act() -> Int
+        }
+        typespec B = object {
+            @sideEffects(Time, Random)
+            fn act() -> Int
+        }
+        @sideEffects(Time)
+        fn callAct<T: A & B>(x: T) -> Int {
+            return x.act()
+        }
+        @sideEffects(Time)
+        object TimeOnly implements A, B {
+            public fn act() -> Int { return 4 }
+        }
+        fn main() {
+            println(callAct(TimeOnly()))
+        }
+        """
+        try await assertEqualAsync(try await run(intersectOk), "4\n")
+
+        await assertCompileError("""
+        typespec A = object {
+            @sideEffects(IO.Console, Time)
+            fn act() -> Int
+        }
+        typespec B = object {
+            @sideEffects(Time, Random)
+            fn act() -> Int
+        }
+        @sideEffects(IO.Console)
+        object TooWide implements A, B {
+            public fn act() -> Int {
+                println("io")
+                return 4
+            }
+        }
+        fn main() {}
+        """) { err in
+            guard case .conformanceViolation = err else {
+                XCTFail("expected conformanceViolation, got \(err)")
+                return
+            }
+        }
+    }
+
+    func testForbidSideEffectsAllAllowedPositionsAndDiagnostics() async throws {
+        // 1. All 5 allowed positions + canonical formatting
+        let allPositions = """
+        var g: Int := 40
+
+        typespec Reader = object {
+            @forbidSideEffects(Globals.Write)
+            fn read() -> Int
+            @forbidSideEffects(Globals)
+            operator ==(a: Self, b: Self) -> Bool
+        }
+
+        @forbidSideEffects(Globals.Write)
+        object GoodReader implements Reader {
+            public let tag: Int
+            @sideEffects(IO.Console, Globals.Read)
+            public fn read() -> Int {
+                return g + self.tag
+            }
+            @sideEffects(none)
+            public operator ==(a: GoodReader, b: GoodReader) -> Bool {
+                return a.tag == b.tag
+            }
+        }
+
+        @forbidSideEffects(Globals)
+        local object LocalBox {
+            public let v: Int
+        }
+
+        @forbidSideEffects(Globals)
+        isolated object IsoBox {
+            public let v: Int
+        }
+
+        @forbidSideEffects(Globals)
+        synchronized object SyncBox {
+            isolated var v: Int := 0
+            public mutating fn set(x: Int) { self.v := x }
+            public fn get() -> Int { return self.v }
+        }
+
+        @forbidSideEffects(Globals.Write)
+        union Choice = One(x: Int) | Two {
+            @sideEffects(Globals.Read)
+            public fn readGlobal() -> Int { return g }
+        }
+
+        @sideEffects(Globals.Read)
+        fn checkCb(x: Int) -> Bool { return x < g }
+
+        @sideEffects(Outside, Globals.Read)
+        fn applyCb(cb: @forbidSideEffects(Globals.Write) (Int) -> Bool, x: Int) -> Bool {
+            return cb(x)
+        }
+
+        fn runInv(take inv: single const ptr @forbidSideEffects(Globals) Invocation<Int>) -> Int {
+            return execute(take inv)
+        }
+
+        @sideEffects(IO.Console)
+        fn makeNum() -> Int { return 2 }
+
+        @forbidSideEffects(Globals.Write)
+        fn main() {
+            let r := GoodReader(tag: 2)
+            println(r.read())
+            println(applyCb(checkCb, 10))
+            println(runInv(invocation makeNum()))
+            let lb := LocalBox(v: 1)
+            let ib := IsoBox(v: 2)
+            let sb := SyncBox()
+            sb.set(3)
+            let c := Choice.One(x: 1)
+            println(lb.v + ib.v + sb.get() + c.readGlobal())
+        }
+        """
+        try await assertEqualAsync(try await run(allPositions), "42\ntrue\n2\n46\n")
+
+        // 2. Canonical diagnostic formatting for @forbidSideEffects(Globals.Write)
+        await assertCompileError("""
+        @sideEffects(Globals)
+        fn writer(x: Int) -> Bool { return x > 0 }
+        @sideEffects(Outside, Globals.Read)
+        fn needReadOnly(cb: @forbidSideEffects(Globals.Write) (Int) -> Bool) -> Bool {
+            return cb(1)
+        }
+        fn main() { let _ := needReadOnly(writer) }
+        """) { err in
+            guard case .typeMismatch(let expected, _) = err else {
+                XCTFail("expected typeMismatch, got \(err)")
+                return
+            }
+            XCTAssertTrue(
+                expected.contains("@sideEffects(Outside, Globals.Read)"),
+                "expected canonical @sideEffects(Outside, Globals.Read), got: \(expected)"
+            )
+        }
+
+        // 3. synchronized object rejects @forbidSideEffects(Time) (still allows Globals)
+        await assertCompileError("""
+        @forbidSideEffects(Time)
+        synchronized object BadSync {
+            public fn f() -> Int { return 1 }
+        }
+        fn main() {}
+        """) { err in
+            guard case .synchronizedObjectError(let msg) = err else {
+                XCTFail("expected synchronizedObjectError, got \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("Globals"), "got: \(msg)")
+        }
+
+        // 4. Top-level fn main() ceiling rejects Globals calls
+        await assertCompileError("""
+        var g: Int := 0
+        @sideEffects(Globals)
+        fn bump() { g := g + 1 }
+        @forbidSideEffects(Globals)
+        fn main() { bump() }
+        """) { err in
+            guard case .sideEffectNotPermitted = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+        }
+
+        // 5. Typespec requirement @forbidSideEffects(Globals.Write) rejects Globals.Write implementor
+        await assertCompileError("""
+        var g: Int := 0
+        typespec NoWrite = object {
+            @forbidSideEffects(Globals.Write)
+            fn f() -> Int
+        }
+        @sideEffects(Globals.Write)
+        object Bad implements NoWrite {
+            public fn f() -> Int {
+                g := 1
+                return 0
+            }
+        }
+        fn main() {}
+        """) { err in
+            guard case .conformanceViolation = err else {
+                XCTFail("expected conformanceViolation, got \(err)")
+                return
+            }
+        }
     }
 }

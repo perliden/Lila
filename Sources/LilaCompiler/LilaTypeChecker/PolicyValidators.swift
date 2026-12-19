@@ -42,7 +42,8 @@ extension LilaTypeChecker {
         }
 
         static func forbidGlobalsWrite(operation: String, required: LilaEffectSet, ctx: CheckContext) throws {
-            guard let condCtx = ctx.readOnlyConditionContext, required.permitsGlobalsWrite else { return }
+            guard let condCtx = ctx.readOnlyConditionContext,
+                  required.violatesForbiddenMask(.pureReadConditionForbidden) else { return }
             throw DiagnosticBuilder.pureReadConditionGlobalsWrite(
                 operation: operation,
                 required: required.description,
@@ -199,7 +200,10 @@ extension LilaTypeChecker {
             sharedMessage: (String) -> String,
             ctx: CheckContext
         ) throws {
-            guard calleeEffects.hasAnyGlobals else { return }
+            let forbiddenMask: LilaEffectSet = isExclusive
+                ? .exclusiveGlobalBorrowForbidden
+                : .sharedGlobalBorrowForbidden
+            guard calleeEffects.violatesForbiddenMask(forbiddenMask) else { return }
             guard path.rootScopeDepth == 0,
                   let globalBinding = ctx.program.env.scopes.first?.variables[path.rootName],
                   globalBinding.isMutable else {
@@ -207,7 +211,7 @@ extension LilaTypeChecker {
             }
             if isExclusive {
                 throw LilaCompileError.pointerError(exclusiveMessage(path.rootName))
-            } else if calleeEffects.permitsGlobalsWrite {
+            } else {
                 throw LilaCompileError.pointerError(sharedMessage(path.rootName))
             }
         }

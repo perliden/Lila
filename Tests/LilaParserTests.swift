@@ -1194,4 +1194,75 @@ final class LilaParserTests: XCTestCase {
             XCTAssertTrue(err is LilaParseError)
         }
     }
+
+    func testForbidSideEffectsParsingAndPlacementRejections() throws {
+        // Allowed syntax positions parse cleanly.
+        let allowedSource = """
+        typespec Spec = object {
+            @forbidSideEffects(Globals.Write)
+            fn readOnly() -> Int
+            @forbidSideEffects(Globals)
+            operator ==(a: Self, b: Self) -> Bool
+        }
+        @forbidSideEffects(Globals)
+        object Obj {}
+        @forbidSideEffects(Globals)
+        local object LocalObj {}
+        @forbidSideEffects(Globals)
+        isolated object IsoObj {}
+        @forbidSideEffects(Globals)
+        synchronized object SyncObj {}
+        @forbidSideEffects(Globals.Write)
+        union U = A | B
+        alias Cb = @forbidSideEffects(Globals.Write) (Int) -> Bool
+        alias ViewCb = view @forbidSideEffects(Globals.Write) (Int) -> Bool
+        alias Inv = single const ptr @forbidSideEffects(Globals) Invocation<Int>
+        @forbidSideEffects(Globals)
+        fn main() {}
+        """
+        XCTAssertNoThrow(try parseLila(source: allowedSource))
+
+        // Function type and Invocation<R> lower directly to subtracted SideEffectSet.
+        let stmts = try parseLila(source: "alias Cb = @forbidSideEffects(Globals.Write) (Int) -> Bool")
+        XCTAssertEqual(stmts, [
+            .aliasTypeDecl(
+                name: "Cb",
+                targetType: .function(
+                    params: [.int64],
+                    returnType: .bool,
+                    effects: [.outside, .globalsRead],
+                    isPure: false
+                )
+            ),
+        ])
+
+        // Invalid arguments & mutual exclusion.
+        let invalidForms = [
+            "@forbidSideEffects() fn main() {}",
+            "@forbidSideEffects(none) fn main() {}",
+            "@forbidSideEffects(none, Time) fn main() {}",
+            "@pure @forbidSideEffects(Globals) fn main() {}",
+            "@forbidSideEffects(Globals) @pure fn main() {}",
+            "@sideEffects(Outside) @forbidSideEffects(Globals) fn main() {}",
+            "@forbidSideEffects(Globals) @sideEffects(Outside) fn main() {}",
+            "@forbidSideEffects(Time) @forbidSideEffects(Random) fn main() {}",
+            // Forbidden positions.
+            "@forbidSideEffects(Globals) fn helper() {}",
+            "@forbidSideEffects(Globals) comptime fn main() -> Int { return 1 }",
+            "fn f() -> Void where {\n    @forbidSideEffects(Globals) fn main() {}\n}",
+            "object O { @forbidSideEffects(Globals) public fn init() {} }",
+            "object O { @forbidSideEffects(Globals) deinit {} }",
+            "object O { @forbidSideEffects(Globals) public fn m() {} }",
+            "object O { @forbidSideEffects(Globals) public operator ==(a: O, b: O) -> Bool { return true } }",
+            "union U = A | B { @forbidSideEffects(Globals) public fn m() {} }",
+            "union U = A | B { @forbidSideEffects(Globals) public operator ==(a: U, b: U) -> Bool { return true } }",
+            "fn main() { let f := @forbidSideEffects(Globals) fn(x: Int) -> Int = x }",
+            "fn main() { let x := 1 } where { @forbidSideEffects(Globals) fn g(n: Int) -> Int = n }",
+        ]
+        for bad in invalidForms {
+            XCTAssertThrowsError(try parseLila(source: bad), "expected parse error for: \(bad)") { err in
+                XCTAssertTrue(err is LilaParseError, "expected LilaParseError for '\(bad)', got \(err)")
+            }
+        }
+    }
 }

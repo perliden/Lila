@@ -141,7 +141,14 @@ private struct AtomicParser: Parser {
             if LilaLexicon.peekWord(input.dropFirst())?.word == "strictness" {
                 throw LilaCompileError.strictnessNotAllowed("'@strictness' cannot be used as an expression")
             }
+            let annPos = input
             let annotations = try AnnotationListParser(allowNewlinesBetween: false).parse(&input)
+            if annotations.isForbidSideEffects {
+                throw LilaSyntaxError(
+                    "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'",
+                    at: annPos
+                )
+            }
             try Spaces(includesLineBreaks: multiline).parse(&input)
             try Keyword("fn").parse(&input)
             return try parseClosureExpr(annotations: annotations, multiline: multiline, input: &input)

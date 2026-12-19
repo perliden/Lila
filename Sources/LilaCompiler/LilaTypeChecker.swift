@@ -94,6 +94,12 @@ public enum LilaTypeChecker {
         var resolvedType: LilaType? = nil
     }
 
+    struct UnannotatedWhereHelperUsage {
+        var usedEffects: LilaEffectSet = .none
+        var violatesPurity: Bool = false
+        var invokedEffectAgnosticRequirement: Bool = false
+    }
+
     final class ProgramCheckState {
         var env: LilaTypeEnv
         var entryStrictness: LilaStrictnessLevel = .easy
@@ -111,7 +117,7 @@ public enum LilaTypeChecker {
         /// Nested functions referenced from a deeper nested callable are boxed into
         /// capture cells by IR lowering, so deferred invocation targets cannot recover them.
         var capturedNestedFunctionCanonicals: Set<String> = []
-        var unannotatedWhereHelperUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)] = [:]
+        var unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage] = [:]
 
         init(env: LilaTypeEnv) {
             self.env = env
@@ -130,6 +136,7 @@ public enum LilaTypeChecker {
         var isPure: Bool = false
         var usedEffects: LilaEffectSet = .none
         var violatesPurity: Bool = false
+        var invokedEffectAgnosticRequirement: Bool = false
         var paramNames: Set<String> = []
         var params: [LilaParam] = []
         var paramScopeDepth: Int? = nil
@@ -328,7 +335,7 @@ public enum LilaTypeChecker {
         let didDeferInstantiation: Bool
         let capabilitiesCacheEntries: [CapabilitiesCache.Key: TypeCapabilities]
         let closureCounter: Int
-        let unannotatedWhereHelperUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)]
+        let unannotatedWhereHelperUsage: [String: UnannotatedWhereHelperUsage]
     }
 
     static func persistWhereScopeSymbols(

@@ -46,6 +46,7 @@ extension LilaTypeChecker {
             )
             var combinedUsedEffects: LilaEffectSet = .none
             var combinedViolatesPurity = false
+            var combinedInvokedEffectAgnosticRequirement = false
 
             var loweredMethods: [LilaObjectMethod] = []
             for rawMethod in originalMethods {
@@ -58,6 +59,7 @@ extension LilaTypeChecker {
                     typeIsPure: unionIsPure,
                     combinedUsedEffects: &combinedUsedEffects,
                     combinedViolatesPurity: &combinedViolatesPurity,
+                    combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
                     ctx: &ctx
                 ) {
                     loweredMethods.append(lowered)
@@ -75,6 +77,7 @@ extension LilaTypeChecker {
                     typeIsPure: unionIsPure,
                     combinedUsedEffects: &combinedUsedEffects,
                     combinedViolatesPurity: &combinedViolatesPurity,
+                    combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
                     ctx: &ctx
                 ) {
                     loweredOpMethods.append(lowered)
@@ -87,6 +90,7 @@ extension LilaTypeChecker {
                     annotations: annotations,
                     usedEffects: combinedUsedEffects,
                     violatesPurity: combinedViolatesPurity,
+                    suppressBroadWarning: combinedInvokedEffectAgnosticRequirement,
                     isExempt: false,
                     ctx: &ctx
                 )
@@ -204,6 +208,7 @@ extension LilaTypeChecker {
             )
             var combinedUsedEffects: LilaEffectSet = .none
             var combinedViolatesPurity = false
+            var combinedInvokedEffectAgnosticRequirement = false
 
             let loweredFields = try checkObjectFieldDefaults(def: def, name: name, ctx: &ctx)
             let loweredInit = try checkObjectInitializer(
@@ -214,6 +219,7 @@ extension LilaTypeChecker {
                 typeIsPure: objIsPure,
                 combinedUsedEffects: &combinedUsedEffects,
                 combinedViolatesPurity: &combinedViolatesPurity,
+                combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
                 ctx: &ctx
             )
             let loweredDeinit = try checkObjectDeinit(
@@ -224,6 +230,7 @@ extension LilaTypeChecker {
                 typeIsPure: objIsPure,
                 combinedUsedEffects: &combinedUsedEffects,
                 combinedViolatesPurity: &combinedViolatesPurity,
+                combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
                 ctx: &ctx
             )
 
@@ -238,6 +245,7 @@ extension LilaTypeChecker {
                     typeIsPure: objIsPure,
                     combinedUsedEffects: &combinedUsedEffects,
                     combinedViolatesPurity: &combinedViolatesPurity,
+                    combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
                     ctx: &ctx
                 ) {
                     loweredMethods.append(lowered)
@@ -255,6 +263,7 @@ extension LilaTypeChecker {
                     typeIsPure: objIsPure,
                     combinedUsedEffects: &combinedUsedEffects,
                     combinedViolatesPurity: &combinedViolatesPurity,
+                    combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
                     ctx: &ctx
                 ) {
                     loweredOpMethods.append(lowered)
@@ -268,6 +277,7 @@ extension LilaTypeChecker {
                     annotations: annotations,
                     usedEffects: combinedUsedEffects,
                     violatesPurity: combinedViolatesPurity,
+                    suppressBroadWarning: combinedInvokedEffectAgnosticRequirement,
                     isExempt: isSynchronized,
                     ctx: &ctx
                 )
@@ -315,10 +325,12 @@ extension LilaTypeChecker {
         annotations: LilaAnnotations,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) {
         combinedUsedEffects.formUnion(ctx.callable.usedEffects)
         combinedViolatesPurity = combinedViolatesPurity || ctx.callable.violatesPurity
+        combinedInvokedEffectAgnosticRequirement = combinedInvokedEffectAgnosticRequirement || ctx.callable.invokedEffectAgnosticRequirement
         ctx.program.strictness.checkRedundantSideEffects(
             annotations: annotations,
             level: ctx.callable.strictness,
@@ -330,7 +342,8 @@ extension LilaTypeChecker {
             usedEffects: ctx.callable.usedEffects,
             violatesPurity: ctx.callable.violatesPurity,
             level: ctx.callable.strictness,
-            suppress: ctx.callable.isCheckingMonomorphizedCopy
+            suppress: ctx.callable.isCheckingMonomorphizedCopy,
+            suppressBroadWarning: ctx.callable.invokedEffectAgnosticRequirement
         )
     }
 
@@ -339,6 +352,7 @@ extension LilaTypeChecker {
         annotations: LilaAnnotations,
         usedEffects: LilaEffectSet,
         violatesPurity: Bool,
+        suppressBroadWarning: Bool,
         isExempt: Bool,
         ctx: inout CheckContext
     ) {
@@ -351,7 +365,8 @@ extension LilaTypeChecker {
                 isSingleExprBody: false,
                 isExempt: isExempt,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                suppressBroadWarning: suppressBroadWarning
             )
         } else {
             ctx.program.strictness.checkBroadOutsideWarning(
@@ -360,7 +375,8 @@ extension LilaTypeChecker {
                 usedEffects: usedEffects,
                 violatesPurity: violatesPurity,
                 level: ctx.callable.strictness,
-                suppress: ctx.callable.isCheckingMonomorphizedCopy
+                suppress: ctx.callable.isCheckingMonomorphizedCopy,
+                suppressBroadWarning: suppressBroadWarning
             )
         }
     }
@@ -374,6 +390,7 @@ extension LilaTypeChecker {
         typeIsPure: Bool,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod? {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
@@ -408,6 +425,7 @@ extension LilaTypeChecker {
         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .none
+        ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = methodDef.params.contains {
             $0.isMutable || ($0.type.pointerKind?.isMutable == true)
         }
@@ -426,6 +444,7 @@ extension LilaTypeChecker {
             annotations: methodDef.annotations,
             combinedUsedEffects: &combinedUsedEffects,
             combinedViolatesPurity: &combinedViolatesPurity,
+            combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
         return LilaObjectMethod(
@@ -448,6 +467,7 @@ extension LilaTypeChecker {
         typeIsPure: Bool,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod? {
         let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
@@ -474,6 +494,7 @@ extension LilaTypeChecker {
         ctx.callable.isPure = opDef.annotations.isPure || typeIsPure
         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.usedEffects = .none
+        ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = opDef.params.contains {
             $0.isMutable || ($0.type.pointerKind?.isMutable == true)
         }
@@ -491,6 +512,7 @@ extension LilaTypeChecker {
             annotations: opDef.annotations,
             combinedUsedEffects: &combinedUsedEffects,
             combinedViolatesPurity: &combinedViolatesPurity,
+            combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
         guard def.typeParams.isEmpty else { return nil }
@@ -565,6 +587,7 @@ extension LilaTypeChecker {
         typeIsPure: Bool,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) throws -> LilaObjectInit? {
         guard let initDef = def.initializer else { return nil }
@@ -594,6 +617,7 @@ extension LilaTypeChecker {
         ctx.callable.isPure = initDef.annotations.isPure || typeIsPure
         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : initDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.usedEffects = .none
+        ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = initDef.params.contains {
             $0.isMutable || ($0.type.pointerKind?.isMutable == true)
         }
@@ -621,6 +645,7 @@ extension LilaTypeChecker {
             annotations: initDef.annotations,
             combinedUsedEffects: &combinedUsedEffects,
             combinedViolatesPurity: &combinedViolatesPurity,
+            combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
         if !branchAlwaysExits(initDef.body), let missing = finalInitState?.firstUninitializedField() {
@@ -642,6 +667,7 @@ extension LilaTypeChecker {
         typeIsPure: Bool,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) throws -> LilaObjectDeinit? {
         guard let deinitDef = def.deinitDecl else { return nil }
@@ -667,6 +693,7 @@ extension LilaTypeChecker {
         ctx.callable.isPure = deinitDef.annotations.isPure || typeIsPure
         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : deinitDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.usedEffects = .none
+        ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = true
         let (loweredDeinitBody, _) = try checkCallableBody(
             body: deinitDef.body,
@@ -684,6 +711,7 @@ extension LilaTypeChecker {
             annotations: deinitDef.annotations,
             combinedUsedEffects: &combinedUsedEffects,
             combinedViolatesPurity: &combinedViolatesPurity,
+            combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
         return LilaObjectDeinit(annotations: deinitDef.annotations, body: loweredDeinitBody)
@@ -698,6 +726,7 @@ extension LilaTypeChecker {
         typeIsPure: Bool,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod? {
         guard let methodDef = def.methods[rawMethod.name] else { return nil }
@@ -736,6 +765,7 @@ extension LilaTypeChecker {
         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.methodMutatedSelf = false
         ctx.callable.usedEffects = .none
+        ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = methodDef.isMutating || methodDef.params.contains {
             $0.isMutable || ($0.type.pointerKind?.isMutable == true)
         }
@@ -754,6 +784,7 @@ extension LilaTypeChecker {
             annotations: methodDef.annotations,
             combinedUsedEffects: &combinedUsedEffects,
             combinedViolatesPurity: &combinedViolatesPurity,
+            combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
         if methodDef.isMutating {
@@ -793,6 +824,7 @@ extension LilaTypeChecker {
         typeIsPure: Bool,
         combinedUsedEffects: inout LilaEffectSet,
         combinedViolatesPurity: inout Bool,
+        combinedInvokedEffectAgnosticRequirement: inout Bool,
         ctx: inout CheckContext
     ) throws -> LilaObjectMethod? {
         let key = OperatorKey(op: rawOp.op, arity: rawOp.params.count)
@@ -819,6 +851,7 @@ extension LilaTypeChecker {
         ctx.callable.isPure = opDef.annotations.isPure || typeIsPure
         ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: defaultEffects)
         ctx.callable.usedEffects = .none
+        ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = opDef.params.contains {
             $0.isMutable || ($0.type.pointerKind?.isMutable == true)
         }
@@ -836,6 +869,7 @@ extension LilaTypeChecker {
             annotations: opDef.annotations,
             combinedUsedEffects: &combinedUsedEffects,
             combinedViolatesPurity: &combinedViolatesPurity,
+            combinedInvokedEffectAgnosticRequirement: &combinedInvokedEffectAgnosticRequirement,
             ctx: &ctx
         )
         guard def.typeParams.isEmpty else { return nil }

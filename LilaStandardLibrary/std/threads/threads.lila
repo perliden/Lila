@@ -126,16 +126,13 @@ fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String 
 
 @sideEffects(none)
 public fn launch<R>(
-    take comptime function: single const ptr @sideEffects(Outside) Invocation<R>
+    take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>
 ) -> single const ptr LiThreadHandle<R> {
     comptime {
         let effs := reflect.sideEffects(function)
         var i := 0
         while i < effs.count() {
             let eff := effs[i]
-            if eff == ReflectSideEffect.Globals or eff == ReflectSideEffect.GlobalsRead or eff == ReflectSideEffect.GlobalsWrite {
-                compileError("thread worker cannot access global state ('" ++ reflectSideEffectName(eff) ++ "')")
-            }
             if not reflect.callerPermitsSideEffect(eff) {
                 compileError("thread worker requires side effect '" ++ reflectSideEffectName(eff) ++ "' not permitted by caller")
             }

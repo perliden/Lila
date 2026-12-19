@@ -120,13 +120,31 @@ public struct LilaStrictnessTracker: Sendable {
         level: LilaStrictnessLevel,
         suppress: Bool
     ) {
-        guard !suppress, level != .easy, let tokens = annotations.rawSideEffectTokens else { return }
+        guard !suppress, level != .easy else { return }
+        if let tokens = annotations.rawSideEffectTokens {
+            recordDuplicateAndSubsumedSideEffects(tokens: tokens, annotationName: "sideEffects")
+        }
+        if let forbiddenTokens = annotations.forbiddenSideEffectTokens {
+            recordDuplicateAndSubsumedSideEffects(tokens: forbiddenTokens, annotationName: "forbidSideEffects")
+            if annotations.sideEffects == LilaEffectSet.none {
+                let rawList = forbiddenTokens.map(\.displayName).joined(separator: ", ")
+                warnings.append(LilaCompileWarning(
+                    message: "[redundantSideEffects] '@forbidSideEffects(\(rawList))' forbids all side effects; write '@sideEffects(none)' directly"
+                ))
+            }
+        }
+    }
+
+    private mutating func recordDuplicateAndSubsumedSideEffects(
+        tokens: [LilaEffect],
+        annotationName: String
+    ) {
         var seen = Set<LilaEffect>()
         var uniqueTokens: [LilaEffect] = []
         for token in tokens {
             if seen.contains(token) {
                 warnings.append(LilaCompileWarning(
-                    message: "[redundantSideEffects] duplicate side effect '\(token.displayName)' in '@sideEffects(...)'"
+                    message: "[redundantSideEffects] duplicate side effect '\(token.displayName)' in '@\(annotationName)(...)'"
                 ))
             } else {
                 seen.insert(token)
@@ -136,7 +154,7 @@ public struct LilaStrictnessTracker: Sendable {
         for token in uniqueTokens {
             if let parent = Self.coveringSideEffectParent(of: token, present: seen) {
                 warnings.append(LilaCompileWarning(
-                    message: "[redundantSideEffects] redundant side effect '\(token.displayName)' is already covered by '\(parent.displayName)'"
+                    message: "[redundantSideEffects] redundant side effect '\(token.displayName)' is already covered by '\(parent.displayName)' in '@\(annotationName)(...)'"
                 ))
             }
         }
@@ -166,9 +184,12 @@ public struct LilaStrictnessTracker: Sendable {
         usedEffects: LilaEffectSet,
         violatesPurity: Bool,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        suppressBroadWarning: Bool = false
     ) {
         guard !suppress,
+              !suppressBroadWarning,
+              !annotations.isForbidSideEffects,
               level == .laborious,
               annotations.declaredOutsideUmbrella,
               usedEffects.isStrictSubset(of: .outside) else {
@@ -195,7 +216,8 @@ public struct LilaStrictnessTracker: Sendable {
         isSingleExprBody: Bool,
         isExempt: Bool,
         level: LilaStrictnessLevel,
-        suppress: Bool
+        suppress: Bool,
+        suppressBroadWarning: Bool = false
     ) {
         checkRedundantSideEffects(annotations: annotations, level: level, suppress: suppress)
         guard !suppress, level != .easy else { return }
@@ -221,7 +243,8 @@ public struct LilaStrictnessTracker: Sendable {
                 usedEffects: usedEffects,
                 violatesPurity: violatesPurity,
                 level: level,
-                suppress: suppress
+                suppress: suppress,
+                suppressBroadWarning: suppressBroadWarning
             )
         }
     }

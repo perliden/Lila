@@ -606,6 +606,9 @@ private struct StatementWhereDeclarationParser: Parser {
     }
 }
 
+private let forbidSideEffectsPlacementMessage =
+    "'@forbidSideEffects(...)' is only allowed on typespec requirements, function types, Invocation<R>, type declaration headers, and top-level 'fn main()'"
+
 /// `[public|private] [comptime] fn name [<T, ...> | [captures...]] (p1: T1, p2: T2) [-> TR] (block | = expr) [where ...]`
 private struct FuncDeclarationParser: Parser {
     var visibility: LilaVisibility = .private
@@ -616,6 +619,7 @@ private struct FuncDeclarationParser: Parser {
     var allowClosure = true
 
     func parse(_ input: inout Substring) throws -> LilaStmt {
+        let declPos = input
         try Spaces().parse(&input)
         if isComptime {
             try Keyword("comptime").parse(&input)
@@ -650,6 +654,9 @@ private struct FuncDeclarationParser: Parser {
         }
 
         if !captures.isEmpty || inStatementWhere {
+            if annotations.isForbidSideEffects {
+                throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: declPos)
+            }
             if !typeParams.isEmpty {
                 throw LilaSyntaxError("closures in statement-level 'where' cannot declare generic type parameters in v1", at: input)
             }
@@ -670,6 +677,10 @@ private struct FuncDeclarationParser: Parser {
                 body: body,
                 whereDecls: []
             )
+        }
+
+        if annotations.isForbidSideEffects && (isComptime || inWhereModule || name != "main") {
+            throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: declPos)
         }
 
         let allowInference = inWhereModule && typeParams.isEmpty
@@ -856,6 +867,9 @@ private func parseOperatorDeclarationMember(
     docComment: String?,
     input: inout Substring
 ) throws -> LilaOperatorDecl {
+    if annotations.isForbidSideEffects {
+        throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
+    }
     input = kwProbe
     let opPos = input
     let op = try OperatorSymbolParser().parse(&input)
@@ -950,6 +964,9 @@ private func parseObjectCallableMember(
     docComment: String?,
     input: inout Substring
 ) throws -> ObjectCallableMember {
+    if annotations.isForbidSideEffects {
+        throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
+    }
     var isMutating = false
     if keyword == "mutating" {
         isMutating = true
@@ -1036,6 +1053,9 @@ private func parseObjectDeinitMember(
     }
     if annotations.isPure {
         throw LilaSyntaxError("'deinit' cannot be marked '@pure'", at: input)
+    }
+    if annotations.isForbidSideEffects {
+        throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
     }
     guard !hasExistingDeinit else {
         throw LilaSyntaxError("duplicate 'deinit' block in object '\(ownerName)'", at: input)
@@ -1413,6 +1433,9 @@ private func parseUnionMethodMember(
     docComment: String?,
     input: inout Substring
 ) throws -> LilaObjectMethod {
+    if annotations.isForbidSideEffects {
+        throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
+    }
     input = kwProbe
     try Spaces().parse(&input)
     let memberPos = input

@@ -541,7 +541,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             permittedTypes: nil,
             body: .behavioral(members: [
                 .operatorReq(
-                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
+                    annotations: .empty,
                     op: .equal,
                     params: [
                         LilaParam(name: "a", type: .selfType),
@@ -550,7 +550,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
                     returnType: .bool
                 ),
                 .operatorReq(
-                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
+                    annotations: .empty,
                     op: .notEqual,
                     params: [
                         LilaParam(name: "a", type: .selfType),
@@ -568,7 +568,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             permittedTypes: nil,
             body: .behavioral(members: [
                 .method(
-                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
+                    annotations: .empty,
                     isMutating: false,
                     name: "compare",
                     params: [LilaParam(name: "other", type: .selfType)],
@@ -584,7 +584,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
             permittedTypes: nil,
             body: .behavioral(members: [
                 .method(
-                    annotations: LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: false),
+                    annotations: .empty,
                     isMutating: false,
                     name: "hash",
                     params: [],

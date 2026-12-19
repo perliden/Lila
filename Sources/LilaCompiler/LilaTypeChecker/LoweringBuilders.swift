@@ -118,14 +118,17 @@ extension LilaTypeChecker {
                 guard let sig = caps.operators[key]?.first(where: { $0.params == [operandType] }) else {
                     return nil
                 }
-                let reqEffects = sig.annotations.effectiveEffects(default: .outside)
-                try EffectContractValidator.checkCallContract(
-                    effects: reqEffects,
-                    isPure: sig.annotations.isPure,
-                    operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
-                    pureOperation: "operator '\(op.rawValue)'",
-                    ctx: &ctx
-                )
+                if let constraint = sig.annotations.typespecEffectConstraint {
+                    try EffectContractValidator.checkCallContract(
+                        effects: constraint.effects,
+                        isPure: constraint.isPure,
+                        operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
+                        pureOperation: "operator '\(op.rawValue)'",
+                        ctx: &ctx
+                    )
+                } else {
+                    ctx.callable.invokedEffectAgnosticRequirement = true
+                }
                 guard let unaryOp = op.unaryOp else {
                     throw LilaCompileError.invalidOperatorOperands("operator '\(op.rawValue)' has no unary form")
                 }
@@ -169,13 +172,16 @@ extension LilaTypeChecker {
                     guard let sig = caps.operators[key]?.first(where: { $0.params == [lhsType, rhsType] }) else {
                         continue
                     }
-                    let reqEffects = sig.annotations.effectiveEffects(default: .outside)
-                    try EffectContractValidator.checkCallContract(
-                        effects: reqEffects,
-                        isPure: sig.annotations.isPure,
-                        operation: "operator '\(op.rawValue)'",
-                        ctx: &ctx
-                    )
+                    if let constraint = sig.annotations.typespecEffectConstraint {
+                        try EffectContractValidator.checkCallContract(
+                            effects: constraint.effects,
+                            isPure: constraint.isPure,
+                            operation: "operator '\(op.rawValue)'",
+                            ctx: &ctx
+                        )
+                    } else {
+                        ctx.callable.invokedEffectAgnosticRequirement = true
+                    }
                     guard let binaryOp = op.binaryOp else {
                         throw LilaCompileError.invalidOperatorOperands("operator '\(op.rawValue)' has no binary form")
                     }

@@ -381,20 +381,21 @@ extension LilaTypeChecker {
                 typespecDisplay: typespecDisplay,
                 ctx: ctx
             )
-            let reqEffects = methodReq.annotations.effectiveEffects(default: .outside)
-            if !implEffects.isSubset(of: reqEffects) {
-                throw conformanceError(
-                    type: type,
-                    typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqEffects.description)'"
-                )
-            }
-            if methodReq.annotations.isPure && !implIsPure {
-                throw conformanceError(
-                    type: type,
-                    typespec: typespecDisplay,
-                    reason: "method '\(methodReq.name)' must be '@pure'"
-                )
+            if let reqConstraint = methodReq.annotations.typespecEffectConstraint {
+                if !implEffects.isSubset(of: reqConstraint.effects) {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "method '\(methodReq.name)' permits side effects '\(implEffects.description)', exceeding requirement '\(reqConstraint.effects.description)'"
+                    )
+                }
+                if reqConstraint.isPure && !implIsPure {
+                    throw conformanceError(
+                        type: type,
+                        typespec: typespecDisplay,
+                        reason: "method '\(methodReq.name)' must be '@pure'"
+                    )
+                }
             }
         }
     }
@@ -529,7 +530,6 @@ extension LilaTypeChecker {
         for opReq in requirements {
             let key = OperatorKey(op: opReq.op, arity: opReq.params.count)
             let reqParamTypes = opReq.params.map(\.type)
-            let reqEffects = opReq.annotations.effectiveEffects(default: .outside)
             if let (impl, implEffects, implIsPure) = lookupOperatorForConformance(key: key, on: type, ctx: ctx) {
                 if impl.visibility != .public {
                     throw conformanceError(
@@ -578,7 +578,6 @@ extension LilaTypeChecker {
                 try verifyOperatorEffectsAndPurity(
                     op: opReq.op,
                     requirementAnnotations: opReq.annotations,
-                    requirementEffects: reqEffects,
                     implementationEffects: implEffects,
                     implementationIsPure: implIsPure,
                     type: type,
@@ -629,7 +628,6 @@ extension LilaTypeChecker {
                 try verifyOperatorEffectsAndPurity(
                     op: opReq.op,
                     requirementAnnotations: opReq.annotations,
-                    requirementEffects: reqEffects,
                     implementationEffects: .none,
                     implementationIsPure: true,
                     type: type,
@@ -681,20 +679,22 @@ extension LilaTypeChecker {
     private static func verifyOperatorEffectsAndPurity(
         op: LilaOperatorSymbol,
         requirementAnnotations: LilaAnnotations,
-        requirementEffects: LilaEffectSet,
         implementationEffects: LilaEffectSet,
         implementationIsPure: Bool,
         type: LilaType,
         typespecDisplay: String
     ) throws {
-        if !implementationEffects.isSubset(of: requirementEffects) {
+        guard let reqConstraint = requirementAnnotations.typespecEffectConstraint else {
+            return
+        }
+        if !implementationEffects.isSubset(of: reqConstraint.effects) {
             throw conformanceError(
                 type: type,
                 typespec: typespecDisplay,
-                reason: "operator '\(op.rawValue)' permits side effects '\(implementationEffects.description)', exceeding requirement '\(requirementEffects.description)'"
+                reason: "operator '\(op.rawValue)' permits side effects '\(implementationEffects.description)', exceeding requirement '\(reqConstraint.effects.description)'"
             )
         }
-        if requirementAnnotations.isPure && !implementationIsPure {
+        if reqConstraint.isPure && !implementationIsPure {
             throw conformanceError(
                 type: type,
                 typespec: typespecDisplay,
@@ -1032,23 +1032,23 @@ extension LilaTypeChecker {
         switch type {
         case .custom(let typeName):
             if let obj = ctx.program.env.lookupObject(typeName), let m = obj.methods[name] {
-                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
-                return (m, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(m.annotations, on: obj)
+                return (m, eff.effects, eff.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let m = u.methods[name] {
-                let uDefault = u.annotations.effectiveEffects(default: .outside)
-                return (m, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(m.annotations, on: u)
+                return (m, eff.effects, eff.isPure)
             }
         case .generic(let typeName, let args):
             if let obj = ctx.program.env.lookupObject(typeName), let m = obj.methods[name] {
                 let subM = substitutingMethod(m, typeParams: obj.typeParams, args: args, selfType: type)
-                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
-                return (subM, m.annotations.effectiveEffects(default: objDefault), m.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(m.annotations, on: obj)
+                return (subM, eff.effects, eff.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let m = u.methods[name] {
                 let subM = substitutingMethod(m, typeParams: u.typeParams, args: args, selfType: type)
-                let uDefault = u.annotations.effectiveEffects(default: .outside)
-                return (subM, m.annotations.effectiveEffects(default: uDefault), m.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(m.annotations, on: u)
+                return (subM, eff.effects, eff.isPure)
             }
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
@@ -1093,23 +1093,23 @@ extension LilaTypeChecker {
         switch type {
         case .custom(let typeName):
             if let obj = ctx.program.env.lookupObject(typeName), let opDecl = obj.operators[key] {
-                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
-                return (opDecl, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(opDecl.annotations, on: obj)
+                return (opDecl, eff.effects, eff.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let opDecl = u.operators[key] {
-                let uDefault = u.annotations.effectiveEffects(default: .outside)
-                return (opDecl, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(opDecl.annotations, on: u)
+                return (opDecl, eff.effects, eff.isPure)
             }
         case .generic(let typeName, let args):
             if let obj = ctx.program.env.lookupObject(typeName), let opDecl = obj.operators[key] {
                 let subOp = substitutingOperator(opDecl, typeParams: obj.typeParams, args: args, selfType: type)
-                let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
-                return (subOp, opDecl.annotations.effectiveEffects(default: objDefault), opDecl.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(opDecl.annotations, on: obj)
+                return (subOp, eff.effects, eff.isPure)
             }
             if let u = ctx.program.env.lookupUnion(typeName), let opDecl = u.operators[key] {
                 let subOp = substitutingOperator(opDecl, typeParams: u.typeParams, args: args, selfType: type)
-                let uDefault = u.annotations.effectiveEffects(default: .outside)
-                return (subOp, opDecl.annotations.effectiveEffects(default: uDefault), opDecl.annotations.isPure)
+                let eff = LilaTypeChecker.effectiveMemberEffects(opDecl.annotations, on: u)
+                return (subOp, eff.effects, eff.isPure)
             }
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
