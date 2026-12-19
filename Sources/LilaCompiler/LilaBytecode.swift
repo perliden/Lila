@@ -109,12 +109,13 @@ public struct BytecodeFunction: Equatable, Sendable {
     public let paramRegisters: [IRReg]
     public let returnType: LilaType
     public let effects: LilaEffectSet
-    public let isPure: Bool
     public let annotations: LilaAnnotations
     public let isSynchronizedMethod: Bool
     public let isIsolatedObjectMethod: Bool
     public let isComptimeOnly: Bool
     public let instructions: [BytecodeOp]
+
+    public var isPure: Bool { effects.isPure }
 
     public init(
         id: IRFuncID,
@@ -128,7 +129,6 @@ public struct BytecodeFunction: Equatable, Sendable {
         paramRegisters: [IRReg],
         returnType: LilaType,
         effects: LilaEffectSet,
-        isPure: Bool,
         annotations: LilaAnnotations,
         isSynchronizedMethod: Bool,
         isIsolatedObjectMethod: Bool = false,
@@ -146,7 +146,6 @@ public struct BytecodeFunction: Equatable, Sendable {
         self.paramRegisters = paramRegisters
         self.returnType = returnType
         self.effects = effects
-        self.isPure = isPure
         self.annotations = annotations
         self.isSynchronizedMethod = isSynchronizedMethod
         self.isIsolatedObjectMethod = isIsolatedObjectMethod
@@ -328,7 +327,6 @@ public enum LilaBytecodeCompiler {
             paramRegisters: paramRegisters,
             returnType: irFunc.returnType,
             effects: irFunc.effects,
-            isPure: irFunc.isPure,
             annotations: irFunc.annotations,
             isSynchronizedMethod: irFunc.isSynchronizedMethod,
             isIsolatedObjectMethod: irFunc.isIsolatedObjectMethod,

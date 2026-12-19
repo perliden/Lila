@@ -570,7 +570,7 @@ extension LilaTypeChecker {
         receiverPath: AccessPath? = nil,
         receiverProvenance: TwoComponentProvenance = .empty,
         receiverIsExclusive: Bool = false,
-        calleeEffects: LilaEffectSet = .none,
+        calleeEffects: LilaEffectSet = .pure,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> [LilaCallArg] {
@@ -596,7 +596,7 @@ extension LilaTypeChecker {
         receiverPath: AccessPath? = nil,
         receiverProvenance: TwoComponentProvenance = .empty,
         receiverIsExclusive: Bool = false,
-        calleeEffects: LilaEffectSet = .none,
+        calleeEffects: LilaEffectSet = .pure,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> (args: [LilaCallArg], provenances: [TwoComponentProvenance]) {
@@ -617,6 +617,11 @@ extension LilaTypeChecker {
             let targetMode = paramAccessMode(for: param, ctx: ctx)
             if arg.marker == .take {
                 try PureReadConditionValidator.forbidTake(ctx: ctx)
+                if ctx.callable.isPure && LilaTypeChecker.hasExternalMutableProvenance(arg.expr, ctx: ctx) {
+                    throw LilaCompileError.pureViolation(
+                        reason: "pure function cannot transfer external 'single' pointer via 'take' argument for parameter '\(param.name)'"
+                    )
+                }
             }
             if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView {
                 try PureReadConditionValidator.forbidMutArgument(paramName: param.name, ctx: ctx)
@@ -701,8 +706,8 @@ extension LilaTypeChecker {
             }
             ctx.program.strictness.consumeResultValueIfVariable(arg.expr, env: ctx.program.env)
             let isStatefulSingleClosureBorrow: Bool = {
-                guard case .pointer(let pk, .function(_, _, _, let isPure)) = valType,
-                      pk.isSingle, !isPure else {
+                guard case .pointer(let pk, .function(_, _, let effects)) = valType,
+                      pk.isSingle, !effects.isPure else {
                     return false
                 }
                 return true

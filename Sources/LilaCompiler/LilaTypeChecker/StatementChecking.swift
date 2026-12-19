@@ -469,8 +469,7 @@ extension LilaTypeChecker {
                 }
                 ctx.callable.isInComptimeContext = true
                 ctx.callable.isInComptimeBlockOrExpr = true
-                ctx.callable.allowedEffects = .none
-                ctx.callable.isPure = false
+                ctx.callable.allowedEffects = .contained
                 return try checkStatementList(body, ctx: &ctx)
             }
             return .comptimeBlock(loweredBody)
@@ -1259,7 +1258,6 @@ extension LilaTypeChecker {
             ctx.callable.key = deinitKey
             ctx.callable.syncObjectName = nil
             ctx.callable.isInsideSyncContext = false
-            ctx.program.env.syncCallGraph.setDisplayName("\(name).deinit", for: deinitKey)
             ctx.callable.returnType = .void
             ctx.callable.objectType = nil
             ctx.callable.selfType = .custom(name)
@@ -1267,7 +1265,6 @@ extension LilaTypeChecker {
             ctx.callable.enclosingLocalSelfContext = false
             ctx.callable.isInStructDeinit = true
             ctx.callable.allowedEffects = .all
-            ctx.callable.isPure = false
             ctx.callable.isInComptimeContext = false
             configureStructDeinitIsolatedLinkContext(
                 isIsolatedWhere: def.isIsolatedWhereType || (ctx.whereCheckContext?.isInsideIsolatedObject ?? false),
@@ -1324,13 +1321,10 @@ extension LilaTypeChecker {
             let fnKey = "func:\(sig.callGraphID)"
             ctx.callable.key = fnKey
             if ctx.callable.isInsideSyncContext {
-                ctx.program.env.syncCallGraph.registerSyncContextNode(fnKey, displayName: sig.canonicalName)
                 ctx.callable.syncObjectName = nil
-            } else {
-                ctx.program.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
             }
             let isTopLevelMain = (name == "main" && scopeIdx == 0)
-            let defaultEffects: LilaEffectSet = isTopLevelMain ? .all : .outside
+            let defaultEffects: LilaEffectSet = isTopLevelMain ? .all : .unannotatedDefault
             let hadLocalSelf = (ctx.callable.selfMode == .initializing || ctx.callable.selfMode == .deinitializing || ctx.callable.enclosingLocalSelfContext)
             ctx.callable.returnType = sig.returnType
             if ctx.whereCaptureGuard == nil {
@@ -1345,13 +1339,13 @@ extension LilaTypeChecker {
             ctx.lastExprProvenance = .empty
             ctx.callable.isInComptimeContext = isComptime
             ctx.callable.isInComptimeBlockOrExpr = false
-            ctx.callable.allowedEffects = isComptime ? .none : sig.annotations.effectiveEffects(default: defaultEffects)
-            ctx.callable.isPure = sig.annotations.isPure
-            ctx.callable.usedEffects = .none
+            ctx.callable.allowedEffects = isComptime
+                ? sig.annotations.effectiveEffects(default: .contained)
+                : sig.annotations.effectiveEffects(default: defaultEffects)
+            try validatePureSignature(params: sig.params, context: sig.canonicalName, isPure: ctx.callable.isPure)
+            ctx.callable.usedEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = false
-            ctx.callable.violatesPurity = sig.params.contains {
-                $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-            }
+            ctx.callable.violatesPurity = paramsHavePurityViolation(sig.params)
             let isWhereHelper = (ctx.whereCheckContext != nil)
             if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                 ctx.callable.isInsideStdlib = true
@@ -1626,9 +1620,8 @@ extension LilaTypeChecker {
             }
             throw LilaCompileError.pointerError("'take' cannot extract from 'self'")
         }
-        ctx.callable.violatesPurity = true
-        if ctx.callable.isPure {
-            throw LilaCompileError.pureViolation(reason: "pure function cannot extract via destructive 'take'")
+        if ctx.callable.isPure && hasExternalMutableProvenance(targetExpr, ctx: ctx) {
+            throw LilaCompileError.pureViolation(reason: "pure function cannot extract external state via destructive 'take'")
         }
 
         ctx.lastExprProvenance = .empty
@@ -1953,6 +1946,8 @@ extension LilaTypeChecker {
         let valDerivedThroughLink = bindingInit.derivedThroughLink
         if scopeIdx == 0 {
             recordVariableEscape(valueExpr, type: finalType, context: "global variable '\(name)'", ctx: &ctx)
+        } else {
+            try checkLocalValuePureDeinit(finalType, context: "local variable '\(name)'", ctx: ctx)
         }
 
         let storedInvOrigin: InvocationOrigin? = isInvocationType(finalType)

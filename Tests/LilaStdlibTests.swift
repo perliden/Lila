@@ -573,7 +573,7 @@ final class LilaStdlibTests: XCTestCase {
             return copy
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Bag {
             public var items: Array<Int>
             public fn init(items: Array<Int>) {

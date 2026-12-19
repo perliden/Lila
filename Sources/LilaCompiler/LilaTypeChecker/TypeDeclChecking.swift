@@ -18,7 +18,7 @@ extension LilaTypeChecker {
         guard let def = ctx.program.env.scopes[scopeIdx].unions[name] else {
             throw LilaCompileError.undefinedType(name)
         }
-        let unionDefault = annotations.effectiveEffects(default: LilaEffectSet.outside)
+        let unionDefault = annotations.effectiveEffects(default: .unannotatedDefault)
         let unionIsPure = annotations.isPure
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
@@ -44,7 +44,7 @@ extension LilaTypeChecker {
                 level: ctx.callable.strictness,
                 suppress: ctx.callable.isCheckingMonomorphizedCopy
             )
-            var combinedUsedEffects: LilaEffectSet = .none
+            var combinedUsedEffects: LilaEffectSet = .pure
             var combinedViolatesPurity = false
             var combinedInvokedEffectAgnosticRequirement = false
 
@@ -133,7 +133,7 @@ extension LilaTypeChecker {
         guard let def = ctx.program.env.scopes[scopeIdx].objects[name] else {
             throw LilaCompileError.undefinedType(name)
         }
-        let objDefault = annotations.effectiveEffects(default: isSynchronized ? LilaEffectSet.none : LilaEffectSet.outside)
+        let objDefault = annotations.effectiveEffects(default: isSynchronized ? .contained : .unannotatedDefault)
         let objIsPure = annotations.isPure
         return try ctx.withSavedState { ctx -> LilaStmt? in
             ctx.resetStatementWhereState()
@@ -167,7 +167,6 @@ extension LilaTypeChecker {
                 ctx.whereCheckContext = WhereCheckContext(
                     enclosingDisplayName: name,
                     enclosingAllowedEffects: objDefault,
-                    enclosingIsPure: objIsPure,
                     isInsideIsolatedObject: def.isIsolated
                 )
                 ctx.whereCaptureGuard = WhereCaptureGuard(
@@ -206,7 +205,7 @@ extension LilaTypeChecker {
                 level: ctx.callable.strictness,
                 suppress: ctx.callable.isCheckingMonomorphizedCopy
             )
-            var combinedUsedEffects: LilaEffectSet = .none
+            var combinedUsedEffects: LilaEffectSet = .pure
             var combinedViolatesPurity = false
             var combinedInvokedEffectAgnosticRequirement = false
 
@@ -336,7 +335,7 @@ extension LilaTypeChecker {
             level: ctx.callable.strictness,
             suppress: ctx.callable.isCheckingMonomorphizedCopy
         )
-        ctx.program.strictness.checkBroadOutsideWarning(
+        ctx.program.strictness.checkBroadUmbrellaWarning(
             name: displayName,
             annotations: annotations,
             usedEffects: ctx.callable.usedEffects,
@@ -369,7 +368,7 @@ extension LilaTypeChecker {
                 suppressBroadWarning: suppressBroadWarning
             )
         } else {
-            ctx.program.strictness.checkBroadOutsideWarning(
+            ctx.program.strictness.checkBroadUmbrellaWarning(
                 name: name,
                 annotations: annotations,
                 usedEffects: usedEffects,
@@ -399,7 +398,6 @@ extension LilaTypeChecker {
         ctx.callable.key = methodKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
-        ctx.program.env.syncCallGraph.setDisplayName(displayName, for: methodKey)
         ctx.callable.returnType = methodDef.returnType
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
@@ -421,14 +419,12 @@ extension LilaTypeChecker {
         )
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
-        ctx.callable.isPure = methodDef.annotations.isPure || typeIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
+        try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure)
         ctx.callable.methodMutatedSelf = false
-        ctx.callable.usedEffects = .none
+        ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = methodDef.params.contains {
-            $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-        }
+        ctx.callable.violatesPurity = paramsHavePurityViolation(methodDef.params)
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -477,7 +473,6 @@ extension LilaTypeChecker {
         ctx.callable.key = opKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
-        ctx.program.env.syncCallGraph.setDisplayName(displayName, for: opKey)
         ctx.callable.returnType = opDef.returnType
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
@@ -491,13 +486,11 @@ extension LilaTypeChecker {
         ctx.callable.lifetime = nil
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
-        ctx.callable.isPure = opDef.annotations.isPure || typeIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: defaultEffects)
-        ctx.callable.usedEffects = .none
+        ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
+        try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure)
+        ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = opDef.params.contains {
-            $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-        }
+        ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params)
         let (loweredBody, _) = try checkCallableBody(
             body: opDef.body,
             whereDecls: opDef.whereDecls,
@@ -532,11 +525,6 @@ extension LilaTypeChecker {
                 ctx.callable.key = fieldInitKey
                 ctx.callable.isInsideSyncContext = def.isSynchronized
                 ctx.callable.syncObjectName = nil
-                if def.isSynchronized {
-                    ctx.program.env.syncCallGraph.registerSyncContextNode(fieldInitKey, displayName: "\(name).\(field.name)")
-                } else {
-                    ctx.program.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fieldInitKey)
-                }
                 ctx.callable.objectType = nil
                 ctx.callable.selfType = nil
                 ctx.callable.selfMode = def.isIsolated ? .initializing : nil
@@ -547,8 +535,7 @@ extension LilaTypeChecker {
                 ctx.flow.initState = nil
                 ctx.flow.activeLoopInitCheck = nil
                 ctx.callable.isInStructDeinit = false
-                ctx.callable.allowedEffects = .none
-                ctx.callable.isPure = !def.isSynchronized
+                ctx.callable.allowedEffects = def.isSynchronized ? .contained : .pure
                 let expectedDefaultType = field.type.pointeeType ?? field.type
                 let (checkedDefault, defaultType, defaultIsolation) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
                 if let origin = defaultIsolation {
@@ -596,11 +583,6 @@ extension LilaTypeChecker {
         ctx.callable.key = initKey
         ctx.callable.isInsideSyncContext = def.isSynchronized
         ctx.callable.syncObjectName = def.isSynchronized ? name : nil
-        if def.isSynchronized {
-            ctx.program.env.syncCallGraph.registerSyncContextNode(initKey, displayName: displayName)
-        } else {
-            ctx.program.env.syncCallGraph.setDisplayName(displayName, for: initKey)
-        }
         ctx.callable.returnType = .void
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
@@ -614,13 +596,11 @@ extension LilaTypeChecker {
         ctx.callable.lifetime = nil
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
-        ctx.callable.isPure = initDef.annotations.isPure || typeIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : initDef.annotations.effectiveEffects(default: defaultEffects)
-        ctx.callable.usedEffects = .none
+        ctx.callable.allowedEffects = typeIsPure ? .pure : initDef.annotations.effectiveEffects(default: defaultEffects)
+        try validatePureSignature(params: initDef.params, context: displayName, isPure: ctx.callable.isPure)
+        ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = initDef.params.contains {
-            $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-        }
+        ctx.callable.violatesPurity = paramsHavePurityViolation(initDef.params)
         let defaultInitFields = Set(def.fields.filter { $0.defaultValue != nil }.map(\.name))
         let initStateVal = InitDefiniteState(
             objectName: name,
@@ -676,7 +656,6 @@ extension LilaTypeChecker {
         ctx.callable.key = deinitKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
-        ctx.program.env.syncCallGraph.setDisplayName(displayName, for: deinitKey)
         ctx.callable.returnType = .void
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
@@ -690,9 +669,8 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.callable.enclosingLocalSelfContext = false
         ctx.callable.isInComptimeBlockOrExpr = false
-        ctx.callable.isPure = deinitDef.annotations.isPure || typeIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : deinitDef.annotations.effectiveEffects(default: defaultEffects)
-        ctx.callable.usedEffects = .none
+        ctx.callable.allowedEffects = typeIsPure ? .pure : deinitDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
         ctx.callable.violatesPurity = true
         let (loweredDeinitBody, _) = try checkCallableBody(
@@ -735,11 +713,6 @@ extension LilaTypeChecker {
         ctx.callable.key = methodKey
         ctx.callable.isInsideSyncContext = def.isSynchronized
         ctx.callable.syncObjectName = def.isSynchronized ? name : nil
-        if def.isSynchronized {
-            ctx.program.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: displayName)
-        } else {
-            ctx.program.env.syncCallGraph.setDisplayName(displayName, for: methodKey)
-        }
         ctx.callable.returnType = methodDef.returnType
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
@@ -761,14 +734,12 @@ extension LilaTypeChecker {
         )
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
-        ctx.callable.isPure = methodDef.annotations.isPure || typeIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : methodDef.annotations.effectiveEffects(default: defaultEffects)
+        ctx.callable.allowedEffects = typeIsPure ? .pure : methodDef.annotations.effectiveEffects(default: defaultEffects)
+        try validatePureSignature(params: methodDef.params, context: displayName, isPure: ctx.callable.isPure)
         ctx.callable.methodMutatedSelf = false
-        ctx.callable.usedEffects = .none
+        ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = methodDef.isMutating || methodDef.params.contains {
-            $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-        }
+        ctx.callable.violatesPurity = methodDef.isMutating || paramsHavePurityViolation(methodDef.params)
         let (loweredBody, _) = try checkCallableBody(
             body: methodDef.body,
             whereDecls: methodDef.whereDecls,
@@ -834,7 +805,6 @@ extension LilaTypeChecker {
         ctx.callable.key = opKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
-        ctx.program.env.syncCallGraph.setDisplayName(displayName, for: opKey)
         ctx.callable.returnType = opDef.returnType
         ctx.callable.objectType = name
         ctx.callable.selfType = selfType
@@ -848,13 +818,11 @@ extension LilaTypeChecker {
         ctx.callable.lifetime = nil
         ctx.callable.isInStructDeinit = false
         ctx.callable.isInComptimeBlockOrExpr = false
-        ctx.callable.isPure = opDef.annotations.isPure || typeIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDef.annotations.effectiveEffects(default: defaultEffects)
-        ctx.callable.usedEffects = .none
+        ctx.callable.allowedEffects = typeIsPure ? .pure : opDef.annotations.effectiveEffects(default: defaultEffects)
+        try validatePureSignature(params: opDef.params, context: displayName, isPure: ctx.callable.isPure)
+        ctx.callable.usedEffects = .pure
         ctx.callable.invokedEffectAgnosticRequirement = false
-        ctx.callable.violatesPurity = opDef.params.contains {
-            $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-        }
+        ctx.callable.violatesPurity = paramsHavePurityViolation(opDef.params)
         let (loweredBody, _) = try checkCallableBody(
             body: opDef.body,
             whereDecls: opDef.whereDecls,

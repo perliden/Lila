@@ -217,19 +217,19 @@ final class LilaPhase4ArchitectureTests: XCTestCase {
 
     func testCheckedExprTypeTableCoversProgramAndSupportsIndirectCallValue() async throws {
         let source = """
-        @pure fn add(a: Int, b: Int) -> Int {
+        @sideEffects(Pure) fn add(a: Int, b: Int) -> Int {
             return a + b
         }
 
-        @pure fn getOp() -> @pure (Int, Int) -> Int {
+        @sideEffects(Pure) fn getOp() -> @sideEffects(Pure) (Int, Int) -> Int {
             return add
         }
 
         object Handler {
-            public let callback: @pure (Int) -> Int
+            public let callback: @sideEffects(Pure) (Int) -> Int
         }
 
-        @pure fn inc(x: Int) -> Int {
+        @sideEffects(Pure) fn inc(x: Int) -> Int {
             return x + 1
         }
 
@@ -267,8 +267,8 @@ final class LilaPhase4ArchitectureTests: XCTestCase {
         try visitor.walk(checked.lowered.statements)
         XCTAssertTrue(visitor.missingIDs.isEmpty, "Missing exprTypes entries: \(visitor.missingIDs)")
         XCTAssertEqual(visitor.callValueCalleeTypes.count, 2)
-        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(params: [.int64, .int64], returnType: .int64, effects: .none, isPure: true)))
-        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(params: [.int64], returnType: .int64, effects: .none, isPure: true)))
+        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(params: [.int64, .int64], returnType: .int64, effects: .pure)))
+        XCTAssertTrue(visitor.callValueCalleeTypes.contains(.function(params: [.int64], returnType: .int64, effects: .pure)))
 
         let ir = try LilaIRLowerer.lowerProgram(checked.lowered)
         XCTAssertNoThrow(try IRVerifier.verify(ir))
@@ -372,7 +372,7 @@ final class LilaPhase4ArchitectureTests: XCTestCase {
                 sum := sum + i
             }
             let offset := 5
-            let adder := @pure fn [offset] (x: Int) -> Int = x + offset
+            let adder := @sideEffects(Pure) fn [offset] (x: Int) -> Int = x + offset
             println(adder(sum))
         }
         """

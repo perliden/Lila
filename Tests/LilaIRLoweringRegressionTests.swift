@@ -207,7 +207,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
 
     func testCrossKindShadowingResolvesInnerNestedFunctionBeforeOuterVariable() async throws {
         let gen = ExprFactory()
-        let fnType = LilaType.function(params: [], returnType: .int64, effects: .none, isPure: true)
+        let fnType = LilaType.function(params: [], returnType: .int64, effects: .pure)
         let nestedFoo = LoweredStmt.funcDecl(
             visibility: .private,
             annotations: .empty,
@@ -250,7 +250,7 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
 
     func testCrossKindShadowingResolvesInnerVariableBeforeOuterNestedFunction() async throws {
         let gen = ExprFactory()
-        let fnType = LilaType.function(params: [], returnType: .int64, effects: .none, isPure: true)
+        let fnType = LilaType.function(params: [], returnType: .int64, effects: .pure)
         let nestedFoo = LoweredStmt.funcDecl(
             visibility: .private,
             annotations: .empty,
@@ -1095,8 +1095,8 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
             id: Int
             deinit { println("res") }
         }
-        @pure fn makeRes() -> Res = Res(id: 1)
-        @pure fn boom() -> Res {
+        @sideEffects(Pure) fn makeRes() -> Res = Res(id: 1)
+        @sideEffects(Pure) fn boom() -> Res {
             panic("boom")
             return Res(id: 2)
         }

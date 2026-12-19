@@ -145,7 +145,6 @@ extension LilaTypeChecker {
                 env: env,
                 canonicalAliasTargets: canonicalAliasTargets
             )
-            try verifySynchronizedDeadlockFreedom(env: env)
             if let strictErr = strictness.errors.first {
                 throw strictErr
             }
@@ -164,7 +163,6 @@ extension LilaTypeChecker {
                 canonicalAliasTargets: canonicalAliasTargets
             )
             if checkDeadlocksAndStrictness {
-                try verifySynchronizedDeadlockFreedom(env: env)
                 if let strictErr = strictness.errors.first {
                     throw strictErr
                 }

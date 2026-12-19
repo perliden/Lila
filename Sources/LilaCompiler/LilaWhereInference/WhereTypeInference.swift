@@ -57,7 +57,6 @@ extension LilaTypeChecker {
         let activeLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)?
         let returnType: LilaType?
         let allowedEffects: LilaEffectSet
-        let isPure: Bool
         let usedEffects: LilaEffectSet
         let violatesPurity: Bool
         let paramNames: Set<String>
@@ -77,7 +76,6 @@ extension LilaTypeChecker {
             self.activeLoopInitCheck = ctx.flow.activeLoopInitCheck
             self.returnType = ctx.callable.returnType
             self.allowedEffects = ctx.callable.allowedEffects
-            self.isPure = ctx.callable.isPure
             self.usedEffects = ctx.callable.usedEffects
             self.violatesPurity = ctx.callable.violatesPurity
             self.paramNames = ctx.callable.paramNames
@@ -109,7 +107,6 @@ extension LilaTypeChecker {
             ctx.flow.activeLoopInitCheck = activeLoopInitCheck
             ctx.callable.returnType = returnType
             ctx.callable.allowedEffects = allowedEffects
-            ctx.callable.isPure = isPure
             ctx.callable.usedEffects = usedEffects
             ctx.callable.violatesPurity = violatesPurity
             ctx.callable.paramNames = paramNames
@@ -133,7 +130,6 @@ extension LilaTypeChecker {
         enclosingParams: [LilaParam],
         enclosingReturnType: LilaType,
         enclosingAllowedEffects: LilaEffectSet,
-        enclosingIsPure: Bool,
         enclosingInitState: InitDefiniteState? = nil,
         enclosingSelfMode: LilaSelfMode? = nil,
         bindComptimeTypeParams: [LilaTypeParam] = [],
@@ -171,7 +167,6 @@ extension LilaTypeChecker {
         ctx.whereCheckContext = WhereCheckContext(
             enclosingDisplayName: enclosingDisplayName,
             enclosingAllowedEffects: enclosingAllowedEffects,
-            enclosingIsPure: enclosingIsPure,
             isInsideIsolatedObject: enclosingIsIsolated
         )
         ctx.whereCaptureGuard = WhereCaptureGuard(
@@ -341,7 +336,6 @@ extension LilaTypeChecker {
                 enclosingParams: params,
                 enclosingReturnType: returnType,
                 enclosingAllowedEffects: ctx.callable.allowedEffects,
-                enclosingIsPure: ctx.callable.isPure,
                 enclosingInitState: initState,
                 enclosingSelfMode: selfMode,
                 bindComptimeTypeParams: bindComptimeTypeParams,
@@ -724,12 +718,11 @@ extension LilaTypeChecker {
             if a == b {
                 return .concrete(a)
             }
-            // Merge compatible function signatures by taking the union of effects and the
-            // intersection of purity (`apure && bpure`), preserving sound effect bounds.
-            if case .function(let ap, let ar, let ae, let apure) = a,
-               case .function(let bp, let br, let be, let bpure) = b,
+            // Merge compatible function signatures by taking the union of effects.
+            if case .function(let ap, let ar, let ae) = a,
+               case .function(let bp, let br, let be) = b,
                ap == bp && ar == br {
-                return .concrete(.function(params: ap, returnType: ar, effects: ae.union(be), isPure: apure && bpure))
+                return .concrete(.function(params: ap, returnType: ar, effects: ae.union(be)))
             }
             throw LilaCompileError.conflictingInferredType(
                 funcName: funcName,
@@ -1676,7 +1669,7 @@ extension LilaTypeChecker {
 
         case .functionRef(let canon):
             if let fn = ctx.program.env.lookupFunctionByCanonical(canon), fn.typeParams.isEmpty {
-                return .concrete(.function(params: fn.params.map(\.type), returnType: fn.returnType, effects: effectiveEffects(for: fn), isPure: fn.annotations.isPure))
+                return .concrete(.function(params: fn.params.map(\.type), returnType: fn.returnType, effects: effectiveEffects(for: fn)))
             }
             return .unknown
 
@@ -1818,13 +1811,13 @@ extension LilaTypeChecker {
         changed: inout Bool,
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
-        if case .concrete(.pointer(_, .invocation(let retT, _, _))) = expected {
+        if case .concrete(.pointer(_, .invocation(let retT, _))) = expected {
             _ = try inferWalkExpr(inner, expected: .concrete(retT), localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             return expected
         }
         let innerSlot = try inferWalkExpr(inner, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
         if case .concrete(let r) = innerSlot {
-            return .concrete(.pointer(.local(isMutable: false), .invocation(returnType: r, effects: .none, isPure: false)))
+            return .concrete(.pointer(.local(isMutable: false), .invocation(returnType: r, effects: .pure)))
         }
         return .unknown
     }
@@ -1872,7 +1865,7 @@ extension LilaTypeChecker {
             return lSlot
         }
         if var targetEntry = inferredFuncs[name] {
-            if case .concrete(.function(let expParams, let expRet, _, _)) = expected,
+            if case .concrete(.function(let expParams, let expRet, _)) = expected,
                expParams.count == targetEntry.paramSlots.count {
                 for i in expParams.indices {
                     try unifyFunctionParam(fnName: name, paramIndex: i, with: .concrete(expParams[i]), inferredFuncs: &inferredFuncs, changed: &changed)
@@ -1888,13 +1881,15 @@ extension LilaTypeChecker {
                 pTypes.append(concrete)
             }
             guard let rType = targetEntry.returnSlot.concreteType else { return .unknown }
-            let eff = targetEntry.isComptime ? .none : targetEntry.annotations.effectiveEffects(default: .outside)
-            return .concrete(.function(params: pTypes, returnType: rType, effects: eff, isPure: targetEntry.annotations.isPure))
+            let eff = targetEntry.isComptime
+                ? targetEntry.annotations.effectiveEffects(default: .contained)
+                : targetEntry.annotations.effectiveEffects(default: .unannotatedDefault)
+            return .concrete(.function(params: pTypes, returnType: rType, effects: eff))
         }
         if let fn = ctx.program.env.lookupFunctionOrAlias(name), fn.typeParams.isEmpty {
             let pTypes = resolveCandidateParamTypes(params: fn.params, ctx: ctx)
             let rType = resolveKnownType(fn.returnType, ctx: ctx)
-            return .concrete(.function(params: pTypes, returnType: rType, effects: effectiveEffects(for: fn), isPure: fn.annotations.isPure))
+            return .concrete(.function(params: pTypes, returnType: rType, effects: effectiveEffects(for: fn)))
         }
         if let gfa = ctx.program.env.lookupGenericFunctionAlias(name), gfa.aliasTypeParams.isEmpty {
             let map = Dictionary(uniqueKeysWithValues: zip(gfa.targetFunction.typeParams.map(\.name), gfa.targetTypeArgs))
@@ -1905,7 +1900,7 @@ extension LilaTypeChecker {
             if subParams.count == gfa.targetFunction.params.count,
                let subRet = try? substituteType(gfa.targetFunction.returnType, map: map, selfType: nil, ctx: ctx) {
                 let pTypes = resolveCandidateParamTypes(params: subParams, ctx: ctx)
-                return .concrete(.function(params: pTypes, returnType: resolveKnownType(subRet, ctx: ctx), effects: effectiveEffects(for: gfa.targetFunction), isPure: gfa.targetFunction.annotations.isPure))
+                return .concrete(.function(params: pTypes, returnType: resolveKnownType(subRet, ctx: ctx), effects: effectiveEffects(for: gfa.targetFunction)))
             }
         }
         if let binding = ctx.program.env.lookupVariable(name) {
@@ -1931,7 +1926,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> WhereSlotState {
         let calleeSlot = try inferWalkExpr(callee, expected: .unknown, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
-        if case .concrete(.function(let pTypes, let rType, _, _)) = calleeSlot {
+        if case .concrete(.function(let pTypes, let rType, _)) = calleeSlot {
             try inferWalkPositionalArgs(args, paramTypes: pTypes, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             return .concrete(rType)
         }

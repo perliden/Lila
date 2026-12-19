@@ -129,19 +129,17 @@ enum LilaTypeResolver {
         case .associated(let base, let member):
             return .associated(base: try resolve(base, options: childOptions, lookup: &lookup), member: member)
 
-        case .function(let params, let returnType, let effects, let isPure):
+        case .function(let params, let returnType, let effects):
             return .function(
                 params: try params.map { try resolve($0, options: childOptions, lookup: &lookup) },
                 returnType: try resolve(returnType, options: childOptions, lookup: &lookup),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
 
-        case .invocation(let returnType, let effects, let isPure):
+        case .invocation(let returnType, let effects):
             return .invocation(
                 returnType: try resolve(returnType, options: childOptions, lookup: &lookup),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
 
         case .threadHandle(let returnType):

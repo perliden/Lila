@@ -734,7 +734,7 @@ extension LilaTypeChecker {
     static func checkCallArguments(
         _ args: [LilaCallArg],
         params: [LilaParam],
-        calleeEffects: LilaEffectSet = .none,
+        calleeEffects: LilaEffectSet = .pure,
         ctx: inout CheckContext,
         stripMismatchedLabels: Bool = false
     ) throws -> [LilaCallArg] {
@@ -953,26 +953,27 @@ extension LilaTypeChecker {
                 )
             }
             try requirePureCall(calleeIsPure: false, operation: "constructing synchronized object '\(name)'", ctx: &ctx)
-        } else if ctx.callable.activeTypeParams.isEmpty {
-            if objDef.initializer != nil {
-                let initKey = "init:\(objDef.callGraphID)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(name).init", for: initKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: initKey)
-            } else {
-                for field in objDef.fields where field.defaultValue != nil {
-                    let fKey = "fieldInit:\(objDef.callGraphID).\(field.name)"
-                    ctx.program.env.syncCallGraph.setDisplayName("\(name).\(field.name)", for: fKey)
-                    ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: fKey)
-                }
-            }
         }
+        try checkLocalValuePureDeinit(.custom(name), context: "constructed value", ctx: ctx)
         if let initDef = objDef.initializer {
             if initDef.visibility == .private && ctx.callable.objectType != name {
                 throw LilaCompileError.inaccessibleMember(type: name, member: "init")
             }
-            let (initEffects, initPure) = effectiveMemberEffects(initDef.annotations, on: objDef)
-            try requireEffects(initEffects, operation: "initializer of '\(name)'", ctx: &ctx)
-            try requirePureCall(calleeIsPure: initPure, operation: "initializer of '\(name)'", ctx: &ctx)
+            let initEffects = effectiveMemberEffects(initDef.annotations, on: objDef)
+            let allowContainedLocal = ctx.callable.isPure && initEffects == .contained
+            let isUnannotatedDefault = !initDef.annotations.hasExplicitEffectAnnotation
+                && !objDef.annotations.hasExplicitEffectAnnotation
+                && !objDef.isSynchronized
+            try requireEffects(
+                initEffects,
+                operation: "initializer of '\(name)'",
+                isUnannotatedCalleeDefault: isUnannotatedDefault,
+                allowContainedLocalCallInPure: allowContainedLocal,
+                ctx: &ctx
+            )
+            if !allowContainedLocal {
+                try requirePureCall(calleeIsPure: initEffects.isPure, operation: "initializer of '\(name)'", ctx: &ctx)
+            }
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(
                 args,
                 params: initDef.params,
@@ -981,6 +982,16 @@ extension LilaTypeChecker {
                 calleeEffects: initEffects,
                 ctx: &ctx
             )
+            if allowContainedLocal && !isContainedDirectCallLocalSafe(
+                params: initDef.params,
+                args: args,
+                argProvenances: argProvenances,
+                ctx: ctx
+            ) {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot call '@sideEffects(Contained)' initializer of '\(name)' on external mutable state"
+                )
+            }
             let objHasLocalFields = objDef.isLocal
                 || objDef.fields.contains(where: { containsLocalType($0.type, ctx: ctx) })
                 || initDef.params.contains(where: { containsLocalType($0.type, ctx: ctx) })

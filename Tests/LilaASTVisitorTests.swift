@@ -159,8 +159,7 @@ final class LilaASTVisitorTests: XCTestCase {
         let fnType = LilaType.function(
             params: [.int64, .generic(name: "Box", args: [.custom("T")])],
             returnType: .pointer(.local(isMutable: false), .custom("U")),
-            effects: .none,
-            isPure: true
+            effects: .pure
         )
 
         var directChildren: [LilaType] = []
@@ -183,8 +182,7 @@ final class LilaASTVisitorTests: XCTestCase {
             .function(
                 params: [.bool, .generic(name: "Box", args: [.custom("T")])],
                 returnType: .pointer(.local(isMutable: false), .custom("U")),
-                effects: .none,
-                isPure: true
+                effects: .pure
             )
         )
     }

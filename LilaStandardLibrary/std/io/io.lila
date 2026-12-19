@@ -1,33 +1,33 @@
 module std.io
 
 /// Writes the formatted text representation of `value` to standard output without a trailing newline.
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn print<local? T>(value: T) -> Void {
     __ioWrite(__formatValue<T>(value))
 }
 
 /// Writes the formatted text representation of `value` to standard output followed by a newline.
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn println<local? T>(value: T) -> Void {
     __ioWriteLine(__formatValue<T>(value))
 }
 
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn write<local? T>(value: T) -> Void {
     __ioWrite(__formatValue<T>(value))
 }
 
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn writeLine<local? T>(value: T) -> Void {
     __ioWriteLine(__formatValue<T>(value))
 }
 
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn eprint<local? T>(value: T) -> Void {
     __ioWriteErr(__formatValue<T>(value))
 }
 
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn eprintln<local? T>(value: T) -> Void {
     __ioWriteErrLine(__formatValue<T>(value))
 }
@@ -41,7 +41,7 @@ public fn readLine() -> Optional<String> {
     return None
 }
 
-@sideEffects(IO.Console, Blocking)
+@sideEffects(IO.Console)
 public fn flush() -> Void {
     __ioFlush()
 }

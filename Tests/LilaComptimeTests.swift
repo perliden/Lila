@@ -86,7 +86,7 @@ final class LilaComptimeTests: XCTestCase {
             public let v: Int
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn pureHelper(x: Int) -> Int {
             return x * x
         }
@@ -246,7 +246,7 @@ final class LilaComptimeTests: XCTestCase {
 
     func testFunctionAnnotationAndEffectReflection() async throws {
         let source = """
-        @pure
+        @sideEffects(Pure)
         fn calc(a: Int, label: String) -> Bool {
             return a > 0
         }
@@ -272,7 +272,7 @@ final class LilaComptimeTests: XCTestCase {
             if reflect.returnType(calc).name() != "Bool" {
                 compileError("returnType mismatch")
             }
-            if not reflect.isPure(calc) or not reflect.hasAnnotation(calc, "pure") {
+            if not reflect.isPure(calc) or not reflect.hasAnnotation(calc, "sideEffects") {
                 compileError("calc purity annotation failed")
             }
             let calcEff := reflect.sideEffects(calc)

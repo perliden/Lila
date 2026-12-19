@@ -56,7 +56,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
             .custom("PlainObj"),
             .custom("SyncObj"),
             .custom("OwnedUnion"),
-            .invocation(returnType: .void, effects: .none, isPure: true),
+            .invocation(returnType: .void, effects: .pure),
             .threadHandle(returnType: .void),
         ]
 
@@ -143,7 +143,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
             public fn get() -> Int = self.count
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SyncBox {
             isolated var total: Int := 10
             public mutating fn add(x: Int) -> Int {
@@ -424,7 +424,7 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
             ]
         )
         root.objects["SecretBox"] = CheckedObjectDef(
-            annotations: LilaAnnotations(sideEffects: LilaEffectSet(effects: [.io]), isPure: false),
+            annotations: LilaAnnotations(sideEffects: LilaEffectSet(effects: [.io])),
             isLocal: true,
             name: "SecretBox",
             fields: [LilaObjectField(visibility: .private, isMutable: true, name: "secret", type: .string)],

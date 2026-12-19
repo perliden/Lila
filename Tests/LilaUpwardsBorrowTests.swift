@@ -81,7 +81,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         try await runAndAssert("""
         fn main() {
             var nums: Array<Int> := [10, 20, 30, 40, 50]
-            let total := nums.withSlice(1, 4, @pure fn (win) -> Int {
+            let total := nums.withSlice(1, 4, @sideEffects(Pure) fn (win) -> Int {
                 var s := 0
                 let sub := win.slice(1, 3)
                 var i := 0
@@ -113,7 +113,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
             println(nums[4])
 
             var fixed: FixedArray<Int, 4> := [1, 2, 3, 4]
-            let fSum := fixed.withSlice(1, 3, @pure fn (win) -> Int = win[0] + win[1])
+            let fSum := fixed.withSlice(1, 3, @sideEffects(Pure) fn (win) -> Int = win[0] + win[1])
             println(fSum)
             let _: Int := fixed.withMutSlice(0, 2, fn (var win) -> Int {
                 win[0] := 99
@@ -129,7 +129,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         await assertPointerError("""
         fn main() {
             let nums: Array<Int> := [1, 2, 3]
-            let bad := nums.withSlice(0, 2, @pure fn (win) = win)
+            let bad := nums.withSlice(0, 2, @sideEffects(Pure) fn (win) = win)
             println(bad.count())
         }
         """)
@@ -146,9 +146,9 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         await assertCompileError("""
         fn main() {
             let nums: Array<Int> := [1, 2, 3]
-            var escaped := @pure fn () -> Int = 0
+            var escaped := @sideEffects(Pure) fn () -> Int = 0
             let _ := nums.withSlice(0, 2, fn (win) -> Int {
-                let f := @pure fn [win] () -> Int = win.count()
+                let f := @sideEffects(Pure) fn [win] () -> Int = win.count()
                 escaped := f
                 return 0
             })
@@ -161,7 +161,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         fn main() {
             var nums: Array<Int> := [1, 2, 3]
             var ms := nums.asMutSlice()
-            let _ := nums.withSlice(0, 2, @pure fn (win) -> Int = win.count())
+            let _ := nums.withSlice(0, 2, @sideEffects(Pure) fn (win) -> Int = win.count())
             ms[0] := 1
         }
         """)
@@ -633,7 +633,7 @@ final class LilaUpwardsBorrowTests: XCTestCase {
         fn main() {
             let nums: Array<Int> := [1, 2, 3]
             let s := nums.asSlice()
-            let f := @pure fn [s] () -> Int = s.count()
+            let f := @sideEffects(Pure) fn [s] () -> Int = s.count()
             println(f())
         }
         """)

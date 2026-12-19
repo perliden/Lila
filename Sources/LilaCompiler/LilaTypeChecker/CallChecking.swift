@@ -116,8 +116,7 @@ extension LilaTypeChecker {
             let fnType = LilaType.function(
                 params: sig.params.map(\.type),
                 returnType: sig.returnType,
-                effects: fnEff,
-                isPure: sig.annotations.isPure
+                effects: fnEff
             )
             return (sig.canonicalName, fnType)
         }
@@ -150,8 +149,7 @@ extension LilaTypeChecker {
         let fnType = LilaType.function(
             params: subParams.map(\.type),
             returnType: subRet,
-            effects: fnEff,
-            isPure: sig.annotations.isPure
+            effects: fnEff
         )
         return (monoName, fnType)
     }
@@ -267,17 +265,12 @@ extension LilaTypeChecker {
                 ctx: &ctx
             )
             let fnSigType = calleeType.pointeeType ?? calleeType
-            guard case .function(let paramTypes, let returnType, let effects, let isPure) = fnSigType else {
+            guard case .function(let paramTypes, let returnType, let effects) = fnSigType else {
                 throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
             }
+            // Indirect function-value invocation remains strict in Pure (future: investigate relaxing).
             try requireEffects(effects, operation: "calling function value", ctx: &ctx)
-            try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: &ctx)
-            if !isPure {
-                ctx.program.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.callable.key,
-                    reason: "invokes non-@pure function value of type '\(calleeType.descriptionName)'"
-                )
-            }
+            try requirePureCall(calleeIsPure: effects.isPure, operation: "function value", ctx: &ctx)
             if let label = args.first(where: { $0.label != nil })?.label {
                 throw LilaCompileError.typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: label)
             }
@@ -343,13 +336,6 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func recordThreadOperationViolation(_ name: String, ctx: CheckContext) {
-        ctx.program.env.syncCallGraph.recordDirectViolation(
-            from: ctx.callable.key,
-            reason: "calls thread operation '\(name)'"
-        )
-    }
-
     private static func checkInvocationThreadIntrinsicCall(
         name: String,
         explicitTypeArgs: [LilaType]?,
@@ -359,6 +345,8 @@ extension LilaTypeChecker {
     ) throws -> (LilaExpr, LilaType) {
         if name == "__spawnUnchecked" {
             try requireStdThreadsModuleIntrinsic(name, ctx: ctx)
+            try requireEffects(LilaEffectSet(effects: [.threads]), operation: "calling '__spawnUnchecked'", ctx: &ctx)
+            try requirePureCall(calleeIsPure: false, operation: "__spawnUnchecked", ctx: &ctx)
         }
         guard args.count == 1 else {
             throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
@@ -370,32 +358,25 @@ extension LilaTypeChecker {
             throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 1, actual: ta.count)
         }
         let expectedInvHint: LilaType? = explicitTypeArgs.map {
-            .invocation(returnType: $0[0], effects: .all, isPure: false)
+            .invocation(returnType: $0[0], effects: .all)
         } ?? expectedType.map {
-            .invocation(returnType: $0, effects: .all, isPure: false)
+            .invocation(returnType: $0, effects: .all)
         }
         let (checkedArg, argType, argIso) = try checkExprFull(args[0].expr, expectedType: expectedInvHint, ctx: &ctx)
-        guard case .pointer(_, .invocation(let invRet, let invEff, let invPure)) = argType else {
+        guard case .pointer(_, .invocation(let invRet, let invEff)) = argType else {
             throw LilaCompileError.typeMismatch(expected: "single ptr Invocation<R>", actual: argType.descriptionName)
         }
         if let ta = explicitTypeArgs, ta[0] != invRet {
             throw LilaCompileError.typeMismatch(expected: ta[0].descriptionName, actual: invRet.descriptionName)
         }
         if name == "execute" {
+            // Indirect invocation execution remains strict in Pure (future: investigate relaxing).
             try requireEffects(invEff, operation: "executing invocation", ctx: &ctx)
-            try requirePureCall(calleeIsPure: invPure, operation: "invocation", ctx: &ctx)
-            if !invPure {
-                ctx.program.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.callable.key,
-                    reason: "executes non-@pure invocation of type '\(argType.descriptionName)'"
-                )
-            }
-        } else {
-            recordThreadOperationViolation(name, ctx: ctx)
+            try requirePureCall(calleeIsPure: invEff.isPure, operation: "invocation", ctx: &ctx)
         }
         let expectedParam = LilaParam(
             name: "function",
-            type: .pointer(.single(isMutable: false), .invocation(returnType: invRet, effects: invEff, isPure: invPure)),
+            type: .pointer(.single(isMutable: false), .invocation(returnType: invRet, effects: invEff)),
             isTake: true
         )
         let loweredArgs = try checkPointerAwareCallArguments(
@@ -425,7 +406,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType) {
         try requireStdThreadsModuleIntrinsic(name, ctx: ctx)
-        try requireEffects(.blocking, operation: "calling '__joinThread'", ctx: &ctx)
+        try requireEffects(LilaEffectSet(effects: [.threads, .blocking]), operation: "calling '__joinThread'", ctx: &ctx)
         try requirePureCall(calleeIsPure: false, operation: "__joinThread", ctx: &ctx)
         guard args.count == 1 else {
             throw LilaCompileError.argumentCountMismatch(expected: 1, actual: args.count)
@@ -627,10 +608,10 @@ extension LilaTypeChecker {
         let returnType: LilaType
         let effects: LilaEffectSet
 
-        init(_ params: [LilaType], _ returnType: LilaType, _ effects: LilaEffectSet = .none) {
+        init(_ params: [LilaType], _ returnType: LilaType, _ effects: LilaEffectSet = .pure) {
             self.params = params
             self.returnType = returnType
-            self.effects = effects
+            self.effects = LilaEffectSet.normalizedAmbient(effects)
         }
     }
 
@@ -689,25 +670,25 @@ extension LilaTypeChecker {
         "__rngMix": StdlibIntrinsicSig([.uint64], .uint64),
         "__rngToUnitFloat": StdlibIntrinsicSig([.uint64], .float64),
 
-        // Console I/O intrinsics
-        "__ioWrite": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
-        "__ioWriteLine": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
-        "__ioWriteErr": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
-        "__ioWriteErrLine": StdlibIntrinsicSig([.string], .void, [.ioConsole, .blocking]),
+        // Console I/O intrinsics (writes are non-blocking; readLine blocks)
+        "__ioWrite": StdlibIntrinsicSig([.string], .void, .ioConsole),
+        "__ioWriteLine": StdlibIntrinsicSig([.string], .void, .ioConsole),
+        "__ioWriteErr": StdlibIntrinsicSig([.string], .void, .ioConsole),
+        "__ioWriteErrLine": StdlibIntrinsicSig([.string], .void, .ioConsole),
         "__ioReadLine": StdlibIntrinsicSig([], .buffer(.string), [.ioConsole, .blocking]),
-        "__ioFlush": StdlibIntrinsicSig([], .void, [.ioConsole, .blocking]),
+        "__ioFlush": StdlibIntrinsicSig([], .void, .ioConsole),
 
-        // File system intrinsics
-        "__fsReadText": StdlibIntrinsicSig([.string], .buffer(.string), .ioFileSystem),
-        "__fsWriteText": StdlibIntrinsicSig([.string, .string], .buffer(.string), .ioFileSystem),
-        "__fsAppendText": StdlibIntrinsicSig([.string, .string], .buffer(.string), .ioFileSystem),
-        "__fsExists": StdlibIntrinsicSig([.string], .bool, .ioFileSystem),
-        "__fsIsFile": StdlibIntrinsicSig([.string], .bool, .ioFileSystem),
-        "__fsIsDir": StdlibIntrinsicSig([.string], .bool, .ioFileSystem),
-        "__fsRemoveFile": StdlibIntrinsicSig([.string], .buffer(.string), .ioFileSystem),
-        "__fsRemoveDir": StdlibIntrinsicSig([.string], .buffer(.string), .ioFileSystem),
-        "__fsCreateDirAll": StdlibIntrinsicSig([.string], .buffer(.string), .ioFileSystem),
-        "__fsListDir": StdlibIntrinsicSig([.string], .buffer(.string), .ioFileSystem),
+        // File system intrinsics (blocking)
+        "__fsReadText": StdlibIntrinsicSig([.string], .buffer(.string), [.ioFileSystem, .blocking]),
+        "__fsWriteText": StdlibIntrinsicSig([.string, .string], .buffer(.string), [.ioFileSystem, .blocking]),
+        "__fsAppendText": StdlibIntrinsicSig([.string, .string], .buffer(.string), [.ioFileSystem, .blocking]),
+        "__fsExists": StdlibIntrinsicSig([.string], .bool, [.ioFileSystem, .blocking]),
+        "__fsIsFile": StdlibIntrinsicSig([.string], .bool, [.ioFileSystem, .blocking]),
+        "__fsIsDir": StdlibIntrinsicSig([.string], .bool, [.ioFileSystem, .blocking]),
+        "__fsRemoveFile": StdlibIntrinsicSig([.string], .buffer(.string), [.ioFileSystem, .blocking]),
+        "__fsRemoveDir": StdlibIntrinsicSig([.string], .buffer(.string), [.ioFileSystem, .blocking]),
+        "__fsCreateDirAll": StdlibIntrinsicSig([.string], .buffer(.string), [.ioFileSystem, .blocking]),
+        "__fsListDir": StdlibIntrinsicSig([.string], .buffer(.string), [.ioFileSystem, .blocking]),
 
         // Environment intrinsics
         "__envGet": StdlibIntrinsicSig([.string], .buffer(.string), .environment),
@@ -926,11 +907,12 @@ extension LilaTypeChecker {
             if let ta = explicitTypeArgs, !ta.isEmpty {
                 throw LilaCompileError.genericArgumentCountMismatch(name: name, expected: 0, actual: ta.count)
             }
-            if !sig.effects.isEmpty {
+            if !sig.effects.isPure {
                 if ctx.callable.isInComptimeContext {
                     throw LilaCompileError.comptimeUnsupportedOperation("effectful intrinsic '\(name)' cannot execute at compile time")
                 }
-                try requireEffects(sig.effects, operation: "calling '\(name)'", ctx: &ctx)
+                let normalized = LilaEffectSet.normalizedAmbient(sig.effects)
+                try requireEffects(normalized, operation: "calling '\(name)'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: false, operation: "'\(name)'", ctx: &ctx)
             }
             guard args.count == sig.params.count else {
@@ -1148,10 +1130,6 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func isThreadLaunchOperation(_ canonicalName: String) -> Bool {
-        canonicalName == LilaStdlibNames.threadsLaunch
-    }
-
     private static func initialTypeBindingsFromTryHint(
         typeParams: [LilaTypeParam],
         returnType: LilaType,
@@ -1240,16 +1218,26 @@ extension LilaTypeChecker {
             )
         }
         let fnEff = effectiveEffects(for: sig)
-        try checkDirectCallableEffects(sig: sig, operation: "calling '\(callName)'", pureOperation: "'\(callName)'", ctx: &ctx)
-        if isThreadLaunchOperation(sig.canonicalName) {
-            recordThreadOperationViolation(sig.canonicalName, ctx: ctx)
-        } else {
-            let fnKey = "func:\(sig.callGraphID)"
-            ctx.program.env.syncCallGraph.setDisplayName(sig.canonicalName, for: fnKey)
-            ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: fnKey)
-        }
+        let allowContainedLocal = ctx.callable.isPure && fnEff == .contained
+        try checkDirectCallableEffects(
+            sig: sig,
+            operation: "calling '\(callName)'",
+            pureOperation: "'\(callName)'",
+            allowContainedLocalCallInPure: allowContainedLocal,
+            ctx: &ctx
+        )
         if !sig.params.contains(where: \.isComptime) {
             let (loweredArgs, argProvenances) = try checkPointerAwareCallArgumentsWithProvenance(args, params: sig.params, calleeEffects: fnEff, ctx: &ctx)
+            if allowContainedLocal && !isContainedDirectCallLocalSafe(
+                params: sig.params,
+                args: args,
+                argProvenances: argProvenances,
+                ctx: ctx
+            ) {
+                throw LilaCompileError.pureViolation(
+                    reason: "pure function cannot call '@sideEffects(Contained)' function '\(callName)' on external mutable state"
+                )
+            }
             let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: sig.returnType, ctx: ctx)
             try checkLifetimeArgsNotMultipleMut(
                 lifetimeSources: lifetimeSources,
@@ -1296,6 +1284,16 @@ extension LilaTypeChecker {
             calleeEffects: fnEff,
             ctx: &ctx
         )
+        if allowContainedLocal && !isContainedDirectCallLocalSafe(
+            params: sig.params,
+            args: args,
+            argProvenances: argProvenances,
+            ctx: ctx
+        ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@sideEffects(Contained)' function '\(callName)' on external mutable state"
+            )
+        }
         let (specializedExpr, specializedRet) = try specializeAndEmitFunctionCall(
             sig: sig,
             typeArgs: [],
@@ -1462,11 +1460,16 @@ extension LilaTypeChecker {
                 "compile-time function '\(sig.canonicalName)' can only be called inside a 'comptime' context"
             )
         }
+        let genEff = effectiveEffects(for: sig)
+        let allowContainedLocal = ctx.callable.isPure && genEff == .contained
         if checkEffectsAtCallSite {
-            try checkDirectCallableEffects(sig: sig, operation: "calling '\(sig.canonicalName)'", pureOperation: "'\(sig.canonicalName)'", ctx: &ctx)
-        }
-        if isThreadLaunchOperation(sig.canonicalName) {
-            recordThreadOperationViolation(sig.canonicalName, ctx: ctx)
+            try checkDirectCallableEffects(
+                sig: sig,
+                operation: "calling '\(sig.canonicalName)'",
+                pureOperation: "'\(sig.canonicalName)'",
+                allowContainedLocalCallInPure: allowContainedLocal,
+                ctx: &ctx
+            )
         }
         guard args.count == sig.params.count else {
             throw LilaCompileError.argumentCountMismatch(expected: sig.params.count, actual: args.count)
@@ -1543,9 +1546,19 @@ extension LilaTypeChecker {
             params: subParams,
             preChecked: preChecked,
             preCheckedProvenances: invMeta.map(\.provenance),
-            calleeEffects: effectiveEffects(for: sig),
+            calleeEffects: genEff,
             ctx: &ctx
         )
+        if checkEffectsAtCallSite && allowContainedLocal && !isContainedDirectCallLocalSafe(
+            params: subParams,
+            args: args,
+            argProvenances: argProvenances,
+            ctx: ctx
+        ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@sideEffects(Contained)' function '\(sig.canonicalName)' on external mutable state"
+            )
+        }
 
         let (callExpr, finalRet) = try specializeAndEmitFunctionCall(
             sig: sig,
@@ -1668,7 +1681,6 @@ extension LilaTypeChecker {
             comptimeParamDescriptors = [:]
         }
         let callerAllowedEffects = ctx.callable.allowedEffects
-        let callerIsPure = ctx.callable.isPure
         var monoName = sig.canonicalName
         if !typeArgs.isEmpty {
             monoName += "__mono<\(typeArgs.map(mangleType).joined(separator: ","))>"
@@ -1686,14 +1698,17 @@ extension LilaTypeChecker {
                 invFpParts.append(desc.fingerprint)
             }
             let invFp = invFpParts.joined(separator: ";")
-            let effFp = callerIsPure ? "pure" : callerAllowedEffects.names.joined(separator: ",")
+            let effFp: String
+            if callerAllowedEffects.isPure {
+                effFp = "Pure"
+            } else if callerAllowedEffects.isContained {
+                effFp = "Contained"
+            } else {
+                effFp = callerAllowedEffects.names.joined(separator: ",")
+            }
             monoName += "__inv<\(invFp)>__eff<\(effFp)>"
         }
         let monoKey = "func:\(monoName)"
-        ctx.program.env.syncCallGraph.setDisplayName(monoName, for: monoKey)
-        if !isThreadLaunchOperation(sig.canonicalName) {
-            ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: monoKey)
-        }
 
         try instantiateMonomorphizedFunctionIfNeeded(
             sig: sig,
@@ -1705,7 +1720,6 @@ extension LilaTypeChecker {
             monoName: monoName,
             monoKey: monoKey,
             callerAllowedEffects: callerAllowedEffects,
-            callerIsPure: callerIsPure,
             ctx: &ctx
         )
         return (.call(name: monoName, args: loweredArgs), subRet)
@@ -1721,7 +1735,6 @@ extension LilaTypeChecker {
         monoName: String,
         monoKey: String,
         callerAllowedEffects: LilaEffectSet,
-        callerIsPure: Bool,
         ctx: inout CheckContext
     ) throws {
         guard ctx.program.env.instantiatedFunctions[monoName] == nil else { return }
@@ -1738,7 +1751,6 @@ extension LilaTypeChecker {
                 ctx.program.env.instantiatedFunctions[monoName] = nil
                 ctx.program.env.specializedInvocationParams[monoName] = nil
                 ctx.program.env.specializedCallerEffects[monoName] = nil
-                ctx.program.env.specializedCallerIsPure[monoName] = nil
             }
         }
 
@@ -1763,7 +1775,6 @@ extension LilaTypeChecker {
         if !comptimeParamDescriptors.isEmpty {
             ctx.program.env.specializedInvocationParams[monoName] = comptimeParamDescriptors
             ctx.program.env.specializedCallerEffects[monoName] = callerAllowedEffects
-            ctx.program.env.specializedCallerIsPure[monoName] = callerIsPure
         }
 
         let depth = min(sig.definingScopeDepth, ctx.program.env.scopes.count - 1)
@@ -1809,8 +1820,9 @@ extension LilaTypeChecker {
             ctx.callable.isInStructDeinit = false
             ctx.callable.associatedTypes = [:]
             ctx.callable.isInComptimeContext = sig.isComptime
-            ctx.callable.isPure = sig.annotations.isPure
-            ctx.callable.allowedEffects = sig.isComptime ? .none : sig.annotations.effectiveEffects(default: .outside)
+            ctx.callable.allowedEffects = sig.isComptime
+                ? sig.annotations.effectiveEffects(default: .contained)
+                : sig.annotations.effectiveEffects(default: .unannotatedDefault)
             ctx.callable.isCheckingAbstractComptimeFunction = false
             if ctx.program.env.stdlibCanonicalNames.contains(sig.canonicalName) {
                 ctx.callable.isInsideStdlib = true

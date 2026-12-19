@@ -248,8 +248,7 @@ public final class LilaIRLowerer {
                 params: [],
                 returnType: .void,
                 returnIRType: .any,
-                effects: .all,
-                isPure: false
+                effects: .all
             )
             let builder = FunctionLowerer(
                 lowerer: self,
@@ -382,8 +381,7 @@ public final class LilaIRLowerer {
             params: [],
             returnType: .void,
             returnIRType: .void,
-            effects: .none,
-            isPure: false
+            effects: .contained
         )
         let builder = FunctionLowerer(
             lowerer: self,
@@ -422,8 +420,7 @@ public final class LilaIRLowerer {
             params: [],
             returnType: .void,
             returnIRType: .any,
-            effects: .none,
-            isPure: false
+            effects: .contained
         )
         let builder = FunctionLowerer(
             lowerer: self,
@@ -507,7 +504,7 @@ public final class LilaIRLowerer {
         body: [LoweredStmt]
     ) {
         guard module.funcIDByName[name] == nil else { return }
-        let defaultEff: LilaEffectSet = (name == "main") ? .all : .outside
+        let defaultEff: LilaEffectSet = (name == "main") ? .all : .unannotatedDefault
         let fid = allocateFunctionStub(
             name: name,
             displayName: name,
@@ -515,7 +512,6 @@ public final class LilaIRLowerer {
             returnType: returnType,
             returnIRType: module.lowerType(returnType),
             effects: annotations.effectiveEffects(default: defaultEff),
-            isPure: annotations.isPure,
             annotations: annotations,
             isComptimeOnly: isComptime
         )
@@ -668,8 +664,7 @@ public final class LilaIRLowerer {
             params: [selfParam],
             returnType: .void,
             returnIRType: .void,
-            effects: .all,
-            isPure: false
+            effects: .all
         )
         pendingFuncBodies.append(PendingFuncBody(
             funcID: fid,
@@ -710,8 +705,7 @@ public final class LilaIRLowerer {
             params: [selfParam] + lowerParams(method.params),
             returnType: method.returnType,
             returnIRType: module.lowerType(method.returnType),
-            effects: method.annotations.effectiveEffects(default: .outside),
-            isPure: method.annotations.isPure,
+            effects: method.annotations.effectiveEffects(default: .unannotatedDefault),
             annotations: method.annotations
         )
         module.unions[uid].methods[method.name] = IRMethodEntry(
@@ -797,8 +791,7 @@ public final class LilaIRLowerer {
                     params: [],
                     returnType: f.type,
                     returnIRType: fieldIRType,
-                    effects: .none,
-                    isPure: false
+                    effects: .contained
                 )
                 defaultFnID = fid
                 pendingGlobalInits.append(.fieldDefault(funcID: fid, type: f.type, expr: defExpr))
@@ -829,8 +822,7 @@ public final class LilaIRLowerer {
             params: [selfParam] + lowerParams(initDef.params),
             returnType: .void,
             returnIRType: .void,
-            effects: initDef.annotations.effectiveEffects(default: def.isSynchronized ? .none : .outside),
-            isPure: initDef.annotations.isPure,
+            effects: initDef.annotations.effectiveEffects(default: def.isSynchronized ? .contained : .unannotatedDefault),
             annotations: initDef.annotations,
             isSynchronizedMethod: def.isSynchronized,
             isIsolatedObjectMethod: def.isIsolated
@@ -860,7 +852,6 @@ public final class LilaIRLowerer {
             returnType: .void,
             returnIRType: .void,
             effects: .all,
-            isPure: false,
             isSynchronizedMethod: def.isSynchronized,
             isIsolatedObjectMethod: def.isIsolated
         )
@@ -891,8 +882,7 @@ public final class LilaIRLowerer {
             params: [selfParam] + lowerParams(method.params),
             returnType: method.returnType,
             returnIRType: module.lowerType(method.returnType),
-            effects: method.annotations.effectiveEffects(default: def.isSynchronized ? .none : .outside),
-            isPure: method.annotations.isPure,
+            effects: method.annotations.effectiveEffects(default: def.isSynchronized ? .contained : .unannotatedDefault),
             annotations: method.annotations,
             isSynchronizedMethod: def.isSynchronized,
             isIsolatedObjectMethod: def.isIsolated
@@ -977,8 +967,7 @@ public final class LilaIRLowerer {
                 params: [],
                 returnType: type,
                 returnIRType: module.lowerType(type),
-                effects: .all,
-                isPure: false
+                effects: .all
             )
             module.globals[gid].initFunc = fid
             initType = type
@@ -1021,7 +1010,6 @@ public final class LilaIRLowerer {
         returnType: LilaType,
         returnIRType: IRType,
         effects: LilaEffectSet,
-        isPure: Bool,
         annotations: LilaAnnotations = .empty,
         captureCount: Int = 0,
         isSynchronizedMethod: Bool = false,
@@ -1037,7 +1025,6 @@ public final class LilaIRLowerer {
             returnType: returnType,
             returnIRType: returnIRType,
             effects: effects,
-            isPure: isPure,
             annotations: annotations,
             captureCount: captureCount,
             isSynchronizedMethod: isSynchronizedMethod,

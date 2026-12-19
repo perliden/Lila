@@ -112,7 +112,7 @@ final class LilaIsolationTests: XCTestCase {
 
         // sync mut ptr is still rejected in isolated fields (and all user composites)
         let syncInIsolated = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SyncC { isolated var v: Int := 0 }
         object Holder {
             isolated var c: sync mut ptr SyncC
@@ -391,7 +391,7 @@ final class LilaIsolationTests: XCTestCase {
         let nestedFuncCapture = """
         struct Data { v: Int }
         fn useLocal(d: view Data) -> Int {
-            @pure fn inner [d] () -> Int {
+            @sideEffects(Pure) fn inner [d] () -> Int {
                 return d.v
             }
             return inner()

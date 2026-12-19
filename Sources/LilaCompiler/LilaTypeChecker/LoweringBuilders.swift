@@ -47,24 +47,32 @@ extension LilaTypeChecker {
             if opDecl.visibility == .private && ctx.callable.objectType != owner.name {
                 throw LilaCompileError.inaccessibleMember(type: ownerType.descriptionName, member: "operator \(op.rawValue)")
             }
-            let objDefault = owner.annotations.effectiveEffects(default: .outside)
-            let opEff: LilaEffectSet
-            let opPure: Bool
-            if opDecl.annotations.isPure || owner.annotations.isPure {
-                opEff = .none
-                opPure = true
-            } else if let explicit = opDecl.annotations.sideEffects {
-                opEff = explicit
-                opPure = false
-            } else {
-                opEff = objDefault
-                opPure = false
+            let objDefault = owner.annotations.effectiveEffects(default: .unannotatedDefault)
+            let opEff: LilaEffectSet = owner.annotations.isPure
+                ? .pure
+                : opDecl.annotations.effectiveEffects(default: objDefault)
+            let isUnannotatedDefault = !opDecl.annotations.hasExplicitEffectAnnotation && !owner.annotations.hasExplicitEffectAnnotation
+            let allowContainedLocal = ctx.callable.isPure && opEff == .contained
+            if allowContainedLocal {
+                let operandExprs = operands.map(\.raw)
+                for expr in operandExprs where hasExternalMutableProvenance(expr, ctx: ctx) {
+                    // Only reject if parameter may mutate/take
+                    if let idx = operandExprs.firstIndex(of: expr), idx < opDecl.params.count {
+                        let p = opDecl.params[idx]
+                        if p.isTake || p.type.pointerKind?.isMutable == true || containsMutableLocal(p.type, ctx: ctx) {
+                            throw LilaCompileError.pureViolation(
+                                reason: "pure function cannot call '@sideEffects(Contained)' operator '\(op.rawValue)' on external mutable state"
+                            )
+                        }
+                    }
+                }
             }
             try EffectContractValidator.checkCallContract(
                 effects: opEff,
-                isPure: opPure,
                 operation: "operator '\(op.rawValue)' on '\(ownerType.descriptionName)'",
                 pureOperation: "operator '\(op.rawValue)'",
+                isUnannotatedCalleeDefault: isUnannotatedDefault,
+                allowContainedLocalCallInPure: allowContainedLocal,
                 ctx: &ctx
             )
             for operand in operands {
@@ -91,11 +99,6 @@ extension LilaTypeChecker {
             for operand in operands {
                 recordVariableEscape(operand.raw, type: operand.type, context: "operator '\(op.rawValue)'", ctx: &ctx)
             }
-            if ctx.callable.activeTypeParams.isEmpty {
-                let opKey = "op:\(owner.callGraphID).\(op.mangledName)"
-                ctx.program.env.syncCallGraph.setDisplayName("\(owner.name).operator \(op.rawValue)", for: opKey)
-                ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: opKey)
-            }
             let methodName = objectOperatorMethodName(op: op, arity: arity)
             let args: [LilaCallArg] = finalOperands.enumerated().compactMap { idx, expr in
                 idx == targetIndex ? nil : LilaCallArg(expr: expr)
@@ -121,7 +124,6 @@ extension LilaTypeChecker {
                 if let constraint = sig.annotations.typespecEffectConstraint {
                     try EffectContractValidator.checkCallContract(
                         effects: constraint.effects,
-                        isPure: constraint.isPure,
                         operation: "operator '\(op.rawValue)' on '\(operandType.descriptionName)'",
                         pureOperation: "operator '\(op.rawValue)'",
                         ctx: &ctx
@@ -175,7 +177,6 @@ extension LilaTypeChecker {
                     if let constraint = sig.annotations.typespecEffectConstraint {
                         try EffectContractValidator.checkCallContract(
                             effects: constraint.effects,
-                            isPure: constraint.isPure,
                             operation: "operator '\(op.rawValue)'",
                             ctx: &ctx
                         )
@@ -888,7 +889,6 @@ extension LilaTypeChecker {
         static func buildLoweredClosure(
             name: String,
             effects: LilaEffectSet,
-            isPure: Bool,
             captures: [LilaLoweredCapture],
             params: [LilaParam],
             returnType: LilaType,
@@ -897,15 +897,11 @@ extension LilaTypeChecker {
             capturesSinglePtr: Bool,
             env: LilaTypeEnv
         ) -> (expr: LilaExpr, type: LilaType) {
-            let closureAnnotations = LilaAnnotations(
-                sideEffects: isPure ? nil : effects,
-                isPure: isPure
-            )
+            let closureAnnotations = LilaAnnotations(sideEffects: effects)
             let fnType = LilaType.function(
                 params: params.map(\.type),
                 returnType: returnType,
-                effects: isPure ? .none : effects,
-                isPure: isPure
+                effects: effects
             )
             let erasedParams = params.map {
                 LilaParam(
@@ -933,7 +929,7 @@ extension LilaTypeChecker {
             if capturesLocalPtr {
                 let localPtrType = LilaType.pointer(.local(isMutable: false), fnType)
                 return (.allocPointer(kind: .local(isMutable: false), value: rawClosureExpr), localPtrType)
-            } else if capturesSinglePtr || (!isPure && !captures.isEmpty) {
+            } else if capturesSinglePtr || (!effects.isPure && !captures.isEmpty) {
                 let singlePtrType = LilaType.pointer(.single(isMutable: false), fnType)
                 return (.allocPointer(kind: .single(isMutable: false), value: rawClosureExpr), singlePtrType)
             } else {

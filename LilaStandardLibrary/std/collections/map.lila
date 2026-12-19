@@ -10,7 +10,7 @@ fileprivate union MapSlot<K, V> =
     | Occupied(key: K, value: V)
     | Tombstone
 
-@sideEffects(none)
+@sideEffects(Contained)
 fileprivate fn allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
     var buf := __bufAlloc<MapSlot<K, V>>(cap)
     var i := 0
@@ -21,14 +21,14 @@ fileprivate fn allocEmptyMapSlots<K, V>(cap: Int) -> __Buffer<MapSlot<K, V>> {
     return buf
 }
 
-@pure
+@sideEffects(Pure)
 fileprivate fn mapBucketIndex(hashVal: UInt64, cap: Int) -> Int {
     let ucap := UInt64(cap)
     let rem := hashVal mod ucap
     return Int(rem)
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public object Map<K: Hashable & Equatable, V> {
     private var buckets: __Buffer<MapSlot<K, V>>
     private var cap: Int

@@ -465,7 +465,7 @@ final class LilaLinkPointerTests: XCTestCase {
 
         // Negative: sync mut ptr reachable behind link
         let syncBehindLinkBad = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SyncBox {
             isolated var x: Int := 0
             public fn get() -> Int = self.x
@@ -917,9 +917,9 @@ final class LilaLinkPointerTests: XCTestCase {
         isolated object Store {
             var n: link Node
             public fn init() { self.n := Node(v: 5) }
-            public fn makeClos() -> @pure () -> Int {
+            public fn makeClos() -> @sideEffects(Pure) () -> Int {
                 let h := self.n
-                return @pure fn [h] () -> Int { return h.v }
+                return @sideEffects(Pure) fn [h] () -> Int { return h.v }
             }
         } where {
             struct Node { v: Int }
@@ -1075,7 +1075,7 @@ final class LilaLinkPointerTests: XCTestCase {
                 println(isFrz)
             }
 
-            @pure
+            @sideEffects(Pure)
             public fn sumCycle() -> Int {
                 match self.head {
                     Some(a) => {
@@ -1096,7 +1096,7 @@ final class LilaLinkPointerTests: XCTestCase {
             }
         }
 
-        @pure
+        @sideEffects(Contained)
         fn runOnThread(take g: single mut ptr WorkerGraph) -> Int {
             return g.sumCycle()
         }

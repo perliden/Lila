@@ -649,7 +649,7 @@ extension LilaTypeChecker {
         ctx: inout CheckContext
     ) throws {
         try validateAnnotations(rawUnion.annotations, context: "union '\(unionName)'", allowForbidSideEffects: true)
-        let unionDefault = rawUnion.annotations.effectiveEffects(default: .outside)
+        let unionDefault = rawUnion.annotations.effectiveEffects(default: .unannotatedDefault)
         let resolvedTypeParams = try rawLookup.resolveTypeParams(rawUnion.typeParams, ctx: ctx)
         try ctx.withSavedState { ctx in
             if ctx.program.env.stdlibCanonicalNames.contains(unionName) {
@@ -912,7 +912,7 @@ extension LilaTypeChecker {
         guard rawObj.isSynchronized else { return }
         if rawObj.annotations.isPure {
             throw LilaCompileError.synchronizedObjectError(
-                "synchronized object '\(objectName)' cannot be marked '@pure'"
+                "synchronized object '\(objectName)' cannot be marked '@sideEffects(Pure)'"
             )
         }
         try validateSynchronizedObjectEffects(
@@ -940,7 +940,7 @@ extension LilaTypeChecker {
     ) throws {
         try validateAnnotations(rawObj.annotations, context: "object '\(objectName)'", allowForbidSideEffects: true)
         try validateSynchronizedObjectHeader(objectName: objectName, rawObj: rawObj)
-        let objDefault = rawObj.annotations.effectiveEffects(default: rawObj.isSynchronized ? .none : .outside)
+        let objDefault = rawObj.annotations.effectiveEffects(default: rawObj.isSynchronized ? .contained : .unannotatedDefault)
         let resolvedTypeParams = try rawLookup.resolveTypeParams(rawObj.typeParams, ctx: ctx)
         try ctx.withSavedState { ctx in
             // Keep any pushed where-scope alive through object member resolution, and always
@@ -962,7 +962,6 @@ extension LilaTypeChecker {
                 ctx.whereCheckContext = WhereCheckContext(
                     enclosingDisplayName: objectName,
                     enclosingAllowedEffects: objDefault,
-                    enclosingIsPure: rawObj.annotations.isPure,
                     isInsideIsolatedObject: rawObj.isIsolated
                 )
                 ctx.whereCaptureGuard = WhereCaptureGuard(
@@ -1143,7 +1142,7 @@ extension LilaTypeChecker {
         )
         if rawObj.isSynchronized && initDef.annotations.isPure {
             throw LilaCompileError.synchronizedObjectError(
-                "initializer of synchronized object '\(objectName)' cannot be marked '@pure'"
+                "initializer of synchronized object '\(objectName)' cannot be marked '@sideEffects(Pure)'"
             )
         }
         if rawObj.isSynchronized {
@@ -1207,7 +1206,7 @@ extension LilaTypeChecker {
             )
             if rawObj.isSynchronized && method.annotations.isPure {
                 throw LilaCompileError.synchronizedObjectError(
-                    "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@pure'"
+                    "method '\(objectName).\(method.name)' of synchronized object cannot be marked '@sideEffects(Pure)'"
                 )
             }
             if rawObj.isSynchronized {
@@ -1841,22 +1840,21 @@ extension LilaTypeChecker {
             )
             var effectiveAnnotations = rawFn.annotations
             var isUnannotatedWhereHelper = false
-            // comptime functions remain effect-free; @pure restricts any enclosing bound.
+            // comptime functions remain effect-free; @sideEffects(Pure) restricts any enclosing bound.
             if let wCtx = ctx.whereCheckContext, !rawFn.isComptime, !rawFn.annotations.isPure {
                 if let declared = rawFn.annotations.sideEffects {
-                    if !declared.isSubset(of: wCtx.enclosingAllowedEffects) || (wCtx.enclosingIsPure && !declared.isEmpty) {
+                    if !declared.isSubset(of: wCtx.enclosingAllowedEffects) {
                         throw LilaCompileError.whereExceedsEnclosingEffects(
                             funcName: funcName,
                             enclosing: wCtx.enclosingDisplayName,
                             declared: declared.description,
-                            allowed: wCtx.enclosingIsPure ? "none (@pure)" : wCtx.enclosingAllowedEffects.description
+                            allowed: wCtx.enclosingAllowedEffects.description
                         )
                     }
                 } else {
                     isUnannotatedWhereHelper = true
                     effectiveAnnotations = LilaAnnotations(
                         sideEffects: wCtx.enclosingAllowedEffects,
-                        isPure: wCtx.enclosingIsPure,
                         lifetime: rawFn.annotations.lifetime,
                         rawNames: rawFn.annotations.rawNames
                     )
@@ -2033,12 +2031,11 @@ extension LilaTypeChecker {
             return .generic(name: base, args: try args.map {
                 try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx)
             })
-        case .function(let params, let ret, let effects, let isPure):
+        case .function(let params, let ret, let effects):
             return .function(
                 params: try params.map { try resolveComptimeAliasArg($0, visiting: &visiting, ctx: &ctx) },
                 returnType: try resolveComptimeAliasArg(ret, visiting: &visiting, ctx: &ctx),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
         case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64,
              .float32, .float64, .string, .bool, .void, .selfType, .custom,

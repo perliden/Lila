@@ -1449,12 +1449,12 @@ final class LilaRuntimeTests: XCTestCase {
             }
             println(total)
 
-            var savedFn: @pure () -> Int := @pure fn () -> Int = -1
+            var savedFn: @sideEffects(Pure) () -> Int := @sideEffects(Pure) fn () -> Int = -1
             var j := 0
             var funcsSum := 0
             while j < 4 {
                 let captured := j * 10 + 1
-                @pure fn getCaptured [captured] () -> Int {
+                @sideEffects(Pure) fn getCaptured [captured] () -> Int {
                     return captured
                 }
                 let f := getCaptured
@@ -1569,7 +1569,7 @@ final class LilaRuntimeTests: XCTestCase {
         }
 
         // Unannotated single-expression functions default to Outside (so println works);
-        // explicit @sideEffects(none) still enforces effect checking on = expr bodies.
+        // explicit @sideEffects(Contained) still enforces effect checking on = expr bodies.
         let outsideDefaultExpr = """
         fn printHello() -> Void = println("Hello-expr!")
         fn main() { printHello() }
@@ -1577,7 +1577,7 @@ final class LilaRuntimeTests: XCTestCase {
         try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: outsideDefaultExpr), "Hello-expr!\n")
 
         let disallowedSideEffects = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn printHello() -> Void = println("Hello!")
         fn main() { printHello() }
         """

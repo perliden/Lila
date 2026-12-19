@@ -23,7 +23,7 @@ enum BuiltinReflectUnionKind: CaseIterable, Sendable {
         case .pointerAccess:
             return ["Single", "Multiple", "Sync", "Isolated", "Local", "NotAPointer"]
         case .sideEffect:
-            return ["Pure", "NoneEffect"] + LilaEffect.allCases.map(\.reflectVariantName)
+            return ["Pure", "Contained"] + LilaEffect.allCases.map(\.reflectVariantName)
         }
     }
 

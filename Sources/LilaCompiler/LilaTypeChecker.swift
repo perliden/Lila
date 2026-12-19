@@ -84,8 +84,9 @@ public enum LilaTypeChecker {
     struct WhereCheckContext: Equatable {
         let enclosingDisplayName: String
         let enclosingAllowedEffects: LilaEffectSet
-        let enclosingIsPure: Bool
         var isInsideIsolatedObject: Bool = false
+
+        var enclosingIsPure: Bool { enclosingAllowedEffects.isPure }
     }
 
     struct PendingStmtWhereDecl {
@@ -95,7 +96,7 @@ public enum LilaTypeChecker {
     }
 
     struct UnannotatedWhereHelperUsage {
-        var usedEffects: LilaEffectSet = .none
+        var usedEffects: LilaEffectSet = .pure
         var violatesPurity: Bool = false
         var invokedEffectAgnosticRequirement: Bool = false
     }
@@ -134,8 +135,8 @@ public enum LilaTypeChecker {
         var localTypeParams: Set<String> = []
         var associatedTypes: [String: LilaType] = [:]
         var allowedEffects: LilaEffectSet = .all
-        var isPure: Bool = false
-        var usedEffects: LilaEffectSet = .none
+        var isPure: Bool { allowedEffects.isPure }
+        var usedEffects: LilaEffectSet = .pure
         var violatesPurity: Bool = false
         var invokedEffectAgnosticRequirement: Bool = false
         var paramNames: Set<String> = []
@@ -791,11 +792,10 @@ extension LilaTypeChecker {
             return .buffer(eraseToRuntimeType(elem, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
         case .pointer(let kind, let pointee):
             return .pointer(kind, eraseToRuntimeType(pointee, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))
-        case .invocation(let returnType, let effects, let isPure):
+        case .invocation(let returnType, let effects):
             return .invocation(
                 returnType: eraseToRuntimeType(returnType, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
         case .threadHandle(let returnType):
             return .threadHandle(returnType: eraseToRuntimeType(returnType, lookupNewtypeBase: lookupNewtypeBase, activeNewtypes: &activeNewtypes))

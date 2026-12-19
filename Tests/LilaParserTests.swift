@@ -941,7 +941,7 @@ final class LilaParserTests: XCTestCase {
             "sealed struct X { a: Int }",
             "sealed union X = | A | B",
             "sealed newtype X = Int",
-            "@pure sealed object X {}",
+            "@sideEffects(Pure) sealed object X {}",
             "fn foo<>() {}",
             "let x: Box<> := 1",
             "extend Int implements Foo {}",
@@ -1185,7 +1185,7 @@ final class LilaParserTests: XCTestCase {
                 name: "f",
                 typeParams: [],
                 params: [],
-                returnType: .function(params: [.int64], returnType: .void, effects: .outside, isPure: false),
+                returnType: .function(params: [.int64], returnType: .void, effects: .unannotatedDefault),
                 isSingleExprBody: true,
                 body: [.returnStmt(.variable("println"))]
             ),
@@ -1230,8 +1230,7 @@ final class LilaParserTests: XCTestCase {
                 targetType: .function(
                     params: [.int64],
                     returnType: .bool,
-                    effects: [.outside, .globalsRead],
-                    isPure: false
+                    effects: .forbidding(.globalsWrite)
                 )
             ),
         ])
@@ -1241,8 +1240,8 @@ final class LilaParserTests: XCTestCase {
             "@forbidSideEffects() fn main() {}",
             "@forbidSideEffects(none) fn main() {}",
             "@forbidSideEffects(none, Time) fn main() {}",
-            "@pure @forbidSideEffects(Globals) fn main() {}",
-            "@forbidSideEffects(Globals) @pure fn main() {}",
+            "@sideEffects(Pure) @forbidSideEffects(Globals) fn main() {}",
+            "@forbidSideEffects(Globals) @sideEffects(Pure) fn main() {}",
             "@sideEffects(Outside) @forbidSideEffects(Globals) fn main() {}",
             "@forbidSideEffects(Globals) @sideEffects(Outside) fn main() {}",
             "@forbidSideEffects(Time) @forbidSideEffects(Random) fn main() {}",

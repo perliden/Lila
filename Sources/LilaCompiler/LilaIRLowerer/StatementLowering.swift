@@ -391,8 +391,7 @@ extension FunctionLowerer {
             params: lowerer.lowerParams(params),
             returnType: returnType,
             returnIRType: lowerer.module.lowerType(returnType),
-            effects: annotations.effectiveEffects(default: .outside),
-            isPure: annotations.isPure,
+            effects: annotations.effectiveEffects(default: .unannotatedDefault),
             annotations: annotations,
             captureCount: capList.count,
             isComptimeOnly: isComptime

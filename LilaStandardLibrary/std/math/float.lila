@@ -1,111 +1,111 @@
 module std.math
 
-@pure
+@sideEffects(Pure)
 public fn sqrt(x: Float) -> Float {
     return __mathSqrt(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn cbrt(x: Float) -> Float {
     return __mathCbrt(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn pow(base: Float, exp: Float) -> Float {
     return __mathPow(base, exp)
 }
 
-@pure
+@sideEffects(Pure)
 public fn exp(x: Float) -> Float {
     return __mathExp(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn log(x: Float) -> Float {
     return __mathLn(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn log2(x: Float) -> Float {
     return __mathLog2(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn log10(x: Float) -> Float {
     return __mathLog10(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn floor(x: Float) -> Float {
     return __mathFloor(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn ceil(x: Float) -> Float {
     return __mathCeil(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn round(x: Float) -> Float {
     return __mathRound(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn trunc(x: Float) -> Float {
     return __mathTrunc(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn sin(x: Float) -> Float {
     return __mathSin(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn cos(x: Float) -> Float {
     return __mathCos(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn tan(x: Float) -> Float {
     return __mathTan(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn asin(x: Float) -> Float {
     return __mathAsin(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn acos(x: Float) -> Float {
     return __mathAcos(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn atan(x: Float) -> Float {
     return __mathAtan(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn atan2(y: Float, x: Float) -> Float {
     return __mathAtan2(y, x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn hypot(x: Float, y: Float) -> Float {
     return __mathHypot(x, y)
 }
 
-@pure
+@sideEffects(Pure)
 public fn isNaN(x: Float) -> Bool {
     return __mathIsNaN(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn isInfinite(x: Float) -> Bool {
     return __mathIsInfinite(x)
 }
 
-@pure
+@sideEffects(Pure)
 public fn isFinite(x: Float) -> Bool {
     return __mathIsFinite(x)
 }

@@ -62,7 +62,7 @@ final class LilaVMTests: XCTestCase {
             y: Int
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Counter {
             public var value: Int := 10
             public mutating fn add(delta: Int) {
@@ -150,7 +150,7 @@ final class LilaVMTests: XCTestCase {
         let source = """
         open std.collections
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn sumEvens(arr: Array<Int>) -> Int {
             return sumFiltered(arr)
         }
@@ -189,16 +189,16 @@ final class LilaVMTests: XCTestCase {
             val: Int
         }
 
-        @sideEffects(none)
-        fn makeCounter(start: Int) -> single const ptr @sideEffects(none) () -> Int {
+        @sideEffects(Contained)
+        fn makeCounter(start: Int) -> single const ptr @sideEffects(Contained) () -> Int {
             let box: single mut ptr CounterBox := CounterBox(val: start)
-            return @sideEffects(none) fn [take box] () -> Int {
+            return @sideEffects(Contained) fn [take box] () -> Int {
                 box.val := box.val + 1
                 return box.val
             }
         }
 
-        @pure
+        @sideEffects(Pure)
         fn testSiblingAndWhere(limit: Int) -> Int {
             return loopRec(0, limit, 0)
         }
@@ -230,7 +230,7 @@ final class LilaVMTests: XCTestCase {
         let source = """
         open std.threads
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SafeSum {
             isolated var sum: Int := 0
 
@@ -247,7 +247,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @pure fn square(n: Int) -> Int = n * n
+        @sideEffects(Pure) fn square(n: Int) -> Int = n * n
 
         let lazyConst := square(6)
 
@@ -261,7 +261,7 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @sideEffects(none)
+        @sideEffects(Sync.Write)
         fn worker(acc: sync mut ptr SafeSum, count: Int) -> Int {
             var i := 1
             while i <= count {
@@ -271,7 +271,7 @@ final class LilaVMTests: XCTestCase {
             return count
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @sideEffects(IO.Console, Threads, Sync, Blocking)
         fn main() {
             let s := SafeSum()
             let h1 := launch(invocation worker(s, 10))
@@ -319,7 +319,7 @@ final class LilaVMTests: XCTestCase {
 
     func testDumpIRAndBytecodeDisassembly() throws {
         let source = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Box {
             isolated var val: Int := 0
             public mutating fn inc() {
@@ -327,14 +327,14 @@ final class LilaVMTests: XCTestCase {
             }
         }
 
-        @pure
-        fn makeAdder(base: Int) -> @pure (Int) -> Int {
-            return @pure fn [base] (x: Int) -> Int {
+        @sideEffects(Pure)
+        fn makeAdder(base: Int) -> @sideEffects(Pure) (Int) -> Int {
+            return @sideEffects(Pure) fn [base] (x: Int) -> Int {
                 return base + x
             }
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @sideEffects(IO.Console, Sync.Write)
         fn main() {
             let f := makeAdder(10)
             println(f(5))
@@ -390,7 +390,7 @@ final class LilaVMTests: XCTestCase {
         }
 
         let circularGlobal = """
-        @pure fn readA() -> Int = gA
+        @sideEffects(Pure) fn readA() -> Int = gA
         let gA: Int := comptime readA()
         fn main() {
             println(gA)

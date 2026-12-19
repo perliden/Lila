@@ -1052,7 +1052,7 @@ private func parseObjectDeinitMember(
         throw LilaSyntaxError("'deinit' cannot have a visibility modifier ('public', 'private', or 'isolated')", at: visPos)
     }
     if annotations.isPure {
-        throw LilaSyntaxError("'deinit' cannot be marked '@pure'", at: input)
+        throw LilaSyntaxError("'deinit' cannot be marked '@sideEffects(Pure)'", at: input)
     }
     if annotations.isForbidSideEffects {
         throw LilaSyntaxError(forbidSideEffectsPlacementMessage, at: input)
@@ -1892,7 +1892,7 @@ private func parseObjectModifierKeyword(
     try Keyword(keyword).parse(&input)
     try Spaces().parse(&input)
     if input.first == "@" {
-        throw LilaSyntaxError("annotations must appear before '\(keyword)' (e.g. '@sideEffects(none) \(keyword) object ...')", at: input)
+        throw LilaSyntaxError("annotations must appear before '\(keyword)' (e.g. '@sideEffects(Contained) \(keyword) object ...')", at: input)
     }
     guard let nextFirst = input.first, LilaLexicon.isIdentifierStart(nextFirst),
           let (nextWord, _) = LilaLexicon.peekWord(input) else {
@@ -2234,7 +2234,7 @@ struct StatementParser: Parser {
         input = wordProbe
         try Spaces().parse(&input)
         if input.first == "@" {
-            throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@pure \(word) fn ...')", at: input)
+            throw LilaSyntaxError("annotations must appear before '\(word)' (e.g. '@sideEffects(Pure) \(word) fn ...')", at: input)
         }
         guard let targetFirst = input.first, LilaLexicon.isIdentifierStart(targetFirst) else {
             throw LilaSyntaxError("expected declaration after '\(word)'", at: input)

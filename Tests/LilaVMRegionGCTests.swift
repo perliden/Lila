@@ -54,8 +54,7 @@ final class LilaVMRegionGCTests: XCTestCase {
             captures: [captureCell],
             args: [argPointer],
             returnType: .void,
-            effects: .none,
-            isPure: true
+            effects: .pure
         )
 
         XCTAssertEqual(

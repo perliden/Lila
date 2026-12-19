@@ -1,6 +1,6 @@
 module std.math
 
-@pure
+@sideEffects(Pure)
 public fn abs<T: SignedInt>(x: T) -> T {
     let zero := x - x
     if x < zero {
@@ -9,7 +9,7 @@ public fn abs<T: SignedInt>(x: T) -> T {
     return x
 }
 
-@pure
+@sideEffects(Pure)
 public fn absFloat<T: FloatingPoint>(x: T) -> T {
     let zero := x - x
     if x < zero {
@@ -18,7 +18,7 @@ public fn absFloat<T: FloatingPoint>(x: T) -> T {
     return x
 }
 
-@pure
+@sideEffects(Pure)
 public fn sign<T: SignedInt>(x: T) -> T {
     let zero := x - x
     if x == zero {
@@ -31,7 +31,7 @@ public fn sign<T: SignedInt>(x: T) -> T {
     return zero - one
 }
 
-@pure
+@sideEffects(Pure)
 public fn rem<T: Integer>(a: T, b: T) -> T {
     let zero := b - b
     if b == zero {
@@ -40,7 +40,7 @@ public fn rem<T: Integer>(a: T, b: T) -> T {
     return a mod b
 }
 
-@pure
+@sideEffects(Pure)
 public fn powInt(base: Int, exp: Int) -> Int {
     if exp < 0 {
         __trap("powInt exponent cannot be negative")
@@ -62,7 +62,7 @@ public fn powInt(base: Int, exp: Int) -> Int {
     return result
 }
 
-@pure
+@sideEffects(Pure)
 public fn gcd(a: Int, b: Int) -> Int {
     var x := abs<Int>(a)
     var y := abs<Int>(b)
@@ -74,7 +74,7 @@ public fn gcd(a: Int, b: Int) -> Int {
     return x
 }
 
-@pure
+@sideEffects(Pure)
 public fn lcm(a: Int, b: Int) -> Int {
     if a == 0 or b == 0 {
         return 0

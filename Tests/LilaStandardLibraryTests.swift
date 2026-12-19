@@ -66,16 +66,16 @@ final class LilaStandardLibraryTests: XCTestCase {
         open std.result as res
         open std.cmp as cmp
 
-        @pure
+        @sideEffects(Pure)
         fn inc(x: Int) -> Int = x + 1
 
-        @pure
+        @sideEffects(Pure)
         fn isPositive(x: Int) -> Bool = x > 0
 
-        @pure
+        @sideEffects(Pure)
         fn fallbackTen() -> Int = 10
 
-        @pure
+        @sideEffects(Pure)
         fn halfIfEven(x: Int) -> Optional<Int> {
             if x mod 2 == 0 {
                 return Some(x div 2)
@@ -83,13 +83,13 @@ final class LilaStandardLibraryTests: XCTestCase {
             return None
         }
 
-        @pure
+        @sideEffects(Pure)
         fn errLen(e: String) -> Int = std.string.length(e)
 
-        @pure
+        @sideEffects(Pure)
         fn okDouble(x: Int) -> Result<Int, String> = Ok(x * 2)
 
-        @pure
+        @sideEffects(Pure)
         fn recoverFromErr(e: String) -> Result<Int, Int> = Err(std.string.length(e))
 
         comptime {
@@ -157,7 +157,7 @@ final class LilaStandardLibraryTests: XCTestCase {
         let source = """
         open std.collections
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         object CollidingKey implements Hashable, Equatable {
             public let id: Int
             public fn init(id: Int) { self.id := id }
@@ -168,16 +168,16 @@ final class LilaStandardLibraryTests: XCTestCase {
 
         fn genericCount<C: IndexedCollection>(c: C) -> Int = c.count()
 
-        @pure
+        @sideEffects(Pure)
         fn isOdd(x: Int) -> Bool = x mod 2 != 0
 
-        @pure
+        @sideEffects(Pure)
         fn timesThree(x: Int) -> Int = x * 3
 
-        @pure
+        @sideEffects(Pure)
         fn sumAcc(acc: Int, x: Int) -> Int = acc + x
 
-        @pure
+        @sideEffects(Pure)
         fn descInt(a: Int, b: Int) -> Int = b - a
 
         fn main() {
@@ -595,21 +595,21 @@ final class LilaStandardLibraryTests: XCTestCase {
         """
         try await runAndAssert(comptimeProgram, expectedOutput: "/A/C:28\n")
 
-        // Effectful stdlib functions forbidden inside @pure
+        // Effectful stdlib functions forbidden inside @sideEffects(Pure)
         await assertCompileError(
-            "@pure fn bad() { std.io.writeLine(\"hi\") }\nfn main() {}"
+            "@sideEffects(Pure) fn bad() { std.io.writeLine(\"hi\") }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure fn bad() -> Bool { return std.fs.exists(\"/tmp\") }\nfn main() {}"
+            "@sideEffects(Pure) fn bad() -> Bool { return std.fs.exists(\"/tmp\") }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure fn bad() -> Array<String> { return std.env.args() }\nfn main() {}"
+            "@sideEffects(Pure) fn bad() -> Array<String> { return std.env.args() }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure fn bad() -> Int64 { return std.time.unixTimestampMs() }\nfn main() {}"
+            "@sideEffects(Pure) fn bad() -> Int64 { return std.time.unixTimestampMs() }\nfn main() {}"
         )
         await assertCompileError(
-            "@pure fn bad() -> UInt64 { return std.random.seed() }\nfn main() {}"
+            "@sideEffects(Pure) fn bad() -> UInt64 { return std.random.seed() }\nfn main() {}"
         )
 
         // Effectful stdlib functions forbidden in comptime

@@ -8,7 +8,7 @@ public typespec IndexedCollection = object {
     fn get(index: Int) -> Element
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public object Array<T> implements IndexedCollection, MutContiguous<T> {
     type Element = T
 
@@ -16,29 +16,29 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     private var len: Int
     private var cap: Int
 
-    @pure
+    @sideEffects(Pure)
     public fn init() {
         self.storage := __bufAlloc<T>(4)
         self.len := 0
         self.cap := 4
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn count() -> Int {
         return self.len
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn capacity() -> Int {
         return self.cap
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn isEmpty() -> Bool {
         return self.len == 0
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn get(index: Int) -> T {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
@@ -46,7 +46,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return __bufGet<T>(self.storage, index)
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn tryGet(index: Int) -> Optional<T> {
         if index < 0 or index >= self.len {
             return None
@@ -54,7 +54,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return Some(__bufGet<T>(self.storage, index))
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn first() -> Optional<T> {
         if self.len == 0 {
             return None
@@ -62,7 +62,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
         return Some(__bufGet<T>(self.storage, 0))
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn last() -> Optional<T> {
         if self.len == 0 {
             return None
@@ -139,7 +139,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn at(index: Int) -> view T {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
@@ -148,7 +148,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn tryAt(index: Int) -> Optional<view T> {
         if index < 0 or index >= self.len {
             return None
@@ -157,7 +157,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(mut self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn atMut(index: Int) -> mut T {
         if index < 0 or index >= self.len {
             __trap("Array index out of bounds")
@@ -166,7 +166,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(mut self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn tryAtMut(index: Int) -> Optional<mut T> {
         if index < 0 or index >= self.len {
             return None
@@ -185,7 +185,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn slice(start: Int, end: Int) -> local Slice<T> {
         if start < 0 or end < start or end > self.len {
             __trap("Array slice range out of bounds")
@@ -194,7 +194,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn sliceClosed(start: Int, end: Int) -> local Slice<T> {
         if start < 0 or end < start or end >= self.len {
             __trap("Array slice range out of bounds")
@@ -203,37 +203,37 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn sliceFrom(start: Int) -> local Slice<T> {
         return self.slice(start, self.len)
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn sliceRange(r: Range<Int>) -> local Slice<T> {
         return self.slice(r.start, r.end)
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn sliceClosedRange(r: ClosedRange<Int>) -> local Slice<T> {
         return self.sliceClosed(r.start, r.end)
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn asSlice() -> local Slice<T> {
         return Slice<T>(self.storage, 0, self.len)
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn iter() -> local SliceIter<T> {
         return SliceIter<T>(Slice<T>(self.storage, 0, self.len))
     }
 
     @lifetime(mut self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn mutSlice(start: Int, end: Int) -> local MutSlice<T> {
         if start < 0 or end < start or end > self.len {
             __trap("Array mutSlice range out of bounds")
@@ -242,19 +242,19 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(mut self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn asMutSlice() -> local MutSlice<T> {
         return MutSlice<T>(mut self.storage, 0, self.len)
     }
 
     @lifetime(mut self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn iterMut() -> local MutSliceIter<T> {
         return MutSliceIter<T>(MutSlice<T>(mut self.storage, 0, self.len))
     }
 
     @lifetime(self)
-    @pure
+    @sideEffects(Pure)
     public fn splitAt(mid: Int) -> local SlicePair<T> {
         if mid < 0 or mid > self.len {
             __trap("Array splitAt index out of bounds")
@@ -266,7 +266,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 
     @lifetime(mut self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn splitAtMut(mid: Int) -> local MutSlicePair<T> {
         if mid < 0 or mid > self.len {
             __trap("Array splitAtMut index out of bounds")
@@ -308,7 +308,7 @@ public object Array<T> implements IndexedCollection, MutContiguous<T> {
     }
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn arrayWithCapacity<T>(capacity: Int) -> Array<T> {
     if capacity < 0 {
         __trap("arrayWithCapacity cannot take negative capacity")

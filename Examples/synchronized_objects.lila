@@ -1,12 +1,12 @@
 // Example demonstrating synchronized objects (`synchronized object`) in LILA:
-// - Mandatory `@sideEffects(none)` before `[public | private] synchronized object`
+// - Default `@sideEffects(Contained)` (with hard ceiling `@forbidSideEffects(Globals, Blocking, Threads, Sync)`) before `[public | private] synchronized object`
 // - Shared-reference heap semantics (aliasing handles, passing to functions, returning `self`)
 // - Interior mutability (`mutating fn` callable on `let` bindings; strict `mutating` vs non-`mutating` on `self`)
 // - `isolated var` mutable fields and lock-free `public let` / `private let` immutable fields
 // - Reentrant `self.method(...)` calls
 // - Concurrent shared access across multiple `std.threads`
 // - Generic `synchronized object` (`BoundedQueue<T>`) returning `Optional<T>` with a `where` helper
-// - Passing `@pure` function callbacks into a synchronized object method
+// - Passing `@sideEffects(Pure)` function callbacks into a synchronized object method
 // - Conforming a `synchronized object` to a `typespec`
 // - Compile-time reflection `reflect.isSynchronized(T)`
 
@@ -17,7 +17,7 @@ typespec Incrementable = object {
     fn getValue() -> Int
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 synchronized object Counter implements Incrementable {
     public let label: String := "shared"
     private let stepSize: Int := 1
@@ -31,7 +31,7 @@ synchronized object Counter implements Incrementable {
         self.value := self.value + delta
     }
 
-    public mutating fn applyPure(f: @pure (Int) -> Int) {
+    public mutating fn applyPure(f: @sideEffects(Pure) (Int) -> Int) {
         self.value := f(self.value)
     }
 
@@ -42,7 +42,7 @@ synchronized object Counter implements Incrementable {
     }
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public synchronized object BoundedQueue<T: NoDeinit> {
     public let name: String
     public let capacity: Int
@@ -85,7 +85,7 @@ public synchronized object BoundedQueue<T: NoDeinit> {
         }
 }
 
-@pure
+@sideEffects(Pure)
 fn plusTen(x: Int) -> Int = x + 10
 
 fn stepTwice<T: Incrementable>(target: T) -> Int {

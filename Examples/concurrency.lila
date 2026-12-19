@@ -1,6 +1,6 @@
 // Example demonstrating deferred invocations, `take comptime`, and `std.threads` concurrency in LILA:
 // - Deferred `invocation f(args...)` (left-to-right eager argument evaluation) and `execute(take inv)`
-// - Effect-annotated `Invocation<R>` (@pure, @sideEffects(IO.Console)) and effect subtyping
+// - Effect-annotated `Invocation<R>` (@sideEffects(Pure), @sideEffects(IO.Console)) and effect subtyping
 // - Capturing `view` borrow in an invocation executed within the same scope
 // - Deterministic reverse-order deinit cleanup for an unconsumed `Invocation<R>`
 // - `take comptime` parameter on a generic function inspecting reflect.args, returnType, isPure, getFuncSideEffects
@@ -16,7 +16,7 @@ struct Resource {
     }
 }
 
-@pure
+@sideEffects(Pure)
 fn resLabel(id: Int) -> String {
     if id == 1 { return "1" }
     if id == 2 { return "2" }
@@ -41,7 +41,7 @@ fn combine(a: Int, b: Int) -> Int {
     return a + b
 }
 
-@pure
+@sideEffects(Pure)
 fn square(n: Int) -> Int = n * n
 
 @sideEffects(IO.Console)
@@ -76,7 +76,7 @@ fn bumpResource(take r: single const ptr Resource) -> single const ptr Resource 
     return Resource(id: r.id + 10)
 }
 
-@pure
+@sideEffects(Pure)
 fn readSharedBox(p: multiple const ptr Box) -> Int = p.val * 2
 
 fn main() {
@@ -86,7 +86,7 @@ fn main() {
     println(execute(take inv1))
 
     // 2. Effect annotations & subtyping on Invocation<R>
-    let pureInv: single const ptr @pure Invocation<Int> := invocation square(7)
+    let pureInv: single const ptr @sideEffects(Pure) Invocation<Int> := invocation square(7)
     let widenedInv: single const ptr @sideEffects(IO.Console) Invocation<Int> := invocation square(5)
     println(inspectAndExecute(take pureInv))
     println(execute(take widenedInv))

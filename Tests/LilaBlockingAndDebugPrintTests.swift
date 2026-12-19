@@ -58,7 +58,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
 
     func testBlockingAcceptAndReflection() async throws {
         let accepted = """
-        @pure
+        @sideEffects(Pure)
         fn compute() -> Int {
             return 21
         }
@@ -75,7 +75,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             println("!")
         }
 
-        @sideEffects(Blocking)
+        @sideEffects(Threads, Blocking)
         fn explicitJoin(take h: single const ptr LiThreadHandle<Int>) -> Int {
             return std.threads.join(take h)
         }
@@ -86,29 +86,29 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
 
         @sideEffects(IO, Environment, Time, Random, Blocking)
-        fn allFiveOutside() -> Int {
+        fn allOutsideAndBlocking() -> Int {
             return 7
         }
 
         @sideEffects(Outside)
         fn outsideReflectionCheck() -> Bool {
             comptime {
-                let allFive := reflect.sideEffects(allFiveOutside)
-                if allFive.count() != 1 or allFive[0] != ReflectSideEffect.Outside {
-                    compileError("five Outside siblings must normalize to Outside")
+                let allEff := reflect.sideEffects(allOutsideAndBlocking)
+                if allEff.count() != 2 or allEff[0] != ReflectSideEffect.Outside or allEff[1] != ReflectSideEffect.Blocking {
+                    compileError("four Outside siblings plus Blocking must normalize to [Outside, Blocking]")
                 }
                 let joinEff := reflect.sideEffects(explicitJoin)
-                if joinEff.count() != 1 or joinEff[0] != ReflectSideEffect.Blocking {
-                    compileError("explicitJoin should report [Blocking]")
+                if joinEff.count() != 2 or joinEff[0] != ReflectSideEffect.Threads or joinEff[1] != ReflectSideEffect.Blocking {
+                    compileError("explicitJoin should report [Threads, Blocking]")
                 }
-                if not reflect.hasSideEffect(allFiveOutside, ReflectSideEffect.Blocking) {
-                    compileError("Outside must satisfy Blocking")
+                if not reflect.hasSideEffect(allOutsideAndBlocking, ReflectSideEffect.Blocking) {
+                    compileError("allOutsideAndBlocking must satisfy Blocking")
                 }
                 if not reflect.hasSideEffect(explicitJoin, ReflectSideEffect.Blocking) {
-                    compileError("Blocking must satisfy Blocking")
+                    compileError("Threads, Blocking must satisfy Blocking")
                 }
-                if not reflect.callerPermitsSideEffect(ReflectSideEffect.Blocking) {
-                    compileError("Outside caller must permit Blocking")
+                if reflect.callerPermitsSideEffect(ReflectSideEffect.Blocking) {
+                    compileError("Outside caller must NOT permit Blocking")
                 }
             }
             return true
@@ -136,7 +136,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             }
         }
 
-        @forbidSideEffects(Globals, Blocking)
+        @forbidSideEffects(Globals, Blocking, Threads, Sync)
         synchronized object NonBlockingMonitor {
             isolated var value: Int := 0
             public mutating fn bump() -> Int {
@@ -200,17 +200,17 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
 
         await assertParseError("""
-        @pure @sideEffects(Blocking)
+        @sideEffects(Pure, Blocking)
         fn bad() {}
         fn main() {}
         """) { err in
-            XCTAssertTrue(err.message.contains("@pure"), "got: \(err.message)")
+            XCTAssertTrue(err.message.contains("Pure"), "got: \(err.message)")
         }
 
-        // IO.Console without Blocking cannot call print / println
+        // IO.Console without Blocking cannot call readLine (non-blocking println is allowed)
         await assertCompileError("""
         @sideEffects(IO.Console)
-        fn bad() { println("nope") }
+        fn bad() { let _ := std.io.readLine() }
         fn main() {}
         """) { err in
             guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
@@ -222,21 +222,21 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
 
         await assertCompileError("""
-        @sideEffects(IO.Console)
-        fn bad() { print("nope") }
+        @sideEffects(IO.FileSystem)
+        fn bad() { let _ := std.fs.exists("x") }
         fn main() {}
         """) { err in
             guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "IO.Console, Blocking")
-            XCTAssertEqual(allowed, "IO.Console")
+            XCTAssertEqual(req, "IO.FileSystem, Blocking")
+            XCTAssertEqual(allowed, "IO.FileSystem")
         }
 
-        // @sideEffects(none) cannot call std.threads.join
+        // @sideEffects(Contained) cannot call std.threads.join
         await assertCompileError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn bad(take h: single const ptr LiThreadHandle<Int>) -> Int {
             return std.threads.join(take h)
         }
@@ -246,8 +246,8 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "Blocking")
-            XCTAssertEqual(allowed, "none")
+            XCTAssertEqual(req, "Threads, Blocking")
+            XCTAssertEqual(allowed, "Contained")
         }
 
         // @sideEffects(Time) cannot call std.time.sleep
@@ -268,12 +268,13 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
     }
 
     func testSynchronizedObjectBlockingAndLaunchRejections() async throws {
-        // Header rejections: Outside, Blocking, IO.Console+Blocking, @forbidSideEffects(Globals)
+        // Header rejections: Blocking, IO.Console+Blocking, @forbidSideEffects(Globals), Threads, Sync
         for ann in [
-            "@sideEffects(Outside)",
             "@sideEffects(Blocking)",
             "@sideEffects(IO.Console, Blocking)",
             "@forbidSideEffects(Globals)",
+            "@sideEffects(Threads)",
+            "@sideEffects(Sync)",
         ] {
             let src = """
             \(ann)
@@ -288,7 +289,10 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
                     XCTFail("expected synchronizedObjectError for \(ann), got \(err)")
                     return
                 }
-                XCTAssertTrue(msg.contains("Blocking"), "expected Blocking in message for \(ann), got: \(msg)")
+                XCTAssertTrue(
+                    msg.contains("Blocking") || msg.contains("Threads") || msg.contains("Sync"),
+                    "expected forbidden effect in message for \(ann), got: \(msg)"
+                )
             }
         }
 
@@ -322,8 +326,8 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "Blocking")
-            XCTAssertEqual(allowed, "none")
+            XCTAssertEqual(req, "Threads, Blocking")
+            XCTAssertEqual(allowed, "Contained")
         }
 
         await assertCompileError("""
@@ -343,17 +347,17 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "Blocking")
-            XCTAssertEqual(allowed, "none")
+            XCTAssertEqual(req, "Threads, Blocking")
+            XCTAssertEqual(allowed, "Blocking")
         }
 
-        // Direct and transitive println inside synchronized object caught by effect checking
+        // Direct and transitive blocking readLine inside synchronized object caught by effect checking
         await assertCompileError("""
         @sideEffects(IO.Console, Blocking)
-        fn logHelper(s: String) { println(s) }
-        synchronized object PrintTransitive {
+        fn readHelper() { let _ := std.io.readLine() }
+        synchronized object ReadTransitive {
             isolated var v: Int := 0
-            public fn log() { logHelper("hi") }
+            public fn read() { readHelper() }
         }
         fn main() {}
         """) { err in
@@ -362,12 +366,12 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
                 return
             }
             XCTAssertEqual(req, "IO.Console, Blocking")
-            XCTAssertEqual(allowed, "none")
+            XCTAssertEqual(allowed, "Contained")
         }
 
-        // Direct and transitive std.threads.launch remain structural monitor bans
+        // Direct and transitive std.threads.launch enforced by Threads side effect
         await assertCompileError("""
-        @pure fn work() -> Int = 1
+        @sideEffects(Pure) fn work() -> Int = 1
         synchronized object LaunchDirect {
             isolated var v: Int := 0
             public fn go() {
@@ -376,16 +380,17 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .synchronizedObjectError(let msg) = err else {
-                XCTFail("expected synchronizedObjectError, got \(err)")
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertTrue(msg.contains("std.threads.launch"), "got: \(msg)")
+            XCTAssertEqual(req, "Threads")
+            XCTAssertEqual(allowed, "Contained")
         }
 
         await assertCompileError("""
-        @pure fn work() -> Int = 1
-        @sideEffects(none)
+        @sideEffects(Pure) fn work() -> Int = 1
+        @sideEffects(Threads)
         fn launchHelper() {
             let _ := std.threads.launch(invocation work())
         }
@@ -397,11 +402,12 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
         fn main() {}
         """) { err in
-            guard case .synchronizedObjectError(let msg) = err else {
-                XCTFail("expected synchronizedObjectError, got \(err)")
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertTrue(msg.contains("transitively") && msg.contains("std.threads.launch"), "got: \(msg)")
+            XCTAssertEqual(req, "Threads")
+            XCTAssertEqual(allowed, "Contained")
         }
     }
 
@@ -409,7 +415,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
 
     func testBlockingStrictnessAndRedundancyDiagnostics() async throws {
         let redundantSrc = """
-        @sideEffects(Outside, Blocking)
+        @sideEffects(Concurrency, Threads)
         fn sub() {}
 
         @sideEffects(Blocking, Blocking)
@@ -427,7 +433,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             let res = try await runIO(redundantSrc, strictness: level)
             let msgs = res.warnings.map(\.description)
             XCTAssertTrue(
-                msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("'Blocking'") && $0.contains("'Outside'") },
+                msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("'Threads'") && $0.contains("'Concurrency'") },
                 "missing subsumed warning in \(level): \(msgs)"
             )
             XCTAssertTrue(
@@ -447,7 +453,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             return res
         }
 
-        @pure fn work() -> Int = 1
+        @sideEffects(Pure) fn work() -> Int = 1
 
         fn main() {
             callsPrintln()
@@ -458,12 +464,12 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         let mod = try await runIO(suggestSrc, strictness: .moderate)
         let modMsgs = mod.warnings.map(\.description)
         XCTAssertTrue(
-            modMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'callsPrintln'") && $0.contains("IO.Console, Blocking") },
-            "expected IO.Console, Blocking suggestion, got: \(modMsgs)"
+            modMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'callsPrintln'") && $0.contains("IO.Console") },
+            "expected IO.Console suggestion, got: \(modMsgs)"
         )
         XCTAssertTrue(
-            modMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'callsJoin'") && $0.contains("Blocking") },
-            "expected Blocking suggestion, got: \(modMsgs)"
+            modMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'callsJoin'") && $0.contains("Threads, Blocking") },
+            "expected Threads, Blocking suggestion, got: \(modMsgs)"
         )
     }
 
@@ -473,17 +479,17 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         let src = """
         open std.convert { intToString }
 
-        @pure
+        @sideEffects(Pure)
         fn pureWithDebug(x: Int) -> Int {
             Debug.println("pure-fn:" ++ intToString(x))
-            let clos := @pure fn (y: Int) -> Int {
+            let clos := @sideEffects(Pure) fn (y: Int) -> Int {
                 Debug.println("pure-clos:" ++ intToString(y))
                 return y + 1
             }
             return clos(x)
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn noneWithDebug(x: Int) -> Int {
             Debug.println("none-fn")
             return x * 2
@@ -504,7 +510,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             }
         }
 
-        @pure
+        @sideEffects(Pure)
         fn checkCond(tag: String, ok: Bool) -> Bool {
             Debug.println(tag)
             return ok
@@ -568,7 +574,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
     }
 
     func testDebugPrintlnArgumentCheckingAndPrintableBans() async throws {
-        // Calling a global-mutating function inside Debug.println(...) within @pure is rejected
+        // Calling a global-mutating function inside Debug.println(...) within @sideEffects(Pure) is rejected
         await assertCompileError("""
         var g: Int := 0
         @sideEffects(Globals)
@@ -576,7 +582,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             g := g + 1
             return g
         }
-        @pure
+        @sideEffects(Pure)
         fn bad() {
             Debug.println(readAndBump())
         }
@@ -596,7 +602,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
             g := g + 1
             return g
         }
-        @pure
+        @sideEffects(Pure)
         fn bad() {
             Debug.println(readAndBump())
         }
@@ -617,7 +623,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
 
         // Non-printable types rejected: Void, function, Invocation<R>, sync mut ptr T, link T
         await assertCompileError("""
-        @pure fn nothing() {}
+        @sideEffects(Pure) fn nothing() {}
         fn main() { Debug.println(nothing()) }
         """) { err in
             XCTAssertEqual(err, .typeMismatch(expected: "non-Void value", actual: "Void"))
@@ -631,7 +637,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         }
 
         await assertCompileError("""
-        @pure fn one() -> Int = 1
+        @sideEffects(Pure) fn one() -> Int = 1
         fn main() {
             let inv := invocation one()
             Debug.println(inv)
@@ -691,7 +697,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         let debugLab = try await runIO(broadLabSrc, strictness: .laborious, buildMode: .debug)
         let debugMsgs = debugLab.warnings.map(\.description)
         XCTAssertTrue(
-            debugMsgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'pureWithDebug'") && $0.contains("replace with '@pure'") },
+            debugMsgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'pureWithDebug'") && $0.contains("replace with '@sideEffects(Pure)'") },
             "Debug.println must not pollute pureWithDebug effect inference, got: \(debugMsgs)"
         )
 
@@ -709,7 +715,7 @@ final class LilaBlockingAndDebugPrintTests: XCTestCase {
         let debugMod = try await runIO(missingModSrc, strictness: .moderate, buildMode: .debug)
         let debugModMsgs = debugMod.warnings.map(\.description)
         XCTAssertTrue(
-            debugModMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'unannotatedWithDebug'") && $0.contains("@pure") },
+            debugModMsgs.contains { $0.contains("[missingSideEffects]") && $0.contains("'unannotatedWithDebug'") && $0.contains("@sideEffects(Pure)") },
             "Debug.println must not pollute unannotatedWithDebug effect inference, got: \(debugModMsgs)"
         )
 

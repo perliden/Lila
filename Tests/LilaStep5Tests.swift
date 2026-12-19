@@ -786,12 +786,12 @@ final class LilaStep5Tests: XCTestCase {
         let intersectionCaps = """
         typespec HasXRead = object { let x: Int }
         typespec HasXWrite = object { var x: Int }
-        typespec HasElem = object { type Element; @sideEffects(none) fn get() -> Element }
+        typespec HasElem = object { type Element; @sideEffects(Contained) fn get() -> Element }
         typespec NumElem = object { type Element: Number }
-        typespec PingMut = object { @sideEffects(none) mutating fn ping() -> Int }
-        typespec PingConst = object { @sideEffects(none) fn ping() -> Int }
+        typespec PingMut = object { @sideEffects(Contained) mutating fn ping() -> Int }
+        typespec PingConst = object { @sideEffects(Contained) fn ping() -> Int }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Item implements HasXRead, HasXWrite, HasElem, NumElem, PingMut, PingConst {
             type Element = Int32
             public var x: Int := 1
@@ -861,7 +861,7 @@ final class LilaStep5Tests: XCTestCase {
             return a.hash() == b.hash()
         }
 
-        @pure
+        @sideEffects(Pure)
         fn pureCompareNumber<T: Number>(a: T, b: T) -> Int {
             return a.compare(b)
         }
@@ -870,12 +870,12 @@ final class LilaStep5Tests: XCTestCase {
             return checkOrd(a, b)
         }
 
-        @pure
+        @sideEffects(Pure)
         fn pureHashSigned<T: SignedInt>(v: T) -> UInt64 {
             return v.hash()
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         object UserId implements Comparable, Hashable {
             public let value: UInt64
 
@@ -1034,7 +1034,7 @@ final class LilaStep5Tests: XCTestCase {
             union MaybeBox =
                 | Empty
                 | Present(box: Box)
-            @sideEffects(none)
+            @sideEffects(Contained)
             object Formatter {
                 public let prefix: String
                 public fn format(v: ValueType) -> String {

@@ -34,7 +34,6 @@ private struct ValidatedPathCapture {
 private struct ClosureBodyCheckResult {
     let loweredBody: [LilaStmt]
     let returnType: LilaType
-    let isPure: Bool
     let effects: LilaEffectSet
 }
 
@@ -78,7 +77,7 @@ extension LilaTypeChecker {
         let (isClos, hasOmitted) = isClosureArgExpr(argExpr, ctx: ctx)
         guard isClos && hasOmitted else { return false }
         let fnSig = pattern.pointeeType ?? pattern
-        guard case .function(let pTypes, _, _, _) = fnSig else { return false }
+        guard case .function(let pTypes, _, _) = fnSig else { return false }
         return pTypes.contains { containsAnyTypeParam($0, paramNames) }
     }
 
@@ -88,12 +87,12 @@ extension LilaTypeChecker {
         ctx: CheckContext
     ) -> LilaType? {
         let base = pattern.pointeeType ?? pattern
-        if case .function(let pTypes, let rType, let effects, let isPure) = base {
+        if case .function(let pTypes, let rType, let effects) = base {
             guard !pTypes.contains(where: { containsAnyTypeParam($0, paramNames) }) else {
                 return nil
             }
             let hintRet: LilaType = containsAnyTypeParam(rType, paramNames) ? .inferred : rType
-            return .function(params: pTypes, returnType: hintRet, effects: effects, isPure: isPure)
+            return .function(params: pTypes, returnType: hintRet, effects: effects)
         }
         guard !containsAnyTypeParam(pattern, paramNames) && (isConcreteType(pattern, ctx: ctx) || isAbstractType(pattern, ctx: ctx)) else {
             return nil
@@ -487,7 +486,7 @@ extension LilaTypeChecker {
     private static func resolveClosureParams(
         _ params: [LilaParam],
         isLocalArg: Bool,
-        expectedFunction: (params: [LilaType], ret: LilaType, effects: LilaEffectSet, isPure: Bool)?,
+        expectedFunction: (params: [LilaType], ret: LilaType, effects: LilaEffectSet)?,
         nameHint: String?,
         ctx: inout CheckContext
     ) throws -> [LilaParam] {
@@ -578,8 +577,6 @@ extension LilaTypeChecker {
         closureFnName: String,
         ctx: inout CheckContext
     ) throws -> ClosureBodyCheckResult {
-        let hasExplicitPure = annotations.isPure
-        var finalIsPure = hasExplicitPure
         var finalEffects: LilaEffectSet = closureAllowedEffects
         var finalReturnType: LilaType = resolvedExplicitReturnType ?? .void
         var loweredBody: [LilaStmt] = []
@@ -603,12 +600,10 @@ extension LilaTypeChecker {
             bodyCtx.closureCapturedPaths = capturedPathMap
             bodyCtx.closureInferredImpure = false
             bodyCtx.callable.allowedEffects = closureAllowedEffects
-            bodyCtx.callable.isPure = hasExplicitPure
-            bodyCtx.callable.usedEffects = .none
+            bodyCtx.callable.usedEffects = .pure
             bodyCtx.callable.invokedEffectAgnosticRequirement = false
-            bodyCtx.callable.violatesPurity = resolvedParams.contains {
-                $0.isMutable || ($0.type.pointerKind?.isMutable == true)
-            }
+            bodyCtx.callable.violatesPurity = paramsHavePurityViolation(resolvedParams)
+            try validatePureSignature(params: resolvedParams, context: nameHint ?? closureFnName, isPure: closureAllowedEffects.isPure)
             bodyCtx.callable.returnType = resolvedExplicitReturnType ?? .inferred
             bodyCtx.closureInferredReturnTypes = (resolvedExplicitReturnType == nil) ? [] : nil
 
@@ -631,8 +626,7 @@ extension LilaTypeChecker {
                 )
                 bodyCtx.whereCheckContext = WhereCheckContext(
                     enclosingDisplayName: nameHint ?? closureFnName,
-                    enclosingAllowedEffects: closureAllowedEffects,
-                    enclosingIsPure: hasExplicitPure
+                    enclosingAllowedEffects: closureAllowedEffects
                 )
                 preWhereStmts = try checkStatementListWithDeclarations(
                     whereDecls,
@@ -715,29 +709,23 @@ extension LilaTypeChecker {
             }
             try enforceDefiniteReturn(body: checkedBody, returnType: finalReturnType, callableName: nameHint ?? "<closure>")
 
-            if hasExplicitPure {
-                finalIsPure = true
-                finalEffects = .none
-            } else if let explicitEffects = annotations.sideEffects {
-                finalIsPure = false
+            if let explicitEffects = annotations.sideEffects {
                 finalEffects = explicitEffects
             } else if isLocalArg {
-                if !bodyCtx.callable.violatesPurity && bodyCtx.callable.usedEffects.isEmpty && !bodyCtx.closureInferredImpure {
-                    finalIsPure = true
-                    finalEffects = .none
+                if !bodyCtx.callable.violatesPurity && !bodyCtx.callable.usedEffects.hasAmbientEffects && !bodyCtx.closureInferredImpure {
+                    finalEffects = .pure
+                } else if !bodyCtx.callable.usedEffects.hasAmbientEffects {
+                    finalEffects = .contained
                 } else {
-                    finalIsPure = false
-                    finalEffects = bodyCtx.callable.usedEffects
+                    finalEffects = LilaEffectSet.normalizedAmbient(bodyCtx.callable.usedEffects)
                 }
             } else {
-                finalIsPure = false
-                finalEffects = .outside
+                finalEffects = .unannotatedDefault
             }
         }
         return ClosureBodyCheckResult(
             loweredBody: loweredBody,
             returnType: finalReturnType,
-            isPure: finalIsPure,
             effects: finalEffects
         )
     }
@@ -745,9 +733,9 @@ extension LilaTypeChecker {
     private static func validateClosureAnnotations(
         _ annotations: LilaAnnotations
     ) throws {
-        if let badAnnotation = annotations.rawNames.first(where: { $0 != "pure" && $0 != "sideEffects" }) {
+        if let badAnnotation = annotations.rawNames.first(where: { $0 != "sideEffects" }) {
             throw LilaCompileError.closureError(
-                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@pure' and '@sideEffects(...)'"
+                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@sideEffects(...)'"
             )
         }
         if let se = annotations.sideEffects, se.hasAnyGlobals {
@@ -777,16 +765,13 @@ extension LilaTypeChecker {
             suppress: ctx.callable.isCheckingMonomorphizedCopy
         )
 
-        let hasExplicitPure = annotations.isPure
-        let closureAllowedEffects: LilaEffectSet = hasExplicitPure
-            ? .none
-            : (annotations.sideEffects ?? .outside)
+        let closureAllowedEffects: LilaEffectSet = annotations.sideEffects ?? .unannotatedDefault
 
-        let expFn: (params: [LilaType], ret: LilaType, effects: LilaEffectSet, isPure: Bool)? = {
+        let expFn: (params: [LilaType], ret: LilaType, effects: LilaEffectSet)? = {
             guard let exp = expectedType else { return nil }
             let base = exp.pointeeType ?? exp
-            if case .function(let p, let r, let e, let pure) = base {
-                return (p, r, e, pure)
+            if case .function(let p, let r, let e) = base {
+                return (p, r, e)
             }
             return nil
         }()
@@ -864,7 +849,6 @@ extension LilaTypeChecker {
         let builtClosure = ClosureLifter.buildLoweredClosure(
             name: closureFnName,
             effects: bodyResult.effects,
-            isPure: bodyResult.isPure,
             captures: captureState.loweredCaptures,
             params: resolvedParams,
             returnType: bodyResult.returnType,
@@ -1057,8 +1041,7 @@ extension LilaTypeChecker {
         )
         ctx.whereCheckContext = WhereCheckContext(
             enclosingDisplayName: "<statement where>",
-            enclosingAllowedEffects: ctx.callable.allowedEffects,
-            enclosingIsPure: ctx.callable.isPure
+            enclosingAllowedEffects: ctx.callable.allowedEffects
         )
         defer {
             ctx.whereCaptureGuard = savedGuard

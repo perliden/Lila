@@ -158,10 +158,10 @@ private struct CanonicalRefVisitor: LilaASTVisitor {
             collectType(element)
         case .associated(let base, _):
             collectType(base)
-        case .function(let params, let returnType, _, _):
+        case .function(let params, let returnType, _):
             for param in params { collectType(param) }
             collectType(returnType)
-        case .invocation(let result, _, _), .threadHandle(let result):
+        case .invocation(let result, _), .threadHandle(let result):
             collectType(result)
         case .localComposite(let inner):
             collectType(inner)

@@ -619,7 +619,7 @@ final class LilaStep4Tests: XCTestCase {
         struct Point { x: Int, y: Int }
         alias Coord = Point
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Counter {
             private var value: Int := 0
             public fn init(start: Int) { self.value := start }
@@ -630,7 +630,7 @@ final class LilaStep4Tests: XCTestCase {
         newtype OrderID = Int
         alias OrderIdentifier = OrderID
 
-        @pure
+        @sideEffects(Pure)
         fn calculateSomething(value: Int) -> Int {
             return value * 2
         }

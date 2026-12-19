@@ -144,24 +144,23 @@ public final class VMInvocationBox: @unchecked Sendable {
     private let args: [VMValue]
     public let returnType: LilaType
     public let effects: LilaEffectSet
-    public let isPure: Bool
     private let lock = NSLock()
     private var consumed: Bool = false
+
+    public var isPure: Bool { effects.isPure }
 
     public init(
         funcID: IRFuncID,
         captures: [VMCaptureCell],
         args: [VMValue],
         returnType: LilaType,
-        effects: LilaEffectSet,
-        isPure: Bool
+        effects: LilaEffectSet
     ) {
         self.funcID = funcID
         self.captures = captures
         self.args = args
         self.returnType = returnType
         self.effects = effects
-        self.isPure = isPure
     }
 
     public func consume() -> (funcID: IRFuncID, captures: [VMCaptureCell], args: [VMValue])? {
@@ -892,7 +891,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
         case .closure(let fid, _):
             if fid >= 0 && fid < module.functions.count {
                 let fn = module.functions[fid]
-                return LilaType.function(params: fn.paramTypes, returnType: fn.returnType, effects: fn.effects, isPure: fn.isPure).descriptionName
+                return LilaType.function(params: fn.paramTypes, returnType: fn.returnType, effects: fn.effects).descriptionName
             }
             return "Function"
         case .pointer(let kind, let target):
@@ -904,7 +903,7 @@ public enum VMValue: @unchecked Sendable, Equatable {
             case .ref: return "\(kind.modifierDescription) Ref"
             }
         case .invocation(let box):
-            return LilaType.invocation(returnType: box.returnType, effects: box.effects, isPure: box.isPure).descriptionName
+            return LilaType.invocation(returnType: box.returnType, effects: box.effects).descriptionName
         case .threadHandle(let box):
             return LilaType.threadHandle(returnType: box.returnType).descriptionName
         case .ref: return "Ref"

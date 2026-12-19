@@ -121,15 +121,20 @@ public struct LilaStrictnessTracker: Sendable {
         suppress: Bool
     ) {
         guard !suppress, level != .easy else { return }
+        for tier in annotations.duplicateTierTokens {
+            warnings.append(LilaCompileWarning(
+                message: "[redundantSideEffects] duplicate side effect '\(tier)' in '@sideEffects(...)'"
+            ))
+        }
         if let tokens = annotations.rawSideEffectTokens {
             recordDuplicateAndSubsumedSideEffects(tokens: tokens, annotationName: "sideEffects")
         }
         if let forbiddenTokens = annotations.forbiddenSideEffectTokens {
             recordDuplicateAndSubsumedSideEffects(tokens: forbiddenTokens, annotationName: "forbidSideEffects")
-            if annotations.sideEffects == LilaEffectSet.none {
+            if annotations.sideEffects == .contained {
                 let rawList = forbiddenTokens.map(\.displayName).joined(separator: ", ")
                 warnings.append(LilaCompileWarning(
-                    message: "[redundantSideEffects] '@forbidSideEffects(\(rawList))' forbids all side effects; write '@sideEffects(none)' directly"
+                    message: "[redundantSideEffects] '@forbidSideEffects(\(rawList))' forbids all ambient side effects; write '@sideEffects(Contained)' directly"
                 ))
             }
         }
@@ -165,20 +170,30 @@ public struct LilaStrictnessTracker: Sendable {
         present: Set<LilaEffect>
     ) -> LilaEffect? {
         switch token {
-        case .io, .environment, .time, .random, .blocking:
+        case .io, .environment, .time, .random:
             return present.contains(.outside) ? .outside : nil
         case .ioConsole, .ioFileSystem, .ioNetwork:
             if present.contains(.outside) { return .outside }
             if present.contains(.io) { return .io }
             return nil
+        case .channels, .threads, .sync:
+            return present.contains(.concurrency) ? .concurrency : nil
+        case .channelsSend, .channelsRecv:
+            if present.contains(.concurrency) { return .concurrency }
+            if present.contains(.channels) { return .channels }
+            return nil
+        case .syncRead, .syncWrite:
+            if present.contains(.concurrency) { return .concurrency }
+            if present.contains(.sync) { return .sync }
+            return nil
         case .globalsRead, .globalsWrite:
             return present.contains(.globals) ? .globals : nil
-        case .outside, .globals:
+        case .outside, .concurrency, .blocking, .globals:
             return nil
         }
     }
 
-    public mutating func checkBroadOutsideWarning(
+    public mutating func checkBroadUmbrellaWarning(
         name: String,
         annotations: LilaAnnotations,
         usedEffects: LilaEffectSet,
@@ -191,19 +206,26 @@ public struct LilaStrictnessTracker: Sendable {
               !suppressBroadWarning,
               !annotations.isForbidSideEffects,
               level == .laborious,
-              annotations.declaredOutsideUmbrella,
-              usedEffects.isStrictSubset(of: .outside) else {
+              let declared = annotations.sideEffects else {
+            return
+        }
+        let broadUmbrellas: [(flag: Bool, name: String)] = [
+            (annotations.declaredOutsideUmbrella, "Outside"),
+            (annotations.declaredConcurrencyUmbrella, "Concurrency"),
+        ]
+        guard let umbrella = broadUmbrellas.first(where: { $0.flag }),
+              usedEffects.ambientOnly.isStrictSubset(of: declared.ambientOnly) else {
             return
         }
         let message: String
-        if usedEffects == .none {
+        if !usedEffects.hasAmbientEffects {
             if !violatesPurity {
-                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(Outside)' (satisfies purity requirements); replace with '@pure' to make it callable from pure functions, or '@sideEffects(none)' for an effect-free signature only"
+                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(\(umbrella.name))' (satisfies purity requirements); replace with '@sideEffects(Pure)' to make it callable from pure functions, or '@sideEffects(Contained)' for an effect-free signature only"
             } else {
-                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(Outside)' (body uses no external effects); narrow to '@sideEffects(none)'"
+                message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(\(umbrella.name))' (body uses no ambient effects); narrow to '@sideEffects(Contained)'"
             }
         } else {
-            message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(Outside)' (body uses \(usedEffects.canonicalString)); narrow to '@sideEffects(\(usedEffects.canonicalString))'"
+            message = "[broadSideEffects] '\(name)' uses broad '@sideEffects(\(umbrella.name))' (body uses \(usedEffects.canonicalString)); narrow to '@sideEffects(\(usedEffects.canonicalString))'"
         }
         warnings.append(LilaCompileWarning(message: message))
     }
@@ -237,7 +259,7 @@ public struct LilaStrictnessTracker: Sendable {
                 error: { .strictnessMissingSideEffects(target: name, detail: detail) }
             )
         } else {
-            checkBroadOutsideWarning(
+            checkBroadUmbrellaWarning(
                 name: name,
                 annotations: annotations,
                 usedEffects: usedEffects,
@@ -253,18 +275,25 @@ public struct LilaStrictnessTracker: Sendable {
         usedEffects: LilaEffectSet,
         violatesPurity: Bool
     ) -> String {
-        if usedEffects == .none {
+        if !usedEffects.hasAmbientEffects {
             if !violatesPurity {
-                return "does not declare side effects (satisfies purity requirements); add '@pure' to make it callable from pure functions, or '@sideEffects(none)' for an effect-free signature only"
+                return "does not declare side effects (satisfies purity requirements); add '@sideEffects(Pure)' to make it callable from pure functions, or '@sideEffects(Contained)' for an effect-free signature only"
             }
-            return "does not declare side effects (body uses no external effects); add '@sideEffects(none)'"
+            return "does not declare side effects (body uses no ambient effects); add '@sideEffects(Contained)'"
         }
-        if usedEffects == .outside {
+        let ambient = usedEffects.ambientOnly
+        if ambient == .outside {
             return "does not declare side effects (body uses Outside); add '@sideEffects(Outside)'"
         }
+        if ambient == .concurrency {
+            return "does not declare side effects (body uses Concurrency); add '@sideEffects(Concurrency)'"
+        }
         let effects = usedEffects.canonicalString
-        if usedEffects.isSubset(of: .outside) {
+        if ambient.isSubset(of: .outside) {
             return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))' or '@sideEffects(Outside)'"
+        }
+        if ambient.isSubset(of: .concurrency) {
+            return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))' or '@sideEffects(Concurrency)'"
         }
         return "does not declare side effects (body uses \(effects)); add '@sideEffects(\(effects))'"
     }

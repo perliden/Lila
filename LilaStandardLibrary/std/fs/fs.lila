@@ -11,7 +11,7 @@ public union FsError =
     | InvalidUtf8(path: String)
     | IoFailure(message: String)
 
-@pure
+@sideEffects(Pure)
 fileprivate fn decodeFsError(code: String, detail: String, path: String) -> FsError {
     if code == "not_found" {
         return FsError.NotFound(path)
@@ -34,7 +34,7 @@ fileprivate fn decodeFsError(code: String, detail: String, path: String) -> FsEr
     return FsError.IoFailure(detail)
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn readText(path: String) -> Result<String, FsError> {
     let res := __fsReadText(path)
     let code := __bufGet<String>(res, 0)
@@ -45,7 +45,7 @@ public fn readText(path: String) -> Result<String, FsError> {
     return Err(decodeFsError(code, payload, path))
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn writeText(path: String, content: String) -> Result<Void, FsError> {
     let res := __fsWriteText(path, content)
     let code := __bufGet<String>(res, 0)
@@ -56,7 +56,7 @@ public fn writeText(path: String, content: String) -> Result<Void, FsError> {
     return Err(decodeFsError(code, payload, path))
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn appendText(path: String, content: String) -> Result<Void, FsError> {
     let res := __fsAppendText(path, content)
     let code := __bufGet<String>(res, 0)
@@ -67,22 +67,22 @@ public fn appendText(path: String, content: String) -> Result<Void, FsError> {
     return Err(decodeFsError(code, payload, path))
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn exists(path: String) -> Bool {
     return __fsExists(path)
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn isFile(path: String) -> Bool {
     return __fsIsFile(path)
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn isDir(path: String) -> Bool {
     return __fsIsDir(path)
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn createDir(path: String) -> Result<Void, FsError> {
     let res := __fsCreateDirAll(path)
     let code := __bufGet<String>(res, 0)
@@ -93,7 +93,7 @@ public fn createDir(path: String) -> Result<Void, FsError> {
     return Err(decodeFsError(code, payload, path))
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn removeFile(path: String) -> Result<Void, FsError> {
     let res := __fsRemoveFile(path)
     let code := __bufGet<String>(res, 0)
@@ -104,7 +104,7 @@ public fn removeFile(path: String) -> Result<Void, FsError> {
     return Err(decodeFsError(code, payload, path))
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn removeDir(path: String) -> Result<Void, FsError> {
     let res := __fsRemoveDir(path)
     let code := __bufGet<String>(res, 0)
@@ -115,7 +115,7 @@ public fn removeDir(path: String) -> Result<Void, FsError> {
     return Err(decodeFsError(code, payload, path))
 }
 
-@sideEffects(IO.FileSystem)
+@sideEffects(IO.FileSystem, Blocking)
 public fn listDir(path: String) -> Result<Array<String>, FsError> {
     let res := __fsListDir(path)
     let code := __bufGet<String>(res, 0)

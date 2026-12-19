@@ -467,10 +467,10 @@ final class LilaModuleTests: XCTestCase {
         public object SecretHolder {
             isolated var val: Int := 21
             private var bonus: Int := 21
-            @pure public fn total() -> Int = self.val + self.bonus
+            @sideEffects(Pure) public fn total() -> Int = self.val + self.bonus
         }
 
-        @pure public fn doubleIt(h: SecretHolder) -> Int {
+        @sideEffects(Pure) public fn doubleIt(h: SecretHolder) -> Int {
             return h.total()
         }
         """)
@@ -724,7 +724,7 @@ final class LilaModuleTests: XCTestCase {
         let a = ("a.lila", """
         module ConstA
         public let first := ConstB.second + helper(3)
-        @pure
+        @sideEffects(Pure)
         fn helper(n: Int) -> Int = n * 2
         """)
         let b = ("b.lila", """
@@ -1592,7 +1592,7 @@ final class LilaModuleTests: XCTestCase {
 
         let ambiguous = ("main.lila", """
         union Shape = | Dot | Circle(r: Int)
-        @pure fn Dot() -> Int = 42
+        @sideEffects(Pure) fn Dot() -> Int = 42
         fn main() {
             let s: Shape := Shape.Dot
             match s {

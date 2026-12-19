@@ -41,9 +41,17 @@ extension LilaTypeChecker {
             )
         }
 
-        static func forbidGlobalsWrite(operation: String, required: LilaEffectSet, ctx: CheckContext) throws {
-            guard let condCtx = ctx.readOnlyConditionContext,
-                  required.violatesForbiddenMask(.pureReadConditionForbidden) else { return }
+        static func forbidEffectsInCondition(
+            operation: String,
+            required: LilaEffectSet,
+            isUnannotatedCalleeDefault: Bool = false,
+            ctx: CheckContext
+        ) throws {
+            guard let condCtx = ctx.readOnlyConditionContext else { return }
+            let mask: LilaEffectSet = isUnannotatedCalleeDefault
+                ? .sharedGlobalBorrowForbidden
+                : .pureReadConditionForbidden
+            guard required.violatesForbiddenMask(mask) else { return }
             throw DiagnosticBuilder.pureReadConditionGlobalsWrite(
                 operation: operation,
                 required: required.description,
@@ -320,26 +328,39 @@ extension LilaTypeChecker {
             operation: String,
             enforceGlobalBorrowLocks: Bool = true,
             recordUsage: Bool = true,
+            isUnannotatedCalleeDefault: Bool = false,
+            allowContainedLocalCallInPure: Bool = false,
             ctx: inout CheckContext
         ) throws {
-            try PureReadConditionValidator.forbidGlobalsWrite(
+            try PureReadConditionValidator.forbidEffectsInCondition(
                 operation: operation,
                 required: required,
+                isUnannotatedCalleeDefault: isUnannotatedCalleeDefault,
                 ctx: ctx
             )
             if ctx.callable.isInComptimeContext {
-                if required != .none {
+                if required.hasAmbientEffects {
                     throw LilaCompileError.comptimeUnsupportedOperation(
                         "\(operation) performs '\(required.description)' which is not allowed at compile time"
                     )
                 }
                 return
             }
-            if recordUsage && !required.isEmpty {
-                ctx.callable.usedEffects.formUnion(required)
-                ctx.callable.violatesPurity = true
+            if allowContainedLocalCallInPure && required == .contained && ctx.callable.isPure {
+                // Direct call to a named @sideEffects(Contained) callable whose mutated/taken
+                // targets were already proven function-local only; does not violate purity.
+                // NOTE: Indirect calls (closures, function values, invocations, abstract typespec
+                // requirements) stay strict (`actual ⊆ allowed`). Investigate in the future whether
+                // indirect @sideEffects(Contained) calls can also be safely relaxed in @sideEffects(Pure).
+                return
             }
-            if ctx.callable.isPure && required != .none {
+            if recordUsage && !required.isPure {
+                ctx.callable.usedEffects.formUnion(LilaEffectSet.normalizedAmbient(required))
+                if required.hasAmbientEffects {
+                    ctx.callable.violatesPurity = true
+                }
+            }
+            if ctx.callable.isPure && !required.isPure {
                 throw LilaCompileError.pureViolation(reason: "cannot perform '\(required.description)' via \(operation)")
             }
             guard required.isSubset(of: ctx.callable.allowedEffects) else {
@@ -373,11 +394,12 @@ extension LilaTypeChecker {
 
         static func checkCallContract(
             effects: LilaEffectSet,
-            isPure: Bool,
             operation: String,
             pureOperation: String? = nil,
             enforceGlobalBorrowLocks: Bool = true,
             recordUsage: Bool = true,
+            isUnannotatedCalleeDefault: Bool = false,
+            allowContainedLocalCallInPure: Bool = false,
             ctx: inout CheckContext
         ) throws {
             try requireEffects(
@@ -385,14 +407,18 @@ extension LilaTypeChecker {
                 operation: operation,
                 enforceGlobalBorrowLocks: enforceGlobalBorrowLocks,
                 recordUsage: recordUsage,
+                isUnannotatedCalleeDefault: isUnannotatedCalleeDefault,
+                allowContainedLocalCallInPure: allowContainedLocalCallInPure,
                 ctx: &ctx
             )
-            try requirePureCall(
-                calleeIsPure: isPure,
-                operation: pureOperation ?? operation,
-                recordUsage: recordUsage,
-                ctx: &ctx
-            )
+            if !allowContainedLocalCallInPure || effects != .contained {
+                try requirePureCall(
+                    calleeIsPure: effects.isPure,
+                    operation: pureOperation ?? operation,
+                    recordUsage: recordUsage,
+                    ctx: &ctx
+                )
+            }
         }
 
         static func checkVariableAccess(
@@ -404,29 +430,32 @@ extension LilaTypeChecker {
         ) throws {
             let isWrite = (access != .read)
             let isMutableGlobal = (depth == 0 && binding.isMutable)
-            let isLetGlobalSingleMutPtr: Bool
-            if depth == 0 && !binding.isMutable && isWrite,
-               case .pointer(.single(isMutable: true), _) = binding.type {
-                isLetGlobalSingleMutPtr = true
+            let isNonFrozenLetGlobal: Bool
+            if depth == 0 && !binding.isMutable {
+                isNonFrozenLetGlobal = !LilaTypeChecker.isFrozenType(
+                    binding.type,
+                    env: ctx.program.env,
+                    activeTypeParams: ctx.callable.activeTypeParams,
+                    localTypeParams: ctx.callable.localTypeParams
+                )
             } else {
-                isLetGlobalSingleMutPtr = false
+                isNonFrozenLetGlobal = false
             }
-            if isMutableGlobal || isLetGlobalSingleMutPtr {
+            if isMutableGlobal || isNonFrozenLetGlobal {
                 let verb = isWrite ? "modify" : "read"
                 if ctx.callable.isInComptimeContext {
-                    throw LilaCompileError.comptimeUnsupportedOperation(
-                        isMutableGlobal
-                            ? "cannot \(verb) mutable global variable '\(name)' at compile time"
-                            : "cannot \(verb) global 'single mut ptr' variable '\(name)' at compile time"
-                    )
+                    let message: String
+                    if isMutableGlobal {
+                        message = "cannot \(verb) mutable global variable '\(name)' at compile time"
+                    } else {
+                        message = "cannot \(verb) non-Frozen global variable '\(name)' at compile time"
+                    }
+                    throw LilaCompileError.comptimeUnsupportedOperation(message)
                 }
                 if ctx.callable.returnType != nil {
                     let required: LilaEffectSet
                     let opVerb: String
-                    if isLetGlobalSingleMutPtr {
-                        required = LilaEffectSet(effects: [.globalsWrite])
-                        opVerb = "modifying through global 'single mut ptr' '\(name)'"
-                    } else {
+                    if isMutableGlobal {
                         switch access {
                         case .read:
                             required = LilaEffectSet(effects: [.globalsRead])
@@ -437,6 +466,18 @@ extension LilaTypeChecker {
                         case .readWrite:
                             required = LilaEffectSet(effects: [.globalsRead, .globalsWrite])
                             opVerb = "modifying mutable global variable '\(name)'"
+                        }
+                    } else {
+                        switch access {
+                        case .read:
+                            required = LilaEffectSet(effects: [.globalsRead])
+                            opVerb = "reading non-Frozen global variable '\(name)'"
+                        case .write:
+                            required = LilaEffectSet(effects: [.globalsWrite])
+                            opVerb = "modifying non-Frozen global variable '\(name)'"
+                        case .readWrite:
+                            required = LilaEffectSet(effects: [.globalsRead, .globalsWrite])
+                            opVerb = "modifying non-Frozen global variable '\(name)'"
                         }
                     }
                     try requireEffects(
@@ -486,7 +527,7 @@ extension LilaTypeChecker {
             objectIsPure: Bool,
             isMutating: Bool = false,
             allowLifetime: Bool = false
-        ) throws -> (effects: LilaEffectSet, isPure: Bool) {
+        ) throws -> LilaEffectSet {
             try validateAnnotations(
                 annotations,
                 context: "\(objectName).\(memberName)",
@@ -495,11 +536,11 @@ extension LilaTypeChecker {
             )
             if objectIsPure && isMutating {
                 throw LilaCompileError.pureViolation(
-                    reason: "mutating method '\(objectName).\(memberName)' is not allowed on '@pure' object"
+                    reason: "mutating method '\(objectName).\(memberName)' is not allowed on '@sideEffects(Pure)' object"
                 )
             }
             if annotations.isPure || objectIsPure {
-                if let explicit = annotations.sideEffects, explicit != .none {
+                if let explicit = annotations.sideEffects, !explicit.isPure {
                     throw memberExceedsObjectEffectsError(
                         objectName: objectName,
                         memberName: memberName,
@@ -507,7 +548,7 @@ extension LilaTypeChecker {
                         objectDefault: objectDefault
                     )
                 }
-                return (.none, true)
+                return .pure
             }
             if let explicit = annotations.sideEffects {
                 guard explicit.isSubset(of: objectDefault) else {
@@ -518,9 +559,9 @@ extension LilaTypeChecker {
                         objectDefault: objectDefault
                     )
                 }
-                return (explicit, false)
+                return explicit
             }
-            return (objectDefault, false)
+            return objectDefault
         }
     }
 }

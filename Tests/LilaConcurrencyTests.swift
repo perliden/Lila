@@ -164,7 +164,7 @@ final class LilaConcurrencyTests: XCTestCase {
 
     func testInvocationSingleUseAndNoCopyRejected() async throws {
         let doubleUse = """
-        @pure fn work() -> Int { return 1 }
+        @sideEffects(Pure) fn work() -> Int { return 1 }
         fn main() {
             let inv := invocation work()
             println(execute(take inv))
@@ -174,7 +174,7 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertPointerError(doubleUse)
 
         let copyAttempt = """
-        @pure fn work() -> Int { return 1 }
+        @sideEffects(Pure) fn work() -> Int { return 1 }
         fn main() {
             let inv := invocation work()
             let invCopy := inv
@@ -184,8 +184,8 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertPointerError(copyAttempt)
 
         let multiplePtrInv = """
-        @pure fn work() -> Int { return 1 }
-        fn takeMul(p: multiple const ptr @pure Invocation<Int>) {}
+        @sideEffects(Pure) fn work() -> Int { return 1 }
+        fn takeMul(p: multiple const ptr @sideEffects(Pure) Invocation<Int>) {}
         fn main() {}
         """
         await assertPointerError(multiplePtrInv)
@@ -199,12 +199,12 @@ final class LilaConcurrencyTests: XCTestCase {
 
     func testInvocationEffectsSubtypingAndAnnotationPlacement() async throws {
         let validEffects = """
-        @pure fn p() -> Int { return 5 }
+        @sideEffects(Pure) fn p() -> Int { return 5 }
 
         @sideEffects(IO.Console, Blocking)
         fn log(msg: String) { println(msg) }
 
-        @pure fn runPure(take inv: single const ptr @pure Invocation<Int>) -> Int {
+        @sideEffects(Contained) fn runPure(take inv: single const ptr @sideEffects(Pure) Invocation<Int>) -> Int {
             return execute(take inv)
         }
 
@@ -214,7 +214,7 @@ final class LilaConcurrencyTests: XCTestCase {
         }
 
         fn main() {
-            let i1: single const ptr @pure Invocation<Int> := invocation p()
+            let i1: single const ptr @sideEffects(Pure) Invocation<Int> := invocation p()
             let i2: single const ptr @sideEffects(IO.Console, Blocking) Invocation<Int> := invocation p()
             println(runPure(take i1))
             println(execute(take i2))
@@ -227,7 +227,7 @@ final class LilaConcurrencyTests: XCTestCase {
 
         let pureRejectsIO = """
         @sideEffects(IO.Console, Blocking) fn say() { println("hi") }
-        @pure fn bad() {
+        @sideEffects(Pure) fn bad() {
             let inv := invocation say()
             execute(take inv)
         }
@@ -246,9 +246,9 @@ final class LilaConcurrencyTests: XCTestCase {
 
         // Effect annotations on pointer modifiers MUST fail syntax check
         for badSyntax in [
-            "fn f(p: @pure single const ptr Invocation<Int>) {} fn main() {}",
+            "fn f(p: @sideEffects(Pure) single const ptr Invocation<Int>) {} fn main() {}",
             "fn f(p: @sideEffects(IO) view Int) {} fn main() {}",
-            "fn f(p: @pure single const ptr Int) {} fn main() {}"
+            "fn f(p: @sideEffects(Pure) single const ptr Int) {} fn main() {}"
         ] {
             await assertThrowsAsync(try await run(badSyntax)) { err in
                 XCTAssertTrue(err is LilaParseError, "Expected LilaParseError for '\(badSyntax)', got \(err)")
@@ -283,7 +283,7 @@ final class LilaConcurrencyTests: XCTestCase {
 
     func testInvocationEqualityPrintingAndIsolationBan() async throws {
         let eqRejected = """
-        @pure fn f() -> Int { return 1 }
+        @sideEffects(Pure) fn f() -> Int { return 1 }
         fn main() {
             let a := invocation f()
             let b := invocation f()
@@ -293,7 +293,7 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertCompileError(eqRejected)
 
         let printRejected = """
-        @pure fn f() -> Int { return 1 }
+        @sideEffects(Pure) fn f() -> Int { return 1 }
         fn main() {
             let a := invocation f()
             println(a)
@@ -319,16 +319,16 @@ final class LilaConcurrencyTests: XCTestCase {
 
     func testTakesComptimeSpecializationAndForwarding() async throws {
         let source = """
-        @pure fn add(a: Int, b: Int) -> Int { return a + b }
-        @pure fn square(n: Int) -> Int { return n * n }
+        @sideEffects(Pure) fn add(a: Int, b: Int) -> Int { return a + b }
+        @sideEffects(Pure) fn square(n: Int) -> Int { return n * n }
 
-        @sideEffects(none)
-        fn forwardExec<R>(take comptime job: single const ptr @pure Invocation<R>) -> R {
+        @sideEffects(Contained)
+        fn forwardExec<R>(take comptime job: single const ptr @sideEffects(Pure) Invocation<R>) -> R {
             return execute(take job)
         }
 
         @sideEffects(IO.Console, Blocking)
-        fn logAndExec<R>(take comptime job: single const ptr @pure Invocation<R>) -> R {
+        fn logAndExec<R>(take comptime job: single const ptr @sideEffects(Pure) Invocation<R>) -> R {
             comptime {
                 let args := reflect.args(job)
                 let retName := reflect.returnType(job).name()
@@ -368,9 +368,9 @@ final class LilaConcurrencyTests: XCTestCase {
         await assertPointerError(comptimeOnNonInvocation)
 
         let branchDivergence = """
-        @pure fn f1() -> Int { return 1 }
-        @pure fn f2() -> Int { return 2 }
-        fn inspect(take comptime job: single const ptr @pure Invocation<Int>) -> Int {
+        @sideEffects(Pure) fn f1() -> Int { return 1 }
+        @sideEffects(Pure) fn f2() -> Int { return 2 }
+        fn inspect(take comptime job: single const ptr @sideEffects(Pure) Invocation<Int>) -> Int {
             return execute(take job)
         }
         fn runBranch(cond: Bool) -> Int {
@@ -411,7 +411,7 @@ final class LilaConcurrencyTests: XCTestCase {
             | One(x: Int)
             | Two(y: String, z: Bool)
 
-        @pure fn calc(take v: single const ptr Pair, mul: multiple const ptr Int, loc: view UserId) -> Choice {
+        @sideEffects(Contained) fn calc(take v: single const ptr Pair, mul: multiple const ptr Int, loc: view UserId) -> Choice {
             return Choice.One(v.a)
         }
 
@@ -486,7 +486,7 @@ final class LilaConcurrencyTests: XCTestCase {
             deinit { println(id) }
         }
 
-        @pure fn compute(x: Int) -> Int { return x * 3 }
+        @sideEffects(Pure) fn compute(x: Int) -> Int { return x * 3 }
 
         fn bump(take p: single const ptr Packet) -> single const ptr Packet {
             return Packet(id: p.id + 10)
@@ -528,11 +528,11 @@ final class LilaConcurrencyTests: XCTestCase {
             deinit { println("cleaned:" ++ tag) }
         }
 
-        @pure fn makeResFast() -> single const ptr Res {
+        @sideEffects(Pure) fn makeResFast() -> single const ptr Res {
             return Res(tag: "fast")
         }
 
-        @pure fn makeResSlow() -> single const ptr Res {
+        @sideEffects(Pure) fn makeResSlow() -> single const ptr Res {
             var i := 0
             while i < 2000 {
                 i := i + 1
@@ -719,8 +719,8 @@ final class LilaConcurrencyTests: XCTestCase {
         try await assertEqualAsync(try await run(cyclicUnionTransferable), "2\n")
 
         let pureCallerRejected = """
-        @pure fn worker() -> Int { return 1 }
-        @pure fn bad() -> single const ptr LiThreadHandle<Int> {
+        @sideEffects(Pure) fn worker() -> Int { return 1 }
+        @sideEffects(Pure) fn bad() -> single const ptr LiThreadHandle<Int> {
             return std.threads.launch(invocation worker())
         }
         fn main() {}
@@ -729,15 +729,15 @@ final class LilaConcurrencyTests: XCTestCase {
 
         let smugglingIORejected = """
         @sideEffects(IO.Console, Blocking) fn talk() { println("hi") }
-        @sideEffects(none) fn smuggle() {
+        @sideEffects(Contained) fn smuggle() {
             let _ := std.threads.launch(invocation talk())
         }
         fn main() {}
         """
-        await assertCompileError(smugglingIORejected, containing: "IO.Console")
+        await assertCompileError(smugglingIORejected, containing: "Threads")
 
         let directSpawnRejected = """
-        @pure fn worker() -> Int { return 1 }
+        @sideEffects(Pure) fn worker() -> Int { return 1 }
         fn main() {
             let _ := __spawnUnchecked(invocation worker())
         }
@@ -768,7 +768,7 @@ final class LilaConcurrencyTests: XCTestCase {
             logger.log("handled")
         }
 
-        @sideEffects(Blocking)
+        @sideEffects(Threads, Blocking)
         fn acceptLoop(take conn: single const ptr Connection, logger: multiple const ptr Logger) {
             let handle := std.threads.launch(
                 invocation handleClient(take conn, logger)
@@ -792,12 +792,12 @@ final class LilaConcurrencyTests: XCTestCase {
             }
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn handleClient(take conn: single const ptr Connection, tag: multiple const ptr String) -> Int {
             return conn.id + 100
         }
 
-        @sideEffects(none)
+        @sideEffects(Threads)
         fn acceptLoop(take conn: single const ptr Connection, tag: multiple const ptr String) -> single const ptr LiThreadHandle<Int> {
             return std.threads.launch(
                 invocation handleClient(take conn, tag)
@@ -818,7 +818,7 @@ final class LilaConcurrencyTests: XCTestCase {
 
     func testConcurrentExecutionAndThreadErrorPropagation() async throws {
         let concurrentWork = """
-        @pure fn sumRange(start: Int, count: Int) -> Int {
+        @sideEffects(Pure) fn sumRange(start: Int, count: Int) -> Int {
             var acc := 0
             var i := 0
             while i < count {
@@ -890,7 +890,7 @@ final class LilaConcurrencyTests: XCTestCase {
         let openModuleSource = """
         open std.threads
 
-        @pure fn work(x: Int) -> Int = x + 1
+        @sideEffects(Pure) fn work(x: Int) -> Int = x + 1
 
         fn main() {
             let h := launch(invocation work(41))
@@ -901,14 +901,14 @@ final class LilaConcurrencyTests: XCTestCase {
 
         // Old `LiThread.launch`, unqualified `join`, and direct `__joinThread` are rejected
         await assertCompileError("""
-        @pure fn work() -> Int = 1
+        @sideEffects(Pure) fn work() -> Int = 1
         fn main() {
             let _ := LiThread.launch(invocation work())
         }
         """)
 
         await assertCompileError("""
-        @pure fn work() -> Int = 1
+        @sideEffects(Pure) fn work() -> Int = 1
         fn main() {
             let h := std.threads.launch(invocation work())
             let _ := join(take h)
@@ -916,16 +916,16 @@ final class LilaConcurrencyTests: XCTestCase {
         """)
 
         await assertCompileError("""
-        @pure fn work() -> Int = 1
+        @sideEffects(Pure) fn work() -> Int = 1
         fn main() {
             let h := std.threads.launch(invocation work())
             let _ := __joinThread(take h)
         }
         """)
 
-        // `@pure` caller cannot call `std.threads.join`
+        // `@sideEffects(Pure)` caller cannot call `std.threads.join`
         await assertCompileError("""
-        @pure fn waitFor(take h: single const ptr LiThreadHandle<Int>) -> Int {
+        @sideEffects(Pure) fn waitFor(take h: single const ptr LiThreadHandle<Int>) -> Int {
             return std.threads.join(take h)
         }
         fn main() {}
@@ -955,7 +955,7 @@ final class LilaConcurrencyTests: XCTestCase {
             println(msg)
         }
 
-        @sideEffects(IO.Console, Blocking)
+        @sideEffects(IO.Console, Threads, Blocking)
         fn allowedLauncher() {
             let h := std.threads.launch(invocation talk("allowed"))
             std.threads.join(take h)
@@ -981,7 +981,7 @@ final class LilaConcurrencyTests: XCTestCase {
             std.threads.join(take h)
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn badCaller() {
             let _ := std.threads.launch(invocation talk("nope"))
         }
@@ -996,7 +996,7 @@ final class LilaConcurrencyTests: XCTestCase {
         // Multi-turn REPL usage of std.threads.launch and std.threads.join
         let env = LilaREPLSession()
         _ = try await LilaRunner.runInteractiveAndCaptureOutput(
-            source: "@pure fn triple(n: Int) -> Int = n * 3",
+            source: "@sideEffects(Pure) fn triple(n: Int) -> Int = n * 3",
             session: env
         )
         let turn2 = try await LilaRunner.runInteractiveAndCaptureOutput(

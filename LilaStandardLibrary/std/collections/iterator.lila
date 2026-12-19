@@ -5,18 +5,18 @@ public typespec Iterator<local? Item> = object {
     mutating fn next() -> Optional<Item>
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public local object SliceIter<T> implements Iterator<view T> {
     private let slice: local Slice<T>
     private var index: Int := 0
 
-    @pure
+    @sideEffects(Pure)
     public fn init(slice: local Slice<T>) {
         self.slice := slice
     }
 
     @lifetime(copy self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn next() -> Optional<view T> {
         if self.index >= self.slice.count() { return None }
         let idx := self.index
@@ -25,18 +25,18 @@ public local object SliceIter<T> implements Iterator<view T> {
     }
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public local object MutSliceIter<T> implements Iterator<mut T> {
     private var slice: local MutSlice<T>
     private var index: Int := 0
 
-    @pure
+    @sideEffects(Pure)
     public fn init(slice: local MutSlice<T>) {
         self.slice := slice
     }
 
     @lifetime(copy self)
-    @sideEffects(none)
+    @sideEffects(Contained)
     public mutating fn next() -> Optional<mut T> {
         if self.index >= self.slice.count() { return None }
         let idx := self.index
@@ -45,13 +45,13 @@ public local object MutSliceIter<T> implements Iterator<mut T> {
     }
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 @lifetime(c)
 public fn iter<T, C: Contiguous<T>>(c: view C) -> local SliceIter<T> {
     return c.asSlice().iter()
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 @lifetime(mut c)
 public fn iterMut<T, C: MutContiguous<T>>(c: mut C) -> local MutSliceIter<T> {
     var ms := c.asMutSlice()

@@ -104,8 +104,8 @@ where
     fn consumeToken(take tok) = tok.value + 1
 
 // `where` with purity/effect inheritance and first-class function return
-@pure
-fn makeMultiplier() -> @pure (Int) -> Int {
+@sideEffects(Pure)
+fn makeMultiplier() -> @sideEffects(Pure) (Int) -> Int {
     return triple
 }
 where

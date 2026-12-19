@@ -67,7 +67,7 @@ extension LilaTypeChecker {
             }
         }
         switch type {
-        case .function(let params, let returnType, _, _):
+        case .function(let params, let returnType, _):
             for param in params {
                 try ensureTypeReady(param, ctx: &ctx)
             }
@@ -75,7 +75,7 @@ extension LilaTypeChecker {
                 try ensureTypeReady(returnType, ctx: &ctx)
             }
             return
-        case .invocation(let returnType, _, _), .threadHandle(let returnType):
+        case .invocation(let returnType, _), .threadHandle(let returnType):
             if returnType != .void {
                 try ensureTypeReady(returnType, ctx: &ctx)
             }
@@ -301,7 +301,6 @@ extension LilaTypeChecker {
                 ctx.callable.key = deinitKey
                 ctx.callable.syncObjectName = nil
                 ctx.callable.isInsideSyncContext = false
-                ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
                 ctx.bindTypeParams([], clearExisting: true)
                 ctx.callable.associatedTypes = [:]
                 ctx.callable.returnType = .void
@@ -311,7 +310,6 @@ extension LilaTypeChecker {
                 ctx.callable.enclosingLocalSelfContext = false
                 ctx.callable.isInStructDeinit = true
                 ctx.callable.allowedEffects = .all
-                ctx.callable.isPure = false
                 ctx.callable.isInComptimeContext = isComptimeOnlyMono
                 configureStructDeinitIsolatedLinkContext(
                     isIsolatedWhere: stDef.isIsolatedWhereType,
@@ -524,7 +522,7 @@ extension LilaTypeChecker {
         if methods.isEmpty && operators.isEmpty {
             return MonomorphizedUnionMembers(methods: [], operatorMethods: [])
         }
-        let uDefault = uDef.annotations.effectiveEffects(default: .outside)
+        let uDefault = uDef.annotations.effectiveEffects(default: .unannotatedDefault)
         let uIsPure = uDef.annotations.isPure
         let isComptimeOnlyMono = containsComptimeOnlyType(type)
         let whereOwners = collectObjectWhereOwners(in: args)
@@ -587,7 +585,6 @@ extension LilaTypeChecker {
             ctx.callable.key = methodKey
             ctx.callable.isInsideSyncContext = false
             ctx.callable.syncObjectName = nil
-            ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(m.name)", for: methodKey)
             ctx.callable.returnType = m.returnType
             ctx.callable.objectType = mangled
             ctx.callable.selfType = type
@@ -603,8 +600,7 @@ extension LilaTypeChecker {
                 activeTypeParams: ctx.callable.activeTypeParams
             )
             ctx.callable.isInStructDeinit = false
-            ctx.callable.isPure = m.annotations.isPure || isPureType
-            ctx.callable.allowedEffects = ctx.callable.isPure ? .none : m.annotations.effectiveEffects(default: defaultEffects)
+            ctx.callable.allowedEffects = isPureType ? .pure : m.annotations.effectiveEffects(default: defaultEffects)
             try ensureTypeReady(m.returnType, ctx: &ctx)
             let (loweredBody, _) = try checkCallableBody(
                 body: m.body,
@@ -646,7 +642,6 @@ extension LilaTypeChecker {
             ctx.callable.key = opKey
             ctx.callable.isInsideSyncContext = false
             ctx.callable.syncObjectName = nil
-            ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).operator \(opDecl.op.rawValue)", for: opKey)
             ctx.callable.returnType = opDecl.returnType
             ctx.callable.objectType = mangled
             ctx.callable.selfType = type
@@ -655,8 +650,7 @@ extension LilaTypeChecker {
             ctx.callable.isInStructDeinit = false
             ctx.lastExprProvenance = .empty
             ctx.callable.lifetime = nil
-            ctx.callable.isPure = opDecl.annotations.isPure || isPureType
-            ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDecl.annotations.effectiveEffects(default: defaultEffects)
+            ctx.callable.allowedEffects = isPureType ? .pure : opDecl.annotations.effectiveEffects(default: defaultEffects)
             try ensureTypeReady(opDecl.returnType, ctx: &ctx)
             let (loweredBody, _) = try checkCallableBody(
                 body: opDecl.body,
@@ -904,7 +898,7 @@ extension LilaTypeChecker {
     ) throws -> MonomorphizedObjectMembers {
         var whereOwners = [baseName]
         whereOwners.append(contentsOf: collectObjectWhereOwners(in: args).filter { $0 != baseName })
-        let objDefault = objDef.annotations.effectiveEffects(default: objDef.isSynchronized ? .none : .outside)
+        let objDefault = objDef.annotations.effectiveEffects(default: objDef.isSynchronized ? .contained : .unannotatedDefault)
         let objIsPure = objDef.annotations.isPure
         let isComptimeOnlyMono = containsComptimeOnlyType(type)
         return try withScopedWhereOwners(
@@ -1068,11 +1062,6 @@ extension LilaTypeChecker {
         ctx.callable.key = fieldInitKey
         ctx.callable.isInsideSyncContext = objDef.isSynchronized
         ctx.callable.syncObjectName = nil
-        if objDef.isSynchronized {
-            ctx.program.env.syncCallGraph.registerSyncContextNode(fieldInitKey, displayName: "\(type.descriptionName).\(field.name)")
-        } else {
-            ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(field.name)", for: fieldInitKey)
-        }
         ctx.callable.objectType = nil
         ctx.callable.selfType = nil
         ctx.callable.selfMode = objDef.isIsolated ? .initializing : nil
@@ -1082,8 +1071,7 @@ extension LilaTypeChecker {
         ctx.flow.initState = nil
         ctx.flow.activeLoopInitCheck = nil
         ctx.callable.isInStructDeinit = false
-        ctx.callable.allowedEffects = .none
-        ctx.callable.isPure = !objDef.isSynchronized
+        ctx.callable.allowedEffects = objDef.isSynchronized ? .contained : .pure
         let expectedDefaultType = field.type.pointeeType ?? field.type
         let (checkedDefault, defaultType, defaultIso) = try checkExprFull(defaultExpr, expectedType: expectedDefaultType, ctx: &ctx)
         if let origin = defaultIso {
@@ -1120,11 +1108,6 @@ extension LilaTypeChecker {
         ctx.callable.key = initKey
         ctx.callable.isInsideSyncContext = objDef.isSynchronized
         ctx.callable.syncObjectName = objDef.isSynchronized ? mangled : nil
-        if objDef.isSynchronized {
-            ctx.program.env.syncCallGraph.registerSyncContextNode(initKey, displayName: "\(type.descriptionName).init")
-        } else {
-            ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).init", for: initKey)
-        }
         ctx.callable.returnType = .void
         ctx.callable.objectType = mangled
         ctx.callable.selfType = type
@@ -1136,8 +1119,7 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.lastExprProvenance = .empty
         ctx.callable.lifetime = nil
-        ctx.callable.isPure = initDef.annotations.isPure || objIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : initDef.annotations.effectiveEffects(default: objDefault)
+        ctx.callable.allowedEffects = objIsPure ? .pure : initDef.annotations.effectiveEffects(default: objDefault)
         let defaultInitFields = Set(subFields.filter { $0.defaultValue != nil }.map(\.name))
         let initStateVal = InitDefiniteState(
             objectName: type.descriptionName,
@@ -1185,7 +1167,6 @@ extension LilaTypeChecker {
         ctx.callable.key = deinitKey
         ctx.callable.isInsideSyncContext = false
         ctx.callable.syncObjectName = nil
-        ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).deinit", for: deinitKey)
         ctx.callable.returnType = .void
         ctx.callable.objectType = mangled
         ctx.callable.selfType = type
@@ -1197,8 +1178,7 @@ extension LilaTypeChecker {
         ctx.callable.isInStructDeinit = false
         ctx.lastExprProvenance = .empty
         ctx.callable.lifetime = nil
-        ctx.callable.isPure = deinitDef.annotations.isPure || objIsPure
-        ctx.callable.allowedEffects = ctx.callable.isPure ? .none : deinitDef.annotations.effectiveEffects(default: objDefault)
+        ctx.callable.allowedEffects = objIsPure ? .pure : deinitDef.annotations.effectiveEffects(default: objDefault)
         let (loweredDeinitBody, _) = try checkCallableBody(
             body: deinitDef.body,
             whereDecls: deinitDef.whereDecls,
@@ -1247,9 +1227,6 @@ extension LilaTypeChecker {
             ctx.callable.syncObjectName = objDef.isSynchronized ? mangled : nil
             if objDef.isSynchronized {
                 try validateSynchronizedMethodNoBorrows(objectName: type.descriptionName, method: m, ctx: ctx)
-                ctx.program.env.syncCallGraph.registerSyncContextNode(methodKey, displayName: "\(type.descriptionName).\(m.name)")
-            } else {
-                ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).\(m.name)", for: methodKey)
             }
             ctx.callable.returnType = m.returnType
             ctx.callable.objectType = mangled
@@ -1269,8 +1246,7 @@ extension LilaTypeChecker {
                 env: ctx.program.env,
                 activeTypeParams: ctx.callable.activeTypeParams
             )
-            ctx.callable.isPure = m.annotations.isPure || objIsPure
-            ctx.callable.allowedEffects = ctx.callable.isPure ? .none : m.annotations.effectiveEffects(default: objDefault)
+            ctx.callable.allowedEffects = objIsPure ? .pure : m.annotations.effectiveEffects(default: objDefault)
             try ensureTypeReady(m.returnType, ctx: &ctx)
             let (loweredBody, _) = try checkCallableBody(
                 body: m.body,
@@ -1336,7 +1312,6 @@ extension LilaTypeChecker {
             ctx.callable.key = opKey
             ctx.callable.isInsideSyncContext = false
             ctx.callable.syncObjectName = nil
-            ctx.program.env.syncCallGraph.setDisplayName("\(type.descriptionName).operator \(opDecl.op.rawValue)", for: opKey)
             ctx.callable.returnType = opDecl.returnType
             ctx.callable.objectType = mangled
             ctx.callable.selfType = type
@@ -1348,8 +1323,7 @@ extension LilaTypeChecker {
             ctx.callable.isInStructDeinit = false
             ctx.lastExprProvenance = .empty
             ctx.callable.lifetime = nil
-            ctx.callable.isPure = opDecl.annotations.isPure || objIsPure
-            ctx.callable.allowedEffects = ctx.callable.isPure ? .none : opDecl.annotations.effectiveEffects(default: objDefault)
+            ctx.callable.allowedEffects = objIsPure ? .pure : opDecl.annotations.effectiveEffects(default: objDefault)
             try ensureTypeReady(opDecl.returnType, ctx: &ctx)
             let (loweredBody, _) = try checkCallableBody(
                 body: opDecl.body,
@@ -1540,7 +1514,7 @@ extension LilaTypeChecker {
             case .buffer(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
-                if case .invocation(let ret, _, _) = pointee {
+                if case .invocation(let ret, _) = pointee {
                     return allowsVoidInReturnOrContainer(ret)
                 }
                 if case .threadHandle(let ret) = pointee {
@@ -1549,9 +1523,9 @@ extension LilaTypeChecker {
                 return !containsAnyTypeParam(pointee, [tpName])
             case .associated(let base, _):
                 return !containsAnyTypeParam(base, [tpName])
-            case .function(let params, let ret, _, _):
+            case .function(let params, let ret, _):
                 return params.allSatisfy { !containsAnyTypeParam($0, [tpName]) } && allowsVoidInReturnOrContainer(ret)
-            case .invocation(let ret, _, _), .threadHandle(let ret):
+            case .invocation(let ret, _), .threadHandle(let ret):
                 return allowsVoidInReturnOrContainer(ret)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
@@ -1570,7 +1544,7 @@ extension LilaTypeChecker {
             case .buffer(let elem):
                 return !containsAnyTypeParam(elem, [tpName])
             case .pointer(_, let pointee):
-                if case .invocation(let ret, _, _) = pointee {
+                if case .invocation(let ret, _) = pointee {
                     return allowsVoidInReturnOrContainer(ret)
                 }
                 if case .threadHandle(let ret) = pointee {
@@ -1579,9 +1553,9 @@ extension LilaTypeChecker {
                 return !containsAnyTypeParam(pointee, [tpName])
             case .associated(let base, _):
                 return !containsAnyTypeParam(base, [tpName])
-            case .function(let params, let ret, _, _):
+            case .function(let params, let ret, _):
                 return params.allSatisfy { !containsAnyTypeParam($0, [tpName]) } && allowsVoidInReturnOrContainer(ret)
-            case .invocation(let ret, _, _), .threadHandle(let ret):
+            case .invocation(let ret, _), .threadHandle(let ret):
                 return allowsVoidInReturnOrContainer(ret)
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
@@ -1670,7 +1644,7 @@ extension LilaTypeChecker {
         case .uint64: return v >= 0
         case .float32, .float64, .string, .bool, .void, .selfType,
              .custom(_), .generic(_, _), .buffer(_), .pointer(_, _),
-             .associated(_, _), .function(_, _, _, _), .invocation(_, _, _),
+             .associated(_, _), .function(_, _, _), .invocation(_, _),
              .threadHandle(_), .constant(_), .reflectDescriptor(_),
              .localComposite(_), .inferred:
             return false
@@ -1739,8 +1713,7 @@ extension LilaTypeChecker {
                 let actual = LilaType.function(
                     params: sig.params.map(\.type),
                     returnType: sig.returnType,
-                    effects: effectiveEffects(for: sig),
-                    isPure: sig.annotations.isPure
+                    effects: effectiveEffects(for: sig)
                 )
                 guard isTypeAssignable(actual, to: expected) else {
                     throw LilaCompileError.invalidComptimeArgument(
@@ -1776,7 +1749,7 @@ extension LilaTypeChecker {
                 }
             } else if case .generic(_, let args) = t {
                 if try !registerComptimeFunctions(in: args, ctx: &ctx) { return false }
-            } else if case .function(let params, let ret, _, _) = t {
+            } else if case .function(let params, let ret, _) = t {
                 if try !registerComptimeFunctions(in: params + [ret], ctx: &ctx) { return false }
             }
         }
@@ -2244,7 +2217,7 @@ extension LilaTypeChecker {
         let expectedInvReturn: LilaType? = {
             if let exp = expectedType {
                 let pointee = exp.pointeeType ?? exp
-                if case .invocation(let ret, _, _) = pointee {
+                if case .invocation(let ret, _) = pointee {
                     return ret
                 }
             }
@@ -2349,7 +2322,6 @@ extension LilaTypeChecker {
             )
         }
         let fnEff = effectiveEffects(for: sig)
-        let fnPure = sig.annotations.isPure
         let desc = InvocationDescriptor(
             targetCanonicalName: targetCanonical,
             targetDisplayName: fnName,
@@ -2357,7 +2329,6 @@ extension LilaTypeChecker {
             returnType: resolvedRet,
             annotations: sig.annotations,
             effectiveEffects: fnEff,
-            isPure: fnPure,
             containsLocalAccess: containsLocal
         )
 
@@ -2381,7 +2352,7 @@ extension LilaTypeChecker {
 
         let resultType = LilaType.pointer(
             .single(isMutable: false),
-            .invocation(returnType: resolvedRet, effects: fnEff, isPure: fnPure)
+            .invocation(returnType: resolvedRet, effects: fnEff)
         )
         return (.createInvocation(functionName: targetCanonical, args: evalArgs, movedVars: movedVars), resultType, nil)
     }

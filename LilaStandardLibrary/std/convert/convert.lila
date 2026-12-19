@@ -7,12 +7,12 @@ public union ParseError =
     | InvalidFormat(input: String)
     | Overflow(input: String)
 
-@pure
+@sideEffects(Pure)
 public fn toString<local? T>(value: T) -> String {
     return __formatValue<T>(value)
 }
 
-@pure
+@sideEffects(Pure)
 public fn boolToString(b: Bool) -> String {
     if b {
         return "true"
@@ -20,12 +20,12 @@ public fn boolToString(b: Bool) -> String {
     return "false"
 }
 
-@pure
+@sideEffects(Pure)
 public fn floatToString(x: Float) -> String {
     return __floatToString(x)
 }
 
-@pure
+@sideEffects(Pure)
 fileprivate fn digitToString(d: Int) -> String {
     if d == 0 { return "0" }
     if d == 1 { return "1" }
@@ -39,7 +39,7 @@ fileprivate fn digitToString(d: Int) -> String {
     return "9"
 }
 
-@pure
+@sideEffects(Pure)
 public fn intToString(n: Int) -> String {
     if n == 0 {
         return "0"
@@ -65,7 +65,7 @@ public fn intToString(n: Int) -> String {
     return rev
 }
 
-@pure
+@sideEffects(Pure)
 public fn uintToString(n: UInt64) -> String {
     if n == UInt64(0) {
         return "0"
@@ -82,7 +82,7 @@ public fn uintToString(n: UInt64) -> String {
     return rev
 }
 
-@pure
+@sideEffects(Pure)
 public fn parseBool(s: String) -> Result<Bool, ParseError> {
     let trimmed := trim(s)
     if __strByteLen(trimmed) == 0 {
@@ -97,7 +97,7 @@ public fn parseBool(s: String) -> Result<Bool, ParseError> {
     return Err(ParseError.InvalidFormat(s))
 }
 
-@pure
+@sideEffects(Pure)
 public fn parseInt(s: String) -> Result<Int, ParseError> {
     let trimmed := trim(s)
     let len := __strLen(trimmed)
@@ -147,7 +147,7 @@ public fn parseInt(s: String) -> Result<Int, ParseError> {
     return Ok(0 - acc)
 }
 
-@pure
+@sideEffects(Pure)
 public fn parseInt32(s: String) -> Result<Int32, ParseError> {
     let val := try parseInt(s)
     if val < -2147483648 or val > 2147483647 {
@@ -156,7 +156,7 @@ public fn parseInt32(s: String) -> Result<Int32, ParseError> {
     return Ok(Int32(val))
 }
 
-@pure
+@sideEffects(Pure)
 public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     let trimmed := trim(s)
     let len := __strLen(trimmed)
@@ -209,7 +209,7 @@ public fn parseUInt64(s: String) -> Result<UInt64, ParseError> {
     return Ok(acc)
 }
 
-@pure
+@sideEffects(Pure)
 public fn parseFloat(s: String) -> Result<Float, ParseError> {
     let trimmed := trim(s)
     if __strByteLen(trimmed) == 0 {

@@ -127,7 +127,7 @@ final class LilaCodeHealthRegressionTests: XCTestCase {
         let source = """
         union Shape = | Dot | Circle(r: Int)
         union Outer = | Wrap(v: Shape) | Nothing
-        @pure fn Dot() -> Int = 42
+        @sideEffects(Pure) fn Dot() -> Int = 42
         fn main() {
             let o: Outer := Outer.Nothing
             match o {
@@ -155,7 +155,7 @@ final class LilaCodeHealthRegressionTests: XCTestCase {
             id: Int
             deinit { println("res") }
         }
-        @pure fn boom() -> Int {
+        @sideEffects(Pure) fn boom() -> Int {
             panic("boom")
             return 0
         }

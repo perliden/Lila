@@ -350,8 +350,7 @@ extension LilaTypeChecker {
                 ctx.callable.returnType = nil
                 ctx.callable.isInComptimeContext = true
                 ctx.callable.isInComptimeBlockOrExpr = true
-                ctx.callable.allowedEffects = .none
-                ctx.callable.isPure = false
+                ctx.callable.allowedEffects = .contained
                 return try checkExpr(inner, expectedType: expectedType, ctx: &ctx)
             }
             if containsComptimeOnlyType(innerType) {
@@ -416,7 +415,7 @@ extension LilaTypeChecker {
             let fnEff = effectiveEffects(for: fn)
             let invType = LilaType.pointer(
                 .single(isMutable: false),
-                .invocation(returnType: fn.returnType, effects: fnEff, isPure: fn.annotations.isPure)
+                .invocation(returnType: fn.returnType, effects: fnEff)
             )
             return (.createInvocation(functionName: fnName, args: checkedArgs, movedVars: movedVars), invType, nil)
 
@@ -437,12 +436,11 @@ extension LilaTypeChecker {
             return (loweredClosure, closureType, nil)
 
         case .loweredClosure(_, let annotations, _, let params, let returnType, _):
-            let eff = annotations.effectiveEffects(default: .outside)
+            let eff = annotations.effectiveEffects(default: .unannotatedDefault)
             let fnType = LilaType.function(
                 params: params.map(\.type),
                 returnType: returnType,
-                effects: eff,
-                isPure: annotations.isPure
+                effects: eff
             )
             return (expr, fnType, nil)
 
@@ -638,7 +636,7 @@ extension LilaTypeChecker {
                 return (.functionRef(monoName), fnType, nil)
             }
             if let exp = expectedType?.pointeeType ?? expectedType,
-               case .function(let expParams, let expRet, _, _) = exp {
+               case .function(let expParams, let expRet, _) = exp {
                 let syn = try makeSyntheticSig(for: gfa, ctx: ctx)
                 if let bindings = matchFunctionValueType(sig: syn, expParams: expParams, expRet: expRet) {
                     let mappedArgs = try gfa.targetTypeArgs.map {
@@ -659,7 +657,7 @@ extension LilaTypeChecker {
         if let fn = ctx.program.env.lookupFunctionOrAlias(name) {
             if !fn.typeParams.isEmpty {
                 if let exp = expectedType?.pointeeType ?? expectedType,
-                   case .function(let expParams, let expRet, _, _) = exp,
+                   case .function(let expParams, let expRet, _) = exp,
                    let bindings = matchFunctionValueType(sig: fn, expParams: expParams, expRet: expRet) {
                     let typeArgs = try fn.typeParams.map { tp -> LilaType in
                         guard let bound = bindings[tp.name] else {
@@ -716,8 +714,7 @@ extension LilaTypeChecker {
         return LilaType.function(
             params: fn.params.map(\.type),
             returnType: fn.returnType,
-            effects: fnEff,
-            isPure: fn.annotations.isPure
+            effects: fnEff
         )
     }
 
@@ -743,17 +740,12 @@ extension LilaTypeChecker {
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         let (loweredCallee, calleeType) = try checkExpr(calleeExpr, expectedType: nil, ctx: &ctx)
         let fnSigType = calleeType.pointeeType ?? calleeType
-        guard case .function(let paramTypes, let returnType, let effects, let isPure) = fnSigType else {
+        guard case .function(let paramTypes, let returnType, let effects) = fnSigType else {
             throw LilaCompileError.typeMismatch(expected: "function", actual: calleeType.descriptionName)
         }
+        // Indirect function-value invocation remains strict in Pure (future: investigate relaxing).
         try requireEffects(effects, operation: "calling function value", ctx: &ctx)
-        try requirePureCall(calleeIsPure: isPure, operation: "function value", ctx: &ctx)
-        if !isPure {
-            ctx.program.env.syncCallGraph.recordDirectViolation(
-                from: ctx.callable.key,
-                reason: "invokes non-@pure function value of type '\(calleeType.descriptionName)'"
-            )
-        }
+        try requirePureCall(calleeIsPure: effects.isPure, operation: "function value", ctx: &ctx)
         if let label = args.first(where: { $0.label != nil })?.label {
             throw LilaCompileError.typeMismatch(expected: "unlabeled argument (function types have no parameter names)", actual: label)
         }
@@ -1223,6 +1215,11 @@ extension LilaTypeChecker {
             try checkGlobalWritePath(.variable(varName), ctx: &ctx)
         } else {
             try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        }
+        if ctx.callable.isPure && hasExternalMutableProvenance(.variable(varName), ctx: ctx) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot transfer external 'single' pointer '\(varName)' via 'take'"
+            )
         }
         guard case .pointer(let kind, _) = binding.type else {
             throw LilaCompileError.pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found '\(binding.type.descriptionName)'"

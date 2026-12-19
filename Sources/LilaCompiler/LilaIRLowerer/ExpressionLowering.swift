@@ -883,8 +883,7 @@ extension FunctionLowerer {
             params: lowerer.lowerParams(params),
             returnType: returnType,
             returnIRType: lowerer.module.lowerType(returnType),
-            effects: annotations.effectiveEffects(default: .outside),
-            isPure: annotations.isPure,
+            effects: annotations.effectiveEffects(default: .unannotatedDefault),
             annotations: annotations,
             captureCount: captures.count,
             isComptimeOnly: false
@@ -1550,8 +1549,7 @@ extension FunctionLowerer {
                 return .function(
                     params: fn.params.map(\.lilaType),
                     returnType: fn.returnType,
-                    effects: fn.effects,
-                    isPure: fn.isPure
+                    effects: fn.effects
                 )
             case nil:
                 break
@@ -1628,7 +1626,7 @@ extension FunctionLowerer {
     func inferFunctionSignature(of expr: LoweredExpr) -> (params: [LilaType], ret: LilaType)? {
         if let recorded = lowerer.exprTypes[expr.id] {
             let base = recorded.pointeeType ?? recorded
-            if case .function(let pTypes, let rType, _, _) = base {
+            if case .function(let pTypes, let rType, _) = base {
                 return (pTypes, rType)
             }
         }
@@ -1650,7 +1648,7 @@ extension FunctionLowerer {
                 return (fn.params.map(\.lilaType), fn.returnType)
             case .variable(let v):
                 let base = v.lilaType.pointeeType ?? v.lilaType
-                if case .function(let pTypes, let rType, _, _) = base {
+                if case .function(let pTypes, let rType, _) = base {
                     return (pTypes, rType)
                 }
                 return nil
@@ -1660,7 +1658,7 @@ extension FunctionLowerer {
             if let gid = lowerer.module.globalIDByName[name] {
                 let g = lowerer.module.globals[gid]
                 let base = g.type.pointeeType ?? g.type
-                if case .function(let pTypes, let rType, _, _) = base {
+                if case .function(let pTypes, let rType, _) = base {
                     return (pTypes, rType)
                 }
             }
@@ -1896,7 +1894,7 @@ extension FunctionLowerer {
     }
 
     private static func extractCallableSignature(from type: LilaType) -> (params: [LilaType]?, ret: LilaType) {
-        if case .function(let pTypes, let rType, _, _) = (type.pointeeType ?? type) {
+        if case .function(let pTypes, let rType, _) = (type.pointeeType ?? type) {
             return (pTypes, rType)
         }
         return (nil, .void)

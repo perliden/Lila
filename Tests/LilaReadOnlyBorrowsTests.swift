@@ -148,7 +148,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         // 9. Closure parameter mutation
         await assertCompileError("""
         fn main() {
-            let f := @pure fn(x: Int) -> Int {
+            let f := @sideEffects(Pure) fn(x: Int) -> Int {
                 x := x + 1
                 return x
             }
@@ -220,7 +220,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
 
     func testMultipleSimultaneousReadOnlyBorrowsAllowed() async throws {
         let source = """
-        @pure
+        @sideEffects(Pure)
         fn sumTwo(a: Array<Int>, b: Array<Int>) -> Int {
             var total := 0
             for x in a { total := total + x }
@@ -228,7 +228,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             return total
         }
 
-        @pure
+        @sideEffects(Pure)
         fn concatSelf(a: String, b: String) -> String = a ++ "-" ++ b
 
         object Bag {
@@ -353,7 +353,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         """)
 
         // Safe cases all succeed:
-        // - mutable global passed to @pure / @sideEffects(none) / @sideEffects(IO.Console)
+        // - mutable global passed to @sideEffects(Pure) / @sideEffects(Contained) / @sideEffects(IO.Console)
         // - immutable `let` global passed to @sideEffects(Globals)
         // - explicit local snapshot of mutable global passed to @sideEffects(Globals)
         // - scalar mutable global passed to @sideEffects(Globals)
@@ -362,7 +362,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
         let kFixed: Array<Int> := [1, 2]
         var gCount: Int := 7
 
-        @pure
+        @sideEffects(Pure)
         fn sumAll(xs: Array<Int>) -> Int {
             var s := 0
             for x in xs { s := s + x }
@@ -402,7 +402,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             public fn read() -> Int = self.v
             public mutating fn bump(d: Int) { self.v := self.v + d }
         }
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SyncBox {
             isolated var v: Int := 0
             public fn get() -> Int = self.v
@@ -505,7 +505,7 @@ final class LilaReadOnlyBorrowsTests: XCTestCase {
             return r.id
         }
 
-        @pure
+        @sideEffects(Pure)
         comptime fn sumComptime(xs: Array<Int>) -> Int {
             var total := 0
             for x in xs { total := total + x }

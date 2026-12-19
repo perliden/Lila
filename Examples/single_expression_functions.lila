@@ -17,7 +17,7 @@ fn add(a: Int32, b: Int32) -> Int32 =
 fn printLineLabel(label: String, value: Int32) -> Void =
     println(label ++ ": " ++ toText(value))
 
-@pure
+@sideEffects(Pure)
 fn toText(n: Int32) -> String {
     if n == 0 { return "0" }
     if n == 5 { return "5" }

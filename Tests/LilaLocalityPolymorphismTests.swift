@@ -140,7 +140,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
             first: A
             second: B
         }
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var n: Int := 0
             public mutating fn inc() { self.n := self.n + 1 }
@@ -507,7 +507,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
 
         // tryAt / tryAtMut on container holding sync mut ptr Counter
         await assertCompileError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var c: Int := 0
             public mutating fn inc() { self.c := self.c + 1 }
@@ -520,7 +520,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
         """, matching: { if case .pointerError = $0 { return true }; return false })
 
         await assertCompileError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var c: Int := 0
             public mutating fn inc() { self.c := self.c + 1 }
@@ -781,20 +781,20 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
 
         struct Item { score: Int }
         struct Cell { v: Int }
-        @sideEffects(none)
+        @sideEffects(Contained)
         object CustomBox implements MutContiguous<Cell> {
             public var a: Cell
             public var b: Cell
             public fn init(a: Cell, b: Cell) { self.a := a; self.b := b }
-            @pure
+            @sideEffects(Pure)
             public fn count() -> Int = 2
             @lifetime(self)
-            @pure
+            @sideEffects(Pure)
             public fn asSlice() -> local Slice<Cell> {
                 panic("unused")
             }
             @lifetime(self)
-            @pure
+            @sideEffects(Pure)
             public fn at(index: Int) -> view Cell {
                 if index == 0 {
                     let v: view Cell := self.a
@@ -804,7 +804,7 @@ final class LilaLocalityPolymorphismTests: XCTestCase {
                 return v
             }
             @lifetime(self)
-            @pure
+            @sideEffects(Pure)
             public fn splitAt(mid: Int) -> local SlicePair<Cell> {
                 panic("unused")
             }

@@ -9,12 +9,12 @@ open std.string {
     lastIndexOf
 }
 
-@pure
+@sideEffects(Pure)
 public fn isAbsolute(p: String) -> Bool {
     return startsWith(p, "/")
 }
 
-@pure
+@sideEffects(Pure)
 public fn join(a: String, b: String) -> String {
     if __strByteLen(b) == 0 {
         return a
@@ -28,7 +28,7 @@ public fn join(a: String, b: String) -> String {
     return a ++ "/" ++ b
 }
 
-@pure
+@sideEffects(Pure)
 fileprivate fn trimTrailingSlashes(p: String) -> String {
     var end := __strLen(p)
     while end > 0 and __strCharAt(p, end - 1) == "/" {
@@ -43,7 +43,7 @@ fileprivate fn trimTrailingSlashes(p: String) -> String {
     return __strSlice(p, 0, end)
 }
 
-@pure
+@sideEffects(Pure)
 public fn dirname(p: String) -> String {
     if __strByteLen(p) == 0 {
         return "."
@@ -67,7 +67,7 @@ public fn dirname(p: String) -> String {
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn basename(p: String) -> String {
     if __strByteLen(p) == 0 {
         return ""
@@ -88,7 +88,7 @@ public fn basename(p: String) -> String {
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn extension(p: String) -> Optional<String> {
     let base := basename(p)
     if __strByteLen(base) == 0 or base == "/" or base == "." or base == ".." {
@@ -107,7 +107,7 @@ public fn extension(p: String) -> Optional<String> {
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn stem(p: String) -> String {
     let base := basename(p)
     if __strByteLen(base) == 0 or base == "/" or base == "." or base == ".." {
@@ -125,7 +125,7 @@ public fn stem(p: String) -> String {
     }
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn normalize(p: String) -> String {
     if __strByteLen(p) == 0 {
         return "."

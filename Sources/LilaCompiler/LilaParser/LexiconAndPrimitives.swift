@@ -976,17 +976,16 @@ func isInlineBracedModuleHeader(_ input: Substring) -> Bool {
     return cursor.first == LilaLexicon.blockOpen
 }
 
-/// Parses one or more `@pure` / `@sideEffects(...)` / `@forbidSideEffects(...)` / `@lifetime(...)`
+/// Parses one or more `@sideEffects(...)` / `@forbidSideEffects(...)` / `@lifetime(...)`
 /// annotations before declarations, requirements, or function/`Invocation<R>` types.
 struct AnnotationListParser: Parser {
     var allowNewlinesBetween = true
 
     func parse(_ input: inout Substring) throws -> LilaAnnotations {
-        let firstPos = input
         var sideEffects: LilaEffectSet? = nil
         var rawSideEffectTokens: [LilaEffect]? = nil
         var forbiddenSideEffectTokens: [LilaEffect]? = nil
-        var isPure = false
+        var duplicateTierTokens: [String] = []
         var lifetime: [LilaLifetimeSource]? = nil
         var rawNames: [String] = []
 
@@ -1006,20 +1005,7 @@ struct AnnotationListParser: Parser {
 
             switch annName {
             case "pure":
-                guard !isPure else {
-                    throw LilaSyntaxError("duplicate '@pure' annotation", at: annPos)
-                }
-                guard forbiddenSideEffectTokens == nil else {
-                    throw LilaSyntaxError("'@pure' cannot be combined with '@forbidSideEffects'", at: annPos)
-                }
-                var parenCheck = afterWord
-                try Spaces(includesLineBreaks: false).parse(&parenCheck)
-                if afterWord.first == "(" || (allowNewlinesBetween && parenCheck.first == "(") {
-                    throw LilaSyntaxError("'@pure' does not take arguments", at: afterWord)
-                }
-                isPure = true
-                rawNames.append("pure")
-                input = afterWord
+                throw LilaSyntaxError("'@pure' was removed; use '@sideEffects(Pure)'", at: annPos)
 
             case "sideEffects":
                 guard rawSideEffectTokens == nil else {
@@ -1029,9 +1015,10 @@ struct AnnotationListParser: Parser {
                     throw LilaSyntaxError("'@sideEffects' cannot be combined with '@forbidSideEffects'", at: annPos)
                 }
                 var cursor = afterWord
-                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "sideEffects", allowNone: true)
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "sideEffects", allowTiers: true)
                 sideEffects = parsed.effects
                 rawSideEffectTokens = parsed.rawTokens
+                duplicateTierTokens = parsed.duplicateTierTokens
                 rawNames.append("sideEffects")
                 input = cursor
 
@@ -1042,11 +1029,8 @@ struct AnnotationListParser: Parser {
                 guard rawSideEffectTokens == nil else {
                     throw LilaSyntaxError("'@forbidSideEffects' cannot be combined with '@sideEffects'", at: annPos)
                 }
-                guard !isPure else {
-                    throw LilaSyntaxError("'@forbidSideEffects' cannot be combined with '@pure'", at: annPos)
-                }
                 var cursor = afterWord
-                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "forbidSideEffects", allowNone: false)
+                let parsed = try parseSideEffectsArguments(&cursor, annPos: annPos, annotationName: "forbidSideEffects", allowTiers: false)
                 sideEffects = LilaEffectSet.forbidding(parsed.effects)
                 forbiddenSideEffectTokens = parsed.rawTokens
                 rawNames.append("forbidSideEffects")
@@ -1073,15 +1057,11 @@ struct AnnotationListParser: Parser {
             }
         }
 
-        if isPure, let explicit = sideEffects, !explicit.isEmpty {
-            throw LilaSyntaxError("'@pure' cannot be combined with non-empty '@sideEffects(\(explicit.canonicalString))'", at: firstPos)
-        }
-
         return LilaAnnotations(
             sideEffects: sideEffects,
             rawSideEffectTokens: rawSideEffectTokens,
             forbiddenSideEffectTokens: forbiddenSideEffectTokens,
-            isPure: isPure,
+            duplicateTierTokens: duplicateTierTokens,
             lifetime: lifetime,
             rawNames: rawNames
         )
@@ -1090,13 +1070,14 @@ struct AnnotationListParser: Parser {
     private struct SideEffectArguments {
         let effects: LilaEffectSet
         let rawTokens: [LilaEffect]
+        let duplicateTierTokens: [String]
     }
 
     private func parseSideEffectsArguments(
         _ cursor: inout Substring,
         annPos: Substring,
         annotationName: String,
-        allowNone: Bool
+        allowTiers: Bool
     ) throws -> SideEffectArguments {
         try Spaces(includesLineBreaks: false).parse(&cursor)
         guard cursor.first == "(" else {
@@ -1105,14 +1086,16 @@ struct AnnotationListParser: Parser {
         cursor = cursor.dropFirst()
         try Spaces(includesLineBreaks: true).parse(&cursor)
         guard cursor.first != ")" else {
-            if allowNone {
-                throw LilaSyntaxError("expected side-effect category or 'none' in '@\(annotationName)(...)'", at: cursor)
+            if allowTiers {
+                throw LilaSyntaxError("expected side-effect category ('Pure', 'Contained', or ambient category) in '@\(annotationName)(...)'", at: cursor)
             } else {
-                throw LilaSyntaxError("'@\(annotationName)' requires at least one side effect category", at: cursor)
+                throw LilaSyntaxError("'@\(annotationName)' requires at least one ambient side-effect category", at: cursor)
             }
         }
 
-        var sawNone = false
+        var sawPure = false
+        var sawContained = false
+        var duplicateTierTokens: [String] = []
         var rawTokens: [LilaEffect] = []
         while true {
             try Spaces(includesLineBreaks: true).parse(&cursor)
@@ -1134,19 +1117,31 @@ struct AnnotationListParser: Parser {
             }
             let fullName = segments.joined(separator: ".")
 
-            if segments.first == "Outside" && segments.count > 1 {
+            if let first = segments.first, (first == "Outside" || first == "Concurrency"), segments.count > 1 {
                 let childName = segments.dropFirst().joined(separator: ".")
-                throw LilaSyntaxError("write '\(childName)' directly without the 'Outside.' prefix", at: itemPos)
+                throw LilaSyntaxError("write '\(childName)' directly without the '\(first).' prefix", at: itemPos)
             }
             if fullName == "State" || fullName == "State.Read" || fullName == "State.Write" {
                 throw LilaSyntaxError("'State' side effect was renamed to 'Globals'; use 'Globals', 'Globals.Read', or 'Globals.Write'", at: itemPos)
             }
-
             if fullName == "none" {
-                if !allowNone {
-                    throw LilaSyntaxError("'@\(annotationName)(none)' is not allowed; omit the annotation or list specific forbidden side effects", at: itemPos)
+                if !allowTiers {
+                    throw LilaSyntaxError("'@\(annotationName)(none)' is not allowed; list specific ambient side effects to forbid", at: itemPos)
                 }
-                sawNone = true
+                throw LilaSyntaxError("'none' side effect was renamed to 'Contained'; use '@sideEffects(Contained)'", at: itemPos)
+            }
+
+            if fullName == "Pure" || fullName == "Contained" {
+                if !allowTiers {
+                    throw LilaSyntaxError("'@\(annotationName)(\(fullName))' is not allowed; list specific ambient side effects to forbid", at: itemPos)
+                }
+                if fullName == "Pure" {
+                    if sawPure { duplicateTierTokens.append("Pure") }
+                    sawPure = true
+                } else {
+                    if sawContained { duplicateTierTokens.append("Contained") }
+                    sawContained = true
+                }
             } else if let effect = LilaEffect(sourceName: fullName) {
                 rawTokens.append(effect)
             } else {
@@ -1168,12 +1163,24 @@ struct AnnotationListParser: Parser {
             }
         }
 
-        guard !(sawNone && !rawTokens.isEmpty) else {
-            throw LilaSyntaxError("'none' cannot be combined with other side-effect categories", at: annPos)
+        if sawPure && (sawContained || !rawTokens.isEmpty) {
+            throw LilaSyntaxError("'Pure' cannot be combined with other side-effect categories", at: annPos)
+        }
+        if sawContained && !rawTokens.isEmpty {
+            throw LilaSyntaxError("'Contained' cannot be combined with other side-effect categories", at: annPos)
+        }
+        let effects: LilaEffectSet
+        if sawPure {
+            effects = .pure
+        } else if sawContained {
+            effects = .contained
+        } else {
+            effects = LilaEffectSet(effects: rawTokens)
         }
         return SideEffectArguments(
-            effects: sawNone ? .none : LilaEffectSet(effects: rawTokens),
-            rawTokens: sawNone ? [] : rawTokens
+            effects: effects,
+            rawTokens: (sawPure || sawContained) ? [] : rawTokens,
+            duplicateTierTokens: duplicateTierTokens
         )
     }
 
@@ -1390,8 +1397,7 @@ struct TypeAnnotation: Parser {
             input = probe
             return .invocation(
                 returnType: args[0],
-                effects: annotations.effectiveEffects(default: .outside),
-                isPure: annotations.isPure
+                effects: annotations.effectiveEffects(default: .unannotatedDefault)
             )
         }
         throw LilaSyntaxError("annotations in types can only be applied to function types '(...) -> R' or 'Invocation<R>'", at: input)
@@ -1515,7 +1521,7 @@ struct TypeAnnotation: Parser {
             }
             input = probe
             current = (baseName == "Invocation")
-                ? .invocation(returnType: args[0], effects: .outside, isPure: false)
+                ? .invocation(returnType: args[0], effects: .unannotatedDefault)
                 : .threadHandle(returnType: args[0])
             hasSeenGenericArgs = true
         } else if probe.first == "<" {
@@ -1602,8 +1608,7 @@ extension TypeAnnotation {
         return .function(
             params: params,
             returnType: returnType,
-            effects: annotations.effectiveEffects(default: .outside),
-            isPure: annotations.isPure
+            effects: annotations.effectiveEffects(default: .unannotatedDefault)
         )
     }
 }

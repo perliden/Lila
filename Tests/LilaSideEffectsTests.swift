@@ -27,7 +27,7 @@ final class LilaSideEffectsTests: XCTestCase {
         // Ordinary unannotated helper defaults to Outside (permits IO.Console, forbids Globals),
         // while unannotated main permits Outside + Globals.
         let mainOk = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn add(a: Int, b: Int) -> Int {
             return a + b
         }
@@ -41,9 +41,9 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(mainOk), "mul\n14\n")
 
-        // Explicit @sideEffects(none) forbids IO.Console.
+        // Explicit @sideEffects(Contained) forbids IO.Console.
         let helperPrints = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn badHelper() {
             println("oops")
         }
@@ -135,7 +135,7 @@ final class LilaSideEffectsTests: XCTestCase {
         let constantVal: Int := 10
         var counter: Int := 0
 
-        @pure
+        @sideEffects(Pure)
         fn readConst() -> Int {
             return constantVal * 2
         }
@@ -202,25 +202,25 @@ final class LilaSideEffectsTests: XCTestCase {
         XCTAssertEqual(out2, "hi\n")
     }
 
-    // MARK: - Purity (@pure)
+    // MARK: - Purity (@sideEffects(Pure))
 
     func testPureRulesAndViolations() async throws {
-        // Valid @pure: reads immutable global, mutates local var, calls another @pure function, uses @pure init
+        // Valid @sideEffects(Pure): reads immutable global, mutates local var, calls another @sideEffects(Pure) function, uses @sideEffects(Pure) init
         let validPure = """
         let baseFactor: Int := 3
 
-        @pure
+        @sideEffects(Pure)
         object Box {
             public let x: Int
-            @pure
+            @sideEffects(Pure)
             public fn init(v: Int) {
                 self.x := v * baseFactor
             }
-            @pure
+            @sideEffects(Pure)
             public fn get() -> Int { return self.x }
         }
 
-        @pure
+        @sideEffects(Pure)
         fn step(n: Int) -> Int {
             var acc := 0
             for i in 1..n {
@@ -229,7 +229,7 @@ final class LilaSideEffectsTests: XCTestCase {
             return acc
         }
 
-        @pure
+        @sideEffects(Pure)
         fn total(n: Int) -> Int {
             let b := Box(n)
             return step(n) + b.get()
@@ -241,10 +241,10 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(validPure), "22\n")
 
-        // @pure cannot call unannotated (non-@pure) function even with @sideEffects(none)
+        // @sideEffects(Pure) cannot call unannotated (non-@sideEffects(Pure)) function even with @sideEffects(Contained)
         await assertCompileError("""
         fn ordinary() -> Int { return 1 }
-        @pure
+        @sideEffects(Pure)
         fn p() -> Int { return ordinary() }
         fn main() {}
         """) { err in
@@ -254,10 +254,10 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // @pure cannot read or mutate mutable global
+        // @sideEffects(Pure) cannot read or mutate mutable global
         await assertCompileError("""
         var g: Int := 1
-        @pure
+        @sideEffects(Pure)
         fn p() -> Int { return g }
         fn main() {}
         """) { err in
@@ -267,9 +267,9 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // Ordinary parameters are immutable by default (even before @pure checks)
+        // Ordinary parameters are immutable by default (even before @sideEffects(Pure) checks)
         await assertCompileError("""
-        @pure
+        @sideEffects(Pure)
         fn p(x: Int) -> Int {
             x := x + 1
             return x
@@ -279,10 +279,10 @@ final class LilaSideEffectsTests: XCTestCase {
             XCTAssertEqual(err, .cannotAssignToImmutableVariable("x"))
         }
 
-        // @pure cannot mutate through a mutable pointer parameter
+        // @sideEffects(Pure) cannot mutate through a mutable pointer parameter
         await assertCompileError("""
         struct Pt { x: Int }
-        @pure
+        @sideEffects(Pure)
         fn p(pt: mut Pt) -> Int {
             pt.x := 2
             return pt.x
@@ -295,11 +295,11 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // mutating method cannot be @pure
+        // mutating method cannot be @sideEffects(Pure)
         await assertCompileError("""
         object Counter {
             public var count: Int := 0
-            @pure
+            @sideEffects(Pure)
             public mutating fn inc() {
                 self.count := self.count + 1
             }
@@ -312,9 +312,9 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // @pure + @sideEffects(IO.Console) is invalid at parse or compile time
+        // @sideEffects(Pure) + @sideEffects(IO.Console) is invalid at parse or compile time
         await assertThrowsAsync(try await run("""
-        @pure @sideEffects(IO.Console)
+        @sideEffects(Pure) @sideEffects(IO.Console)
         fn bad() {}
         fn main() {}
         """))
@@ -344,7 +344,7 @@ final class LilaSideEffectsTests: XCTestCase {
             public fn greet() {
                 println("hello")
             }
-            @pure
+            @sideEffects(Pure)
             public fn getId() -> Int {
                 return self.id
             }
@@ -404,7 +404,7 @@ final class LilaSideEffectsTests: XCTestCase {
         @sideEffects(IO.Console, Blocking, Globals)
         object Service {
             public let id: Int
-            @pure
+            @sideEffects(Pure)
             public fn init(id: Int) {
                 self.id := id
             }
@@ -417,7 +417,7 @@ final class LilaSideEffectsTests: XCTestCase {
             public fn greet() {
                 println("hello")
             }
-            @pure
+            @sideEffects(Pure)
             public fn getId() -> Int {
                 return self.id
             }
@@ -465,13 +465,13 @@ final class LilaSideEffectsTests: XCTestCase {
 
     func testAnnotatedFunctionTypesAndSubtyping() async throws {
         let source = """
-        @pure
+        @sideEffects(Pure)
         fn dbl(x: Int) -> Int { return x * 2 }
 
         @sideEffects(IO.Console, Blocking)
         fn logVal(x: Int) { println(x) }
 
-        fn applyPure(f: @pure (Int) -> Int, x: Int) -> Int {
+        fn applyPure(f: @sideEffects(Pure) (Int) -> Int, x: Int) -> Int {
             return f(x)
         }
 
@@ -480,14 +480,14 @@ final class LilaSideEffectsTests: XCTestCase {
             f(x)
         }
 
-        @pure
-        fn useFn(f: @pure (Int) -> Int, x: Int) -> Int {
+        @sideEffects(Pure)
+        fn useFn(f: @sideEffects(Pure) (Int) -> Int, x: Int) -> Int {
             return f(x)
         }
 
         fn main() {
-            // Pure function satisfies @pure parameter, unannotated (none) parameter, and @sideEffects(IO) parameter
-            let p: @pure (Int) -> Int := dbl
+            // Pure function satisfies @sideEffects(Pure) parameter, unannotated (none) parameter, and @sideEffects(IO) parameter
+            let p: @sideEffects(Pure) (Int) -> Int := dbl
             let n: (Int) -> Int := dbl
             println(applyPure(dbl, 5))
             println(useFn(p, 6))
@@ -499,10 +499,10 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(source), "10\n12\n14\n99\n")
 
-        // Passing unannotated non-pure function to @pure parameter fails
+        // Passing unannotated non-pure function to @sideEffects(Pure) parameter fails
         await assertCompileError("""
         fn ordinary(x: Int) -> Int { return x + 1 }
-        fn needPure(f: @pure (Int) -> Int) -> Int { return f(1) }
+        fn needPure(f: @sideEffects(Pure) (Int) -> Int) -> Int { return f(1) }
         fn main() { needPure(ordinary) }
         """) { err in
             guard case .typeMismatch = err else {
@@ -529,7 +529,7 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // Assigning @sideEffects(IO.Console) fn to @sideEffects(none) variable fails
+        // Assigning @sideEffects(IO.Console) fn to @sideEffects(Contained) variable fails
         await assertCompileError("""
         @sideEffects(IO.Console, Blocking)
         fn noisy(x: Int) -> Int {
@@ -537,7 +537,7 @@ final class LilaSideEffectsTests: XCTestCase {
             return x
         }
         fn main() {
-            let f: @sideEffects(none) (Int) -> Int := noisy
+            let f: @sideEffects(Contained) (Int) -> Int := noisy
         }
         """) { err in
             guard case .typeMismatch = err else {
@@ -560,9 +560,9 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(outsideFnTypeOk), "7\n")
 
-        // Calling @sideEffects(IO.Console) function variable inside @sideEffects(none) function fails
+        // Calling @sideEffects(IO.Console) function variable inside @sideEffects(Contained) function fails
         await assertCompileError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn invoke(f: @sideEffects(IO.Console, Blocking) (Int) -> Void, x: Int) {
             f(x)
         }
@@ -578,7 +578,7 @@ final class LilaSideEffectsTests: XCTestCase {
     func testTypespecEffectAndPurityConformance() async throws {
         let validConformance = """
         typespec PureDigest = object {
-            @pure
+            @sideEffects(Pure)
             fn digest() -> Int
         }
         typespec Printable = object {
@@ -588,13 +588,13 @@ final class LilaSideEffectsTests: XCTestCase {
 
         object Key implements PureDigest, Printable {
             public let code: Int
-            @pure
+            @sideEffects(Pure)
             public fn digest() -> Int { return self.code }
-            @pure
+            @sideEffects(Pure)
             public fn display() {}
         }
 
-        @pure
+        @sideEffects(Pure)
         fn getDigest<T: PureDigest>(x: T) -> Int {
             return x.digest()
         }
@@ -606,10 +606,10 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(validConformance), "123\n")
 
-        // Non-pure method cannot satisfy @pure typespec requirement
+        // Non-pure method cannot satisfy @sideEffects(Pure) typespec requirement
         await assertCompileError("""
         typespec PureDigest = object {
-            @pure
+            @sideEffects(Pure)
             fn digest() -> Int
         }
         object BadKey implements PureDigest {
@@ -643,10 +643,10 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(outsideSpecOk), "side effect\nnoisy\n")
 
-        // Method with IO.Console cannot satisfy explicit @sideEffects(none) typespec requirement
+        // Method with IO.Console cannot satisfy explicit @sideEffects(Contained) typespec requirement
         await assertCompileError("""
         typespec Describable = object {
-            @sideEffects(none)
+            @sideEffects(Contained)
             fn describe() -> String
         }
         @sideEffects(IO.Console, Blocking)
@@ -716,7 +716,7 @@ final class LilaSideEffectsTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "IO.Console, Blocking")
+            XCTAssertEqual(req, "IO.Console")
             XCTAssertEqual(allowed, "Time")
         }
 
@@ -729,13 +729,13 @@ final class LilaSideEffectsTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertEqual(req, "IO.Console, Blocking")
+            XCTAssertEqual(req, "IO.Console")
             XCTAssertEqual(allowed, "Globals.Read")
         }
 
         let exactPairOk = """
         var gVal: Int := 41
-        @sideEffects(IO.Console, Blocking, Globals.Read)
+        @sideEffects(IO.Console, Globals.Read)
         fn f() {
             println(gVal + 1)
         }
@@ -771,15 +771,15 @@ final class LilaSideEffectsTests: XCTestCase {
         await assertThrowsAsync(try await run("@sideEffects(none, IO)\nfn f() {}\nfn main() {}")) { err in
             XCTAssertTrue(err is LilaParseError, "expected parse error for @sideEffects(none, IO), got \(err)")
         }
-        await assertThrowsAsync(try await run("@pure @sideEffects(Time)\nfn f() {}\nfn main() {}")) { err in
-            XCTAssertTrue(err is LilaParseError, "expected parse error for @pure @sideEffects(Time), got \(err)")
+        await assertThrowsAsync(try await run("@sideEffects(Pure) @sideEffects(Time)\nfn f() {}\nfn main() {}")) { err in
+            XCTAssertTrue(err is LilaParseError, "expected parse error for @sideEffects(Pure) @sideEffects(Time), got \(err)")
         }
 
         // 5. Canonical formatting in function type mismatch diagnostics
         await assertCompileError("""
         @sideEffects(Globals.Read, Time, IO.Console)
         fn messy() {}
-        fn needPure(f: @pure () -> Void) {}
+        fn needPure(f: @sideEffects(Pure) () -> Void) {}
         fn main() { needPure(messy) }
         """) { err in
             guard case .typeMismatch(_, let actual) = err else {
@@ -791,8 +791,8 @@ final class LilaSideEffectsTests: XCTestCase {
 
         // 6. Full ReflectSideEffect union coverage (Pure, NoneEffect, IO, Outside, Globals, hierarchy)
         let reflectUnionSrc = """
-        @pure fn pureFn() {}
-        @sideEffects(none) fn noneFn() {}
+        @sideEffects(Pure) fn pureFn() {}
+        @sideEffects(Contained) fn noneFn() {}
         @sideEffects(IO.Console, IO.FileSystem, IO.Network) fn allIOFn() {}
         fn defaultOutsideFn() {}
         @sideEffects(Globals.Read, Globals.Write) object RWGlobalsObj {
@@ -807,16 +807,19 @@ final class LilaSideEffectsTests: XCTestCase {
                     compileError("expected [Pure]")
                 }
                 let n := reflect.sideEffects(noneFn)
-                if n.count() != 1 or n[0] != ReflectSideEffect.NoneEffect {
-                    compileError("expected [NoneEffect]")
+                if n.count() != 1 or n[0] != ReflectSideEffect.Contained {
+                    compileError("expected [Contained]")
                 }
                 let io := reflect.sideEffects(allIOFn)
                 if io.count() != 1 or io[0] != ReflectSideEffect.IO {
                     compileError("expected [IO]")
                 }
                 let out := reflect.sideEffects(defaultOutsideFn)
-                if out.count() != 1 or out[0] != ReflectSideEffect.Outside {
-                    compileError("expected [Outside]")
+                if (out.count() != 3 or
+                    out[0] != ReflectSideEffect.Outside or
+                    out[1] != ReflectSideEffect.Concurrency or
+                    out[2] != ReflectSideEffect.Blocking) {
+                    compileError("expected [Outside, Concurrency, Blocking]")
                 }
                 let rw := reflect.getObjSideEffects(RWGlobalsObj)
                 if rw.count() != 1 or rw[0] != ReflectSideEffect.Globals {
@@ -824,10 +827,10 @@ final class LilaSideEffectsTests: XCTestCase {
                 }
                 if (not reflect.hasSideEffect(defaultOutsideFn, ReflectSideEffect.IOConsole) or
                    not reflect.hasSideEffect(defaultOutsideFn, ReflectSideEffect.Time) or
-                   not reflect.hasSideEffect(noneFn, ReflectSideEffect.NoneEffect) or
+                   not reflect.hasSideEffect(noneFn, ReflectSideEffect.Contained) or
                    not reflect.hasSideEffect(pureFn, ReflectSideEffect.Pure) or
                    reflect.hasSideEffect(noneFn, ReflectSideEffect.Pure) or
-                   not reflect.hasSideEffect(pureFn, ReflectSideEffect.NoneEffect)) {
+                   not reflect.hasSideEffect(pureFn, ReflectSideEffect.Contained)) {
                     compileError("hierarchy mismatch in hasSideEffect")
                 }
                 let c := reflect.callerSideEffects()
@@ -949,16 +952,16 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(globalsImplementor), "true\nfalse\n1\n1\n3\n2\n")
 
-        // 3. @pure generic body compiles parametrically & passes with @pure built-ins and custom @pure
+        // 3. @sideEffects(Pure) generic body compiles parametrically & passes with @sideEffects(Pure) built-ins and custom @sideEffects(Pure)
         let pureGenericOk = """
-        @pure fn minVal<T: Comparable>(a: T, b: T) -> T {
+        @sideEffects(Pure) fn minVal<T: Comparable>(a: T, b: T) -> T {
             if a.compare(b) <= 0 { return a }
             return b
         }
-        @pure fn sameVal<T: Equatable>(a: T, b: T) -> Bool {
+        @sideEffects(Pure) fn sameVal<T: Equatable>(a: T, b: T) -> Bool {
             return a == b
         }
-        @pure object PureKey implements Comparable {
+        @sideEffects(Pure) object PureKey implements Comparable {
             public let k: Int
             public fn compare(other: PureKey) -> Int { return self.k - other.k }
         }
@@ -971,9 +974,9 @@ final class LilaSideEffectsTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(pureGenericOk), "3\na\n4\ntrue\n")
 
-        // 4. Parametric acceptance + monomorphization-time rejection in @pure caller
+        // 4. Parametric acceptance + monomorphization-time rejection in @sideEffects(Pure) caller
         await assertCompileError("""
-        @pure fn minVal<T: Comparable>(a: T, b: T) -> T {
+        @sideEffects(Pure) fn minVal<T: Comparable>(a: T, b: T) -> T {
             if a.compare(b) <= 0 { return a }
             return b
         }
@@ -995,9 +998,9 @@ final class LilaSideEffectsTests: XCTestCase {
             }
         }
 
-        // 5. Generic Iterator fails at monomorphization in @sideEffects(none) caller with IO iterator
+        // 5. Generic Iterator fails at monomorphization in @sideEffects(Contained) caller with IO iterator
         await assertCompileError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn takeOne<I: Iterator<Int>>(it: mut I) -> Optional<Int> {
             return it.next()
         }
@@ -1131,7 +1134,7 @@ final class LilaSideEffectsTests: XCTestCase {
         }
 
         let comptimeOk = """
-        @pure object PureNum implements Comparable {
+        @sideEffects(Pure) object PureNum implements Comparable {
             public let v: Int
             public fn compare(other: PureNum) -> Int { return self.v - other.v }
         }
@@ -1176,7 +1179,7 @@ final class LilaSideEffectsTests: XCTestCase {
                 fn run() -> Int
             }
             typespec PureReq = object {
-                @pure
+                @sideEffects(Pure)
                 fn run() -> Int
             }
             @sideEffects(IO.Console, Blocking)
@@ -1194,19 +1197,19 @@ final class LilaSideEffectsTests: XCTestCase {
                 }
             }
 
-            // Inside a generic body, the explicit @pure contract takes precedence parametrically.
+            // Inside a generic body, the explicit @sideEffects(Pure) contract takes precedence parametrically.
             let parametricOk = """
             typespec Agnostic = object {
                 fn run() -> Int
             }
             typespec PureReq = object {
-                @pure
+                @sideEffects(Pure)
                 fn run() -> Int
             }
-            @pure fn callRun<T: \(bound)>(x: T) -> Int {
+            @sideEffects(Pure) fn callRun<T: \(bound)>(x: T) -> Int {
                 return x.run()
             }
-            @pure object GoodImpl implements Agnostic, PureReq {
+            @sideEffects(Pure) object GoodImpl implements Agnostic, PureReq {
                 public fn run() -> Int { return 9 }
             }
             fn main() {
@@ -1284,7 +1287,7 @@ final class LilaSideEffectsTests: XCTestCase {
             public fn read() -> Int {
                 return g + self.tag
             }
-            @sideEffects(none)
+            @sideEffects(Contained)
             public operator ==(a: GoodReader, b: GoodReader) -> Bool {
                 return a.tag == b.tag
             }
@@ -1300,7 +1303,7 @@ final class LilaSideEffectsTests: XCTestCase {
             public let v: Int
         }
 
-        @forbidSideEffects(Globals, Blocking)
+        @forbidSideEffects(Globals, Blocking, Threads, Sync)
         synchronized object SyncBox {
             isolated var v: Int := 0
             public mutating fn set(x: Int) { self.v := x }
@@ -1316,7 +1319,7 @@ final class LilaSideEffectsTests: XCTestCase {
         @sideEffects(Globals.Read)
         fn checkCb(x: Int) -> Bool { return x < g }
 
-        @sideEffects(Outside, Globals.Read)
+        @sideEffects(Outside, Concurrency, Blocking, Globals.Read)
         fn applyCb(cb: @forbidSideEffects(Globals.Write) (Int) -> Bool, x: Int) -> Bool {
             return cb(x)
         }
@@ -1348,7 +1351,7 @@ final class LilaSideEffectsTests: XCTestCase {
         await assertCompileError("""
         @sideEffects(Globals)
         fn writer(x: Int) -> Bool { return x > 0 }
-        @sideEffects(Outside, Globals.Read)
+        @sideEffects(Outside, Concurrency, Blocking, Globals.Read)
         fn needReadOnly(cb: @forbidSideEffects(Globals.Write) (Int) -> Bool) -> Bool {
             return cb(1)
         }
@@ -1359,8 +1362,8 @@ final class LilaSideEffectsTests: XCTestCase {
                 return
             }
             XCTAssertTrue(
-                expected.contains("@sideEffects(Outside, Globals.Read)"),
-                "expected canonical @sideEffects(Outside, Globals.Read), got: \(expected)"
+                expected.contains("@sideEffects(Outside, Concurrency, Blocking, Globals.Read)"),
+                "expected canonical @sideEffects(Outside, Concurrency, Blocking, Globals.Read), got: \(expected)"
             )
         }
 
@@ -1414,5 +1417,475 @@ final class LilaSideEffectsTests: XCTestCase {
                 return
             }
         }
+    }
+
+    // MARK: - Part 1 Reorganization Targeted Tests
+
+    func testEffectSetCanonicalFormattingAndHardRemovalParseErrors() async throws {
+        // 1. 15-bit LilaEffectSet canonical order & umbrella collapsing
+        XCTAssertEqual(LilaEffectSet.pure.description, "Pure")
+        XCTAssertEqual(LilaEffectSet.contained.description, "Contained")
+        XCTAssertEqual(LilaEffectSet(effects: [.ioConsole, .ioFileSystem, .ioNetwork]).description, "IO")
+        XCTAssertEqual(LilaEffectSet(effects: [.io, .environment, .time, .random]).description, "Outside")
+        XCTAssertEqual(LilaEffectSet(effects: [.channelsSend, .channelsRecv]).description, "Channels")
+        XCTAssertEqual(LilaEffectSet(effects: [.syncRead, .syncWrite]).description, "Sync")
+        XCTAssertEqual(LilaEffectSet(effects: [.channels, .threads, .sync]).description, "Concurrency")
+        XCTAssertEqual(LilaEffectSet(effects: [.globalsRead, .globalsWrite]).description, "Globals")
+        XCTAssertEqual(
+            LilaEffectSet(effects: [.globalsWrite, .blocking, .threads, .channelsSend, .time]).description,
+            "Time, Channels.Send, Threads, Blocking, Globals.Write"
+        )
+        XCTAssertEqual(
+            LilaEffectSet.forbidding(.globals).description,
+            "Outside, Concurrency, Blocking"
+        )
+        XCTAssertEqual(
+            LilaEffectSet.forbidding(.synchronizedObjectForbidden).description,
+            "Outside, Channels"
+        )
+        XCTAssertTrue(LilaEffectSet.pure.isSubset(of: .contained))
+        XCTAssertTrue(LilaEffectSet.contained.isSubset(of: LilaEffectSet(effects: [.ioConsole])))
+        XCTAssertFalse(LilaEffectSet.ioConsole.isSubset(of: .contained))
+        XCTAssertFalse(LilaEffectSet.blocking.isSubset(of: .outside))
+        XCTAssertFalse(LilaEffectSet.threads.isSubset(of: .outside))
+        XCTAssertFalse(LilaEffectSet.syncRead.isSubset(of: .outside))
+
+        // 2. Hard-removed `@pure` and `none`
+        for removed in [
+            "@pure fn f() -> Int = 1\nfn main() {}",
+            "@sideEffects(none) fn f() -> Int = 1\nfn main() {}",
+            "@forbidSideEffects(Pure) fn main() {}",
+            "@forbidSideEffects(Contained) fn main() {}",
+            "@sideEffects(Pure, IO.Console) fn f() {}\nfn main() {}",
+            "@sideEffects(Contained, Threads) fn f() {}\nfn main() {}",
+            "@sideEffects(Pure, Contained) fn f() {}\nfn main() {}",
+            "@sideEffects(Concurrency.Sync) fn f() {}\nfn main() {}",
+            "@sideEffects(Concurrency.Channels.Send) fn f() {}\nfn main() {}",
+            "@sideEffects(Concurrency.Threads) fn f() {}\nfn main() {}",
+            "@sideEffects(Outside.IO) fn f() {}\nfn main() {}",
+            "@sideEffects(Globals) @forbidSideEffects(Time) fn main() {}",
+            "@forbidSideEffects(Globals) @sideEffects(Time) fn main() {}",
+        ] {
+            await assertThrowsAsync(try await run(removed)) { err in
+                XCTAssertTrue(err is LilaParseError, "expected LilaParseError for '\(removed)', got \(err)")
+            }
+        }
+
+        // 3. @forbidSideEffects rejected on regular functions and methods (at parse time)
+        await assertThrowsAsync(try await run("""
+        @forbidSideEffects(Globals)
+        fn helper() -> Int = 1
+        fn main() {}
+        """)) { err in
+            XCTAssertTrue(err is LilaParseError, "expected LilaParseError for @forbidSideEffects on function, got \(err)")
+        }
+    }
+
+    func testPureTierLocalContainedCallsProvenanceAndDeinit() async throws {
+        // Allowed inside @sideEffects(Pure):
+        // - local var mutation
+        // - local heap allocation + local mutation
+        // - direct @sideEffects(Contained) function / method calls on purely local targets
+        // - read-only single mut ptr param (never mutated)
+        // - local object with @sideEffects(Contained) deinit
+        let validPure = """
+        struct LocalNum { v: Int }
+
+        @sideEffects(Contained)
+        fn bumpLocal(b: mut LocalNum) {
+            b.v := b.v + 1
+        }
+
+        @sideEffects(Contained)
+        object Counter {
+            public var value: Int
+            @sideEffects(Contained)
+            public fn init(v: Int) { self.value := v }
+            @sideEffects(Contained)
+            public mutating fn add(d: Int) { self.value := self.value + d }
+            @sideEffects(Pure)
+            public fn get() -> Int = self.value
+            @sideEffects(Contained)
+            deinit {}
+        }
+
+        @sideEffects(Contained)
+        object PtrHolder {
+            public let item: single mut ptr Counter
+            @sideEffects(Contained)
+            public fn init(take p: single mut ptr Counter) { self.item := take p }
+        }
+
+        @sideEffects(Pure)
+        fn computePure(h: view PtrHolder) -> Int {
+            var localX := LocalNum(v: 10)
+            bumpLocal(mut localX)
+            var localC: single mut ptr Counter := Counter(v: localX.v)
+            localC.add(5)
+            return localC.get() + h.item.get()
+        }
+
+        fn main() {
+            let ext: single mut ptr Counter := Counter(v: 26)
+            let holder := PtrHolder(take ext)
+            println(computePure(holder))
+        }
+        """
+        try await assertEqualAsync(try await run(validPure), "42\n")
+
+        // Rejected: mutating through a single mut ptr held inside a view parameter inside @sideEffects(Pure)
+        await assertCompileError("""
+        @sideEffects(Contained)
+        object Counter {
+            public var value: Int
+            @sideEffects(Contained)
+            public mutating fn add(d: Int) { self.value := self.value + d }
+        }
+        @sideEffects(Contained)
+        object PtrHolder {
+            public let item: single mut ptr Counter
+        }
+        @sideEffects(Pure)
+        fn bad(h: view PtrHolder) { h.item.add(1) }
+        fn main() {}
+        """) { err in
+            guard case .pointerError = err else {
+                XCTFail("expected pointerError for mutating external single mut ptr, got \(err)")
+                return
+            }
+        }
+
+        // Rejected: mutating fn, mut borrow param, take param, take on external single ptr
+        for badSrc in [
+            """
+            @sideEffects(Pure)
+            fn bad(x: mut Int) { x := 1 }
+            fn main() {}
+            """,
+            """
+            struct Box { v: Int }
+            @sideEffects(Pure)
+            fn bad(take b: single const ptr Box) -> Int = b.v
+            fn main() {}
+            """,
+            """
+            @sideEffects(Contained)
+            object Box {
+                public var v: Int
+                @sideEffects(Pure)
+                public mutating fn bad() {}
+            }
+            fn main() {}
+            """,
+            """
+            struct Box { v: Int }
+            @sideEffects(Contained)
+            fn consume(take b: single const ptr Box) -> Int = b.v
+            @sideEffects(Pure)
+            fn bad(take p: single const ptr Box) -> Int = consume(take p)
+            fn main() {}
+            """,
+        ] {
+            await assertCompileError(badSrc) { err in
+                guard case .pureViolation = err else {
+                    XCTFail("expected pureViolation, got \(err) for:\n\(badSrc)")
+                    return
+                }
+            }
+        }
+
+        // Rejected: indirect @sideEffects(Contained) closure call inside @sideEffects(Pure)
+        await assertCompileError("""
+        @sideEffects(Pure)
+        fn bad(cb: @sideEffects(Contained) (Int) -> Int) -> Int = cb(1)
+        fn main() {}
+        """) { err in
+            guard case .pureViolation = err else {
+                XCTFail("expected pureViolation for indirect Contained call, got \(err)")
+                return
+            }
+        }
+
+        // Rejected: local value with ambient-effect deinit inside @sideEffects(Pure)
+        await assertCompileError("""
+        @sideEffects(IO.Console)
+        object Noisy {
+            public let x: Int
+            @sideEffects(IO.Console)
+            deinit { println(self.x) }
+        }
+        @sideEffects(Pure)
+        fn bad() -> Int {
+            let n := Noisy(x: 1)
+            return n.x
+        }
+        fn main() {}
+        """) { err in
+            guard case .pureViolation = err else {
+                XCTFail("expected pureViolation for ambient-effect local deinit, got \(err)")
+                return
+            }
+        }
+    }
+
+    func testSyncEffectsLockFreeFrozenAndMonitorCeiling() async throws {
+        // Non-mutating monitor call emits Sync.Read, mutating emits Sync.Write,
+        // lock-free public let Frozen field read emits no Sync effect,
+        // reentrant self.helper() inside monitor emits no Sync effect,
+        // monitor opting into IO.Console (non-blocking) can call println.
+        let validSync = """
+        @sideEffects(IO.Console)
+        synchronized object Meter {
+            public let name: String := "rpm"
+            isolated var count: Int := 0
+            @sideEffects(Contained)
+            public mutating fn bump() {
+                self.addOne()
+            }
+            @sideEffects(Contained)
+            isolated mutating fn addOne() {
+                self.count := self.count + 1
+            }
+            @sideEffects(Contained)
+            public fn get() -> Int = self.count
+            public fn announce() {
+                println(self.name)
+            }
+        }
+
+        @sideEffects(Pure)
+        fn readName(m: sync const ptr Meter) -> String = m.name
+
+        @sideEffects(Sync.Read)
+        fn readCount(m: sync const ptr Meter) -> Int = m.get()
+
+        @sideEffects(Sync.Write)
+        fn bumpIt(m: sync mut ptr Meter) { m.bump() }
+
+        fn main() {
+            let m := Meter()
+            m.announce()
+            bumpIt(m)
+            println(readName(m))
+            println(readCount(m))
+        }
+        """
+        try await assertEqualAsync(try await run(validSync), "rpm\nrpm\n1\n")
+
+        // Sync.Read cannot call mutating monitor method (Sync.Write)
+        await assertCompileError("""
+        synchronized object Meter {
+            isolated var count: Int := 0
+            public mutating fn bump() { self.count := self.count + 1 }
+        }
+        @sideEffects(Sync.Read)
+        fn bad(m: sync mut ptr Meter) { m.bump() }
+        fn main() {}
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, let allowed) = err else {
+                XCTFail("expected sideEffectNotPermitted, got \(err)")
+                return
+            }
+            XCTAssertEqual(req, "Sync.Write")
+            XCTAssertEqual(allowed, "Sync.Read")
+        }
+
+        // Non-blocking std.io.println allowed in monitor with @sideEffects(IO.Console),
+        // while blocking std.io.readLine and std.fs.exists are rejected.
+        await assertCompileError("""
+        @sideEffects(IO.Console)
+        synchronized object BadRead {
+            isolated var x: Int := 0
+            public fn read() { let _ := std.io.readLine() }
+        }
+        fn main() {}
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, _) = err else {
+                XCTFail("expected sideEffectNotPermitted for readLine, got \(err)")
+                return
+            }
+            XCTAssertEqual(req, "IO.Console, Blocking")
+        }
+    }
+
+    func testNonFrozenLetGlobalsAndLevel1Conditions() async throws {
+        // Frozen let global is effect-free; non-Frozen let global requires Globals.Read
+        let frozenAndLevel1Valid = """
+        let FROZEN_NUM: Int := 40
+        object Holder {
+            public var x: Int
+        }
+        let NON_FROZEN: single mut ptr Holder := Holder(x: 2)
+
+        @sideEffects(Pure)
+        fn readFrozen() -> Int = FROZEN_NUM
+
+        @sideEffects(Globals.Read)
+        fn readNonFrozen() -> Int = NON_FROZEN.x
+
+        fn unannotatedPred(n: Int) -> Bool = n > 0
+
+        fn main() {
+            if unannotatedPred(readFrozen()) {
+                println(readFrozen() + readNonFrozen())
+            }
+        }
+        """
+        try await assertEqualAsync(try await run(frozenAndLevel1Valid), "42\n")
+
+        // @sideEffects(Contained) cannot read non-Frozen top-level let global
+        await assertCompileError("""
+        object Holder { public var x: Int }
+        let NON_FROZEN: single mut ptr Holder := Holder(x: 2)
+        @sideEffects(Contained)
+        fn bad() -> Int = NON_FROZEN.x
+        fn main() {}
+        """) { err in
+            guard case .sideEffectNotPermitted(_, let req, _) = err else {
+                XCTFail("expected sideEffectNotPermitted for non-Frozen let global, got \(err)")
+                return
+            }
+            XCTAssertEqual(req, "Globals.Read")
+        }
+
+        // Level 1 condition rejects Sync.Read and Sync.Write
+        for callBody in ["m.get() > 0", "m.bump()"] {
+            await assertCompileError("""
+            synchronized object M {
+                isolated var v: Int := 1
+                public fn get() -> Int = self.v
+                public mutating fn bump() -> Bool {
+                    self.v := self.v + 1
+                    return true
+                }
+            }
+            @sideEffects(Sync)
+            fn check(m: sync mut ptr M) -> Int {
+                if \(callBody) { return 1 }
+                return 0
+            }
+            fn main() {}
+            """) { err in
+                guard case .pureReadConditionViolation = err else {
+                    XCTFail("expected pureReadConditionViolation for \(callBody), got \(err)")
+                    return
+                }
+            }
+        }
+    }
+
+    func testReflectSideEffectNewDomainsAndStrictnessDiagnostics() async throws {
+        // ReflectSideEffect variants + hierarchy checks
+        let reflectSrc = """
+        @sideEffects(Channels.Send) fn sendOnly() {}
+        @sideEffects(Channels.Recv) fn recvOnly() {}
+        @sideEffects(Channels) fn bothChannels() {}
+        @sideEffects(Threads) fn launchOnly() {}
+        @sideEffects(Sync.Read) fn syncReadOnly() {}
+        @sideEffects(Sync.Write) fn syncWriteOnly() {}
+        @sideEffects(Sync) fn bothSync() {}
+        @sideEffects(Concurrency) fn allConcurrency() {}
+        @sideEffects(Blocking) fn blockingOnly() {}
+
+        @sideEffects(Concurrency)
+        fn verify() -> Bool {
+            comptime {
+                if reflect.sideEffects(sendOnly)[0] != ReflectSideEffect.ChannelsSend {
+                    compileError("expected ChannelsSend")
+                }
+                if reflect.sideEffects(recvOnly)[0] != ReflectSideEffect.ChannelsRecv {
+                    compileError("expected ChannelsRecv")
+                }
+                if reflect.sideEffects(bothChannels)[0] != ReflectSideEffect.Channels {
+                    compileError("expected Channels")
+                }
+                if reflect.sideEffects(launchOnly)[0] != ReflectSideEffect.Threads {
+                    compileError("expected Threads")
+                }
+                if reflect.sideEffects(syncReadOnly)[0] != ReflectSideEffect.SyncRead {
+                    compileError("expected SyncRead")
+                }
+                if reflect.sideEffects(syncWriteOnly)[0] != ReflectSideEffect.SyncWrite {
+                    compileError("expected SyncWrite")
+                }
+                if reflect.sideEffects(bothSync)[0] != ReflectSideEffect.Sync {
+                    compileError("expected Sync")
+                }
+                if reflect.sideEffects(allConcurrency)[0] != ReflectSideEffect.Concurrency {
+                    compileError("expected Concurrency")
+                }
+                if reflect.sideEffects(blockingOnly)[0] != ReflectSideEffect.Blocking {
+                    compileError("expected Blocking")
+                }
+                if (not reflect.hasSideEffect(allConcurrency, ReflectSideEffect.ChannelsSend) or
+                    not reflect.hasSideEffect(allConcurrency, ReflectSideEffect.Threads) or
+                    not reflect.hasSideEffect(allConcurrency, ReflectSideEffect.SyncWrite) or
+                    not reflect.callerPermitsSideEffect(ReflectSideEffect.SyncRead) or
+                    reflect.callerPermitsSideEffect(ReflectSideEffect.Blocking)) {
+                    compileError("Concurrency hierarchy mismatch")
+                }
+            }
+            return true
+        }
+
+        fn main() {
+            println(verify())
+        }
+        """
+        try await assertEqualAsync(try await run(reflectSrc), "true\n")
+
+        // Strictness: [broadSideEffects] on Concurrency and [redundantSideEffects] on Pure/Contained/Concurrency
+        let strictSrc = """
+        @sideEffects(Concurrency)
+        fn onlyThreads() {
+            let _ := std.threads.launch(invocation work())
+        }
+
+        @sideEffects(Pure) fn work() -> Int = 1
+
+        @sideEffects(Pure, Pure)
+        fn dupPure() -> Int = 1
+
+        struct LocalBox { v: Int }
+
+        @sideEffects(Contained, Contained)
+        fn dupContained(b: mut LocalBox) { b.v := 1 }
+
+        @sideEffects(Concurrency, Channels.Send, Sync)
+        fn redConcurrency() {}
+
+        fn main() {
+            onlyThreads()
+            var x := LocalBox(v: 0)
+            dupContained(mut x)
+            let _ := dupPure()
+            redConcurrency()
+        }
+        """
+        let warnings = try LilaRunner.checkOnlyWithWarnings(
+            files: [LilaSourceFile(name: "main.lila", source: strictSrc)],
+            strictness: .laborious
+        )
+        let msgs = warnings.map(\.description)
+        XCTAssertTrue(
+            msgs.contains { $0.contains("[broadSideEffects]") && $0.contains("'onlyThreads'") && $0.contains("Concurrency") },
+            "expected broadSideEffects on Concurrency, got: \(msgs)"
+        )
+        XCTAssertTrue(
+            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Pure") },
+            "expected redundantSideEffects for duplicate Pure, got: \(msgs)"
+        )
+        XCTAssertTrue(
+            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Contained") },
+            "expected redundantSideEffects for duplicate Contained, got: \(msgs)"
+        )
+        XCTAssertTrue(
+            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Channels.Send") && $0.contains("Concurrency") },
+            "expected redundantSideEffects for Channels.Send under Concurrency, got: \(msgs)"
+        )
+        XCTAssertTrue(
+            msgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("Sync") && $0.contains("Concurrency") },
+            "expected redundantSideEffects for Sync under Concurrency, got: \(msgs)"
+        )
     }
 }

@@ -18,8 +18,7 @@ final class LilaParserRegressionTests: XCTestCase {
             .function(
                 params: [.int32],
                 returnType: .int32,
-                effects: .outside,
-                isPure: false
+                effects: .unannotatedDefault
             )
         )
 
@@ -38,8 +37,7 @@ final class LilaParserRegressionTests: XCTestCase {
             .function(
                 params: [.generic(name: "Box", args: [.constant(.string("a)b"))])],
                 returnType: .int32,
-                effects: .outside,
-                isPure: false
+                effects: .unannotatedDefault
             )
         )
         XCTAssertEqual(try parseTypeAnnotation(#"view (Box<"a)b">) -> Int32"#), boxedSimple)
@@ -49,8 +47,7 @@ final class LilaParserRegressionTests: XCTestCase {
             .function(
                 params: [.generic(name: "Box", args: [.constant(.string("a\")b"))])],
                 returnType: .int32,
-                effects: .outside,
-                isPure: false
+                effects: .unannotatedDefault
             )
         )
         XCTAssertEqual(try parseTypeAnnotation(#"view (Box<"a\")b">) -> Int32"#), boxedEscaped)

@@ -83,11 +83,11 @@ extension LilaTypeChecker {
             }
         case .associated(let base, let member):
             return "\(mangleType(base)).\(member)"
-        case .function(let params, let returnType, let effects, let isPure):
-            let tag = mangledEffectTag(effects: effects, isPure: isPure)
+        case .function(let params, let returnType, let effects):
+            let tag = mangledEffectTag(effects: effects)
             return "Fn<(\(params.map(mangleType).joined(separator: ","))),\(mangleType(returnType))\(tag)>"
-        case .invocation(let returnType, let effects, let isPure):
-            let tag = mangledEffectTag(effects: effects, isPure: isPure)
+        case .invocation(let returnType, let effects):
+            let tag = mangledEffectTag(effects: effects)
             return "Invocation<\(mangleType(returnType))\(tag)>"
         case .threadHandle(let returnType):
             return "LiThreadHandle<\(mangleType(returnType))>"
@@ -100,9 +100,10 @@ extension LilaTypeChecker {
         }
     }
 
-    private static func mangledEffectTag(effects: LilaEffectSet, isPure: Bool) -> String {
-        if isPure { return "@pure" }
-        return effects == .none ? "" : "@\(effects.names.joined(separator: "+"))"
+    private static func mangledEffectTag(effects: LilaEffectSet) -> String {
+        if effects.isPure { return "@Pure" }
+        if effects.isContained { return "@Contained" }
+        return "@\(effects.names.joined(separator: "+"))"
     }
 
     static func builtInOperatorSignature(
@@ -352,8 +353,8 @@ extension LilaTypeChecker {
                 return .skip
             case .void, .invocation, .threadHandle, .reflectDescriptor, .localComposite, .inferred, .associated, .selfType:
                 return .stop(false)
-            case .function(_, _, let effects, _):
-                guard effects.isEmpty else { return .stop(false) }
+            case .function(_, _, let effects):
+                guard !effects.hasAmbientEffects else { return .stop(false) }
                 return .descend(compositeChildren(of: current, policy: childPolicy))
             case .pointer(let kind, let inner):
                 switch kind {
@@ -904,7 +905,7 @@ extension LilaTypeChecker {
         caps.isNumeric = caps.isInteger || float
         caps.isNoDeinit = true
         caps.isFrozen = true
-        let pureAnn = LilaAnnotations(sideEffects: LilaEffectSet.none, isPure: true)
+        let pureAnn = LilaAnnotations(sideEffects: .pure)
         for op in [LilaOperatorSymbol.add, .subtract, .multiply] {
             caps.operators[OperatorKey(op: op, arity: 2)] = [([selfType, selfType], selfType, pureAnn)]
         }
@@ -1132,15 +1133,13 @@ extension LilaTypeChecker {
             return LilaAnnotations(lifetime: lifetime)
         case (let c?, nil), (nil, let c?):
             return LilaAnnotations(
-                sideEffects: c.isPure ? nil : c.effects,
-                isPure: c.isPure,
+                sideEffects: c.effects,
                 lifetime: lifetime
             )
         case (let a?, let b?):
             let merged = a.intersecting(b)
             return LilaAnnotations(
-                sideEffects: merged.isPure ? nil : merged.effects,
-                isPure: merged.isPure,
+                sideEffects: merged.effects,
                 lifetime: lifetime
             )
         }
@@ -1156,8 +1155,7 @@ extension LilaTypeChecker {
         }
         let merged = a.unioning(b)
         return LilaAnnotations(
-            sideEffects: merged.isPure ? nil : merged.effects,
-            isPure: merged.isPure,
+            sideEffects: merged.effects,
             lifetime: lifetime
         )
     }

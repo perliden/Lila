@@ -26,24 +26,24 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
     func testUnifyInvocationChecksEffectsAndPurity() {
         var bindings: [String: LilaType] = [:]
         XCTAssertFalse(LilaTypeChecker.unifyType(
-            pattern: .invocation(returnType: .custom("T"), effects: .none, isPure: true),
-            concrete: .invocation(returnType: .int64, effects: .ioConsole, isPure: false),
+            pattern: .invocation(returnType: .custom("T"), effects: .pure),
+            concrete: .invocation(returnType: .int64, effects: .ioConsole),
             typeParamNames: ["T"],
             bindings: &bindings
         ))
 
         bindings = [:]
         XCTAssertFalse(LilaTypeChecker.unifyType(
-            pattern: .invocation(returnType: .custom("T"), effects: .none, isPure: true),
-            concrete: .invocation(returnType: .int64, effects: .none, isPure: false),
+            pattern: .invocation(returnType: .custom("T"), effects: .pure),
+            concrete: .invocation(returnType: .int64, effects: .contained),
             typeParamNames: ["T"],
             bindings: &bindings
         ))
 
         bindings = [:]
         XCTAssertTrue(LilaTypeChecker.unifyType(
-            pattern: .invocation(returnType: .custom("T"), effects: .ioConsole, isPure: false),
-            concrete: .invocation(returnType: .int64, effects: .none, isPure: true),
+            pattern: .invocation(returnType: .custom("T"), effects: .ioConsole),
+            concrete: .invocation(returnType: .int64, effects: .pure),
             typeParamNames: ["T"],
             bindings: &bindings
         ))
@@ -181,9 +181,9 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
         synchronized object Counter {
             isolated var count: Int := 0
             public fn init() {}
-            @sideEffects(none) public fn get() -> Int { return self.count }
+            @sideEffects(Contained) public fn get() -> Int { return self.count }
         }
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn makeCounter() -> sync mut ptr Counter { return Counter() }
         @lifetime(p)
         fn peek<comptime N: Int>(p: sync mut ptr Counter) -> view Int { panic("unused") }
@@ -218,8 +218,8 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
         object Holder {
             public let value: Int
             public fn init(value: Int) { self.value := value }
-            public fn make() -> @pure () -> Int {
-                return @pure fn [self] () -> Int = self.value
+            public fn make() -> @sideEffects(Pure) () -> Int {
+                return @sideEffects(Pure) fn [self] () -> Int = self.value
             }
         }
         fn main() {
@@ -234,12 +234,12 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
     func testTakeVariableInWhereHelperRespectsCaptureGuard() async {
         let source = """
         struct Box { v: Int }
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn outer() -> Int {
             var p: single mut ptr Box := Box(v: 5)
             return helper()
             where {
-                @sideEffects(none) fn helper() -> Int {
+                @sideEffects(Contained) fn helper() -> Int {
                     let q := take p
                     return q.v
                 }
@@ -274,7 +274,7 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
             type Item = Int
             public fn init() {}
             public fn make() -> Int {
-                let f := @pure fn (x: Item) -> Item = x
+                let f := @sideEffects(Pure) fn (x: Item) -> Item = x
                 return f(4)
             }
         }

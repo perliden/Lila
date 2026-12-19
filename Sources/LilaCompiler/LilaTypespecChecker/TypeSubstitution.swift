@@ -49,11 +49,10 @@ extension LilaTypeChecker {
             guard case .pointer(let cKind, let cPointee) = concrete, pKind == cKind else { return false }
             return unifyType(pattern: pPointee, concrete: cPointee, typeParamNames: typeParamNames, bindings: &bindings)
 
-        case .function(let pParams, let pRet, let pEffects, let pPure):
-            guard case .function(let cParams, let cRet, let cEffects, let cPure) = concrete,
+        case .function(let pParams, let pRet, let pEffects):
+            guard case .function(let cParams, let cRet, let cEffects) = concrete,
                   pParams.count == cParams.count,
-                  cEffects.isSubset(of: pEffects),
-                  (!pPure || cPure) else {
+                  cEffects.isSubset(of: pEffects) else {
                 return false
             }
             for (pArg, cArg) in zip(pParams, cParams) {
@@ -63,14 +62,14 @@ extension LilaTypeChecker {
             }
             return unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings)
 
-        case .invocation(let pRet, let pEffects, let pPure):
-            guard case .invocation(let cRet, let cEffects, let cPure) = concrete else {
+        case .invocation(let pRet, let pEffects):
+            guard case .invocation(let cRet, let cEffects) = concrete else {
                 return false
             }
             guard unifyType(pattern: pRet, concrete: cRet, typeParamNames: typeParamNames, bindings: &bindings) else {
                 return false
             }
-            return cEffects.isSubset(of: pEffects) && (!pPure || cPure)
+            return cEffects.isSubset(of: pEffects)
 
         case .threadHandle(let pRet):
             guard case .threadHandle(let cRet) = concrete else { return false }

@@ -37,10 +37,10 @@ struct Tuple2<A, B> {
 
 alias TuplePair<T> = Tuple2<T, T>
 
-@pure
+@sideEffects(Pure)
 fn square(n: Int) -> Int = n * n
 
-@sideEffects(IO.Console, State)
+@sideEffects(IO.Console, Globals)
 fn logAudit(msg: String, count: Int) {
     println(msg)
 }

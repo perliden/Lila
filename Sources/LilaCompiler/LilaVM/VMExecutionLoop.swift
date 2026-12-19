@@ -730,8 +730,7 @@ extension LilaVM {
             captures: caps,
             args: args,
             returnType: fnMeta.returnType,
-            effects: fnMeta.effects,
-            isPure: fnMeta.isPure
+            effects: fnMeta.effects
         )
         frame.registers[dst] = .pointer(kind: .single(isMutable: false), target: .heapBox(VMHeapBox(.invocation(invBox))))
     }

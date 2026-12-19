@@ -316,19 +316,19 @@ extension LilaTypeChecker {
 
     static func isTypeAssignable(_ actual: LilaType, to expected: LilaType) -> Bool {
         if actual == expected { return true }
-        if case .function(let aParams, let aRet, let aEffects, let aPure) = actual,
-           case .function(let eParams, let eRet, let eEffects, let ePure) = expected {
+        if case .function(let aParams, let aRet, let aEffects) = actual,
+           case .function(let eParams, let eRet, let eEffects) = expected {
             guard aParams.count == eParams.count else { return false }
             for (ap, ep) in zip(aParams, eParams) {
                 if !isTypeAssignable(ep, to: ap) { return false }
             }
             guard isTypeAssignable(aRet, to: eRet) else { return false }
-            return aEffects.isSubset(of: eEffects) && (!ePure || aPure)
+            return aEffects.isSubset(of: eEffects)
         }
-        if case .invocation(let aRet, let aEffects, let aPure) = actual,
-           case .invocation(let eRet, let eEffects, let ePure) = expected {
+        if case .invocation(let aRet, let aEffects) = actual,
+           case .invocation(let eRet, let eEffects) = expected {
             guard isTypeAssignable(aRet, to: eRet) else { return false }
-            return aEffects.isSubset(of: eEffects) && (!ePure || aPure)
+            return aEffects.isSubset(of: eEffects)
         }
         if case .pointer(let aKind, let aPointee) = actual,
            case .pointer(let eKind, let ePointee) = expected {
@@ -429,19 +429,228 @@ extension LilaTypeChecker {
                 )
             }
         }
-        if isComptime, let se = annotations.sideEffects, se != .none {
+        if isComptime, let se = annotations.sideEffects, se.hasAmbientEffects {
             throw LilaCompileError.invalidAnnotation(
                 "compile-time function '\(context)' cannot declare '@sideEffects(\(se.description))'"
             )
         }
-        if annotations.isPure, let se = annotations.sideEffects, se != .none {
-            throw LilaCompileError.invalidAnnotation(
-                "\(context) cannot combine '@pure' with '@sideEffects(\(se.description))'"
-            )
-        }
         if isMutating && annotations.isPure {
-            throw LilaCompileError.pureViolation(reason: "mutating method '\(context)' cannot be marked '@pure'")
+            throw LilaCompileError.pureViolation(reason: "mutating method '\(context)' cannot be marked '@sideEffects(Pure)'")
         }
+    }
+
+    static func paramsHavePurityViolation(_ params: [LilaParam]) -> Bool {
+        params.contains { param in
+            param.isMutable || param.isTake || param.type.pointerKind == .local(isMutable: true)
+        }
+    }
+
+    static func validatePureSignature(
+        params: [LilaParam],
+        context: String,
+        isPure: Bool
+    ) throws {
+        guard isPure else { return }
+        for param in params {
+            if param.isTake {
+                throw LilaCompileError.pureViolation(
+                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot take ownership of parameter '\(param.name)' via 'take'"
+                )
+            }
+            if param.type.pointerKind == .local(isMutable: true) {
+                throw LilaCompileError.pureViolation(
+                    reason: "'@sideEffects(Pure)' callable '\(context)' cannot accept 'mut' borrow parameter '\(param.name)'"
+                )
+            }
+        }
+    }
+
+    private static func isExternalVariableRoot(scopeDepth: Int, name: String, ctx: CheckContext) -> Bool {
+        if scopeDepth == tempRootDepth {
+            return false
+        }
+        if scopeDepth <= 0 {
+            if scopeDepth == -1 && ctx.callable.selfMode == .initializing {
+                return false
+            }
+            return true
+        }
+        if ctx.closureCapturedVarNames.contains(name) {
+            return true
+        }
+        if let paramDepth = ctx.callable.paramScopeDepth {
+            if scopeDepth < paramDepth {
+                return true
+            }
+            if scopeDepth == paramDepth && ctx.callable.paramNames.contains(name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func hasExternalMutableProvenance(
+        _ expr: LilaExpr,
+        provenance: TwoComponentProvenance = .empty,
+        ctx: CheckContext
+    ) -> Bool {
+        for root in provenance.allRoots {
+            if isExternalVariableRoot(scopeDepth: root.path.rootScopeDepth, name: root.path.rootName, ctx: ctx) {
+                return true
+            }
+        }
+        switch expr {
+        case .selfRef:
+            return ctx.callable.selfMode != .initializing
+        case .variable(let name):
+            guard let (_, depth) = ctx.program.env.lookupVariableWithDepth(name) else {
+                return false
+            }
+            return isExternalVariableRoot(scopeDepth: depth, name: name, ctx: ctx)
+        case .mutBorrow(let inner), .take(let inner), .convertPointer(_, let inner), .allocPointer(_, let inner):
+            return hasExternalMutableProvenance(inner, provenance: provenance, ctx: ctx)
+        case .memberAccess(let target, _), .subscriptAccess(let target, _):
+            return hasExternalMutableProvenance(target, provenance: provenance, ctx: ctx)
+        case .optionalTake(let target, _):
+            return hasExternalMutableProvenance(target, provenance: provenance, ctx: ctx)
+        case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64, .float32, .float64,
+             .numericConvert, .string, .boolean, .unary, .binary,
+             .call, .genericCall, .methodCall, .callValue, .functionRef,
+             .qualifiedVariant, .variantCandidates, .constructUnion,
+             .arrayLiteral, .unopenedArrayLiteral, .rangeExpr, .rangeSlice,
+             .intrinsicCall, .constructBuffer, .constructObjectDirect,
+             .comptimeExpr, .compileError, .reflectCall, .invocation,
+             .createInvocation, .tryExpr, .closureExpr, .loweredClosure:
+            return false
+        }
+    }
+
+    static func isContainedDirectCallLocalSafe(
+        params: [LilaParam],
+        args: [LilaCallArg],
+        argProvenances: [TwoComponentProvenance],
+        receiverExpr: LilaExpr? = nil,
+        receiverProvenance: TwoComponentProvenance = .empty,
+        receiverIsMutating: Bool = false,
+        ctx: CheckContext
+    ) -> Bool {
+        if receiverIsMutating, let recv = receiverExpr {
+            if hasExternalMutableProvenance(recv, provenance: receiverProvenance, ctx: ctx) {
+                return false
+            }
+        }
+        for (idx, param) in params.enumerated() where idx < args.count {
+            let arg = args[idx]
+            let mayMutateOrTake = param.isTake
+                || arg.marker == .mut
+                || arg.marker == .take
+                || (param.type.pointerKind?.isMutable == true)
+                || containsMutableLocal(param.type, ctx: ctx)
+            guard mayMutateOrTake else { continue }
+            let argProv = idx < argProvenances.count ? argProvenances[idx] : .empty
+            if hasExternalMutableProvenance(arg.expr, provenance: argProv, ctx: ctx) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func satisfiesPureDeinit(
+        _ type: LilaType,
+        ctx: CheckContext
+    ) -> Bool {
+        var visited = Set<LilaType>()
+        return satisfiesPureDeinitInner(type, visited: &visited, ctx: ctx)
+    }
+
+    private static func satisfiesPureDeinitInner(
+        _ type: LilaType,
+        visited: inout Set<LilaType>,
+        ctx: CheckContext
+    ) -> Bool {
+        switch type {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64, .string, .bool, .void,
+             .constant, .reflectDescriptor, .function,
+             .selfType, .associated, .inferred:
+            return true
+        case .localComposite(let inner):
+            return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
+        case .invocation, .threadHandle:
+            return false
+        case .buffer(let elem):
+            return satisfiesPureDeinitInner(elem, visited: &visited, ctx: ctx)
+        case .pointer(let kind, let inner):
+            switch kind {
+            case .sync, .local:
+                return true
+            case .single, .multiple:
+                return satisfiesPureDeinitInner(inner, visited: &visited, ctx: ctx)
+            }
+        case .custom(let name):
+            if ctx.callable.activeTypeParams[name] != nil {
+                return true
+            }
+            guard visited.insert(type).inserted else { return true }
+            if let aliasT = ctx.program.env.lookupTypeAlias(name) {
+                return satisfiesPureDeinitInner(aliasT, visited: &visited, ctx: ctx)
+            }
+            if let nt = ctx.program.env.lookupNewtype(name) {
+                return satisfiesPureDeinitInner(nt.immediateUnderlying, visited: &visited, ctx: ctx)
+            }
+            if let st = ctx.program.env.lookupStruct(name) {
+                if st.deinitBody != nil { return false }
+                return st.fields.allSatisfy { satisfiesPureDeinitInner($0.type, visited: &visited, ctx: ctx) }
+            }
+            if let obj = ctx.program.env.lookupObject(name) {
+                if obj.isSynchronized { return true }
+                if let deinitDecl = obj.deinitDecl {
+                    let deinitEff = effectiveMemberEffects(deinitDecl.annotations, on: obj)
+                    if !deinitEff.isSubset(of: .contained) { return false }
+                }
+                return obj.fields.allSatisfy { satisfiesPureDeinitInner($0.type, visited: &visited, ctx: ctx) }
+            }
+            if let u = ctx.program.env.lookupUnion(name) {
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy { satisfiesPureDeinitInner($0.type, visited: &visited, ctx: ctx) }
+                }
+            }
+            return true
+        case .generic(let baseName, let args):
+            guard visited.insert(type).inserted else { return true }
+            let nonConstArgs = args.filter { if case .constant = $0 { return false }; return true }
+            if let st = ctx.program.env.lookupStruct(baseName) {
+                if st.deinitBody != nil { return false }
+                let map = typeParamSubstitutionMap(st.typeParams, args: args)
+                return st.fields.allSatisfy { satisfiesPureDeinitInner(substituteTypeRaw($0.type, map: map, selfType: type), visited: &visited, ctx: ctx) }
+            }
+            if let obj = ctx.program.env.lookupObject(baseName) {
+                if obj.isSynchronized { return true }
+                if let deinitDecl = obj.deinitDecl {
+                    let deinitEff = effectiveMemberEffects(deinitDecl.annotations, on: obj)
+                    if !deinitEff.isSubset(of: .contained) { return false }
+                }
+                let map = typeParamSubstitutionMap(obj.typeParams, args: args)
+                return obj.fields.allSatisfy { satisfiesPureDeinitInner(substituteTypeRaw($0.type, map: map, selfType: type), visited: &visited, ctx: ctx) }
+            }
+            if let u = ctx.program.env.lookupUnion(baseName) {
+                let map = typeParamSubstitutionMap(u.typeParams, args: args)
+                return u.variants.allSatisfy { v in
+                    v.fields.allSatisfy { satisfiesPureDeinitInner(substituteTypeRaw($0.type, map: map, selfType: type), visited: &visited, ctx: ctx) }
+                }
+            }
+            return nonConstArgs.allSatisfy { satisfiesPureDeinitInner($0, visited: &visited, ctx: ctx) }
+        }
+    }
+
+    static func checkLocalValuePureDeinit(_ type: LilaType, context: String, ctx: CheckContext) throws {
+        guard ctx.callable.isPure else { return }
+        guard !satisfiesPureDeinit(type, ctx: ctx) else { return }
+        throw LilaCompileError.pureViolation(
+            reason: "pure function cannot own \(context) of type '\(type.descriptionName)' whose 'deinit' performs ambient side effects"
+        )
     }
 
     static func validateLifetimeAnnotation(
@@ -539,7 +748,7 @@ extension LilaTypeChecker {
         objectIsPure: Bool,
         isMutating: Bool = false,
         allowLifetime: Bool = false
-    ) throws -> (effects: LilaEffectSet, isPure: Bool) {
+    ) throws -> LilaEffectSet {
         try EffectContractValidator.validateMemberEffects(
             annotations: annotations,
             objectName: objectName,
@@ -556,6 +765,8 @@ extension LilaTypeChecker {
         operation: String,
         enforceGlobalBorrowLocks: Bool = true,
         recordUsage: Bool = true,
+        isUnannotatedCalleeDefault: Bool = false,
+        allowContainedLocalCallInPure: Bool = false,
         ctx: inout CheckContext
     ) throws {
         try EffectContractValidator.requireEffects(
@@ -563,6 +774,8 @@ extension LilaTypeChecker {
             operation: operation,
             enforceGlobalBorrowLocks: enforceGlobalBorrowLocks,
             recordUsage: recordUsage,
+            isUnannotatedCalleeDefault: isUnannotatedCalleeDefault,
+            allowContainedLocalCallInPure: allowContainedLocalCallInPure,
             ctx: &ctx
         )
     }
@@ -633,19 +846,47 @@ extension LilaTypeChecker {
         sig: CheckedFunctionSig,
         operation: String,
         pureOperation: String? = nil,
+        isUnannotatedCalleeDefault: Bool? = nil,
+        allowContainedLocalCallInPure: Bool = false,
         ctx: inout CheckContext
     ) throws {
         let fnEff = effectiveEffects(for: sig)
         let fnKey = "func:\(sig.callGraphID)"
-        let calleeIsPure = sig.annotations.isPure || sig.isComptime
+        let calleeIsPure = fnEff.isPure
+        let isUnannotated = isUnannotatedCalleeDefault ?? (!sig.annotations.hasExplicitEffectAnnotation && !sig.isComptime && !sig.isUnannotatedWhereHelper)
         if fnKey == ctx.callable.key {
-            try requireEffects(fnEff, operation: operation, recordUsage: false, ctx: &ctx)
-            try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, recordUsage: false, ctx: &ctx)
+            try requireEffects(
+                fnEff,
+                operation: operation,
+                recordUsage: false,
+                isUnannotatedCalleeDefault: isUnannotated,
+                allowContainedLocalCallInPure: allowContainedLocalCallInPure,
+                ctx: &ctx
+            )
+            if !allowContainedLocalCallInPure || fnEff != .contained {
+                try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, recordUsage: false, ctx: &ctx)
+            }
             return
         }
         if sig.isUnannotatedWhereHelper, let helperUsage = ctx.program.unannotatedWhereHelperUsage[sig.callGraphID] {
-            try requireEffects(fnEff, operation: operation, recordUsage: false, ctx: &ctx)
-            try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, recordUsage: false, ctx: &ctx)
+            try requireEffects(
+                fnEff,
+                operation: operation,
+                recordUsage: false,
+                isUnannotatedCalleeDefault: false,
+                allowContainedLocalCallInPure: allowContainedLocalCallInPure,
+                ctx: &ctx
+            )
+            // Check condition rule against actual effects used by the unannotated where helper.
+            try PureReadConditionValidator.forbidEffectsInCondition(
+                operation: operation,
+                required: helperUsage.usedEffects,
+                isUnannotatedCalleeDefault: false,
+                ctx: ctx
+            )
+            if !allowContainedLocalCallInPure || fnEff != .contained {
+                try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, recordUsage: false, ctx: &ctx)
+            }
             ctx.callable.usedEffects.formUnion(helperUsage.usedEffects)
             if helperUsage.violatesPurity {
                 ctx.callable.violatesPurity = true
@@ -655,8 +896,16 @@ extension LilaTypeChecker {
             }
             return
         }
-        try requireEffects(fnEff, operation: operation, ctx: &ctx)
-        try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, ctx: &ctx)
+        try requireEffects(
+            fnEff,
+            operation: operation,
+            isUnannotatedCalleeDefault: isUnannotated,
+            allowContainedLocalCallInPure: allowContainedLocalCallInPure,
+            ctx: &ctx
+        )
+        if !allowContainedLocalCallInPure || fnEff != .contained {
+            try requirePureCall(calleeIsPure: calleeIsPure, operation: pureOperation ?? operation, ctx: &ctx)
+        }
     }
 
     // MARK: Multi-Pass Scope Resolution
@@ -732,7 +981,7 @@ extension LilaTypeChecker {
             case .pointer(let kind, let pointee):
                 if case .sync = kind { return .stop(true) }
                 return .descend([pointee])
-            case .invocation(let ret, _, _), .threadHandle(let ret):
+            case .invocation(let ret, _), .threadHandle(let ret):
                 return .descend([ret])
             case .int8, .int16, .int32, .int64,
                  .uint8, .uint16, .uint32, .uint64,
@@ -955,37 +1204,6 @@ extension LilaTypeChecker {
             fields: fields,
             ctx: ctx
         )
-    }
-
-    static func verifySynchronizedDeadlockFreedom(env: LilaTypeEnv) throws {
-        let tracker = env.syncCallGraph
-        for rootKey in tracker.syncContextNodes.sorted() {
-            var visited = Set<String>([rootKey])
-            var queue: [[String]] = [[rootKey]]
-            var head = 0
-            while head < queue.count {
-                let path = queue[head]
-                head += 1
-                let current = path[path.count - 1]
-                if let reason = tracker.directViolations[current] {
-                    let rootName = tracker.displayNames[rootKey] ?? rootKey
-                    if path.count == 1 {
-                        throw LilaCompileError.synchronizedObjectError(
-                            "synchronized context '\(rootName)' \(reason)"
-                        )
-                    } else {
-                        let chain = path.map { tracker.displayNames[$0] ?? $0 }.joined(separator: " -> ")
-                        throw LilaCompileError.synchronizedObjectError(
-                            "synchronized context '\(rootName)' transitively \(reason) via \(chain)"
-                        )
-                    }
-                }
-                let neighbors = tracker.edges[current]?.sorted() ?? []
-                for next in neighbors where visited.insert(next).inserted {
-                    queue.append(path + [next])
-                }
-            }
-        }
     }
 
 }

@@ -108,7 +108,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
     func testSection1TransitiveReadOnlyAndDirectShallowMutability() async throws {
         // Direct local `let p: single mut ptr` retains mutability; synchronized objects stay callable via `sync mut ptr`.
         try await runAndAssert("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object AtomicCounter {
             var count: Int
             fn init(start: Int) { self.count := start }
@@ -134,7 +134,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         // Synchronized handle forbidden as user composite field
         await assertPointerError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object AtomicCounter {
             var count: Int := 0
         }
@@ -210,10 +210,10 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
     }
 
     func testSection1GlobalLocksStateAndInvocationAndReassignment() async throws {
-        // Mutable global Read lock blocks @sideEffects(State), allows @pure and @sideEffects(IO.Console).
+        // Mutable global Read lock blocks @sideEffects(State), allows @sideEffects(Pure) and @sideEffects(IO.Console).
         try await runAndAssert("""
         var GLOB: Array<Int> := [10, 20, 30]
-        @pure fn pureHelper(x: Int) -> Int = x + 1
+        @sideEffects(Pure) fn pureHelper(x: Int) -> Int = x + 1
         @sideEffects(IO.Console, Blocking) fn logVal(x: Int) { println(x) }
         fn main() {
             let s := GLOB.slice(0, 2)
@@ -257,7 +257,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         // `invocation` lock inheritance blocks mutation while invocation is in scope
         await assertPointerError("""
-        @pure fn sumSlice(s: local Slice<Int>) -> Int = s[0] + s[1]
+        @sideEffects(Pure) fn sumSlice(s: local Slice<Int>) -> Int = s[0] + s[1]
         @sideEffects(IO.Console, Blocking)
         fn main() {
             var nums: Array<Int> := [1, 2, 3]
@@ -307,7 +307,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
             c.swap(i, j)
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             var n: Int
             fn init(n: Int) { self.n := n }
@@ -362,7 +362,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
         // Borrow-returning container APIs rejected on Array<sync mut ptr Counter>
         await assertPointerError("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             var n: Int := 0
         }
@@ -701,6 +701,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         }
         let GLOB_BOX := makeBox()
         @lifetime(immortal)
+        @sideEffects(Globals.Read)
         fn bad() -> local Slice<Int> = GLOB_BOX.items.asSlice()
         fn main() {}
         """)
@@ -710,7 +711,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
 
     func testSection6ReflectIsLocalAndThreads() async throws {
         try await runAndAssert("""
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SyncObj {
             var v: Int
             fn init(v: Int) { self.v := v }
@@ -750,7 +751,7 @@ final class LilaUpwardsBorrowPhase3Tests: XCTestCase {
         // Reject `LiThreads.launch` on invocation capturing a local view
         await assertCompileError("""
         open std.threads
-        @pure fn readSlice(s: local Slice<Int>) -> Int = s[0]
+        @sideEffects(Pure) fn readSlice(s: local Slice<Int>) -> Int = s[0]
         fn main() {
             var nums: Array<Int> := [1, 2, 3]
             var inv := invocation readSlice(nums.asSlice())

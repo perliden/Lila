@@ -133,8 +133,7 @@ public enum LoweredASTBuilder {
                     functions[fn.name] = .function(
                         params: fn.params.map(\.lilaType),
                         returnType: fn.returnType,
-                        effects: fn.effects,
-                        isPure: fn.isPure
+                        effects: fn.effects
                     )
                 }
                 for g in mod.globals {
@@ -159,16 +158,14 @@ public enum LoweredASTBuilder {
                     functions[name] = .function(
                         params: sig.params.map { env.eraseToRuntimeType($0.type) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
-                        effects: sig.annotations.effectiveEffects(default: .outside),
-                        isPure: sig.annotations.isPure
+                        effects: sig.annotations.effectiveEffects(default: .unannotatedDefault)
                     )
                 }
                 for (name, sig) in env.comptimeFunctions {
                     functions[name] = .function(
                         params: sig.params.map { env.eraseToRuntimeType($0.type) },
                         returnType: env.eraseToRuntimeType(sig.returnType),
-                        effects: sig.annotations.effectiveEffects(default: .outside),
-                        isPure: sig.annotations.isPure
+                        effects: sig.annotations.effectiveEffects(default: .unannotatedDefault)
                     )
                 }
                 if let top = env.scopes.first {
@@ -188,8 +185,7 @@ public enum LoweredASTBuilder {
                         functions[sig.canonicalName] = .function(
                             params: sig.params.map { env.eraseToRuntimeType($0.type) },
                             returnType: env.eraseToRuntimeType(sig.returnType),
-                            effects: sig.annotations.effectiveEffects(default: sig.canonicalName == "main" ? .all : .outside),
-                            isPure: sig.annotations.isPure
+                            effects: sig.annotations.effectiveEffects(default: sig.canonicalName == "main" ? .all : .unannotatedDefault)
                         )
                     }
                     for (name, binding) in top.variables {
@@ -235,8 +231,7 @@ public enum LoweredASTBuilder {
                     declareFunction(name, type: .function(
                         params: params.map(\.type),
                         returnType: ret,
-                        effects: annotations.effectiveEffects(default: name == "main" ? .all : .outside),
-                        isPure: annotations.isPure
+                        effects: annotations.effectiveEffects(default: name == "main" ? .all : .unannotatedDefault)
                     ))
                 }
             case .documented(_, let inner):
@@ -612,8 +607,7 @@ public enum LoweredASTBuilder {
             let fnType = LilaType.function(
                 params: params.map(\.type),
                 returnType: returnType,
-                effects: annotations.effectiveEffects(default: name == "main" ? .all : .outside),
-                isPure: annotations.isPure
+                effects: annotations.effectiveEffects(default: name == "main" ? .all : .unannotatedDefault)
             )
             bindVar(name, type: fnType)
             declareFunction(name, type: fnType)
@@ -949,7 +943,7 @@ public enum LoweredASTBuilder {
                 let loweredArgs = try convertCallArgs(args)
                 let rawCalleeType = try requireExprType(loweredCallee.id, context: "indirect call callee")
                 let fnType = rawCalleeType.pointeeType ?? rawCalleeType
-                guard case .function(_, let ret, _, _) = fnType else {
+                guard case .function(_, let ret, _) = fnType else {
                     throw LilaIRLowererError.invalidState(
                         "callValue target is not a function: '\(rawCalleeType.descriptionName)'"
                     )
@@ -1026,10 +1020,10 @@ public enum LoweredASTBuilder {
 
             case .createInvocation(let fnName, let args, let movedVars):
                 let loweredArgs = try args.map { try convertExpr($0) }
-                guard case .function(_, let ret, let eff, let isPure) = (lookupVar(fnName) ?? functions[fnName]) else {
+                guard case .function(_, let ret, let eff) = (lookupVar(fnName) ?? functions[fnName]) else {
                     throw LilaIRLowererError.invalidState("undefined invocation target '\(fnName)'")
                 }
-                let resType: LilaType = .invocation(returnType: ret, effects: eff, isPure: isPure)
+                let resType: LilaType = .invocation(returnType: ret, effects: eff)
                 return allocExpr(
                     .createInvocation(functionName: fnName, args: loweredArgs, movedVars: movedVars),
                     type: resType
@@ -1102,8 +1096,7 @@ public enum LoweredASTBuilder {
             let fnType = LilaType.function(
                 params: params.map(\.type),
                 returnType: returnType,
-                effects: annotations.effectiveEffects(default: .outside),
-                isPure: annotations.isPure
+                effects: annotations.effectiveEffects(default: .unannotatedDefault)
             )
             return allocExpr(
                 .loweredClosure(
@@ -1128,7 +1121,7 @@ public enum LoweredASTBuilder {
                     : .custom(name)
             }
             if let fn = lookupVar(name) ?? functions[name] {
-                guard case .function(_, let ret, _, _) = fn else {
+                guard case .function(_, let ret, _) = fn else {
                     throw LilaIRLowererError.invalidState(
                         "call target '\(name)' has non-function type '\(fn.descriptionName)'"
                     )

@@ -433,7 +433,7 @@ final class LilaOptionalTests: XCTestCase {
 
     func testComptimeAndPurityWithOptional() async throws {
         let source = """
-        @pure fn safeDiv(a: Int, b: Int) -> Optional<Int> {
+        @sideEffects(Pure) fn safeDiv(a: Int, b: Int) -> Optional<Int> {
             if b == 0 {
                 return None
             }
@@ -615,7 +615,7 @@ final class LilaOptionalTests: XCTestCase {
 
         // Returning Optional<Int> from std.threads.launch / std.threads.join
         let threadSource = """
-        @pure fn computeOpt(ok: Bool) -> Optional<Int> {
+        @sideEffects(Pure) fn computeOpt(ok: Bool) -> Optional<Int> {
             if ok {
                 return Some(88)
             }

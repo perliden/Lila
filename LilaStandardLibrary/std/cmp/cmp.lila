@@ -5,7 +5,7 @@ public union Ordering =
     | Equal
     | Greater
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn compare<T: Comparable>(a: T, b: T) -> Ordering {
     let c := a.compare(b)
     if c < 0 {
@@ -17,7 +17,7 @@ public fn compare<T: Comparable>(a: T, b: T) -> Ordering {
     return Ordering.Equal
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn min<T: Comparable>(a: T, b: T) -> T {
     if a.compare(b) <= 0 {
         return a
@@ -25,7 +25,7 @@ public fn min<T: Comparable>(a: T, b: T) -> T {
     return b
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn max<T: Comparable>(a: T, b: T) -> T {
     if a.compare(b) >= 0 {
         return a
@@ -33,7 +33,7 @@ public fn max<T: Comparable>(a: T, b: T) -> T {
     return b
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn clamp<T: Comparable>(value: T, low: T, high: T) -> T {
     if low.compare(high) > 0 {
         __trap("clamp: low cannot be greater than high")

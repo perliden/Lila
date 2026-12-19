@@ -803,13 +803,13 @@ final class LilaPointerTests: XCTestCase {
         await assertSyntaxError("object B { private deinit {} }")
         await assertSyntaxError("object B { isolated deinit {} }")
         await assertSyntaxError("object B { mutating deinit {} }")
-        await assertSyntaxError("object B { @pure deinit {} }")
+        await assertSyntaxError("object B { @sideEffects(Pure) deinit {} }")
         await assertSyntaxError("object B { fn deinit() {} }")
         await assertSyntaxError("object B { deinit -> Int { return 0 } }")
         await assertSyntaxError("object B { deinit {} deinit {} }")
         await assertSyntaxError("struct S { mutating deinit {} }")
         await assertSyntaxError("struct S { public deinit {} }")
-        await assertSyntaxError("struct S { @pure deinit {} }")
+        await assertSyntaxError("struct S { @sideEffects(Pure) deinit {} }")
         await assertSyntaxError("struct S { deinit -> Int { return 0 } }")
         await assertSyntaxError("fn main() { deinit {} }")
     }
@@ -1046,7 +1046,7 @@ final class LilaPointerTests: XCTestCase {
 
         // Move inside early-return branch -> still alive after `if`!
         let earlyReturnMove = commonDecls + """
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn eat(take r: single const ptr Resource) {}
         @sideEffects(IO.Console, Blocking)
         fn test(flag: Bool) {
@@ -1259,7 +1259,7 @@ final class LilaPointerTests: XCTestCase {
     func testNov24SemanticsAndRegressions() async throws {
         // 1. `self` in init / object deinit / struct deinit: allowed as mut/view, error on escape
         let selfLocalAllowed = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn bump(c: mut Counter) { c.n := c.n + 1 }
         @sideEffects(IO.Console, Blocking)
         fn inspect(c: view Counter) { println(c.n) }
@@ -1341,7 +1341,7 @@ final class LilaPointerTests: XCTestCase {
 
         // 2. Object deinit effect bound enforcement
         let badDeinitEffect = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Silent {
             let id: Int
             deinit { println(self.id) }
@@ -1351,7 +1351,7 @@ final class LilaPointerTests: XCTestCase {
         await assertThrowsAsync(try await run(badDeinitEffect))
 
         let badExplicitDeinitEffect = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Bounded {
             let id: Int
             @sideEffects(IO.Console, Blocking)

@@ -33,38 +33,38 @@ final class LilaClosureTests: XCTestCase {
     func testNonCapturingAndPureCopyableValueClosures() async throws {
         let source = """
         struct PairHolder {
-            f: @pure (Int) -> Int
+            f: @sideEffects(Pure) (Int) -> Int
         }
 
-        fn applyPure(val: Int, f: @pure (Int) -> Int) -> Int {
+        fn applyPure(val: Int, f: @sideEffects(Pure) (Int) -> Int) -> Int {
             return f(val)
         }
 
         fn main() {
             // Non-capturing copyable closures
-            let inc: @pure (Int) -> Int := @pure fn (x: Int) -> Int = x + 1
+            let inc: @sideEffects(Pure) (Int) -> Int := @sideEffects(Pure) fn (x: Int) -> Int = x + 1
             let incCopy := inc
             println(inc(10))
             println(incCopy(20))
 
             // Standalone non-capturing Void block closure
-            let noop := @sideEffects(none) fn (x: Int) {
+            let noop := @sideEffects(Contained) fn (x: Int) {
                 let _ := x + 1
             }
             noop(5)
 
-            // Copyable @pure closure capturing value copies (unaffected by later mutation of outer var)
+            // Copyable @sideEffects(Pure) closure capturing value copies (unaffected by later mutation of outer var)
             var base := 100
-            @pure fn addBase [base] (x: Int) -> Int = x + base
+            @sideEffects(Pure) fn addBase [base] (x: Int) -> Int = x + base
             base := 999
             let h1 := PairHolder(f: addBase)
             let h2 := h1
             println(addBase(5))
             println(h2.f(7))
-            println(applyPure(3, @pure fn (n: Int) -> Int = n * n))
+            println(applyPure(3, @sideEffects(Pure) fn (n: Int) -> Int = n * n))
 
             // Immediate call of an inline closure expression
-            let direct := (@pure fn [base] (n: Int) -> Int = base + n)(1)
+            let direct := (@sideEffects(Pure) fn [base] (n: Int) -> Int = base + n)(1)
             println(direct)
         }
         """
@@ -86,12 +86,12 @@ final class LilaClosureTests: XCTestCase {
         object Multiplier {
             public let factor: Int
 
-            public fn makeFn(bias: Int) -> @pure (Int) -> Int {
-                return @pure fn [self.factor, bias] (x: Int) -> Int = x * self.factor + bias
+            public fn makeFn(bias: Int) -> @sideEffects(Pure) (Int) -> Int {
+                return @sideEffects(Pure) fn [self.factor, bias] (x: Int) -> Int = x * self.factor + bias
             }
 
-            public fn makeSelfFn() -> @pure (Int) -> Int {
-                return @pure fn [self] (x: Int) -> Int = x * self.factor
+            public fn makeSelfFn() -> @sideEffects(Pure) (Int) -> Int {
+                return @sideEffects(Pure) fn [self] (x: Int) -> Int = x * self.factor
             }
         }
 
@@ -99,7 +99,7 @@ final class LilaClosureTests: XCTestCase {
             let cfg := Config(scale: 3, limits: Limits(minVal: 10, maxVal: 50))
             let shared: multiple const ptr Config := Config(scale: 4, limits: Limits(minVal: 0, maxVal: 20))
 
-            let adjust := @pure fn [cfg.scale, hi := cfg.limits.maxVal, shared] (v: Int) -> Int {
+            let adjust := @sideEffects(Pure) fn [cfg.scale, hi := cfg.limits.maxVal, shared] (v: Int) -> Int {
                 var capped := v
                 if capped > hi {
                     capped := hi
@@ -125,21 +125,21 @@ final class LilaClosureTests: XCTestCase {
             total: Int
         }
 
-        fn makeCounter(start: Int, step: Int) -> single const ptr @sideEffects(none) () -> Int {
+        fn makeCounter(start: Int, step: Int) -> single const ptr @sideEffects(Contained) () -> Int {
             let box: single mut ptr AccumBox := AccumBox(total: start)
-            return @sideEffects(none) fn [take box, step] () -> Int {
+            return @sideEffects(Contained) fn [take box, step] () -> Int {
                 box.total := box.total + step
                 return box.total
             }
         }
 
-        fn consumeAndRun(take f: single const ptr @sideEffects(none) () -> Int) -> Int {
+        fn consumeAndRun(take f: single const ptr @sideEffects(Contained) () -> Int) -> Int {
             return f() + f()
         }
 
-        fn makeReader(val: Int) -> single const ptr @pure () -> Int {
+        fn makeReader(val: Int) -> single const ptr @sideEffects(Pure) () -> Int {
             let box: single const ptr AccumBox := AccumBox(total: val)
-            return @pure fn [take box] () -> Int = box.total * 2
+            return @sideEffects(Pure) fn [take box] () -> Int = box.total * 2
         }
 
         fn main() {
@@ -155,7 +155,7 @@ final class LilaClosureTests: XCTestCase {
             println(v())
             println(consumeAndRun(take v))
 
-            // `@pure` closure owning a `single const ptr` has type `single const ptr @pure () -> Int`
+            // `@sideEffects(Pure)` closure owning a `single const ptr` has type `single const ptr @sideEffects(Pure) () -> Int`
             let reader := makeReader(21)
             println(reader())
         }
@@ -171,11 +171,11 @@ final class LilaClosureTests: XCTestCase {
             bonus: Int
         }
 
-        fn applyBefore<T, U>(f: view @pure (T) -> U, value: T) -> U {
+        fn applyBefore<T, U>(f: view @sideEffects(Pure) (T) -> U, value: T) -> U {
             return f(value)
         }
 
-        fn callLocalSideEffect(value: Int, f: view @sideEffects(none) (Int) -> Int) -> Int {
+        fn callLocalSideEffect(value: Int, f: view @sideEffects(Contained) (Int) -> Int) -> Int {
             return f(value)
         }
 
@@ -196,7 +196,7 @@ final class LilaClosureTests: XCTestCase {
             let doubled := applyBefore(fn (x) = x * 3, 7)
             println(doubled)
 
-            // Block-bodied local closure inferring return type and `@sideEffects(none)`
+            // Block-bodied local closure inferring return type and `@sideEffects(Contained)`
             var box: single mut ptr Stats := Stats(bonus: 10)
             let res := callLocalSideEffect(5, fn [take box] (x) {
                 box.bonus := box.bonus + x
@@ -214,7 +214,7 @@ final class LilaClosureTests: XCTestCase {
             val: Int
         }
 
-        fn callWithLocal(cb: view @sideEffects(none) (Int) -> Int) -> Int {
+        fn callWithLocal(cb: view @sideEffects(Contained) (Int) -> Int) -> Int {
             return cb(4) + cb(5)
         }
 
@@ -246,8 +246,8 @@ final class LilaClosureTests: XCTestCase {
         fn scaleAll(xs: Array<Int>, factor: Int, bias: Int) -> Array<Int> {
             return map(xs, transform)
             where {
-                @pure fn helper(n: Int) -> Int = n * factorPlusZero(n)
-                @pure fn factorPlusZero(unused: Int) -> Int {
+                @sideEffects(Pure) fn helper(n: Int) -> Int = n * factorPlusZero(n)
+                @sideEffects(Pure) fn factorPlusZero(unused: Int) -> Int {
                     let _ := unused
                     return 1
                 }
@@ -283,18 +283,18 @@ final class LilaClosureTests: XCTestCase {
 
     func testComptimeClosuresSupported() async throws {
         let source = """
-        comptime fn applyTwice(x: Int, f: @pure (Int) -> Int) -> Int {
+        comptime fn applyTwice(x: Int, f: @sideEffects(Pure) (Int) -> Int) -> Int {
             return f(f(x))
         }
 
         comptime fn buildAtComptime(k: Int) -> Int {
-            let mul := @pure fn [k] (n: Int) -> Int = n * k
+            let mul := @sideEffects(Pure) fn [k] (n: Int) -> Int = n * k
             return applyTwice(3, mul)
         }
 
         comptime {
             let offset := 7
-            let add := @pure fn [offset] (v: Int) -> Int = v + offset
+            let add := @sideEffects(Pure) fn [offset] (v: Int) -> Int = v + offset
             if add(5) != 12 {
                 compileError("comptime closure failed")
             }
@@ -309,9 +309,9 @@ final class LilaClosureTests: XCTestCase {
 
     func testNestedNonCapturingFunctionWarningByStrictness() async throws {
         let source = """
-        @pure
+        @sideEffects(Pure)
         fn outer(x: Int) -> Int {
-            @pure
+            @sideEffects(Pure)
             fn nested(n: Int) -> Int = n + 1
             return nested(x)
         }
@@ -335,12 +335,12 @@ final class LilaClosureTests: XCTestCase {
 
         // No warning when placed in a function-level `where` clause
         let whereSource = """
-        @pure
+        @sideEffects(Pure)
         fn outer(x: Int) -> Int {
             return nested(x)
         }
         where
-            @pure
+            @sideEffects(Pure)
             fn nested(n: Int) -> Int = n + 1
 
         fn main() {
@@ -356,7 +356,7 @@ final class LilaClosureTests: XCTestCase {
     func testEmptyCaptureListSyntaxError() async {
         let source = """
         fn main() {
-            let f := @pure fn [] (x: Int) -> Int = x + 1
+            let f := @sideEffects(Pure) fn [] (x: Int) -> Int = x + 1
         }
         """
         await assertCompileFails(source) { err in
@@ -366,8 +366,8 @@ final class LilaClosureTests: XCTestCase {
 
     func testImplicitCaptureAndCapturedValueMutationRejected() async {
         let implicitVar = """
-        fn foo(x: Int) -> @pure (Int) -> Int {
-            return @pure fn (y: Int) -> Int = x + y
+        fn foo(x: Int) -> @sideEffects(Pure) (Int) -> Int {
+            return @sideEffects(Pure) fn (y: Int) -> Int = x + y
         }
         fn main() {}
         """
@@ -380,7 +380,7 @@ final class LilaClosureTests: XCTestCase {
         let mutateCapturedVar = """
         fn main() {
             var k := 10
-            let f := @sideEffects(none) fn [k] () -> Int {
+            let f := @sideEffects(Contained) fn [k] () -> Int {
                 k := k + 1
                 return k
             }
@@ -397,7 +397,7 @@ final class LilaClosureTests: XCTestCase {
         struct Outer { inner: Inner }
         fn main() {
             var o := Outer(inner: Inner(v: 1))
-            let f := @sideEffects(none) fn [o.inner] () -> Int {
+            let f := @sideEffects(Contained) fn [o.inner] () -> Int {
                 o.inner.v := 2
                 return o.inner.v
             }
@@ -413,10 +413,10 @@ final class LilaClosureTests: XCTestCase {
     func testTakesCapturedPointerInsideBodyRejected() async {
         let source = """
         struct Box { v: Int }
-        @pure fn takeBox(take b: single const ptr Box) -> Int = b.v
+        @sideEffects(Contained) fn takeBox(take b: single const ptr Box) -> Int = b.v
         fn main() {
             var b: single const ptr Box := Box(v: 7)
-            let f := @pure fn [take b] () -> Int {
+            let f := @sideEffects(Contained) fn [take b] () -> Int {
                 return takeBox(take b)
             }
         }
@@ -437,7 +437,7 @@ final class LilaClosureTests: XCTestCase {
         }
         fn main() {
             var p: single mut ptr Res := Res(x: 1)
-            let f := @sideEffects(none) fn [take p] () -> Int = p.x
+            let f := @sideEffects(Contained) fn [take p] () -> Int = p.x
         }
         """
         await assertCompileFails(deinitSrc) { err in
@@ -448,14 +448,14 @@ final class LilaClosureTests: XCTestCase {
 
         // 2. synchronized object capture
         let syncSrc = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object SyncBox {
             isolated var x: Int := 0
             public fn read() -> Int = self.x
         }
         fn main() {
             let s := SyncBox()
-            let f := @sideEffects(none) fn [s] () -> Int = s.read()
+            let f := @sideEffects(Contained) fn [s] () -> Int = s.read()
         }
         """
         await assertCompileFails(syncSrc) { err in
@@ -468,8 +468,8 @@ final class LilaClosureTests: XCTestCase {
         let isoSrc = """
         object Holder {
             isolated var val: Int := 1
-            public fn bad() -> @pure () -> Int {
-                return @pure fn [self.val] () -> Int = self.val
+            public fn bad() -> @sideEffects(Pure) () -> Int {
+                return @sideEffects(Pure) fn [self.val] () -> Int = self.val
             }
         }
         fn main() {}
@@ -485,7 +485,7 @@ final class LilaClosureTests: XCTestCase {
         struct Box { v: Int }
         fn main() {
             var p: multiple mut ptr Box := Box(v: 1)
-            let f := @sideEffects(none) fn [p] () -> Int = p.v
+            let f := @sideEffects(Contained) fn [p] () -> Int = p.v
         }
         """
         await assertCompileFails(multMutSrc) { err in
@@ -497,7 +497,7 @@ final class LilaClosureTests: XCTestCase {
         // 5. mut borrow capture
         let localMutSrc = """
         struct Box { v: Int }
-        fn useIt(p: mut Box, cb: view @sideEffects(none) () -> Int) -> Int = cb()
+        fn useIt(p: mut Box, cb: view @sideEffects(Contained) () -> Int) -> Int = cb()
         fn main() {
             var b := Box(v: 1)
             let _ := useIt(mut b, fn [p] () = 0)
@@ -508,7 +508,7 @@ final class LilaClosureTests: XCTestCase {
         }
         let localMutSrc2 = """
         struct Box { v: Int }
-        fn takeLocal(p: view @sideEffects(none) () -> Int) -> Int = p()
+        fn takeLocal(p: view @sideEffects(Contained) () -> Int) -> Int = p()
         fn caller(p: mut Box) -> Int {
             return takeLocal(fn [p] () = p.v)
         }
@@ -526,7 +526,7 @@ final class LilaClosureTests: XCTestCase {
         struct Wrapper { inner: single const ptr Box }
         fn main() {
             let w := Wrapper(inner: Box(v: 3))
-            let f := @pure fn [w] () -> Int = w.inner.v
+            let f := @sideEffects(Pure) fn [w] () -> Int = w.inner.v
         }
         """
         await assertCompileFails(nonCopyableSrc) { err in
@@ -549,7 +549,7 @@ final class LilaClosureTests: XCTestCase {
         // Standalone single-expr closure missing `-> ReturnType`
         let noRetSrc = """
         fn main() {
-            let f := @pure fn (x: Int) = x + 1
+            let f := @sideEffects(Pure) fn (x: Int) = x + 1
         }
         """
         await assertCompileFails(noRetSrc) { err in
@@ -584,12 +584,12 @@ final class LilaClosureTests: XCTestCase {
             }
         }
 
-        // Mutating `single mut ptr` inside `@pure` closure rejected
+        // Mutating `single mut ptr` inside `@sideEffects(Pure)` closure rejected
         let pureMutSrc = """
         struct Box { v: Int }
         fn main() {
             let b: single mut ptr Box := Box(v: 1)
-            let f := @pure fn [take b] () -> Int {
+            let f := @sideEffects(Pure) fn [take b] () -> Int {
                 b.v := 2
                 return b.v
             }
@@ -606,12 +606,12 @@ final class LilaClosureTests: XCTestCase {
         struct Box { v: Int }
         fn main() {
             let b: single mut ptr Box := Box(v: 1)
-            let f := @sideEffects(none) fn [take b] () -> Int {
+            let f := @sideEffects(Contained) fn [take b] () -> Int {
                 b.v := b.v + 1
                 return b.v
             }
             let b2: single mut ptr Box := Box(v: 2)
-            f := @sideEffects(none) fn [take b2] () -> Int {
+            f := @sideEffects(Contained) fn [take b2] () -> Int {
                 b2.v := b2.v + 1
                 return b2.v
             }
@@ -630,7 +630,7 @@ final class LilaClosureTests: XCTestCase {
         fn main() {
             let b: single mut ptr Box := Box(v: 5)
             let _ := pair(f(), take b)
-            where @sideEffects(none) fn f [take b] () -> Int = b.v
+            where @sideEffects(Contained) fn f [take b] () -> Int = b.v
         }
         """
         await assertCompileFails(stmtWhereMoveSrc) { err in
@@ -642,7 +642,7 @@ final class LilaClosureTests: XCTestCase {
         // `invocation` rejects closures
         let invSrc = """
         fn main() {
-            let f := @pure fn (x: Int) -> Int = x + 1
+            let f := @sideEffects(Pure) fn (x: Int) -> Int = x + 1
             let _ := invocation f(1)
         }
         """
@@ -655,7 +655,7 @@ final class LilaClosureTests: XCTestCase {
         // Escaping `view` closure passed to by-value function parameter rejected
         let localEscapeSrc = """
         struct Box { v: Int }
-        fn takeValFn(cb: @pure () -> Int) -> Int = cb()
+        fn takeValFn(cb: @sideEffects(Pure) () -> Int) -> Int = cb()
         fn caller(p: view Box) -> Int {
             return takeValFn(fn [p] () = p.v)
         }
@@ -678,15 +678,15 @@ final class LilaClosureTests: XCTestCase {
         """
         try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: withSlicePrintSrc), "2\n")
 
-        // `@pure` function cannot call unannotated helper (now defaults to Outside)
+        // `@sideEffects(Pure)` function cannot call unannotated helper (now defaults to Outside)
         let pureCallsUnannotatedSrc = """
         fn helper(x: Int) -> Int = x + 1
-        @pure fn f(x: Int) -> Int = helper(x)
+        @sideEffects(Pure) fn f(x: Int) -> Int = helper(x)
         fn main() {}
         """
         await assertCompileFails(pureCallsUnannotatedSrc) { err in
             guard case LilaCompileError.pureViolation = err else {
-                return XCTFail("Expected pureViolation when @pure calls unannotated helper, got \(err)")
+                return XCTFail("Expected pureViolation when @sideEffects(Pure) calls unannotated helper, got \(err)")
             }
         }
     }

@@ -5,7 +5,7 @@ public struct Pair<A, B> {
     second: B
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn contains<T: Equatable>(items: Array<T>, target: T) -> Bool {
     var i := 0
     while i < items.count() {
@@ -17,7 +17,7 @@ public fn contains<T: Equatable>(items: Array<T>, target: T) -> Bool {
     return false
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
     var i := 0
     while i < items.count() {
@@ -29,8 +29,8 @@ public fn indexOf<T: Equatable>(items: Array<T>, target: T) -> Optional<Int> {
     return None
 }
 
-@sideEffects(none)
-public fn map<T, U>(items: Array<T>, f: view @pure (T) -> U) -> Array<U> {
+@sideEffects(Contained)
+public fn map<T, U>(items: Array<T>, f: view @sideEffects(Pure) (T) -> U) -> Array<U> {
     var out := arrayWithCapacity<U>(items.count())
     var i := 0
     while i < items.count() {
@@ -40,8 +40,8 @@ public fn map<T, U>(items: Array<T>, f: view @pure (T) -> U) -> Array<U> {
     return out
 }
 
-@sideEffects(none)
-public fn filter<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Array<T> {
+@sideEffects(Contained)
+public fn filter<T>(items: Array<T>, pred: view @sideEffects(Pure) (T) -> Bool) -> Array<T> {
     var out := Array<T>()
     var i := 0
     while i < items.count() {
@@ -55,8 +55,8 @@ public fn filter<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Array<T> {
     return out
 }
 
-@pure
-public fn fold<T, Acc>(items: Array<T>, initial: Acc, combine: view @pure (Acc, T) -> Acc) -> Acc {
+@sideEffects(Pure)
+public fn fold<T, Acc>(items: Array<T>, initial: Acc, combine: view @sideEffects(Pure) (Acc, T) -> Acc) -> Acc {
     var acc := initial
     var i := 0
     while i < items.count() {
@@ -66,8 +66,8 @@ public fn fold<T, Acc>(items: Array<T>, initial: Acc, combine: view @pure (Acc, 
     return acc
 }
 
-@pure
-public fn any<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
+@sideEffects(Pure)
+public fn any<T>(items: Array<T>, pred: view @sideEffects(Pure) (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
         let matched := pred(items.get(i))
@@ -79,8 +79,8 @@ public fn any<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
     return false
 }
 
-@pure
-public fn all<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
+@sideEffects(Pure)
+public fn all<T>(items: Array<T>, pred: view @sideEffects(Pure) (T) -> Bool) -> Bool {
     var i := 0
     while i < items.count() {
         let matched := pred(items.get(i))
@@ -92,8 +92,8 @@ public fn all<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Bool {
     return true
 }
 
-@pure
-public fn find<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Optional<T> {
+@sideEffects(Pure)
+public fn find<T>(items: Array<T>, pred: view @sideEffects(Pure) (T) -> Bool) -> Optional<T> {
     var i := 0
     while i < items.count() {
         let item := items.get(i)
@@ -106,8 +106,8 @@ public fn find<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Optional<T> 
     return None
 }
 
-@pure
-public fn countWhere<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Int {
+@sideEffects(Pure)
+public fn countWhere<T>(items: Array<T>, pred: view @sideEffects(Pure) (T) -> Bool) -> Int {
     var n := 0
     var i := 0
     while i < items.count() {
@@ -120,7 +120,7 @@ public fn countWhere<T>(items: Array<T>, pred: view @pure (T) -> Bool) -> Int {
     return n
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
     var arr := items.clone()
     let n := arr.count()
@@ -175,8 +175,8 @@ public fn sort<T: Comparable>(items: Array<T>) -> Array<T> {
     return arr
 }
 
-@sideEffects(none)
-public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
+@sideEffects(Contained)
+public fn sortBy<T>(items: Array<T>, cmp: @sideEffects(Pure) (T, T) -> Int) -> Array<T> {
     var arr := items.clone()
     let n := arr.count()
     if n <= 1 {
@@ -236,7 +236,7 @@ public fn sortBy<T>(items: Array<T>, cmp: @pure (T, T) -> Int) -> Array<T> {
     return arr
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Optional<Int> {
     var lo := 0
     var hi := sortedItems.count()
@@ -255,7 +255,7 @@ public fn binarySearch<T: Comparable>(sortedItems: Array<T>, target: T) -> Optio
     return None
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn zip<A, B>(a: Array<A>, b: Array<B>) -> Array<Pair<A, B>> {
     var n := a.count()
     if b.count() < n {
@@ -270,7 +270,7 @@ public fn zip<A, B>(a: Array<A>, b: Array<B>) -> Array<Pair<A, B>> {
     return out
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn range(start: Int, end: Int) -> Array<Int> {
     if start >= end {
         return Array<Int>()

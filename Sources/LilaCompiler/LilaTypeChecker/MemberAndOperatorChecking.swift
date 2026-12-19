@@ -412,7 +412,7 @@ extension LilaTypeChecker {
         if targetType.isBuiltInValueType {
             switch methodName {
             case "compare":
-                try requireEffects(.none, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
+                try requireEffects(.pure, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).compare'", ctx: &ctx)
                 let loweredArgs = try checkCallArguments(
                     args,
@@ -422,7 +422,7 @@ extension LilaTypeChecker {
                 )
                 return (.intrinsicCall(name: "__builtinCompare", typeArgs: [targetType], args: [loweredTarget, loweredArgs[0].expr]), .int64, nil)
             case "hash":
-                try requireEffects(.none, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
+                try requireEffects(.pure, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
                 try requirePureCall(calleeIsPure: true, operation: "method '\(targetType.descriptionName).hash'", ctx: &ctx)
                 _ = try checkCallArguments(args, params: [], ctx: &ctx)
                 return (.intrinsicCall(name: "__builtinHash", typeArgs: [targetType], args: [loweredTarget]), .uint64, nil)
@@ -467,7 +467,7 @@ extension LilaTypeChecker {
             params: [param],
             preChecked: [(checkedArg, argType, argIso)],
             preCheckedProvenances: [argProv],
-            calleeEffects: .none,
+            calleeEffects: .pure,
             ctx: &ctx
         )
         ctx.lastExprProvenance = .empty
@@ -543,8 +543,7 @@ extension LilaTypeChecker {
         let bodyExpectedType: LilaType = .function(
             params: [viewType],
             returnType: expectedType ?? .inferred,
-            effects: ctx.callable.allowedEffects,
-            isPure: false
+            effects: ctx.callable.allowedEffects
         )
         ctx.program.env.pushScope()
         defer { ctx.popScope() }
@@ -562,7 +561,7 @@ extension LilaTypeChecker {
         let (loweredBody, rawBodyType, _) = try checkExprFull(args[2].expr, expectedType: bodyExpectedType, ctx: &ctx)
 
         let bodyFnType = rawBodyType.pointeeType ?? rawBodyType
-        guard case .function(let bParams, let bRet, let bEffects, let bPure) = bodyFnType else {
+        guard case .function(let bParams, let bRet, let bEffects) = bodyFnType else {
             throw LilaCompileError.typeMismatch(expected: "function (\(viewType.descriptionName)) -> ...", actual: rawBodyType.descriptionName)
         }
         guard bParams.count == 1 && isTypeAssignable(viewType, to: bParams[0]) else {
@@ -571,8 +570,9 @@ extension LilaTypeChecker {
                 actual: bodyFnType.descriptionName
             )
         }
+        // Indirect callback invocation remains strict in Pure (future: investigate relaxing).
         try requireEffects(bEffects, operation: "calling '\(methodName)' callback", ctx: &ctx)
-        try requirePureCall(calleeIsPure: bPure, operation: "'\(methodName)' callback", ctx: &ctx)
+        try requirePureCall(calleeIsPure: bEffects.isPure, operation: "'\(methodName)' callback", ctx: &ctx)
         if containsLocalType(bRet, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) {
             throw LilaCompileError.pointerError("'\(methodName)' callback cannot return local view '\(bRet.descriptionName)'"
             )
@@ -609,10 +609,11 @@ extension LilaTypeChecker {
         let reqEffects: LilaEffectSet
         if let constraint = method.annotations.typespecEffectConstraint {
             reqEffects = constraint.effects
+            // Abstract typespec requirement calls remain strict in Pure (future: investigate relaxing).
             try requireEffects(constraint.effects, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
             try requirePureCall(calleeIsPure: constraint.isPure, operation: "method '\(targetType.descriptionName).\(methodName)'", ctx: &ctx)
         } else {
-            reqEffects = .none
+            reqEffects = .pure
             ctx.callable.invokedEffectAgnosticRequirement = true
         }
         if method.isMutating {
@@ -722,24 +723,60 @@ extension LilaTypeChecker {
         if method.isMutating {
             try PureReadConditionValidator.forbidMutatingMethod(methodName: methodName, ctx: ctx)
         }
-        if objDef.isSynchronized && !(isLiteralSelf && ctx.callable.syncObjectName == objDef.name) {
-            try PureReadConditionValidator.forbidSyncMethodCall(
-                methodName: methodName,
-                receiverType: rawTargetType,
-                ctx: ctx
-            )
-        }
         try PureReadConditionValidator.forbidBuiltInContainerCallbackIfSyncPtr(
             receiverType: targetType,
             methodName: methodName,
             params: method.params,
             ctx: ctx
         )
-        let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: objDef)
+        let mEffects = effectiveMemberEffects(method.annotations, on: objDef)
+        let isExternalSyncCall = objDef.isSynchronized && !(isLiteralSelf && ctx.callable.syncObjectName == objDef.name)
+        let syncEffect: LilaEffectSet = isExternalSyncCall
+            ? LilaEffectSet(effects: [method.isMutating ? .syncWrite : .syncRead])
+            : .pure
+        let callEffects = mEffects.union(syncEffect)
+        let allowContainedLocal = ctx.callable.isPure && callEffects == .contained
+        let isUnannotatedDefault = !isExternalSyncCall
+            && !method.annotations.hasExplicitEffectAnnotation
+            && !objDef.annotations.hasExplicitEffectAnnotation
+            && !objDef.isSynchronized
         let methodKey = "method:\(objDef.callGraphID).\(methodName)"
         let isSelfRecursion = (methodKey == ctx.callable.key)
-        try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
-        try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
+        if objDef.isIsolated {
+            if ctx.callable.isInComptimeContext {
+                throw LilaCompileError.comptimeUnsupportedOperation(
+                    "isolated object method '\(objDef.name).\(methodName)' cannot be called at compile time"
+                )
+            }
+        }
+        if objDef.isSynchronized && ctx.callable.isInComptimeContext {
+            throw LilaCompileError.comptimeUnsupportedOperation(
+                "synchronized object method '\(objDef.name).\(methodName)' cannot be called at compile time"
+            )
+        }
+        if isExternalSyncCall && ctx.readOnlyConditionContext != nil {
+            throw DiagnosticBuilder.pureReadConditionSyncMethodCall(
+                methodName: methodName,
+                receiverType: rawTargetType,
+                context: ctx.readOnlyConditionContext!.description
+            )
+        }
+        try requireEffects(
+            callEffects,
+            operation: "method '\(targetType.descriptionName).\(methodName)'",
+            recordUsage: !isSelfRecursion,
+            isUnannotatedCalleeDefault: isUnannotatedDefault,
+            allowContainedLocalCallInPure: allowContainedLocal,
+            ctx: &ctx
+        )
+        if !allowContainedLocal {
+            try requirePureCall(
+                calleeIsPure: callEffects.isPure,
+                operation: "method '\(targetType.descriptionName).\(methodName)'",
+                recordUsage: !isSelfRecursion,
+                ctx: &ctx
+            )
+        }
         if method.visibility == .isolated {
             guard isLiteralSelf && ctx.callable.objectType == objDef.name && ctx.callable.selfMode != nil else {
                 throw IsolationTransferValidator.isolatedMethodAccessError(
@@ -750,29 +787,6 @@ extension LilaTypeChecker {
                     ctx: ctx
                 )
             }
-        }
-        if objDef.isIsolated {
-            if ctx.callable.isInComptimeContext {
-                throw LilaCompileError.comptimeUnsupportedOperation(
-                    "isolated object method '\(objDef.name).\(methodName)' cannot be called at compile time"
-                )
-            }
-        }
-        if objDef.isSynchronized {
-            if ctx.callable.isInComptimeContext {
-                throw LilaCompileError.comptimeUnsupportedOperation(
-                    "synchronized object method '\(objDef.name).\(methodName)' cannot be called at compile time"
-                )
-            }
-            if !(isLiteralSelf && ctx.callable.syncObjectName == objDef.name) {
-                ctx.program.env.syncCallGraph.recordDirectViolation(
-                    from: ctx.callable.key,
-                    reason: "calls method '\(objDef.name).\(methodName)' on synchronized object '\(objDef.name)'"
-                )
-            }
-        } else if ctx.callable.activeTypeParams.isEmpty {
-            ctx.program.env.syncCallGraph.setDisplayName("\(objDef.name).\(methodName)", for: methodKey)
-            ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: methodKey)
         }
         if method.isMutating && objDef.isSynchronized && !isLiteralSelf,
            case .pointer(.sync(isMutable: false), _) = rawTargetType {
@@ -805,10 +819,23 @@ extension LilaTypeChecker {
             receiverPath: recvPath,
             receiverProvenance: receiverProvenance,
             receiverIsExclusive: method.isMutating,
-            calleeEffects: mEffects,
+            calleeEffects: callEffects,
             ctx: &ctx,
             stripMismatchedLabels: false
         )
+        if allowContainedLocal && !isContainedDirectCallLocalSafe(
+            params: method.params,
+            args: args,
+            argProvenances: argProvenances,
+            receiverExpr: targetExpr,
+            receiverProvenance: receiverProvenance,
+            receiverIsMutating: method.isMutating,
+            ctx: ctx
+        ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@sideEffects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+            )
+        }
         let lifetimeSources = effectiveLifetimeSources(
             explicit: method.annotations.lifetime,
             isMethod: true,
@@ -892,17 +919,29 @@ extension LilaTypeChecker {
             params: method.params,
             ctx: ctx
         )
-        let (mEffects, mPure) = effectiveMemberEffects(method.annotations, on: unionDef)
+        let mEffects = effectiveMemberEffects(method.annotations, on: unionDef)
+        let allowContainedLocal = ctx.callable.isPure && mEffects == .contained
+        let isUnannotatedDefault = !method.annotations.hasExplicitEffectAnnotation && !unionDef.annotations.hasExplicitEffectAnnotation
         let unionMethodKey = "method:\(unionDef.callGraphID).\(methodName)"
         let isSelfRecursion = (unionMethodKey == ctx.callable.key)
-        try requireEffects(mEffects, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
-        try requirePureCall(calleeIsPure: mPure, operation: "method '\(targetType.descriptionName).\(methodName)'", recordUsage: !isSelfRecursion, ctx: &ctx)
+        try requireEffects(
+            mEffects,
+            operation: "method '\(targetType.descriptionName).\(methodName)'",
+            recordUsage: !isSelfRecursion,
+            isUnannotatedCalleeDefault: isUnannotatedDefault,
+            allowContainedLocalCallInPure: allowContainedLocal,
+            ctx: &ctx
+        )
+        if !allowContainedLocal {
+            try requirePureCall(
+                calleeIsPure: mEffects.isPure,
+                operation: "method '\(targetType.descriptionName).\(methodName)'",
+                recordUsage: !isSelfRecursion,
+                ctx: &ctx
+            )
+        }
         if LilaStrictnessTracker.isResultType(targetType) {
             ctx.program.strictness.consumeResultValueIfVariable(targetExpr, env: ctx.program.env)
-        }
-        if ctx.callable.activeTypeParams.isEmpty {
-            ctx.program.env.syncCallGraph.setDisplayName("\(unionDef.name).\(methodName)", for: unionMethodKey)
-            ctx.program.env.syncCallGraph.recordEdge(from: ctx.callable.key, to: unionMethodKey)
         }
         let recvPath = resolveAccessPath(for: targetExpr, ctx: ctx)
         if containsLocalType(method.returnType, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams),
@@ -924,6 +963,19 @@ extension LilaTypeChecker {
             ctx: &ctx,
             stripMismatchedLabels: false
         )
+        if allowContainedLocal && !isContainedDirectCallLocalSafe(
+            params: method.params,
+            args: args,
+            argProvenances: argProvenances,
+            receiverExpr: targetExpr,
+            receiverProvenance: receiverProvenance,
+            receiverIsMutating: false,
+            ctx: ctx
+        ) {
+            throw LilaCompileError.pureViolation(
+                reason: "pure function cannot call '@sideEffects(Contained)' method '\(targetType.descriptionName).\(methodName)' on external mutable state"
+            )
+        }
         let lifetimeSources = effectiveLifetimeSources(
             explicit: method.annotations.lifetime,
             isMethod: true,
@@ -958,25 +1010,27 @@ extension LilaTypeChecker {
     }
 
     static func effectiveEffects(for sig: CheckedFunctionSig) -> LilaEffectSet {
-        if sig.isComptime { return .none }
-        let defaultEff: LilaEffectSet = (sig.canonicalName == "main" && sig.definingScopeDepth == 0) ? .all : .outside
+        if sig.isComptime {
+            return sig.annotations.effectiveEffects(default: .contained)
+        }
+        let defaultEff: LilaEffectSet = (sig.canonicalName == "main" && sig.definingScopeDepth == 0) ? .all : .unannotatedDefault
         return sig.annotations.effectiveEffects(default: defaultEff)
     }
 
-    static func effectiveMemberEffects(_ ann: LilaAnnotations, on obj: CheckedObjectDef) -> (effects: LilaEffectSet, isPure: Bool) {
+    static func effectiveMemberEffects(_ ann: LilaAnnotations, on obj: CheckedObjectDef) -> LilaEffectSet {
         if ann.isPure || obj.annotations.isPure {
-            return (.none, true)
+            return .pure
         }
-        let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .none : .outside)
-        return (ann.effectiveEffects(default: objDefault), false)
+        let objDefault = obj.annotations.effectiveEffects(default: obj.isSynchronized ? .contained : .unannotatedDefault)
+        return ann.effectiveEffects(default: objDefault)
     }
 
-    static func effectiveMemberEffects(_ ann: LilaAnnotations, on unionDef: CheckedUnionDef) -> (effects: LilaEffectSet, isPure: Bool) {
+    static func effectiveMemberEffects(_ ann: LilaAnnotations, on unionDef: CheckedUnionDef) -> LilaEffectSet {
         if ann.isPure || unionDef.annotations.isPure {
-            return (.none, true)
+            return .pure
         }
-        let uDefault = unionDef.annotations.effectiveEffects(default: .outside)
-        return (ann.effectiveEffects(default: uDefault), false)
+        let uDefault = unionDef.annotations.effectiveEffects(default: .unannotatedDefault)
+        return ann.effectiveEffects(default: uDefault)
     }
 
     static func checkArrayLiteral(
@@ -1345,8 +1399,7 @@ extension LilaTypeChecker {
                 let fnType = LilaType.function(
                     params: fn.params.map(\.type),
                     returnType: fn.returnType,
-                    effects: fnEff,
-                    isPure: fn.annotations.isPure
+                    effects: fnEff
                 )
                 return (.functionRef(fn.canonicalName), fnType)
             }

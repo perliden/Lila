@@ -47,7 +47,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
     func testStateReadAndStateWriteAcceptedOperations() async throws {
         let source = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         object Box {
             public var x: Int
             public fn init(x: Int) { self.x := x }
@@ -86,7 +86,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             gCount := 0
         }
 
-        @sideEffects(Globals.Write)
+        @sideEffects(Globals)
         fn bumpLetSingleMutPtr() {
             kPtr.setX(101)
             kPtr.x := 102
@@ -114,9 +114,9 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             return gCount + gArr.count()
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn readViaView(arr: Array<Int>) -> Int = arr.count()
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn mutViaArg(arr: mut Array<Int>) { arr.add(77) }
 
         @sideEffects(Globals.Read, Globals.Write)
@@ -235,11 +235,11 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(Globals.Read) fn bad() { g.x := 1 }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Read) fn bad() { g[0] := 2 }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Read) fn bad() { g.add(2) }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Read) fn bad() { touch(mut g) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Contained) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Read) fn bad() { touch(mut g) }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Read) fn bad() { for mut x in g {} }\nfn main() {}",
-            "object B { public let v: Int }\nvar g: single mut ptr B := B(v: 1)\n@sideEffects(none) fn eat(take p: single mut ptr B) {}\n@sideEffects(Globals.Read) fn bad() { eat(take g) }\nfn main() {}",
+            "object B { public let v: Int }\nvar g: single mut ptr B := B(v: 1)\n@sideEffects(Contained) fn eat(take p: single mut ptr B) {}\n@sideEffects(Globals.Read) fn bad() { eat(take g) }\nfn main() {}",
             "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(Globals.Read) fn bad() { let _ := take g }\nfn main() {}",
-            "@sideEffects(none) object B { public var v: Int\npublic mutating fn inc() { self.v := self.v + 1 } }\nlet g: single mut ptr B := B(v: 1)\n@sideEffects(Globals.Read) fn bad() { g.inc() }\nfn main() {}",
+            "@sideEffects(Contained) object B { public var v: Int\npublic mutating fn inc() { self.v := self.v + 1 } }\nlet g: single mut ptr B := B(v: 1)\n@sideEffects(Globals.Read) fn bad() { g.inc() }\nfn main() {}",
         ]
         for src in stateReadRejections {
             await assertCompileError(src) { err in
@@ -258,12 +258,12 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             "var g: Int := 0\n@sideEffects(Globals.Write) fn bad() { g := g + 1 }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { g.add(2) }\nfn main() {}",
             "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(Globals.Write) fn bad() { g.x := 1 }\nfn main() {}",
-            "var g: Array<Int> := [1]\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g) }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Contained) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g) }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { for mut x in g {} }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { for mut x in g.iterMut() {} }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { g[0] := 2 }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { let m: mut Array<Int> := mut g }\nfn main() {}",
-            "struct S { x: Array<Int> }\nvar g: S := S(x: [1])\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g.x) }\nfn main() {}",
+            "struct S { x: Array<Int> }\nvar g: S := S(x: [1])\n@sideEffects(Contained) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g.x) }\nfn main() {}",
             "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(Globals.Write) fn bad() { let _ := take g }\nfn main() {}",
         ]
         for src in stateWriteRejections {
@@ -277,9 +277,9 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
         }
 
-        // let global single mut ptr rejected in @sideEffects(none) and @pure
+        // let global single mut ptr rejected in @sideEffects(Contained) and @sideEffects(Pure)
         let letSingleMutNoState = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         object B {
             public var v: Int
             public mutating fn inc() { self.v := self.v + 1 }
@@ -293,13 +293,13 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
                 XCTFail("expected sideEffectNotPermitted, got \(err)")
                 return
             }
-            XCTAssertTrue(req.contains("Globals.Write"))
+            XCTAssertTrue(req.contains("Globals"), "expected Globals in \(req)")
         }
     }
 
     func testPuritySynchronizedComptimeThreadsAndReflectWithStateHierarchy() async throws {
-        // @pure, synchronized object, and comptime reject mutable var globals
-        let pureReadRejected = "var g: Int := 0\n@pure fn f() -> Int = g\nfn main() {}"
+        // @sideEffects(Pure), synchronized object, and comptime reject mutable var globals
+        let pureReadRejected = "var g: Int := 0\n@sideEffects(Pure) fn f() -> Int = g\nfn main() {}"
         await assertCompileError(pureReadRejected) { err in
             guard case .pureViolation = err else {
                 XCTFail("expected pureViolation, got \(err)")
@@ -309,7 +309,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
         let syncReadRejected = """
         var g: Int := 0
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object S {
             isolated var v: Int := 0
             public fn readG() -> Int = g
@@ -516,7 +516,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         @sideEffects(Time)
         fn checkTime() -> Bool = true
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             public let limit: Int
             isolated var v: Int := 0
@@ -812,7 +812,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         await assertPureReadViolation(selfMutating, contains: ["mutating method 'step'", "a 'match' guard"])
 
         let syncBindingMutating = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var v: Int := 0
             public mutating fn increment() -> Int { self.v := self.v + 1; return self.v }
@@ -826,7 +826,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         await assertPureReadViolation(syncBindingMutating, contains: ["mutating method 'increment'", "an 'if' condition"])
 
         let syncRvalueMutating = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var v: Int := 0
             public mutating fn increment() -> Int { self.v := self.v + 1; return self.v }
@@ -882,7 +882,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         // Passing sync mut ptr or container holding it as an argument inside condition rejected
         let syncArgCases = [
             """
-            @sideEffects(none)
+            @sideEffects(Contained)
             synchronized object Counter { isolated var v: Int := 0 }
             fn bumpAndCheck(c: sync mut ptr Counter) -> Bool = true
             fn main() {
@@ -891,7 +891,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
             """,
             """
-            @sideEffects(none)
+            @sideEffects(Contained)
             synchronized object Counter { isolated var v: Int := 0 }
             fn inspectCounters(cs: Array<sync mut ptr Counter>) -> Bool = cs.count() > 0
             fn main() {
@@ -900,7 +900,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             }
             """,
             """
-            @sideEffects(none)
+            @sideEffects(Contained)
             synchronized object Counter { isolated var v: Int := 0 }
             fn inspectOpt(o: Optional<sync mut ptr Counter>) -> Bool = o.isSome()
             fn main() {
@@ -916,7 +916,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
         // Higher-order callback methods on containers holding sync mut ptr rejected inside condition
         let optFilterRejected = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var v: Int := 0
             public mutating fn increment() -> Int { self.v := self.v + 1; return self.v }
@@ -929,7 +929,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         await assertPureReadViolation(optFilterRejected, contains: ["filter", "sync mut ptr", "an 'if' condition"])
 
         let optUnwrapOrElseRejected = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             isolated var v: Int := 0
             public fn get() -> Int = self.v
@@ -996,7 +996,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         // Closure [take item] capture inside restricted context
         let closureMoveCaptureRejected = """
         object Item { public let id: Int }
-        fn runCheck(f: view @pure () -> Bool) -> Bool = f()
+        fn runCheck(f: view @sideEffects(Pure) () -> Bool) -> Bool = f()
         fn main() {
             var item: single mut ptr Item := Item(id: 1)
             let ok := true and runCheck(fn [take item] () -> Bool = item.id > 0)
@@ -1123,17 +1123,17 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
     func testStatefulSinglePtrClosureGlobalVsStateReadRejected() async throws {
         let source = """
         struct Counter { v: Int }
-        fn makeCounter() -> single const ptr @sideEffects(none) () -> Int {
+        fn makeCounter() -> single const ptr @sideEffects(Contained) () -> Int {
             let c: single mut ptr Counter := Counter(v: 0)
-            return @sideEffects(none) fn [take c] () -> Int {
+            return @sideEffects(Contained) fn [take c] () -> Int {
                 c.v := c.v + 1
                 return c.v
             }
         }
-        var gCb: single const ptr @sideEffects(none) () -> Int := makeCounter()
+        var gCb: single const ptr @sideEffects(Contained) () -> Int := makeCounter()
 
         @sideEffects(Globals.Read)
-        fn callAndRead(cb: view @sideEffects(none) () -> Int) -> Int {
+        fn callAndRead(cb: view @sideEffects(Contained) () -> Int) -> Int {
             let x := cb()
             let _ := gCb()
             return x
@@ -1154,7 +1154,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
 
     func testSnapshotFirstSyncCallsAndConstPtrInPureReadConditions() async throws {
         let preamble = """
-        @sideEffects(none)
+        @sideEffects(Contained)
         synchronized object Counter {
             public let limit: Int
             isolated var v: Int := 0
@@ -1167,7 +1167,7 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
         fn inspectConst(c: sync const ptr Counter) -> Bool = c.get() > 0
         fn inspectConstArr(a: Array<sync const ptr Counter>) -> Bool = a.count() > 0
         fn inspectConstOpt(o: Optional<sync const ptr Counter>) -> Bool = o.isSome()
-        fn runCheck(f: view @pure () -> Bool) -> Bool = f()
+        fn runCheck(f: view @sideEffects(Pure) () -> Bool) -> Bool = f()
         """
 
         // Direct non-mutating call on sync mut ptr and sync const ptr rejected in all 5 contexts + while

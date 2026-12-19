@@ -4,7 +4,7 @@
 // - Construction (Ok, Err, Result<T, E>.Ok, Result.Err), == / !=, and nested pattern matching
 // - Result<Void, E> (Ok(), bare Ok, matching Ok() / Ok / Ok(_), try validate(...))
 // - Prefix `try` propagation across chains, generic functions, object methods, single-expression functions, and compound expressions
-// - @pure and comptime fn with Result and `try`
+// - @sideEffects(Pure) and comptime fn with Result and `try`
 // - Deterministic reverse-order deinit cleanup when `try` exits early on Err
 
 open std.collections { Array }
@@ -89,13 +89,13 @@ fn evalExpressions(fail: Bool) -> Result<Int, String> {
     return Ok(sum + neg + px + deep)
 }
 
-@pure
+@sideEffects(Pure)
 fn pureHalf(n: Int) -> Result<Int, String> {
     if n < 0 { return Err("negative") }
     return Ok(n div 2)
 }
 
-@pure
+@sideEffects(Pure)
 fn pureDoubleHalf(n: Int) -> Result<Int, String> {
     let h := try pureHalf(n)
     return Ok(h * 2)
@@ -119,7 +119,7 @@ struct Guard {
     }
 }
 
-@pure
+@sideEffects(Pure)
 fn guardTag(n: Int) -> String {
     if n == 1 { return "1" }
     if n == 2 { return "2" }

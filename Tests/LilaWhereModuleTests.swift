@@ -56,7 +56,7 @@ final class LilaWhereModuleTests: XCTestCase {
 
         fn withAnnotatedBraceless(x: Int) -> Int = helper(x)
         where
-            @pure fn helper(v) = v + 10
+            @sideEffects(Pure) fn helper(v) = v + 10
 
         fn main() {
             println(emptyWhere(4))
@@ -544,15 +544,15 @@ final class LilaWhereModuleTests: XCTestCase {
 
     func testFirstClassEscapingAndConcurrency() async throws {
         let source = """
-        fn makeAdder() -> @pure (Int) -> Int {
+        fn makeAdder() -> @sideEffects(Pure) (Int) -> Int {
             return addTen
         }
         where
-            @pure fn addTen(x) = x + 10
+            @sideEffects(Pure) fn addTen(x) = x + 10
 
-        @pure fn worker(n: Int) -> Int = double(n)
+        @sideEffects(Pure) fn worker(n: Int) -> Int = double(n)
         where
-            @pure fn double(v) = v * 2
+            @sideEffects(Pure) fn double(v) = v * 2
 
         fn main() {
             let adder := makeAdder()
@@ -739,13 +739,13 @@ final class LilaWhereModuleTests: XCTestCase {
         where {
             // Unannotated inherits @sideEffects(IO.Console)
             fn emit(s) { println(s) }
-            // Restricting to @pure is allowed
-            @pure fn tag(x) = x + 1
+            // Restricting to @sideEffects(Pure) is allowed
+            @sideEffects(Pure) fn tag(x) = x + 1
         }
 
-        @pure fn pureCalc(x: Int) -> Int = doublePure(x)
+        @sideEffects(Pure) fn pureCalc(x: Int) -> Int = doublePure(x)
         where {
-            // Unannotated inside @pure inherits @pure
+            // Unannotated inside @sideEffects(Pure) inherits @sideEffects(Pure)
             fn doublePure(v) = v * 2
         }
 
@@ -762,7 +762,7 @@ final class LilaWhereModuleTests: XCTestCase {
 
         // Exceeding enclosing bound fails
         await assertCompileError("""
-        @pure fn badPure(x: Int) -> Int = noisy(x)
+        @sideEffects(Pure) fn badPure(x: Int) -> Int = noisy(x)
         where {
             @sideEffects(IO.Console, Blocking) fn noisy(v: Int) -> Int {
                 println(v)
@@ -775,9 +775,9 @@ final class LilaWhereModuleTests: XCTestCase {
             XCTFail("Expected whereExceedsEnclosingEffects, got \(err)")
         }
 
-        // Unannotated helper calling println inside @pure function fails pure check
+        // Unannotated helper calling println inside @sideEffects(Pure) function fails pure check
         await assertCompileError("""
-        @pure fn badInherited(x: Int) -> Int = noisy(x)
+        @sideEffects(Pure) fn badInherited(x: Int) -> Int = noisy(x)
         where {
             fn noisy(v: Int) -> Int {
                 println(v)

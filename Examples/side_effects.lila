@@ -1,20 +1,20 @@
 // Example demonstrating the side-effect & purity system, union typespecs, typespec aliases, and Equatable in LILA:
-// - Default @sideEffects(none) vs explicit @sideEffects(none) vs unrestricted main()
-// - Hierarchical effect categories (IO subsuming IO.Console, IO.FileSystem, IO.Network; Environment, Time, Random, State)
-// - Immutable global let (effect-free) vs mutable global var (requires @sideEffects(State))
-// - @pure functions, @pure objects, @pure fn init, and local var mutation inside @pure
+// - Default @forbidSideEffects(Globals) vs explicit @sideEffects(Contained) vs unrestricted main()
+// - 4-domain effect hierarchy: Outside (IO, Environment, Time, Random), Concurrency, Blocking, Globals
+// - Immutable global let (effect-free when Frozen) vs mutable global var (requires @sideEffects(Globals))
+// - @sideEffects(Pure) functions, @sideEffects(Pure) objects, @sideEffects(Pure) fn init, and local var mutation inside @sideEffects(Pure)
 // - Object effect bounds and method narrowing
 // - Annotated first-class function types and effect/purity subtyping
-// - Behavioral typespecs with @pure and @sideEffects(...) contracts
+// - Behavioral typespecs with @sideEffects(Pure) and @sideEffects(...) contracts
 // - Union typespec constraints (|), typespec aliases, and built-in Equatable conformance
 
 let APP_VERSION: Int := 1
 var eventCount: Int := 0
 
-@sideEffects(none)
+@sideEffects(Contained)
 fn add(a: Int, b: Int) -> Int = a + b
 
-@pure
+@sideEffects(Pure)
 fn sumUpTo(n: Int) -> Int {
     var acc := 0
     for i in 1..n {
@@ -23,16 +23,16 @@ fn sumUpTo(n: Int) -> Int {
     return acc + APP_VERSION
 }
 
-@pure
+@sideEffects(Pure)
 object PureTag {
     public let code: Int
 
-    @pure
+    @sideEffects(Pure)
     public fn init(code: Int) {
         self.code := code
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn getCode() -> Int = self.code
 }
 
@@ -53,13 +53,13 @@ fn runAllIO(label: String) -> Int {
     return writeFileStub() + pingNetworkStub()
 }
 
-@sideEffects(Environment, Time, Random, State)
+@sideEffects(Environment, Time, Random, Globals)
 fn recordEnvironmentTick() -> Int {
     eventCount := eventCount + 1
     return eventCount
 }
 
-@sideEffects(IO.Console, State)
+@sideEffects(IO.Console, Globals)
 object Logger {
     public let prefix: String
 
@@ -67,7 +67,7 @@ object Logger {
         self.prefix := prefix
     }
 
-    // Inherits @sideEffects(IO.Console, State) from Logger
+    // Inherits @sideEffects(IO.Console, Globals) from Logger
     public fn logEvent(msg: String) {
         eventCount := eventCount + 1
         println(self.prefix ++ ": " ++ msg)
@@ -79,22 +79,22 @@ object Logger {
         println(self.prefix ++ " (print-only): " ++ msg)
     }
 
-    // Narrows to @pure
-    @pure
+    // Narrows to @sideEffects(Pure)
+    @sideEffects(Pure)
     public fn label() -> String = self.prefix
 }
 
 // Annotated function types and effect/purity subtyping
-fn applyPure(f: @pure (Int) -> Int, x: Int) -> Int = f(x)
+fn applyPure(f: @sideEffects(Pure) (Int) -> Int, x: Int) -> Int = f(x)
 
 @sideEffects(IO)
 fn invokeLogger(logger: @sideEffects(IO) (String) -> Void, msg: String) {
     logger(msg)
 }
 
-// Behavioral typespec contracts with @pure and @sideEffects
+// Behavioral typespec contracts with @sideEffects(Pure) and @sideEffects
 typespec PureDigest = object {
-    @pure
+    @sideEffects(Pure)
     fn digest() -> Int
 }
 
@@ -109,7 +109,7 @@ alias DigestSpec = PureDigest
 object Key implements DigestSpec, Printable, Equatable {
     public let value: Int
 
-    @pure
+    @sideEffects(Pure)
     public fn digest() -> Int = self.value
 
     @sideEffects(IO.Console)
@@ -117,13 +117,13 @@ object Key implements DigestSpec, Printable, Equatable {
         println(self.value)
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator ==(a: Self, b: Self) -> Bool = a.value == b.value
-    @pure
+    @sideEffects(Pure)
     public operator !=(a: Self, b: Self) -> Bool = a.value != b.value
 }
 
-@pure
+@sideEffects(Pure)
 fn getDigest<T: DigestSpec>(item: T) -> Int = item.digest()
 
 fn areEqual<T: Equatable>(a: T, b: T) -> Bool = a == b
@@ -147,8 +147,8 @@ fn main() {
     println(logger.label())
     println(eventCount)
 
-    // @pure function satisfies @pure, unannotated (@sideEffects(none)), and broader effect function types
-    let pureFn: @pure (Int) -> Int := sumUpTo
+    // @sideEffects(Pure) function satisfies @sideEffects(Pure), unannotated (@forbidSideEffects(Globals)), and broader effect function types
+    let pureFn: @sideEffects(Pure) (Int) -> Int := sumUpTo
     let plainFn: (Int) -> Int := sumUpTo
     println(applyPure(pureFn, 3))
     println(plainFn(3))

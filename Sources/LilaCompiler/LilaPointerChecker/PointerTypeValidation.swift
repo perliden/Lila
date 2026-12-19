@@ -484,11 +484,11 @@ extension LilaTypeChecker {
             body(elem)
         case .localComposite(let inner):
             if policy.descendsLocalComposites { body(inner) }
-        case .function(let params, let returnType, _, _):
+        case .function(let params, let returnType, _):
             guard policy.descendsFunctionSignatures else { return }
             for param in params { body(param) }
             body(returnType)
-        case .invocation(let returnType, _, _):
+        case .invocation(let returnType, _):
             if policy.descendsInvocationResults { body(returnType) }
         case .threadHandle(let returnType):
             if policy.descendsThreadHandleResults { body(returnType) }
@@ -1345,12 +1345,12 @@ extension LilaTypeChecker {
             try validateCustomPointerType(type, position: position, ctx: ctx)
         case .buffer(let elem):
             try validatePointerType(elem, position: .other(context: "buffer element"), isTake: false, ctx: ctx)
-        case .function(let params, let ret, _, _):
+        case .function(let params, let ret, _):
             for p in params {
                 try validatePointerType(p, position: .other(context: "function parameter"), isTake: false, ctx: ctx)
             }
             try validatePointerType(ret, position: .other(context: "function return type"), isTake: false, ctx: ctx)
-        case .invocation(let ret, _, _):
+        case .invocation(let ret, _):
             try validatePointerType(ret, position: .other(context: "invocation return type"), isTake: false, ctx: ctx)
         case .threadHandle(let ret):
             try validatePointerType(ret, position: .other(context: "thread handle return type"), isTake: false, ctx: ctx)
@@ -1612,8 +1612,8 @@ extension LilaTypeChecker {
                 return .skip
             case .void, .reflectDescriptor, .localComposite, .associated, .selfType, .inferred:
                 return .stop("type '\(current.descriptionName)' does not satisfy 'Frozen'")
-            case .function(_, _, let effects, _):
-                return effects.isEmpty ? .skip : .stop("effectful function types do not satisfy 'Frozen'")
+            case .function(_, _, let effects):
+                return !effects.hasAmbientEffects ? .skip : .stop("effectful function types do not satisfy 'Frozen'")
             case .invocation:
                 return .stop("contains non-copyable 'Invocation' type")
             case .threadHandle:

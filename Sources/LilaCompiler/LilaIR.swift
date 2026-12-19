@@ -614,7 +614,6 @@ public struct IRFunction: Equatable, Sendable {
     public let returnType: LilaType
     public let returnIRType: IRType
     public let effects: LilaEffectSet
-    public let isPure: Bool
     public let annotations: LilaAnnotations
     public let captureCount: Int
     public let isSynchronizedMethod: Bool
@@ -624,6 +623,8 @@ public struct IRFunction: Equatable, Sendable {
     public var locals: [IRLocal]
     public var blocks: [IRBasicBlock]
 
+    public var isPure: Bool { effects.isPure }
+
     public init(
         id: IRFuncID,
         name: String,
@@ -631,8 +632,7 @@ public struct IRFunction: Equatable, Sendable {
         params: [IRParam],
         returnType: LilaType,
         returnIRType: IRType,
-        effects: LilaEffectSet = .none,
-        isPure: Bool = false,
+        effects: LilaEffectSet = .contained,
         annotations: LilaAnnotations = .empty,
         captureCount: Int = 0,
         isSynchronizedMethod: Bool = false,
@@ -649,7 +649,6 @@ public struct IRFunction: Equatable, Sendable {
         self.returnType = returnType
         self.returnIRType = returnIRType
         self.effects = effects
-        self.isPure = isPure
         self.annotations = annotations
         self.captureCount = captureCount
         self.isSynchronizedMethod = isSynchronizedMethod

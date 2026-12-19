@@ -25,7 +25,7 @@ public enum LilaStdlibNames {
     public static let assertPanic = "std.assert.panic"
 }
 
-/// Built-in compile-time side-effect categories in hierarchical order.
+/// Built-in compile-time ambient side-effect categories in hierarchical order.
 public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case outside = "Outside"
     case io = "IO"
@@ -35,6 +35,14 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
     case environment = "Environment"
     case time = "Time"
     case random = "Random"
+    case concurrency = "Concurrency"
+    case channels = "Channels"
+    case channelsSend = "Channels.Send"
+    case channelsRecv = "Channels.Recv"
+    case threads = "Threads"
+    case sync = "Sync"
+    case syncRead = "Sync.Read"
+    case syncWrite = "Sync.Write"
     case blocking = "Blocking"
     case globals = "Globals"
     case globalsRead = "Globals.Read"
@@ -65,6 +73,14 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
         case .environment: return "Environment"
         case .time: return "Time"
         case .random: return "Random"
+        case .concurrency: return "Concurrency"
+        case .channels: return "Channels"
+        case .channelsSend: return "ChannelsSend"
+        case .channelsRecv: return "ChannelsRecv"
+        case .threads: return "Threads"
+        case .sync: return "Sync"
+        case .syncRead: return "SyncRead"
+        case .syncWrite: return "SyncWrite"
         case .blocking: return "Blocking"
         case .globals: return "Globals"
         case .globalsRead: return "GlobalsRead"
@@ -82,6 +98,14 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
         case .environment: return .environment
         case .time: return .time
         case .random: return .random
+        case .concurrency: return .concurrency
+        case .channels: return .channels
+        case .channelsSend: return .channelsSend
+        case .channelsRecv: return .channelsRecv
+        case .threads: return .threads
+        case .sync: return .sync
+        case .syncRead: return .syncRead
+        case .syncWrite: return .syncWrite
         case .blocking: return .blocking
         case .globals: return .globals
         case .globalsRead: return .globalsRead
@@ -92,6 +116,14 @@ public enum LilaEffect: String, Equatable, Hashable, Sendable, CaseIterable {
 
 /// Bitmask set of permitted side-effect categories with hierarchical subset checks
 /// and canonical formatting.
+///
+/// Bit 0 (`localMutation`) is internal so that:
+/// - `Pure` is `0` (`[]`),
+/// - `Contained` is `{localMutation}` (`1 << 0`),
+/// - every ambient effect set includes `localMutation`,
+/// collapsing purity and effect subtyping into a single `actual.isSubset(of: allowed)` check.
+/// Domain masks (`io`, `outside`, `channels`, `sync`, `concurrency`, `blocking`, `globals`,
+/// `allAmbient`) exclude `localMutation` so forbidden-mask checks operate purely on ambient bits.
 public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
     public let rawValue: UInt16
 
@@ -99,32 +131,55 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         self.rawValue = rawValue
     }
 
-    public static let ioConsole    = LilaEffectSet(rawValue: 1 << 0)
-    public static let ioFileSystem = LilaEffectSet(rawValue: 1 << 1)
-    public static let ioNetwork    = LilaEffectSet(rawValue: 1 << 2)
-    public static let environment  = LilaEffectSet(rawValue: 1 << 3)
-    public static let time         = LilaEffectSet(rawValue: 1 << 4)
-    public static let random       = LilaEffectSet(rawValue: 1 << 5)
-    public static let globalsRead  = LilaEffectSet(rawValue: 1 << 6)
-    public static let globalsWrite = LilaEffectSet(rawValue: 1 << 7)
-    public static let blocking     = LilaEffectSet(rawValue: 1 << 8)
+    public static let localMutation = LilaEffectSet(rawValue: 1 << 0)
+    public static let ioConsole     = LilaEffectSet(rawValue: 1 << 1)
+    public static let ioFileSystem  = LilaEffectSet(rawValue: 1 << 2)
+    public static let ioNetwork     = LilaEffectSet(rawValue: 1 << 3)
+    public static let environment   = LilaEffectSet(rawValue: 1 << 4)
+    public static let time          = LilaEffectSet(rawValue: 1 << 5)
+    public static let random        = LilaEffectSet(rawValue: 1 << 6)
+    public static let channelsSend  = LilaEffectSet(rawValue: 1 << 7)
+    public static let channelsRecv  = LilaEffectSet(rawValue: 1 << 8)
+    public static let threads       = LilaEffectSet(rawValue: 1 << 9)
+    public static let syncRead      = LilaEffectSet(rawValue: 1 << 10)
+    public static let syncWrite     = LilaEffectSet(rawValue: 1 << 11)
+    public static let blocking      = LilaEffectSet(rawValue: 1 << 12)
+    public static let globalsRead   = LilaEffectSet(rawValue: 1 << 13)
+    public static let globalsWrite  = LilaEffectSet(rawValue: 1 << 14)
 
-    public static let none: LilaEffectSet    = []
-    public static let io: LilaEffectSet      = [.ioConsole, .ioFileSystem, .ioNetwork]
-    public static let outside: LilaEffectSet = [.io, .environment, .time, .random, .blocking]
-    public static let globals: LilaEffectSet = [.globalsRead, .globalsWrite]
-    public static let all: LilaEffectSet     = [.outside, .globals]
+    public static let pure: LilaEffectSet        = []
+    public static let contained: LilaEffectSet   = [.localMutation]
 
-    // Shared built-in forbidden-effect masks defining LILA's unified ceiling model.
+    public static let io: LilaEffectSet          = [.ioConsole, .ioFileSystem, .ioNetwork]
+    public static let outside: LilaEffectSet     = [.io, .environment, .time, .random]
+    public static let channels: LilaEffectSet    = [.channelsSend, .channelsRecv]
+    public static let sync: LilaEffectSet        = [.syncRead, .syncWrite]
+    public static let concurrency: LilaEffectSet = [.channels, .threads, .sync]
+    public static let globals: LilaEffectSet     = [.globalsRead, .globalsWrite]
+    public static let allAmbient: LilaEffectSet  = [.outside, .concurrency, .blocking, .globals]
+    public static let all: LilaEffectSet         = [.localMutation, .allAmbient]
+
+    // Shared built-in forbidden-effect masks and defaults defining LILA's unified ceiling model.
     public static let unannotatedForbidden: LilaEffectSet = .globals
-    public static let pureReadConditionForbidden: LilaEffectSet = .globalsWrite
+    public static let unannotatedDefault: LilaEffectSet = forbidding(.unannotatedForbidden)
+    public static let pureReadConditionForbidden: LilaEffectSet = [.globalsWrite, .sync]
     public static let sharedGlobalBorrowForbidden: LilaEffectSet = .globalsWrite
     public static let exclusiveGlobalBorrowForbidden: LilaEffectSet = .globals
-    public static let synchronizedObjectForbidden: LilaEffectSet = [.globals, .blocking]
+    public static let synchronizedObjectForbidden: LilaEffectSet = [.globals, .blocking, .threads, .sync]
+    public static let synchronizedObjectCeiling: LilaEffectSet = forbidding(.synchronizedObjectForbidden)
 
     public static func forbidding(_ forbidden: LilaEffectSet) -> LilaEffectSet {
-        all.subtracting(forbidden)
+        all.subtracting(forbidden.ambientOnly)
     }
+
+    public static func normalizedAmbient(_ mask: LilaEffectSet) -> LilaEffectSet {
+        mask.ambientOnly.isEmpty ? mask : mask.union(.localMutation)
+    }
+
+    public var isPure: Bool { self == .pure }
+    public var isContained: Bool { self == .contained }
+    public var ambientOnly: LilaEffectSet { subtracting(.localMutation) }
+    public var hasAmbientEffects: Bool { !ambientOnly.isEmpty }
 
     public func violatesForbiddenMask(_ forbidden: LilaEffectSet) -> Bool {
         !intersection(forbidden).isEmpty
@@ -139,14 +194,14 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         for eff in effects {
             mask.formUnion(eff.effectSet)
         }
-        self = mask
+        self = Self.normalizedAmbient(mask)
     }
 
     public func permits(_ required: LilaEffect) -> Bool {
         isSuperset(of: required.effectSet)
     }
 
-    public var permitsGlobalsWrite: Bool { violatesForbiddenMask(.pureReadConditionForbidden) }
+    public var permitsGlobalsWrite: Bool { violatesForbiddenMask(.sharedGlobalBorrowForbidden) }
     public var hasAnyGlobals: Bool { violatesForbiddenMask(.exclusiveGlobalBorrowForbidden) }
 
     public func isStrictSubset(of other: LilaEffectSet) -> Bool {
@@ -159,6 +214,14 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
             result.append(.outside)
         } else {
             result.append(contentsOf: canonicalOutsideEffects())
+        }
+        if isSuperset(of: .concurrency) {
+            result.append(.concurrency)
+        } else {
+            result.append(contentsOf: canonicalConcurrencyEffects())
+        }
+        if contains(.blocking) {
+            result.append(.blocking)
         }
         if isSuperset(of: .globals) {
             result.append(.globals)
@@ -182,12 +245,32 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
         if contains(.environment) { result.append(.environment) }
         if contains(.time) { result.append(.time) }
         if contains(.random) { result.append(.random) }
-        if contains(.blocking) { result.append(.blocking) }
+        return result
+    }
+
+    /// Canonical non-umbrella `Concurrency` members, collapsing `Channels` and `Sync`.
+    private func canonicalConcurrencyEffects() -> [LilaEffect] {
+        var result: [LilaEffect] = []
+        if isSuperset(of: .channels) {
+            result.append(.channels)
+        } else {
+            if contains(.channelsSend) { result.append(.channelsSend) }
+            if contains(.channelsRecv) { result.append(.channelsRecv) }
+        }
+        if contains(.threads) { result.append(.threads) }
+        if isSuperset(of: .sync) {
+            result.append(.sync)
+        } else {
+            if contains(.syncRead) { result.append(.syncRead) }
+            if contains(.syncWrite) { result.append(.syncWrite) }
+        }
         return result
     }
 
     public var canonicalString: String {
-        isEmpty ? "none" : canonicalEffects.map(\.displayName).joined(separator: ", ")
+        if isPure { return "Pure" }
+        if isContained { return "Contained" }
+        return canonicalEffects.map(\.displayName).joined(separator: ", ")
     }
 
     public var names: [String] {
@@ -196,9 +279,9 @@ public struct LilaEffectSet: OptionSet, Equatable, Hashable, Sendable {
 
     public var description: String { canonicalString }
 
-    public func reflectSideEffectVariantNames(isPure: Bool) -> [String] {
+    public var reflectSideEffectVariantNames: [String] {
         if isPure { return ["Pure"] }
-        if isEmpty { return ["NoneEffect"] }
+        if isContained { return ["Contained"] }
         return canonicalEffects.map(\.reflectVariantName)
     }
 }
@@ -231,31 +314,23 @@ public struct LilaLifetimeSource: Equatable, Hashable, Sendable {
     }
 }
 
-/// Explicit effect and purity contract on a behavioral typespec requirement.
+/// Explicit effect contract on a behavioral typespec requirement.
 /// An unannotated requirement has a `nil` constraint (effect-agnostic).
 public struct LilaEffectConstraint: Equatable, Hashable, Sendable {
     public let effects: LilaEffectSet
-    public let isPure: Bool
 
-    public init(effects: LilaEffectSet, isPure: Bool) {
-        self.effects = isPure ? .none : effects
-        self.isPure = isPure
+    public var isPure: Bool { effects.isPure }
+
+    public init(effects: LilaEffectSet) {
+        self.effects = effects
     }
 
     public func intersecting(_ other: LilaEffectConstraint) -> LilaEffectConstraint {
-        let pure = isPure || other.isPure
-        return LilaEffectConstraint(
-            effects: pure ? .none : effects.intersection(other.effects),
-            isPure: pure
-        )
+        LilaEffectConstraint(effects: effects.intersection(other.effects))
     }
 
     public func unioning(_ other: LilaEffectConstraint) -> LilaEffectConstraint {
-        let pure = isPure && other.isPure
-        return LilaEffectConstraint(
-            effects: pure ? .none : effects.union(other.effects),
-            isPure: pure
-        )
+        LilaEffectConstraint(effects: effects.union(other.effects))
     }
 }
 
@@ -264,7 +339,7 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     public let sideEffects: LilaEffectSet?
     public let rawSideEffectTokens: [LilaEffect]?
     public let forbiddenSideEffectTokens: [LilaEffect]?
-    public let isPure: Bool
+    public let duplicateTierTokens: [String]
     public let lifetime: [LilaLifetimeSource]?
     public let rawNames: [String]
 
@@ -274,7 +349,7 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
         sideEffects: LilaEffectSet? = nil,
         rawSideEffectTokens: [LilaEffect]? = nil,
         forbiddenSideEffectTokens: [LilaEffect]? = nil,
-        isPure: Bool = false,
+        duplicateTierTokens: [String] = [],
         lifetime: [LilaLifetimeSource]? = nil,
         rawNames: [String] = []
     ) {
@@ -293,16 +368,20 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
             self.rawSideEffectTokens = nil
             self.forbiddenSideEffectTokens = nil
         }
-        self.isPure = isPure
+        self.duplicateTierTokens = duplicateTierTokens
         self.lifetime = lifetime
         self.rawNames = rawNames
+    }
+
+    public var isPure: Bool {
+        sideEffects == .pure
     }
 
     public var isEmpty: Bool {
         sideEffects == nil
             && rawSideEffectTokens == nil
             && forbiddenSideEffectTokens == nil
-            && !isPure
+            && duplicateTierTokens.isEmpty
             && lifetime == nil
             && rawNames.isEmpty
     }
@@ -312,21 +391,24 @@ public struct LilaAnnotations: Equatable, Hashable, Sendable {
     }
 
     public var hasExplicitEffectAnnotation: Bool {
-        isPure || sideEffects != nil || rawSideEffectTokens != nil || forbiddenSideEffectTokens != nil
+        sideEffects != nil || rawSideEffectTokens != nil || forbiddenSideEffectTokens != nil
     }
 
     public var typespecEffectConstraint: LilaEffectConstraint? {
         guard hasExplicitEffectAnnotation else { return nil }
-        return LilaEffectConstraint(effects: effectiveEffects(default: .none), isPure: isPure)
+        return LilaEffectConstraint(effects: effectiveEffects(default: .contained))
     }
 
     public var declaredOutsideUmbrella: Bool {
         rawSideEffectTokens?.contains(.outside) == true
     }
 
-    public func effectiveEffects(default defaultSet: LilaEffectSet = .outside) -> LilaEffectSet {
-        if isPure { return .none }
-        return sideEffects ?? defaultSet
+    public var declaredConcurrencyUmbrella: Bool {
+        rawSideEffectTokens?.contains(.concurrency) == true
+    }
+
+    public func effectiveEffects(default defaultSet: LilaEffectSet = .unannotatedDefault) -> LilaEffectSet {
+        sideEffects ?? defaultSet
     }
 }
 
@@ -465,10 +547,10 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case buffer(LilaType)
     case pointer(LilaPointerKind, LilaType)
     case associated(base: LilaType, member: String)
-    /// First-class function type: `(P1, P2) -> R` with declared effect permissions and purity.
-    case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
-    /// Deferred invocation type: `[@pure | @sideEffects(...)] Invocation<R>`.
-    case invocation(returnType: LilaType, effects: LilaEffectSet, isPure: Bool)
+    /// First-class function type: `(P1, P2) -> R` with declared effect permissions.
+    case function(params: [LilaType], returnType: LilaType, effects: LilaEffectSet)
+    /// Deferred invocation type: `[@sideEffects(...)] Invocation<R>`.
+    case invocation(returnType: LilaType, effects: LilaEffectSet)
     /// Launched thread handle type: `LiThreadHandle<R>`.
     case threadHandle(returnType: LilaType)
     /// Compile-time (non-type) generic argument, e.g. the `16` in `Array<Int, 16>`
@@ -482,11 +564,11 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
     case inferred
 
     public static func function(params: [LilaType], returnType: LilaType) -> LilaType {
-        .function(params: params, returnType: returnType, effects: .outside, isPure: false)
+        .function(params: params, returnType: returnType, effects: .unannotatedDefault)
     }
 
     public static func invocation(returnType: LilaType) -> LilaType {
-        .invocation(returnType: returnType, effects: .outside, isPure: false)
+        .invocation(returnType: returnType, effects: .unannotatedDefault)
     }
 
     public func anyChild(_ predicate: (LilaType) throws -> Bool) rethrows -> Bool {
@@ -500,9 +582,9 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return try predicate(inner)
         case .generic(_, let args):
             return try args.contains(where: predicate)
-        case .function(let params, let returnType, _, _):
+        case .function(let params, let returnType, _):
             return try params.contains(where: predicate) || predicate(returnType)
-        case .invocation(let returnType, _, _), .threadHandle(let returnType):
+        case .invocation(let returnType, _), .threadHandle(let returnType):
             return try predicate(returnType)
         case .associated(let base, _):
             return try predicate(base)
@@ -520,10 +602,10 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             try body(inner)
         case .generic(_, let args):
             for arg in args { try body(arg) }
-        case .function(let params, let returnType, _, _):
+        case .function(let params, let returnType, _):
             for param in params { try body(param) }
             try body(returnType)
-        case .invocation(let returnType, _, _), .threadHandle(let returnType):
+        case .invocation(let returnType, _), .threadHandle(let returnType):
             try body(returnType)
         case .associated(let base, _):
             try body(base)
@@ -545,15 +627,14 @@ public indirect enum LilaType: Equatable, Hashable, Sendable {
             return .buffer(try transform(elem))
         case .generic(let name, let args):
             return .generic(name: name, args: try args.map(transform))
-        case .function(let params, let returnType, let effects, let isPure):
+        case .function(let params, let returnType, let effects):
             return .function(
                 params: try params.map(transform),
                 returnType: try transform(returnType),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
-        case .invocation(let returnType, let effects, let isPure):
-            return .invocation(returnType: try transform(returnType), effects: effects, isPure: isPure)
+        case .invocation(let returnType, let effects):
+            return .invocation(returnType: try transform(returnType), effects: effects)
         case .threadHandle(let returnType):
             return .threadHandle(returnType: try transform(returnType))
         case .associated(let base, let member):
@@ -641,12 +722,12 @@ extension LilaType {
             return "\(kind.modifierDescription) \(pointee.descriptionName)"
         case .associated(let base, let member):
             return "\(base.descriptionName).\(member)"
-        case .function(let params, let returnType, let effects, let isPure):
+        case .function(let params, let returnType, let effects):
             let sig = "(\(params.map(\.descriptionName).joined(separator: ", "))) -> \(returnType.descriptionName)"
-            return Self.formatEffectPrefix(isPure: isPure, effects: effects, base: sig)
-        case .invocation(let returnType, let effects, let isPure):
+            return Self.formatEffectPrefix(effects: effects, base: sig)
+        case .invocation(let returnType, let effects):
             let base = "Invocation<\(returnType.descriptionName)>"
-            return Self.formatEffectPrefix(isPure: isPure, effects: effects, base: base)
+            return Self.formatEffectPrefix(effects: effects, base: base)
         case .threadHandle(let returnType):
             return "LiThreadHandle<\(returnType.descriptionName)>"
         case .constant(let value):
@@ -665,11 +746,8 @@ extension LilaType {
         }
     }
 
-    private static func formatEffectPrefix(isPure: Bool, effects: LilaEffectSet, base: String) -> String {
-        if isPure {
-            return "@pure \(base)"
-        }
-        if effects == .outside {
+    private static func formatEffectPrefix(effects: LilaEffectSet, base: String) -> String {
+        if effects == .unannotatedDefault {
             return base
         }
         return "@sideEffects(\(effects.canonicalString)) \(base)"

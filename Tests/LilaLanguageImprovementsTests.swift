@@ -139,10 +139,10 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
-        fn runClosure(c: view @pure (Int) -> Int) -> Int = c(4)
+        fn runClosure(c: view @sideEffects(Pure) (Int) -> Int) -> Int = c(4)
 
         fn main() {
-            let f := @pure fn(x: Int) -> Int {
+            let f := @sideEffects(Pure) fn(x: Int) -> Int {
                 if x > 0 { return x } else { return 0 }
             }
             println(absVal(-7))
@@ -216,7 +216,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
         let missingInClosure = """
         fn main() {
-            let f := @pure fn(flag: Bool) -> Int {
+            let f := @sideEffects(Pure) fn(flag: Bool) -> Int {
                 if flag { return 1 }
             }
         }
@@ -264,7 +264,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
-        @pure
+        @sideEffects(Pure)
         fn comptimeScore(x: Int) -> Int {
             match Some(x) {
                 Some(0) => return 42
@@ -278,7 +278,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
 
         fn withWhereAndClosure(opt: Optional<Int>) -> Int {
-            let fnMatch := @pure fn(o: Optional<Int>) -> Int {
+            let fnMatch := @sideEffects(Pure) fn(o: Optional<Int>) -> Int {
                 match o {
                     Some(x) => return x + 1
                     None => return 0
@@ -417,13 +417,13 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         let source = """
         typespec Describable = object {
             type Tag
-            @sideEffects(none)
+            @sideEffects(Contained)
             fn tag() -> Tag
-            @sideEffects(none)
+            @sideEffects(Contained)
             fn describe() -> String
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         union Expr<T> implements Describable =
             | Lit(v: T)
             | Pair(a: T, b: T) {
@@ -505,10 +505,10 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             println(optNone.isNone())
             println(optSome.unwrapOr(0))
             println(optNone.unwrapOr(7))
-            println(optNone.unwrapOrElse(@pure fn() -> Int = 99))
+            println(optNone.unwrapOrElse(@sideEffects(Pure) fn() -> Int = 99))
             println(optSome.expect("present"))
             println(optNone.orElse(Some(12)).unwrapOr(0))
-            println(optSome.filter(@pure fn(x: Int) -> Bool = x > 30).isNone())
+            println(optSome.filter(@sideEffects(Pure) fn(x: Int) -> Bool = x > 30).isNone())
 
             let rOk: Result<Int, String> := Ok(88)
             let rErr: Result<Int, String> := Err("oops")
@@ -516,7 +516,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             println(rErr.isErr())
             println(rOk.unwrapOr(0))
             println(rErr.unwrapOr(5))
-            println(rErr.unwrapOrElse(@pure fn(e: String) -> Int = 44))
+            println(rErr.unwrapOrElse(@sideEffects(Pure) fn(e: String) -> Int = 44))
             println(rOk.expect("ok"))
             println(rOk.ok().unwrapOr(0))
             println(rErr.err().unwrapOr("none"))
@@ -572,7 +572,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         }
 
         /// Generic identity.
-        @pure
+        @sideEffects(Pure)
         public fn id<T>(x: T) -> T = x
 
         /// Makes a pair.
@@ -582,7 +582,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         public fn addNum<T: Number>(a: T, b: T) -> T = a + b
 
         /// Applies compile-time function twice.
-        public fn applyTwice<T, comptime f: @pure (T) -> T>(x: T) -> T = f(f(x))
+        public fn applyTwice<T, comptime f: @sideEffects(Pure) (T) -> T>(x: T) -> T = f(f(x))
 
         /// Public generic alias.
         public alias pubId<T> = id<T>
@@ -597,15 +597,15 @@ final class LilaLanguageImprovementsTests: XCTestCase {
         alias chainedIntId = myId<Int>
         alias myNum<T> = util.addNum<T>
 
-        @pure
+        @sideEffects(Pure)
         fn inc<T: Integer>(x: T) -> T = x + 1
         alias incInt = inc<Int>
         alias applyInc<T> = util.applyTwice<T, incInt>
 
-        @pure
+        @sideEffects(Pure)
         fn doubleInt(x: Int) -> Int = x * 2
 
-        @pure
+        @sideEffects(Pure)
         fn runTask(x: Int) -> Int = x + 5
 
         alias taskAlias<T> = util.id<T>
@@ -630,7 +630,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
             // First-class function values
             let fnRef1 := intId
-            let fnRef2: @pure (Int) -> Int := myId
+            let fnRef2: @sideEffects(Pure) (Int) -> Int := myId
             println(fnRef1(100))
             println(fnRef2(101))
 
@@ -764,7 +764,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
 
     func testPrintAndPrintlnEffectAndPrintableRestrictions() async throws {
         let pureCallsPrintln = """
-        @pure
+        @sideEffects(Pure)
         fn bad() {
             println("no io")
         }
@@ -890,7 +890,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             }
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn makeDropOpt(id: Int) -> Optional<single mut ptr DropItem> {
             return Some(DropItem(id: id))
         }
@@ -917,7 +917,7 @@ final class LilaLanguageImprovementsTests: XCTestCase {
             match res {
                 Ok(opt) => match opt {
                     Some(v) => if v > 0 {
-                        return dbl(v) where @pure fn dbl(n: Int) -> Int = n * 2
+                        return dbl(v) where @sideEffects(Pure) fn dbl(n: Int) -> Int = n * 2
                     } else {
                         return 0
                     }

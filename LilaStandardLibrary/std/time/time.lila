@@ -1,99 +1,99 @@
 module std.time
 
-@pure
+@sideEffects(Pure)
 public object Duration implements Comparable, Equatable {
     private let nanos: Int64
 
-    @pure
+    @sideEffects(Pure)
     public fn init(nanoseconds: Int64) {
         self.nanos := nanoseconds
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn asNanoseconds() -> Int64 {
         return self.nanos
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn asMilliseconds() -> Int64 {
         return self.nanos div 1000000
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn asSeconds() -> Float {
         return Float64(self.nanos) / 1000000000.0
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn compare(other: Duration) -> Int {
         if self.nanos < other.nanos { return -1 }
         if self.nanos > other.nanos { return 1 }
         return 0
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator +(a: Self, b: Self) -> Self {
         return Duration(a.nanos + b.nanos)
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator -(a: Self, b: Self) -> Self {
         return Duration(a.nanos - b.nanos)
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator ==(a: Self, b: Self) -> Bool {
         return a.nanos == b.nanos
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator !=(a: Self, b: Self) -> Bool {
         return a.nanos != b.nanos
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn durationFromNanoseconds(ns: Int64) -> Duration {
     return Duration(ns)
 }
 
-@pure
+@sideEffects(Pure)
 public fn durationFromMilliseconds(ms: Int64) -> Duration {
     return Duration(ms * 1000000)
 }
 
-@pure
+@sideEffects(Pure)
 public fn durationFromSeconds(s: Float) -> Duration {
     return Duration(Int64(s * 1000000000.0))
 }
 
-@pure
+@sideEffects(Pure)
 public object Instant implements Comparable, Equatable {
     private let monoNanos: Int64
 
-    @pure
+    @sideEffects(Pure)
     public fn init(monotonicNanoseconds: Int64) {
         self.monoNanos := monotonicNanoseconds
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn elapsedSince(earlier: Instant) -> Duration {
         return Duration(self.monoNanos - earlier.monoNanos)
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn compare(other: Instant) -> Int {
         if self.monoNanos < other.monoNanos { return -1 }
         if self.monoNanos > other.monoNanos { return 1 }
         return 0
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator ==(a: Self, b: Self) -> Bool {
         return a.monoNanos == b.monoNanos
     }
 
-    @pure
+    @sideEffects(Pure)
     public operator !=(a: Self, b: Self) -> Bool {
         return a.monoNanos != b.monoNanos
     }

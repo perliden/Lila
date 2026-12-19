@@ -131,7 +131,7 @@ public struct ReflectFunctionMeta: Equatable, Sendable {
         params: [LilaParam],
         returnType: LilaType,
         annotations: LilaAnnotations = .empty,
-        effectiveEffects: LilaEffectSet = .none
+        effectiveEffects: LilaEffectSet = .pure
     ) {
         self.canonicalName = canonicalName
         self.params = params

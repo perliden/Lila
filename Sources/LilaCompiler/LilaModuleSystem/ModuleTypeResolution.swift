@@ -60,19 +60,17 @@ extension ModuleResolutionContext {
                 assocNames: assocNames
             )
 
-        case .function(let params, let ret, let effects, let isPure):
+        case .function(let params, let ret, let effects):
             return .function(
                 params: try params.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
                 returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
 
-        case .invocation(let ret, let effects, let isPure):
+        case .invocation(let ret, let effects):
             return .invocation(
                 returnType: try resolveType(ret, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
-                effects: effects,
-                isPure: isPure
+                effects: effects
             )
 
         case .threadHandle(let ret):

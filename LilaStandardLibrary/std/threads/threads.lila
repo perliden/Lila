@@ -109,7 +109,7 @@ fileprivate comptime fn checkTypeTransferable(t: ReflectType, behindSinglePtr: B
 fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String {
     match eff {
         ReflectSideEffect.Pure => { return "Pure" }
-        ReflectSideEffect.NoneEffect => { return "none" }
+        ReflectSideEffect.Contained => { return "Contained" }
         ReflectSideEffect.Outside => { return "Outside" }
         ReflectSideEffect.IO => { return "IO" }
         ReflectSideEffect.IOConsole => { return "IO.Console" }
@@ -118,6 +118,14 @@ fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String 
         ReflectSideEffect.Environment => { return "Environment" }
         ReflectSideEffect.Time => { return "Time" }
         ReflectSideEffect.Random => { return "Random" }
+        ReflectSideEffect.Concurrency => { return "Concurrency" }
+        ReflectSideEffect.Channels => { return "Channels" }
+        ReflectSideEffect.ChannelsSend => { return "Channels.Send" }
+        ReflectSideEffect.ChannelsRecv => { return "Channels.Recv" }
+        ReflectSideEffect.Threads => { return "Threads" }
+        ReflectSideEffect.Sync => { return "Sync" }
+        ReflectSideEffect.SyncRead => { return "Sync.Read" }
+        ReflectSideEffect.SyncWrite => { return "Sync.Write" }
         ReflectSideEffect.Blocking => { return "Blocking" }
         ReflectSideEffect.Globals => { return "Globals" }
         ReflectSideEffect.GlobalsRead => { return "Globals.Read" }
@@ -125,7 +133,7 @@ fileprivate comptime fn reflectSideEffectName(eff: ReflectSideEffect) -> String 
     }
 }
 
-@sideEffects(none)
+@sideEffects(Threads)
 public fn launch<R>(
     take comptime function: single const ptr @forbidSideEffects(Globals) Invocation<R>
 ) -> single const ptr LiThreadHandle<R> {
@@ -150,7 +158,7 @@ public fn launch<R>(
     return __spawnUnchecked(take function)
 }
 
-@sideEffects(Blocking)
+@sideEffects(Threads, Blocking)
 public fn join<R>(take handle: single const ptr LiThreadHandle<R>) -> R {
     return __joinThread(take handle)
 }

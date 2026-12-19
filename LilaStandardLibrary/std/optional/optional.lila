@@ -1,6 +1,6 @@
 module std.optional
 
-@pure
+@sideEffects(Pure)
 public fn isSome<local? T>(opt: view Optional<T>) -> Bool {
     match opt {
         Some(_) => { return true }
@@ -8,12 +8,12 @@ public fn isSome<local? T>(opt: view Optional<T>) -> Bool {
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn isNone<local? T>(opt: view Optional<T>) -> Bool {
     return not isSome<T>(opt)
 }
 
-@pure
+@sideEffects(Pure)
 public fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
     match opt {
         Some(v) => { return v }
@@ -21,15 +21,15 @@ public fn unwrapOr<T>(opt: Optional<T>, fallback: T) -> T {
     }
 }
 
-@pure
-public fn unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @pure () -> T) -> T {
+@sideEffects(Pure)
+public fn unwrapOrElse<T>(opt: Optional<T>, fallbackFn: @sideEffects(Pure) () -> T) -> T {
     match opt {
         Some(v) => { return v }
         None => { return fallbackFn() }
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn expect<T>(opt: Optional<T>, message: String) -> T {
     match opt {
         Some(v) => { return v }
@@ -37,24 +37,24 @@ public fn expect<T>(opt: Optional<T>, message: String) -> T {
     }
 }
 
-@pure
-public fn map<T, U>(opt: Optional<T>, f: @pure (T) -> U) -> Optional<U> {
+@sideEffects(Pure)
+public fn map<T, U>(opt: Optional<T>, f: @sideEffects(Pure) (T) -> U) -> Optional<U> {
     match opt {
         Some(v) => { return Some(f(v)) }
         None => { return None }
     }
 }
 
-@pure
-public fn andThen<T, U>(opt: Optional<T>, f: @pure (T) -> Optional<U>) -> Optional<U> {
+@sideEffects(Pure)
+public fn andThen<T, U>(opt: Optional<T>, f: @sideEffects(Pure) (T) -> Optional<U>) -> Optional<U> {
     match opt {
         Some(v) => { return f(v) }
         None => { return None }
     }
 }
 
-@pure
-public fn filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> {
+@sideEffects(Pure)
+public fn filter<T>(opt: Optional<T>, pred: @sideEffects(Pure) (T) -> Bool) -> Optional<T> {
     match opt {
         Some(v) => {
             let matched := pred(v)
@@ -67,7 +67,7 @@ public fn filter<T>(opt: Optional<T>, pred: @pure (T) -> Bool) -> Optional<T> {
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
     match opt {
         Some(v) => { return Some(v) }
@@ -75,7 +75,7 @@ public fn orElse<T>(opt: Optional<T>, alt: Optional<T>) -> Optional<T> {
     }
 }
 
-@pure
+@sideEffects(Pure)
 public fn okOr<T, E>(opt: Optional<T>, err: E) -> Result<T, E> {
     match opt {
         Some(v) => { return Ok(v) }

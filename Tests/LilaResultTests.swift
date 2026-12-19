@@ -493,18 +493,18 @@ final class LilaResultTests: XCTestCase {
         }
     }
 
-    // MARK: - 7. @pure, @sideEffects, & comptime fn
+    // MARK: - 7. @sideEffects(Pure), @sideEffects, & comptime fn
 
     func testPuritySideEffectsAndComptimeFuncWithTry() async throws {
         let validSource = """
-        @pure fn pureHalf(n: Int) -> Result<Int, String> {
+        @sideEffects(Pure) fn pureHalf(n: Int) -> Result<Int, String> {
             if n < 0 {
                 return Err("neg")
             }
             return Ok(n div 2)
         }
 
-        @pure fn pureDoubleHalf(n: Int) -> Result<Int, String> {
+        @sideEffects(Pure) fn pureDoubleHalf(n: Int) -> Result<Int, String> {
             let h := try pureHalf(n)
             return Ok(h * 2)
         }
@@ -562,7 +562,7 @@ final class LilaResultTests: XCTestCase {
             return Ok(1)
         }
 
-        @pure
+        @sideEffects(Pure)
         fn badPure() -> Result<Int, String> {
             let x := try noisy()
             return Ok(x)
@@ -587,7 +587,7 @@ final class LilaResultTests: XCTestCase {
             }
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn id_str(n: Int) -> String {
             if n == 1 { return "1" }
             if n == 2 { return "2" }
@@ -595,12 +595,12 @@ final class LilaResultTests: XCTestCase {
             return "other"
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn fail() -> Result<Int, String> {
             return Err("abort")
         }
 
-        @sideEffects(none)
+        @sideEffects(Contained)
         fn takeGuardAndFail(g: Guard, n: Int) -> Int {
             return n
         }

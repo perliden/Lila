@@ -2,22 +2,22 @@ module std.string
 
 open std.collections { Array, arrayWithCapacity }
 
-@pure
+@sideEffects(Pure)
 public fn length(s: String) -> Int {
     return __strLen(s)
 }
 
-@pure
+@sideEffects(Pure)
 public fn byteLength(s: String) -> Int {
     return __strByteLen(s)
 }
 
-@pure
+@sideEffects(Pure)
 public fn isEmpty(s: String) -> Bool {
     return __strByteLen(s) == 0
 }
 
-@pure
+@sideEffects(Pure)
 public fn charAt(s: String, index: Int) -> Optional<String> {
     let len := __strLen(s)
     if index < 0 or index >= len {
@@ -26,7 +26,7 @@ public fn charAt(s: String, index: Int) -> Optional<String> {
     return Some(__strCharAt(s, index))
 }
 
-@pure
+@sideEffects(Pure)
 public fn slice(s: String, start: Int, end: Int) -> Optional<String> {
     let len := __strLen(s)
     if start < 0 or end < start or end > len {
@@ -35,7 +35,7 @@ public fn slice(s: String, start: Int, end: Int) -> Optional<String> {
     return Some(__strSlice(s, start, end))
 }
 
-@pure
+@sideEffects(Pure)
 public fn indexOf(s: String, needle: String) -> Optional<Int> {
     let idx := __strIndexOf(s, needle, 0)
     if idx < 0 {
@@ -44,7 +44,7 @@ public fn indexOf(s: String, needle: String) -> Optional<Int> {
     return Some(idx)
 }
 
-@pure
+@sideEffects(Pure)
 public fn lastIndexOf(s: String, needle: String) -> Optional<Int> {
     let idx := __strLastIndexOf(s, needle)
     if idx < 0 {
@@ -53,12 +53,12 @@ public fn lastIndexOf(s: String, needle: String) -> Optional<Int> {
     return Some(idx)
 }
 
-@pure
+@sideEffects(Pure)
 public fn contains(s: String, needle: String) -> Bool {
     return __strIndexOf(s, needle, 0) >= 0
 }
 
-@pure
+@sideEffects(Pure)
 public fn startsWith(s: String, prefix: String) -> Bool {
     let sLen := __strLen(s)
     let pLen := __strLen(prefix)
@@ -71,7 +71,7 @@ public fn startsWith(s: String, prefix: String) -> Bool {
     return __strSlice(s, 0, pLen) == prefix
 }
 
-@pure
+@sideEffects(Pure)
 public fn endsWith(s: String, suffix: String) -> Bool {
     let sLen := __strLen(s)
     let sufLen := __strLen(suffix)
@@ -84,32 +84,32 @@ public fn endsWith(s: String, suffix: String) -> Bool {
     return __strSlice(s, sLen - sufLen, sLen) == suffix
 }
 
-@pure
+@sideEffects(Pure)
 public fn trim(s: String) -> String {
     return __strTrim(s)
 }
 
-@pure
+@sideEffects(Pure)
 public fn trimStart(s: String) -> String {
     return __strTrimStart(s)
 }
 
-@pure
+@sideEffects(Pure)
 public fn trimEnd(s: String) -> String {
     return __strTrimEnd(s)
 }
 
-@pure
+@sideEffects(Pure)
 public fn toLower(s: String) -> String {
     return __strToLower(s)
 }
 
-@pure
+@sideEffects(Pure)
 public fn toUpper(s: String) -> String {
     return __strToUpper(s)
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn replace(s: String, from: String, to: String) -> String {
     let fromLen := __strLen(from)
     if fromLen == 0 {
@@ -135,7 +135,7 @@ public fn replace(s: String, from: String, to: String) -> String {
     return sb.toString()
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn repeat(s: String, count: Int) -> String {
     if count < 0 {
         __trap("std.string.repeat count cannot be negative")
@@ -152,7 +152,7 @@ public fn repeat(s: String, count: Int) -> String {
     return sb.toString()
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn chars(s: String) -> Array<String> {
     let n := __strLen(s)
     var out := arrayWithCapacity<String>(n)
@@ -164,7 +164,7 @@ public fn chars(s: String) -> Array<String> {
     return out
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn split(s: String, sep: String) -> Array<String> {
     let sepLen := __strLen(sep)
     if sepLen == 0 {
@@ -185,7 +185,7 @@ public fn split(s: String, sep: String) -> Array<String> {
     return out
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn lines(s: String) -> Array<String> {
     if __strByteLen(s) == 0 {
         return Array<String>()
@@ -208,7 +208,7 @@ public fn lines(s: String) -> Array<String> {
     return out
 }
 
-@sideEffects(none)
+@sideEffects(Contained)
 public fn join(parts: Array<String>, sep: String) -> String {
     let n := parts.count()
     if n == 0 {
@@ -226,31 +226,31 @@ public fn join(parts: Array<String>, sep: String) -> String {
     return sb.toString()
 }
 
-@pure
+@sideEffects(Pure)
 public local object StringSlice {
     isolated let base: view String
     isolated let byteOffset: Int
     isolated let byteLength: Int
 
-    @pure
+    @sideEffects(Pure)
     public fn init(base: view String, byteOffset: Int, byteLength: Int) {
         self.base := base
         self.byteOffset := byteOffset
         self.byteLength := byteLength
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn byteCount() -> Int {
         return self.byteLength
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn isEmpty() -> Bool {
         return self.byteLength == 0
     }
 
     @lifetime(copy self)
-    @pure
+    @sideEffects(Pure)
     public fn subslice(startByte: Int, endByte: Int) -> local StringSlice {
         if startByte < 0 or endByte < startByte or endByte > self.byteLength {
             __trap("StringSlice subslice range out of bounds")
@@ -261,27 +261,27 @@ public local object StringSlice {
         return StringSlice(self.base, absStart, endByte - startByte)
     }
 
-    @pure
+    @sideEffects(Pure)
     public fn toString() -> String {
         return __strByteSlice(self.base, self.byteOffset, self.byteOffset + self.byteLength)
     }
 }
 
 @lifetime(s)
-@pure
+@sideEffects(Pure)
 public fn asSlice(s: view String) -> local StringSlice {
     return StringSlice(s, 0, __strByteLen(s))
 }
 
 @lifetime(s)
-@pure
+@sideEffects(Pure)
 public fn sliceBytes(s: view String, start: Int, end: Int) -> local StringSlice {
     __strValidateUtf8Range(s, start, end)
     return StringSlice(s, start, end - start)
 }
 
 @lifetime(immortal)
-@pure
+@sideEffects(Pure)
 public fn emptyStringSlice() -> local StringSlice {
     return asSlice("")
 }

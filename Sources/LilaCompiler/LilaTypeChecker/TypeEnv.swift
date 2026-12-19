@@ -53,8 +53,9 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
     public let returnType: LilaType
     public let annotations: LilaAnnotations
     public let effectiveEffects: LilaEffectSet
-    public let isPure: Bool
     public let containsLocalAccess: Bool
+
+    public var isPure: Bool { effectiveEffects.isPure }
 
     public init(
         targetCanonicalName: String,
@@ -63,7 +64,6 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
         returnType: LilaType,
         annotations: LilaAnnotations,
         effectiveEffects: LilaEffectSet,
-        isPure: Bool,
         containsLocalAccess: Bool
     ) {
         self.targetCanonicalName = targetCanonicalName
@@ -72,7 +72,6 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
         self.returnType = returnType
         self.annotations = annotations
         self.effectiveEffects = effectiveEffects
-        self.isPure = isPure
         self.containsLocalAccess = containsLocalAccess
     }
 
@@ -80,10 +79,14 @@ public struct InvocationDescriptor: Equatable, Hashable, Sendable {
         let argStr = args.map {
             "\($0.name):\(LilaTypeChecker.mangleType($0.type)):\($0.access):\($0.isMutable):\($0.isTransferred)"
         }.joined(separator: ",")
-        let effStr =
-            isPure
-            ? "@pure"
-            : (effectiveEffects == .none ? "" : "@\(effectiveEffects.names.joined(separator: "+"))")
+        let effStr: String
+        if effectiveEffects.isPure {
+            effStr = "@Pure"
+        } else if effectiveEffects.isContained {
+            effStr = "@Contained"
+        } else {
+            effStr = "@\(effectiveEffects.names.joined(separator: "+"))"
+        }
         return
             "\(targetCanonicalName)(\(argStr))->\(LilaTypeChecker.mangleType(returnType))\(effStr)"
     }
@@ -357,40 +360,6 @@ public struct CheckedObjectDef: Equatable, Sendable {
     }
 }
 
-public struct SyncCallGraphTracker: Equatable, Sendable {
-    public var syncContextNodes: Set<String> = []
-    public var directViolations: [String: String] = [:]
-    public var edges: [String: Set<String>] = [:]
-    public var displayNames: [String: String] = [:]
-
-    public init() {}
-
-    public mutating func registerSyncContextNode(_ key: String, displayName: String) {
-        syncContextNodes.insert(key)
-        if displayNames[key] == nil {
-            displayNames[key] = displayName
-        }
-    }
-
-    public mutating func setDisplayName(_ displayName: String, for key: String) {
-        if displayNames[key] == nil {
-            displayNames[key] = displayName
-        }
-    }
-
-    public mutating func recordDirectViolation(from callerKey: String?, reason: String) {
-        guard let callerKey else { return }
-        if directViolations[callerKey] == nil {
-            directViolations[callerKey] = reason
-        }
-    }
-
-    public mutating func recordEdge(from callerKey: String?, to calleeKey: String) {
-        guard let callerKey else { return }
-        edges[callerKey, default: []].insert(calleeKey)
-    }
-}
-
 public struct CheckedNewtypeDef: Equatable, Sendable {
     public let name: String
     public let immediateUnderlying: LilaType
@@ -627,20 +596,17 @@ public struct LilaTypeEnv: Equatable, Sendable {
     public var specializedInvocationParams: [String: [String: InvocationDescriptor]] = [:]
     /// Specialized caller allowed side effects keyed by specialized function canonical name.
     public var specializedCallerEffects: [String: LilaEffectSet] = [:]
-    /// Specialized caller purity flag keyed by specialized function canonical name.
-    public var specializedCallerIsPure: [String: Bool] = [:]
     /// Static invocation descriptors referenced directly in `reflect.*` calls inside `comptime` blocks.
     public var comptimeInvocationLiterals: [String: InvocationDescriptor] = [:]
     public var moduleTree: LilaModuleTree? = nil
     public var symbolIndex: ProgramSymbolIndex? = nil
     public var stdlibCanonicalNames: Set<String> = []
     public var cachedComptimeDecls: [LilaStmt] = []
-    public var syncCallGraph = SyncCallGraphTracker()
     public var objectWhereScopes: [String: LilaTypeScope] = [:]
 
     public init() {
         var rootScope = LilaTypeScope()
-        let pureAnn = LilaAnnotations(sideEffects: nil, isPure: true)
+        let pureAnn = LilaAnnotations(sideEffects: .pure)
         rootScope.unions["Result"] = Self.makeBuiltInResultUnion(annotations: pureAnn)
         rootScope.unions["Optional"] = Self.makeBuiltInOptionalUnion(annotations: pureAnn)
         rootScope.unions["ReflectPointerAccess"] = Self.makeBuiltInReflectPointerAccessUnion(
@@ -655,7 +621,7 @@ public struct LilaTypeEnv: Equatable, Sendable {
         let localPureEToT = LilaType.pointer(
             .local(isMutable: false),
             .function(
-                params: [.custom("E")], returnType: .custom("T"), effects: .none, isPure: true)
+                params: [.custom("E")], returnType: .custom("T"), effects: .pure)
         )
         let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
         let optEType = LilaType.generic(name: "Optional", args: [.custom("E")])
@@ -843,11 +809,11 @@ public struct LilaTypeEnv: Equatable, Sendable {
     private static func makeBuiltInOptionalUnion(annotations: LilaAnnotations) -> CheckedUnionDef {
         let localPureVoidToT = LilaType.pointer(
             .local(isMutable: false),
-            .function(params: [], returnType: .custom("T"), effects: .none, isPure: true)
+            .function(params: [], returnType: .custom("T"), effects: .pure)
         )
         let localPureTToBool = LilaType.pointer(
             .local(isMutable: false),
-            .function(params: [.custom("T")], returnType: .bool, effects: .none, isPure: true)
+            .function(params: [.custom("T")], returnType: .bool, effects: .pure)
         )
         let optTType = LilaType.generic(name: "Optional", args: [.custom("T")])
 

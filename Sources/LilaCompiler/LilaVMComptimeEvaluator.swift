@@ -14,13 +14,11 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         let returnType: LilaType
         let annotations: LilaAnnotations
         let effectiveEffects: LilaEffectSet
-        let isPure: Bool
     }
 
     private struct ReflectEffectsInfo {
         let annotations: LilaAnnotations
         let effects: LilaEffectSet
-        let isPure: Bool
     }
 
     private static let reflectSideEffectUnionName = BuiltinReflectUnionKind.sideEffect.name
@@ -28,8 +26,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
 
     public let reflectMetadata: ReflectMetadataTable
     private let callerContextLock = NSLock()
-    private var storedCallerEffects: LilaEffectSet = .none
-    private var storedCallerIsPure: Bool = false
+    private var storedCallerEffects: LilaEffectSet = .contained
 
     var currentCallerEffects: LilaEffectSet {
         get {
@@ -41,19 +38,6 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             callerContextLock.lock()
             defer { callerContextLock.unlock() }
             storedCallerEffects = newValue
-        }
-    }
-
-    var currentCallerIsPure: Bool {
-        get {
-            callerContextLock.lock()
-            defer { callerContextLock.unlock() }
-            return storedCallerIsPure
-        }
-        set {
-            callerContextLock.lock()
-            defer { callerContextLock.unlock() }
-            storedCallerIsPure = newValue
         }
     }
 
@@ -131,9 +115,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             return true
         case .buffer(let elem), .pointer(_, let elem), .localComposite(let elem):
             return isConcreteReflectType(elem)
-        case .function(let params, let returnType, _, _):
+        case .function(let params, let returnType, _):
             return params.allSatisfy { isConcreteReflectType($0) } && isConcreteReflectType(returnType)
-        case .invocation(let returnType, _, _), .threadHandle(let returnType):
+        case .invocation(let returnType, _), .threadHandle(let returnType):
             return isConcreteReflectType(returnType)
         }
     }
@@ -173,16 +157,14 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                     params: sig.params.map { makeParamInfo(name: $0.name, type: $0.type, isTake: $0.isTake) },
                     returnType: sig.returnType,
                     annotations: sig.annotations,
-                    effectiveEffects: sig.effectiveEffects,
-                    isPure: sig.annotations.isPure
+                    effectiveEffects: sig.effectiveEffects
                 )
             }
             return ReflectCallableInfo(
                 params: fn.params.map { makeParamInfo(name: $0.name, type: $0.lilaType, isTake: $0.isTake) },
                 returnType: fn.returnType,
                 annotations: fn.annotations,
-                effectiveEffects: fn.effects,
-                isPure: fn.annotations.isPure
+                effectiveEffects: fn.effects
             )
         case .invocationInfo(let desc):
             let items = desc.args.map {
@@ -199,8 +181,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 params: items,
                 returnType: desc.returnType,
                 annotations: desc.annotations,
-                effectiveEffects: desc.effectiveEffects,
-                isPure: desc.isPure
+                effectiveEffects: desc.effectiveEffects
             )
         case .int8, .int16, .int32, .int64,
              .uint8, .uint16, .uint32, .uint64,
@@ -232,13 +213,13 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         makeArrayVMValue(items.map { .string($0) }, elemType: .string, module: module)
     }
 
-    private func makeReflectSideEffectArray(_ eff: LilaEffectSet, isPure: Bool, module: BytecodeModule) throws -> VMValue {
+    private func makeReflectSideEffectArray(_ eff: LilaEffectSet, module: BytecodeModule) throws -> VMValue {
         let unionName = Self.reflectSideEffectUnionName
         guard let rseID = module.unionIDByName[unionName] else {
             throw LilaCompileError.comptimeError("internal error: missing \(unionName) union in IR module")
         }
         let rseLayout = module.unions[rseID]
-        let variantNames = eff.reflectSideEffectVariantNames(isPure: isPure)
+        let variantNames = eff.reflectSideEffectVariantNames
         var values: [VMValue] = []
         values.reserveCapacity(variantNames.count)
         for vName in variantNames {
@@ -337,37 +318,33 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         return makeArrayVMValue(items.map { .reflectVariantInfo($0) }, elemType: .reflectDescriptor(.variantInfo), module: module)
     }
 
-    private func makeEffectAnnotations(effects: LilaEffectSet, isPure: Bool) -> LilaAnnotations {
+    private func makeEffectAnnotations(effects: LilaEffectSet) -> LilaAnnotations {
         var names: [String] = []
-        if isPure { names.append("pure") }
-        if !isPure && effects != .outside { names.append("sideEffects") }
-        return LilaAnnotations(sideEffects: effects, isPure: isPure, rawNames: names)
+        if effects != .unannotatedDefault { names.append("sideEffects") }
+        return LilaAnnotations(sideEffects: effects, rawNames: names)
     }
 
     private func effectsInfo(for type: LilaType) -> ReflectEffectsInfo {
-        if case .function(_, _, let effects, let isPure) = type {
+        if case .function(_, _, let effects) = type {
             return ReflectEffectsInfo(
-                annotations: makeEffectAnnotations(effects: effects, isPure: isPure),
-                effects: effects,
-                isPure: isPure
+                annotations: makeEffectAnnotations(effects: effects),
+                effects: effects
             )
         }
-        if case .invocation(_, let effects, let isPure) = type {
+        if case .invocation(_, let effects) = type {
             return ReflectEffectsInfo(
-                annotations: makeEffectAnnotations(effects: effects, isPure: isPure),
-                effects: effects,
-                isPure: isPure
+                annotations: makeEffectAnnotations(effects: effects),
+                effects: effects
             )
         }
         if let obj = lookupObjectMeta(type) {
-            let objDefault: LilaEffectSet = obj.isSynchronized ? .none : .outside
+            let objDefault: LilaEffectSet = obj.isSynchronized ? .contained : .unannotatedDefault
             return ReflectEffectsInfo(
                 annotations: obj.annotations,
-                effects: obj.annotations.effectiveEffects(default: objDefault),
-                isPure: obj.annotations.isPure
+                effects: obj.annotations.effectiveEffects(default: objDefault)
             )
         }
-        return ReflectEffectsInfo(annotations: .empty, effects: .outside, isPure: false)
+        return ReflectEffectsInfo(annotations: .empty, effects: .unannotatedDefault)
     }
 
     private func evaluateAnnotationQuery(
@@ -378,14 +355,12 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
     ) throws -> VMValue {
         let ann: LilaAnnotations
         let eff: LilaEffectSet
-        let pure: Bool
         var extraArg: VMValue? = (method == "hasAnnotation" || method == "hasSideEffect") ? args.last : nil
 
         if let t = targetType {
             let info = effectsInfo(for: t)
             ann = info.annotations
             eff = info.effects
-            pure = info.isPure
             extraArg = args.first
         } else {
             guard let first = args.first else {
@@ -395,12 +370,10 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 let info = effectsInfo(for: t)
                 ann = info.annotations
                 eff = info.effects
-                pure = info.isPure
             } else {
                 let meta = try resolveCallableOrInvocationMetadata(first, module: module)
                 ann = meta.annotations
                 eff = meta.effectiveEffects
-                pure = meta.isPure
             }
             if args.count > 1 { extraArg = args[1] }
         }
@@ -409,9 +382,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         case "annotations":
             return makeStringArray(ann.rawNames, module: module)
         case "sideEffects":
-            return try makeReflectSideEffectArray(eff, isPure: pure, module: module)
+            return try makeReflectSideEffectArray(eff, module: module)
         case "isPure":
-            return .bool(pure)
+            return .bool(eff.isPure)
         case "hasAnnotation":
             guard let sVal = extraArg, case .string(let needle) = sVal else {
                 throw LilaCompileError.typeMismatch(expected: "String", actual: extraArg?.typeName(in: module) ?? "Void")
@@ -424,9 +397,9 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             let variantName = try decodeReflectSideEffect(effVal, module: module)
             switch variantName {
             case "Pure":
-                return .bool(pure)
-            case "NoneEffect":
-                return .bool(eff.isEmpty)
+                return .bool(eff.isPure)
+            case "Contained":
+                return .bool(!eff.hasAmbientEffects)
             default:
                 guard let requiredEff = LilaEffect(reflectVariantName: variantName) else {
                     return .bool(false)
@@ -590,7 +563,7 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
                 return .reflectType(meta.returnType)
             }
             if method == "getFuncSideEffects" {
-                return try makeReflectSideEffectArray(meta.effectiveEffects, isPure: meta.isPure, module: module)
+                return try makeReflectSideEffectArray(meta.effectiveEffects, module: module)
             }
             return makeArrayVMValue(
                 meta.params.map { .reflectParamInfo($0) },
@@ -601,12 +574,11 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         case "getObjSideEffects":
             let t = try resolveReflectTypeValue()
             guard let obj = lookupObjectMeta(t) else {
-                return try makeReflectSideEffectArray(.none, isPure: false, module: module)
+                return try makeReflectSideEffectArray(.contained, module: module)
             }
-            let objDefault: LilaEffectSet = obj.isSynchronized ? .none : .outside
+            let objDefault: LilaEffectSet = obj.isSynchronized ? .contained : .unannotatedDefault
             return try makeReflectSideEffectArray(
                 obj.annotations.effectiveEffects(default: objDefault),
-                isPure: obj.annotations.isPure,
                 module: module
             )
 
@@ -616,7 +588,6 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
         case "callerSideEffects":
             return try makeReflectSideEffectArray(
                 currentCallerEffects,
-                isPure: currentCallerIsPure,
                 module: module
             )
 
@@ -628,13 +599,13 @@ public final class ComptimeVMHost: ComptimeVMHostProtocol, @unchecked Sendable {
             switch variantName {
             case "Pure":
                 return .bool(true)
-            case "NoneEffect":
-                return .bool(!currentCallerIsPure)
+            case "Contained":
+                return .bool(!currentCallerEffects.isPure)
             default:
                 guard let requiredEff = LilaEffect(reflectVariantName: variantName) else {
                     return .bool(false)
                 }
-                return .bool(!currentCallerIsPure && currentCallerEffects.permits(requiredEff))
+                return .bool(currentCallerEffects.permits(requiredEff))
             }
 
         default:
@@ -787,24 +758,19 @@ public enum LilaVMComptimeEvaluator {
         private static func applyCallerContext(
             to host: ComptimeVMHost,
             annotations: LilaAnnotations,
-            defaultEffects: LilaEffectSet,
-            defaultIsPure: Bool
+            defaultEffects: LilaEffectSet
         ) {
-            host.currentCallerIsPure = defaultIsPure || annotations.isPure
-            host.currentCallerEffects = host.currentCallerIsPure ? .none : annotations.effectiveEffects(default: defaultEffects)
+            host.currentCallerEffects = defaultEffects.isPure ? .pure : annotations.effectiveEffects(default: defaultEffects)
         }
 
         mutating func rewriteMethodsAndOps(
             methods: [LilaObjectMethod],
             operators: [LilaOperatorDecl],
-            defaultEffects: LilaEffectSet,
-            defaultIsPure: Bool
+            defaultEffects: LilaEffectSet
         ) throws -> ([LilaObjectMethod], [LilaOperatorDecl]) {
             let savedEff = host.currentCallerEffects
-            let savedPure = host.currentCallerIsPure
             defer {
                 host.currentCallerEffects = savedEff
-                host.currentCallerIsPure = savedPure
             }
 
             var loweredMethods: [LilaObjectMethod] = []
@@ -813,8 +779,7 @@ public enum LilaVMComptimeEvaluator {
                 Self.applyCallerContext(
                     to: host,
                     annotations: m.annotations,
-                    defaultEffects: defaultEffects,
-                    defaultIsPure: defaultIsPure
+                    defaultEffects: defaultEffects
                 )
                 loweredMethods.append(try rewriteObjectMethod(m))
             }
@@ -824,8 +789,7 @@ public enum LilaVMComptimeEvaluator {
                 Self.applyCallerContext(
                     to: host,
                     annotations: op.annotations,
-                    defaultEffects: defaultEffects,
-                    defaultIsPure: defaultIsPure
+                    defaultEffects: defaultEffects
                 )
                 loweredOps.append(try rewriteOperatorDecl(op))
             }
@@ -841,15 +805,12 @@ public enum LilaVMComptimeEvaluator {
             case .funcDecl(_, let ann, let isCt, let name, _, _, _, _, _, _):
                 if isCt { return nil }
                 let savedEff = host.currentCallerEffects
-                let savedPure = host.currentCallerIsPure
                 let savedInv = currentInvParams
-                host.currentCallerIsPure = typeEnv.specializedCallerIsPure[name] ?? ann.isPure
                 host.currentCallerEffects = typeEnv.specializedCallerEffects[name]
-                    ?? ann.effectiveEffects(default: name == "main" ? .all : .outside)
+                    ?? ann.effectiveEffects(default: name == "main" ? .all : .unannotatedDefault)
                 currentInvParams = typeEnv.specializedInvocationParams[name] ?? [:]
                 defer {
                     host.currentCallerEffects = savedEff
-                    host.currentCallerIsPure = savedPure
                     currentInvParams = savedInv
                 }
                 return try stmt.mapChildren(&self)
@@ -894,41 +855,34 @@ public enum LilaVMComptimeEvaluator {
             if hasComptimeOnlyMember {
                 return nil
             }
-            let objDefault = ann.effectiveEffects(default: isSync ? .none : .outside)
+            let objDefault = ann.effectiveEffects(default: isSync ? .contained : .unannotatedDefault)
             let savedEff = host.currentCallerEffects
-            let savedPure = host.currentCallerIsPure
             defer {
                 host.currentCallerEffects = savedEff
-                host.currentCallerIsPure = savedPure
             }
 
             var loweredFields: [LilaObjectField] = []
             loweredFields.reserveCapacity(fields.count)
             for f in fields {
-                host.currentCallerEffects = .none
-                host.currentCallerIsPure = false
+                host.currentCallerEffects = isSync ? .contained : .pure
                 loweredFields.append(try rewriteObjectField(f))
             }
             var loweredInit: LilaObjectInit? = nil
             if let id = initDef {
-                host.currentCallerIsPure = ann.isPure || id.annotations.isPure
-                host.currentCallerEffects = host.currentCallerIsPure ? .none : id.annotations.effectiveEffects(default: objDefault)
+                host.currentCallerEffects = ann.isPure ? .pure : id.annotations.effectiveEffects(default: objDefault)
                 loweredInit = try rewriteObjectInit(id)
             }
             var loweredDeinit: LilaObjectDeinit? = nil
             if let dd = deinitDecl {
-                host.currentCallerIsPure = ann.isPure || dd.annotations.isPure
-                host.currentCallerEffects = host.currentCallerIsPure ? .none : dd.annotations.effectiveEffects(default: objDefault)
+                host.currentCallerEffects = ann.isPure ? .pure : dd.annotations.effectiveEffects(default: objDefault)
                 loweredDeinit = try rewriteObjectDeinit(dd)
             }
             let (loweredMethods, loweredOps) = try rewriteMethodsAndOps(
                 methods: methods,
                 operators: ops,
-                defaultEffects: objDefault,
-                defaultIsPure: ann.isPure
+                defaultEffects: objDefault
             )
             host.currentCallerEffects = objDefault
-            host.currentCallerIsPure = ann.isPure
             let loweredWhere = try rewriteStmts(whereDecls)
             return .objectDecl(
                 visibility: vis,
@@ -960,12 +914,11 @@ public enum LilaVMComptimeEvaluator {
             if hasComptimeOnlyMember {
                 return nil
             }
-            let unionDefault = ann.effectiveEffects(default: .outside)
+            let unionDefault = ann.effectiveEffects(default: .unannotatedDefault)
             let (loweredMethods, loweredOps) = try rewriteMethodsAndOps(
                 methods: methods,
                 operators: ops,
-                defaultEffects: unionDefault,
-                defaultIsPure: ann.isPure
+                defaultEffects: unionDefault
             )
             return .unionDecl(
                 visibility: vis,

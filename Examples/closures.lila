@@ -9,9 +9,9 @@ struct CounterBox {
     count: Int
 }
 
-fn makeCounter(start: Int, step: Int) -> single const ptr @sideEffects(none) () -> Int {
+fn makeCounter(start: Int, step: Int) -> single const ptr @sideEffects(Contained) () -> Int {
     let box: single mut ptr CounterBox := CounterBox(count: start)
-    return @sideEffects(none) fn [take box, step] () -> Int {
+    return @sideEffects(Contained) fn [take box, step] () -> Int {
         box.count := box.count + step
         return box.count
     }
@@ -24,7 +24,7 @@ fn totalWithFactor(xs: Array<Int>, cfg: Settings) -> Int {
 }
 
 fn main() {
-    // 1. Inline local closures with std.collections (types and @pure inferred)
+    // 1. Inline local closures with std.collections (types and @sideEffects(Pure) inferred)
     let nums := [1, 2, 3, 4]
     let k := 10
     let multiplied := map(nums, fn [k] (x) = x * k)
@@ -32,14 +32,14 @@ fn main() {
     let sumBig := fold(big, 0, fn (acc, x) = acc + x)
     println(sumBig)
 
-    // 2. Copyable @pure standalone closure capturing immutable value copy
+    // 2. Copyable @sideEffects(Pure) standalone closure capturing immutable value copy
     let bonus := 5
-    @pure fn addBonus [bonus] (x: Int) -> Int = x + bonus
+    @sideEffects(Pure) fn addBonus [bonus] (x: Int) -> Int = x + bonus
     let alsoAddBonus := addBonus
     println(addBonus(10))
     println(alsoAddBonus(20))
 
-    // 3. Stateful @sideEffects(none) closure owning a `single mut ptr`
+    // 3. Stateful @sideEffects(Contained) closure owning a `single mut ptr`
     let c1 := makeCounter(10, 2)
     let c2 := makeCounter(100, 5)
     println(c1())
@@ -58,7 +58,7 @@ fn main() {
     // 5. Compile-time closure execution
     comptime {
         let a := 6
-        let f := @pure fn [a] (x: Int) -> Int = x * a
+        let f := @sideEffects(Pure) fn [a] (x: Int) -> Int = x * a
         if f(7) != 42 {
             compileError("comptime closure check failed")
         }
