@@ -449,7 +449,7 @@ Effective visibility `A` is **at least as wide as** `B` iff:
 - `A == programWide`, or
 - `A == restrictedTo(mA)` and `B == restrictedTo(mB)` where `mB` is `mA` or a descendant of `mA`, or
 - `A == restrictedTo(mA)` and `B == restrictedToFile(_, mB)` where `mB` is `mA` or a descendant of `mA`, or
-- `A == restrictedToFile(fA, _)` and `B == restrictedToFile(fB, _)` where `fA == fB`.
+- `A == restrictedToFile(fA, mA)` and `B == restrictedToFile(fB, mB)` where `fA == fB` and `mB` is `mA` or a descendant of `mA`.
 
 **Signature Non-Leakage Rule**:
 A declaration's external signature—as well as any `public open` re-export—must never reference any type, typespec, aliased target, or re-exported symbol whose effective visibility is strictly narrower than the declaration's own effective visibility (`publicSignatureExposesLessVisibleType`). This applies to:
