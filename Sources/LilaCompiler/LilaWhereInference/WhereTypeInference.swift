@@ -34,7 +34,6 @@ extension LilaTypeChecker {
         var paramSlots: [WhereSlotState]
         var returnSlot: WhereSlotState
         let body: [LilaStmt]
-        let nestedWhereDecls: [LilaStmt]
         let annotations: LilaAnnotations
         let isComptime: Bool
         var sawValueReturn: Bool = false
@@ -408,7 +407,6 @@ extension LilaTypeChecker {
 
         collectWhereInferenceTargets(
             from: whereDecls,
-            isDirectScope: true,
             whereScopeIdx: whereScopeIdx,
             inferredFuncs: &inferredFuncs,
             inferredOrder: &inferredOrder,
@@ -496,9 +494,11 @@ extension LilaTypeChecker {
         applyResolvedWhereSignatures(finalSignatures, to: &whereDecls, whereScopeIdx: whereScopeIdx, ctx: &ctx)
     }
 
+    /// Collects only declarations belonging to this `where` scope. Nested `where` clauses
+    /// attached to individual helpers are resolved separately by that helper's own
+    /// `checkCallableBodyWithWhere` pass, where its scope and enclosing signature exist.
     private static func collectWhereInferenceTargets(
         from stmts: [LilaStmt],
-        isDirectScope: Bool,
         whereScopeIdx: Int,
         inferredFuncs: inout [String: InferredWhereFunc],
         inferredOrder: inout [String],
@@ -508,12 +508,10 @@ extension LilaTypeChecker {
         for stmt in stmts {
             switch stmt {
             case .letDecl(_, let name, let rawType, let value):
-                if isDirectScope {
-                    whereLetDecls.append(WhereLetDecl(name: name, rawType: rawType, value: value))
-                }
-            case .funcDecl(_, let ann, let isComptime, let name, let typeParams, let params, let ret, _, let body, let nestedWhere):
+                whereLetDecls.append(WhereLetDecl(name: name, rawType: rawType, value: value))
+            case .funcDecl(_, let ann, let isComptime, let name, let typeParams, let params, let ret, _, let body, _):
                 if typeParams.isEmpty {
-                    let resolvedSig = isDirectScope ? ctx.program.env.scopes[whereScopeIdx].functions[name] : nil
+                    let resolvedSig = ctx.program.env.scopes[whereScopeIdx].functions[name]
                     let effectiveParams = resolvedSig?.params ?? params
                     let effectiveRet = resolvedSig?.returnType ?? ret
                     let effectiveAnn = resolvedSig?.annotations ?? ann
@@ -532,23 +530,11 @@ extension LilaTypeChecker {
                             paramSlots: paramSlots,
                             returnSlot: retSlot,
                             body: body,
-                            nestedWhereDecls: nestedWhere,
                             annotations: effectiveAnn,
                             isComptime: isComptime
                         )
                         inferredOrder.append(name)
                     }
-                }
-                if !nestedWhere.isEmpty {
-                    collectWhereInferenceTargets(
-                        from: nestedWhere,
-                        isDirectScope: false,
-                        whereScopeIdx: whereScopeIdx,
-                        inferredFuncs: &inferredFuncs,
-                        inferredOrder: &inferredOrder,
-                        whereLetDecls: &whereLetDecls,
-                        ctx: ctx
-                    )
                 }
             case .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
                  .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
@@ -671,7 +657,8 @@ extension LilaTypeChecker {
             guard case .funcDecl(let vis, let ann, let isCt, let name, let tp, let params, let ret, let isSingleExprBody, let body, let nestedWhere) = stmt else {
                 return stmt
             }
-            let updatedNested = nestedWhere.isEmpty ? [] : rewriteInferredFuncDecls(nestedWhere, resolved: resolved)
+            // Nested `where` clauses are inferred in their own hierarchical pass.
+            let updatedNested = nestedWhere
             let updatedParams = resolved[name]?.params ?? params
             let updatedRet = resolved[name]?.returnType ?? ret
             return .funcDecl(

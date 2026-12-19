@@ -689,17 +689,8 @@ extension LilaTypeChecker {
             let path = isBorrowTarget
                 ? borrowLockPath(for: arg.expr, exprType: valType, isDirectSlotBorrow: isDirectSlotBorrow, ctx: ctx)
                 : resolveAccessPath(for: arg.expr, ctx: ctx)
-            if (arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView || arg.marker == .take),
-               let path,
-               path.rootScopeDepth == 0,
-               let globalBinding = ctx.program.env.scopes.first?.variables[path.rootName] {
-                try checkVariableAccessEffects(
-                    name: path.rootName,
-                    depth: 0,
-                    binding: globalBinding,
-                    access: .readWrite,
-                    ctx: &ctx
-                )
+            if arg.marker == .mut || targetMode == .mut || targetMode == .localMutableView || arg.marker == .take {
+                try checkGlobalWritePath(arg.expr, ctx: &ctx)
             }
             let cap = targetMode.borrowCapability
             if (cap.isMutableAccess || arg.marker == .mut), !valType.isPointer {

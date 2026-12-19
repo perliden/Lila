@@ -710,6 +710,118 @@ final class LilaStrictnessTests: XCTestCase {
         XCTAssertTrue(warnings.isEmpty, "unexpected warnings: \(warnings)")
     }
 
+    // MARK: - 7b. Unexamined Result Value Generations
+
+    func testUnexaminedResultGenerationsAreReportedExactlyOnce() {
+        let resultType = LilaType.generic(name: "Result", args: [.int64, .string])
+        let env = LilaTypeEnv()
+
+        // Overwriting the same (scopeDepth, name) Result key reports each value generation.
+        var tracker = LilaStrictnessTracker()
+        tracker.registerLocal(
+            scopeDepth: 1,
+            name: "r",
+            isMutable: true,
+            type: resultType,
+            level: .laborious,
+            trackUnexaminedResult: true
+        )
+        tracker.handleVariableOverwrite(
+            scopeDepth: 1,
+            name: "r",
+            newType: resultType,
+            rhsIsVariableTransfer: false,
+            rhsExpr: .int64(0),
+            level: .laborious,
+            suppress: false,
+            env: env
+        )
+        tracker.handleVariableOverwrite(
+            scopeDepth: 1,
+            name: "r",
+            newType: resultType,
+            rhsIsVariableTransfer: false,
+            rhsExpr: .int64(0),
+            level: .laborious,
+            suppress: false,
+            env: env
+        )
+        XCTAssertEqual(tracker.errors.count, 2, "each overwritten Result value must report exactly once")
+        for error in tracker.errors {
+            guard case .strictnessUnexaminedResult(let reason) = error else {
+                XCTFail("expected strictnessUnexaminedResult, got \(error)")
+                continue
+            }
+            XCTAssertEqual(reason, "Result variable 'r' overwritten before being examined")
+        }
+
+        // Early-exit report and scope-exit finalize observe the same value generation and must
+        // not emit a duplicate; a later binding at the same key is a fresh generation.
+        var earlyExitTracker = LilaStrictnessTracker()
+        earlyExitTracker.registerLocal(
+            scopeDepth: 1,
+            name: "r",
+            isMutable: false,
+            type: resultType,
+            level: .laborious,
+            trackUnexaminedResult: true
+        )
+        earlyExitTracker.checkEarlyExitUnexaminedResults(
+            minScopeDepth: 1,
+            excludingReturnedExpr: nil,
+            env: env,
+            suppress: false
+        )
+        XCTAssertEqual(earlyExitTracker.errors.count, 1)
+        earlyExitTracker.finalizeScopes(atOrAbove: 1, suppress: false)
+        XCTAssertEqual(earlyExitTracker.errors.count, 1, "finalize must not duplicate an early-exit report")
+
+        earlyExitTracker.registerLocal(
+            scopeDepth: 1,
+            name: "r",
+            isMutable: false,
+            type: resultType,
+            level: .laborious,
+            trackUnexaminedResult: true
+        )
+        earlyExitTracker.checkEarlyExitUnexaminedResults(
+            minScopeDepth: 1,
+            excludingReturnedExpr: nil,
+            env: env,
+            suppress: false
+        )
+        earlyExitTracker.finalizeScopes(atOrAbove: 1, suppress: false)
+        XCTAssertEqual(earlyExitTracker.errors.count, 2, "a rebound Result value must report even after the prior binding finalized")
+
+        // Flow snapshots restore the exact value generation, preserving report markers across
+        // branch/loop restores.
+        var branchTracker = LilaStrictnessTracker()
+        branchTracker.registerLocal(
+            scopeDepth: 1,
+            name: "r",
+            isMutable: true,
+            type: resultType,
+            level: .laborious,
+            trackUnexaminedResult: true
+        )
+        let baseline = branchTracker.snapshotUnexaminedResults()
+        branchTracker.handleVariableOverwrite(
+            scopeDepth: 1,
+            name: "r",
+            newType: resultType,
+            rhsIsVariableTransfer: false,
+            rhsExpr: .int64(0),
+            level: .laborious,
+            suppress: false,
+            env: env
+        )
+        XCTAssertEqual(branchTracker.errors.count, 1)
+        branchTracker.markResultConsumed(scopeDepth: 1, name: "r")
+        branchTracker.restoreUnexaminedResults(baseline)
+        branchTracker.finalizeScopes(atOrAbove: 1, suppress: false)
+        XCTAssertEqual(branchTracker.errors.count, 1, "restored value generation must not re-report")
+    }
+
     // MARK: - 8. Scoping, Precedence, Multi-file, std, Syntax Errors & Identifier Compatibility
 
     func testScopingPrecedenceAndGradualAdoption() async throws {

@@ -688,6 +688,33 @@ final class LilaWhereModuleTests: XCTestCase {
         """
         try await assertEqualAsync(try await runOutput(validSource), "31\n")
 
+        // Nested `where` inference resolves its own constants and local types in its own scope.
+        let nestedInferenceSource = """
+        fn outerConst(x: Int) -> Int = mid(x)
+        where {
+            fn mid(y) = leaf(y)
+            where {
+                let factor := 10
+                fn leaf(z) = factor
+            }
+        }
+
+        fn outerStruct(x: Int) -> Int = mid(x)
+        where {
+            fn mid(y) = leaf(Box(v: y)).v
+            where {
+                struct Box { v: Int }
+                fn leaf(b) = b
+            }
+        }
+
+        fn main() {
+            println(outerConst(3))
+            println(outerStruct(7))
+        }
+        """
+        try await assertEqualAsync(try await runOutput(nestedInferenceSource), "10\n7\n")
+
         // Inner `where` helper is NOT visible in outer enclosing function's body
         await assertCompileError("""
         fn outer(x: Int) -> Int {

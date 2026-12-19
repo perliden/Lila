@@ -586,6 +586,28 @@ extension LilaTypeChecker {
         )
     }
 
+    /// Shared mutable-root global effect check for mutation, borrow, and move paths.
+    /// Resolves `expr` to its root variable and enforces global read/write effects when
+    /// that root is a top-level binding (mutable `var` or `let` owning a `single mut ptr`).
+    static func checkGlobalWritePath(
+        _ expr: LilaExpr,
+        access: VariableAccessKind = .readWrite,
+        ctx: inout CheckContext
+    ) throws {
+        guard let path = resolveAccessPath(for: expr, ctx: ctx),
+              path.rootScopeDepth == 0,
+              let globalBinding = ctx.program.env.scopes.first?.variables[path.rootName] else {
+            return
+        }
+        try checkVariableAccessEffects(
+            name: path.rootName,
+            depth: 0,
+            binding: globalBinding,
+            access: access,
+            ctx: &ctx
+        )
+    }
+
     static func checkDirectCallableEffects(
         sig: CheckedFunctionSig,
         operation: String,

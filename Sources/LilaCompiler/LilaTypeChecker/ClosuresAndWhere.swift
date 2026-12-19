@@ -340,7 +340,11 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("cannot transfer '\(varName)' via 'take' while iterating over it in 'for..in'"
             )
         }
-        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        if depth == 0 {
+            try checkGlobalWritePath(.variable(varName), ctx: &ctx)
+        } else {
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        }
         try checkBorrowLocks(
             accessing: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []),
             isWrite: true,
