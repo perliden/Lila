@@ -423,8 +423,12 @@ extension ModuleResolutionContext {
         _ target: String,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
-        localScopes: [LocalScope]
+        localScopes: [LocalScope],
+        assocNames: Set<String> = []
     ) throws -> String {
+        if !target.contains(".") && assocNames.contains(target) {
+            return target
+        }
         if target.contains(".") {
             return try resolveDottedTypeName(
                 target,

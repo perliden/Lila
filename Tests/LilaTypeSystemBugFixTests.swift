@@ -251,4 +251,20 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
             XCTAssertEqual(error, .cannotCaptureLocalVariable(name: "p", whereContext: "<statement where>"))
         }
     }
+
+    func testSimpleAliasInLocalBlockSeesAssociatedType() async throws {
+        let source = """
+        object Holder {
+            type Item = Int
+            public fn init() {}
+            public fn make() -> Int {
+                alias Local = Item
+                let x: Local := 3
+                return x
+            }
+        }
+        fn main() { println(Holder().make()) }
+        """
+        try await assertEqualAsync(try await run(source), "3\n")
+    }
 }

@@ -579,7 +579,13 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         try validateLocalVisibility(visibility, kind: "alias", name: name)
-        let resolvedTarget = try resolveAliasTargetName(target, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes)
+        let resolvedTarget = try resolveAliasTargetName(
+            target,
+            in: context.moduleID,
+            openScopeID: context.openScopeID,
+            localScopes: state.scopes,
+            assocNames: context.activeAssocNames
+        )
         state.out.append(.aliasDecl(visibility: .private, name: name, target: resolvedTarget))
     }
 

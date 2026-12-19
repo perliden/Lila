@@ -911,7 +911,13 @@ extension ModuleResolutionContext {
 
             case .aliasDecl(_, let name, let target):
                 let canon = try ctx.canonicalName(for: name)
-                let resTarget = try resolveAliasTargetName(target, in: moduleID, openScopeID: openScopeID, localScopes: innerScopes)
+                let resTarget = try resolveAliasTargetName(
+                    target,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: innerScopes,
+                    assocNames: enclosingAssocNames
+                )
                 canonicalAliasTargets[canon] = resTarget
                 whereOtherDecls.append(.aliasDecl(visibility: .private, name: canon, target: resTarget))
 

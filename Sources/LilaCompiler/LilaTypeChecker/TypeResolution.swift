@@ -1190,6 +1190,10 @@ extension LilaTypeChecker {
                 return .type(.custom(name))
             }
 
+            if ctx.callable.associatedTypes[name] != nil {
+                return .type(.associated(base: .selfType, member: name))
+            }
+
             if let resolved = try resolveCommittedScopeSymbol(
                 name: name,
                 originatingAlias: originatingAlias,
