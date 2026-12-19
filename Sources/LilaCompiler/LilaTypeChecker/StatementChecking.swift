@@ -74,14 +74,14 @@ extension LilaTypeChecker {
 extension LilaTypeChecker.FlowState {
     struct BranchSnapshot {
         let movedVariables: Set<LilaTypeChecker.VarKey>
-        let unexaminedResults: Set<LilaTypeChecker.VarKey>
+        let unexaminedResults: Set<LilaStrictnessTracker.ResultValueID>
         let initState: LilaTypeChecker.InitDefiniteState?
         let invocationVars: LilaTypeChecker.InvocationVarSnapshot
 
         func filtered(belowScopeCount limit: Int) -> BranchSnapshot {
             BranchSnapshot(
                 movedVariables: movedVariables.filter { $0.scopeDepth < limit },
-                unexaminedResults: unexaminedResults.filter { $0.scopeDepth < limit },
+                unexaminedResults: unexaminedResults.filter { $0.key.scopeDepth < limit },
                 initState: initState,
                 invocationVars: invocationVars
             )
@@ -92,7 +92,7 @@ extension LilaTypeChecker.FlowState {
         let bodyScopeDepth: Int
         let beforeMoved: Set<LilaTypeChecker.VarKey>
         let savedLoopMovedCheck: (bodyScopeDepth: Int, baseline: Set<LilaTypeChecker.VarKey>)?
-        let beforeUnexamined: Set<LilaTypeChecker.VarKey>
+        let beforeUnexamined: Set<LilaStrictnessTracker.ResultValueID>
         let savedLoopBodyDepth: Int?
         let beforeInitState: LilaTypeChecker.InitDefiniteState?
         let savedLoopInitCheck: (baselineMaybeLet: Set<String>, baselineDefInit: Set<String>)?
@@ -104,13 +104,13 @@ extension LilaTypeChecker.FlowState {
         filterBelowScopeCount: Int? = nil
     ) -> BranchSnapshot {
         let moved: Set<LilaTypeChecker.VarKey>
-        let unexamined: Set<LilaTypeChecker.VarKey>
+        let unexamined: Set<LilaStrictnessTracker.ResultValueID>
         if let limit = filterBelowScopeCount {
             moved = movedVariables.filter { $0.scopeDepth < limit }
-            unexamined = program.strictness.unexaminedResults.filter { $0.scopeDepth < limit }
+            unexamined = program.strictness.snapshotUnexaminedResults().filter { $0.key.scopeDepth < limit }
         } else {
             moved = movedVariables
-            unexamined = program.strictness.unexaminedResults
+            unexamined = program.strictness.snapshotUnexaminedResults()
         }
         return BranchSnapshot(
             movedVariables: moved,
@@ -122,7 +122,7 @@ extension LilaTypeChecker.FlowState {
 
     mutating func restore(_ snapshot: BranchSnapshot, program: LilaTypeChecker.ProgramCheckState) {
         movedVariables = snapshot.movedVariables
-        program.strictness.unexaminedResults = snapshot.unexaminedResults
+        program.strictness.restoreUnexaminedResults(snapshot.unexaminedResults)
         initState = snapshot.initState
         LilaTypeChecker.restoreInvocationVarStates(snapshot.invocationVars, into: &program.env)
     }
@@ -133,7 +133,7 @@ extension LilaTypeChecker.FlowState {
         program: LilaTypeChecker.ProgramCheckState
     ) {
         var joinedMoved: Set<LilaTypeChecker.VarKey>? = nil
-        var joinedUnexamined: Set<LilaTypeChecker.VarKey>? = nil
+        var joinedUnexamined: Set<LilaStrictnessTracker.ResultValueID>? = nil
         var joinedDefInit: Set<String>? = nil
         var joinedMaybeLet: Set<String> = baseline.initState?.maybeAssignedLetFields ?? []
         var nonExitingInv: [LilaTypeChecker.InvocationVarSnapshot] = []
@@ -150,14 +150,16 @@ extension LilaTypeChecker.FlowState {
 
         if nonExitingInv.isEmpty {
             var allExitingMoved: Set<LilaTypeChecker.VarKey>? = nil
-            var allExitingUnexamined: Set<LilaTypeChecker.VarKey>? = nil
+            var allExitingUnexamined: Set<LilaStrictnessTracker.ResultValueID>? = nil
             for (state, _) in arms {
                 allExitingMoved = allExitingMoved?.intersection(state.movedVariables) ?? state.movedVariables
                 allExitingUnexamined = allExitingUnexamined?.union(state.unexaminedResults) ?? state.unexaminedResults
             }
             let scopeCount = program.env.scopes.count
-            program.strictness.unexaminedResults = (allExitingUnexamined ?? baseline.unexaminedResults)
-                .filter { $0.scopeDepth < scopeCount }
+            program.strictness.restoreUnexaminedResults(
+                (allExitingUnexamined ?? baseline.unexaminedResults)
+                    .filter { $0.key.scopeDepth < scopeCount }
+            )
             movedVariables = allExitingMoved ?? baseline.movedVariables
             LilaTypeChecker.restoreInvocationVarStates(baseline.invocationVars, into: &program.env)
             if var st = baseline.initState {
@@ -165,7 +167,9 @@ extension LilaTypeChecker.FlowState {
                 initState = st
             }
         } else {
-            program.strictness.unexaminedResults = joinedUnexamined ?? baseline.unexaminedResults.filter { $0.scopeDepth < program.env.scopes.count }
+            program.strictness.restoreUnexaminedResults(
+                joinedUnexamined ?? baseline.unexaminedResults.filter { $0.key.scopeDepth < program.env.scopes.count }
+            )
             movedVariables = joinedMoved ?? baseline.movedVariables
             LilaTypeChecker.mergeInvocationVarStates(nonExitingInv, into: &program.env)
             if var st = baseline.initState {
@@ -184,7 +188,7 @@ extension LilaTypeChecker.FlowState {
             bodyScopeDepth: bodyScopeDepth,
             beforeMoved: movedVariables,
             savedLoopMovedCheck: activeLoopMovedCheck,
-            beforeUnexamined: program.strictness.unexaminedResults,
+            beforeUnexamined: program.strictness.snapshotUnexaminedResults(),
             savedLoopBodyDepth: currentLoopBodyScopeDepth,
             beforeInitState: initState,
             savedLoopInitCheck: activeLoopInitCheck,
@@ -211,8 +215,10 @@ extension LilaTypeChecker.FlowState {
         body: [LilaStmt],
         program: LilaTypeChecker.ProgramCheckState
     ) throws {
-        program.strictness.unexaminedResults = saved.beforeUnexamined.union(
-            program.strictness.unexaminedResults.filter { $0.scopeDepth < saved.bodyScopeDepth }
+        program.strictness.restoreUnexaminedResults(
+            saved.beforeUnexamined.union(
+                program.strictness.snapshotUnexaminedResults().filter { $0.key.scopeDepth < saved.bodyScopeDepth }
+            )
         )
         LilaTypeChecker.degradeLoopInvocationStates(before: saved.beforeInvocationVars, into: &program.env)
         let afterBody = movedVariables.filter { $0.scopeDepth < saved.bodyScopeDepth }
@@ -535,7 +541,11 @@ extension LilaTypeChecker {
             throw LilaCompileError.pointerError("cannot assign to '\(name)' while iterating over it in 'for..in'"
             )
         }
-        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: &ctx)
+        if depth == 0 {
+            try checkGlobalWritePath(.variable(name), access: .write, ctx: &ctx)
+        } else {
+            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .write, ctx: &ctx)
+        }
         let expectedExprType = binding.type.pointeeType ?? binding.type
         ctx.lastExprProvenance = .empty
         let (checkedVal, valType, valIsolation) = try checkExprFull(valueExpr, expectedType: expectedExprType, ctx: &ctx)
@@ -1649,7 +1659,11 @@ extension LilaTypeChecker {
                     "'\(varName)' is used in the closure or nested function but not in its capture list"
                 )
             }
-            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+            if depth == 0 {
+                try checkGlobalWritePath(.variable(varName), ctx: &ctx)
+            } else {
+                try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+            }
             validatedViaTakeParam = true
         }
         if !validatedViaTakeParam {
@@ -2175,7 +2189,11 @@ extension LilaTypeChecker {
                 }
                 return LValueInfo(type: pointee, canAssignLetField: false)
             }
-            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+            if depth == 0 {
+                try checkGlobalWritePath(.variable(name), ctx: &ctx)
+            } else {
+                try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+            }
             try noteCapturedPointerMutation(name: name, ctx: &ctx)
             if case .pointer(let innerK, let innerPt) = pointee {
                 if innerK.isLink {
@@ -2200,7 +2218,11 @@ extension LilaTypeChecker {
             throw LilaCompileError.cannotAssignToImmutableVariable(name)
         }
         ctx.program.strictness.markVariableMutated(scopeDepth: depth, name: name)
-        try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        if depth == 0 {
+            try checkGlobalWritePath(.variable(name), ctx: &ctx)
+        } else {
+            try checkVariableAccessEffects(name: name, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        }
         return LValueInfo(type: binding.type, canAssignLetField: false)
     }
 

@@ -1198,7 +1198,11 @@ extension LilaTypeChecker {
                 "'\(varName)' is used in the closure or nested function but not in its capture list"
             )
         }
-        try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        if depth == 0 {
+            try checkGlobalWritePath(.variable(varName), ctx: &ctx)
+        } else {
+            try checkVariableAccessEffects(name: varName, depth: depth, binding: binding, access: .readWrite, ctx: &ctx)
+        }
         guard case .pointer(let kind, _) = binding.type else {
             throw LilaCompileError.pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found '\(binding.type.descriptionName)'"
             )

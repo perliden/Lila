@@ -333,14 +333,6 @@ extension LilaTypeChecker {
             return disp
         }
 
-        private static func checkGlobalWriteAccess(for expr: LilaExpr, ctx: inout CheckContext) throws {
-            if let gPath = resolveAccessPath(for: expr, ctx: ctx),
-               gPath.rootScopeDepth == 0,
-               let globalBinding = ctx.program.env.scopes.first?.variables[gPath.rootName] {
-                try checkVariableAccessEffects(name: gPath.rootName, depth: 0, binding: globalBinding, access: .readWrite, ctx: &ctx)
-            }
-        }
-
         private static func escalatingProvenanceRoots(
             _ roots: [ProvenanceRoot],
             to lockMode: BorrowLockMode
@@ -570,7 +562,7 @@ extension LilaTypeChecker {
                         "cannot mutably borrow elements of read-only '\(collType.descriptionName)' in 'for mut'"
                     )
                 }
-                try checkGlobalWriteAccess(for: collectionExpr, ctx: &ctx)
+                try checkGlobalWritePath(collectionExpr, ctx: &ctx)
             }
 
             let iterPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
@@ -785,7 +777,7 @@ extension LilaTypeChecker {
                         "cannot iterate over immutable iterator '\(collType.descriptionName)' in 'for..in'; iterator must be a mutable 'var' binding or 'mut' place"
                     )
                 }
-                try checkGlobalWriteAccess(for: collectionExpr, ctx: &ctx)
+                try checkGlobalWritePath(collectionExpr, ctx: &ctx)
                 let resolvedPath = resolveAccessPath(for: checkedColl, ctx: ctx) ?? resolveAccessPath(for: collectionExpr, ctx: ctx)
                 if let resolvedPath {
                     try BorrowLockValidator.checkAccess(to: resolvedPath, through: collectionExpr, isWrite: true, ctx: ctx)

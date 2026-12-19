@@ -25,9 +25,20 @@ public struct LilaStrictnessTracker: Sendable {
     public private(set) var warnings: [LilaCompileWarning] = []
     public private(set) var errors: [LilaCompileError] = []
 
+    /// Identity of one assigned `Result` value. A variable can be reassigned or rebound
+    /// to a new value at the same `(scopeDepth, name)` key, so report markers key on this
+    /// generation rather than the binding key.
+    struct ResultValueID: Hashable, Sendable {
+        let key: LilaTypeChecker.VarKey
+        let generation: UInt64
+    }
+
     public var trackedVariables: [LilaTypeChecker.VarKey: TrackedVariable] = [:]
     public var unexaminedResults: Set<LilaTypeChecker.VarKey> = []
     public var reportedUnexaminedResults: Set<LilaTypeChecker.VarKey> = []
+    private var unexaminedResultValues: Set<ResultValueID> = []
+    private var reportedResultValues: Set<ResultValueID> = []
+    private var nextResultGeneration: UInt64 = 0
 
     public init() {}
 
@@ -290,6 +301,56 @@ public struct LilaStrictnessTracker: Sendable {
         keys.sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
     }
 
+    private static func orderedResultValueIDs(
+        _ ids: some Sequence<ResultValueID>
+    ) -> [ResultValueID] {
+        ids.sorted {
+            ($0.key.scopeDepth, $0.key.name, $0.generation) < ($1.key.scopeDepth, $1.key.name, $1.generation)
+        }
+    }
+
+    private mutating func setUnexaminedResultValues(_ values: Set<ResultValueID>) {
+        unexaminedResultValues = values
+        unexaminedResults = Set(values.map(\.key))
+    }
+
+    private mutating func insertUnexaminedResult(key: LilaTypeChecker.VarKey) {
+        nextResultGeneration += 1
+        let id = ResultValueID(key: key, generation: nextResultGeneration)
+        unexaminedResultValues.insert(id)
+        unexaminedResults.insert(key)
+    }
+
+    @discardableResult
+    private mutating func removeUnexaminedResultValues(for key: LilaTypeChecker.VarKey) -> [ResultValueID] {
+        let removed = Set(unexaminedResultValues.filter { $0.key == key })
+        guard !removed.isEmpty else { return [] }
+        let remaining = unexaminedResultValues.subtracting(removed)
+        setUnexaminedResultValues(remaining)
+        return Self.orderedResultValueIDs(removed)
+    }
+
+    private mutating func markResultValueReported(_ id: ResultValueID) {
+        reportedResultValues.insert(id)
+        reportedUnexaminedResults.insert(id.key)
+    }
+
+    private mutating func pruneReportedResultValues(atOrAbove minDepth: Int) {
+        let remaining = reportedResultValues.filter { $0.key.scopeDepth < minDepth }
+        reportedResultValues = remaining
+        reportedUnexaminedResults = Set(remaining.map(\.key))
+    }
+
+    /// Snapshot of the Result values that have not yet been examined on the current path.
+    func snapshotUnexaminedResults() -> Set<ResultValueID> {
+        unexaminedResultValues
+    }
+
+    /// Restores a flow snapshot without losing each live value's generation identity.
+    mutating func restoreUnexaminedResults(_ snapshot: Set<ResultValueID>) {
+        setUnexaminedResultValues(snapshot)
+    }
+
     // MARK: - Diagnostic Emission
 
     /// Single emission point that applies the severity matrix and the monomorphized-copy
@@ -336,7 +397,8 @@ public struct LilaStrictnessTracker: Sendable {
         )
         // Only `.laborious` requires explicit examination of Result values.
         if trackUnexaminedResult && isResult && level == .laborious {
-            unexaminedResults.insert(key)
+            setUnexaminedResultValues(unexaminedResultValues.filter { $0.key != key })
+            insertUnexaminedResult(key: key)
         }
     }
 
@@ -368,7 +430,8 @@ public struct LilaStrictnessTracker: Sendable {
     // MARK: - Result Consumption & Overwriting
 
     public mutating func markResultConsumed(scopeDepth: Int, name: String) {
-        unexaminedResults.remove(Self.varKey(scopeDepth: scopeDepth, name: name))
+        let key = Self.varKey(scopeDepth: scopeDepth, name: name)
+        setUnexaminedResultValues(unexaminedResultValues.filter { $0.key != key })
     }
 
     /// Consumes a Result value when it is stored/forwarded/passed/matched/returned.
@@ -406,25 +469,29 @@ public struct LilaStrictnessTracker: Sendable {
         beginTrackingAssignedResult(key: key, name: name, newType: newType, level: level, suppress: suppress)
     }
 
-    /// Reports (once) a Result that is overwritten before any examination and removes the key
-    /// from `unexaminedResults`. The caller then optionally starts tracking the new RHS value.
+    /// Reports (once per value generation) a Result that is overwritten before any examination
+    /// and removes its values from `unexaminedResultValues`. The caller then optionally starts
+    /// tracking the new RHS value.
     private mutating func reportOverwrittenUnexaminedResultIfNeeded(
         key: LilaTypeChecker.VarKey,
         name: String,
         level: LilaStrictnessLevel,
         suppress: Bool
     ) {
-        guard unexaminedResults.contains(key) else { return }
+        let ids = Self.orderedResultValueIDs(unexaminedResultValues.filter { $0.key == key })
+        guard !ids.isEmpty else { return }
         // Reassigning a mutable Result binding from a self-transform? Even `r = f(r)` passes `r`
         // as an arg, which already consumed the old `r` before checking RHS / overwrite.
         // If `r` is still unexamined here, it was overwritten without ever examining the prior Result.
-        emitUnexaminedResultIfNeeded(
-            key: key,
-            level: level,
-            reason: "Result variable '\(name)' overwritten before being examined",
-            suppress: suppress
-        )
-        unexaminedResults.remove(key)
+        for id in ids {
+            emitUnexaminedResultIfNeeded(
+                resultID: id,
+                level: level,
+                reason: "Result variable '\(name)' overwritten before being examined",
+                suppress: suppress
+            )
+        }
+        removeUnexaminedResultValues(for: key)
     }
 
     /// Starts tracking a newly assigned Result value in `.laborious`; lower levels and
@@ -444,7 +511,7 @@ public struct LilaStrictnessTracker: Sendable {
                 suppress: suppress
             )
         } else {
-            unexaminedResults.insert(key)
+            insertUnexaminedResult(key: key)
         }
     }
 
@@ -504,16 +571,16 @@ public struct LilaStrictnessTracker: Sendable {
     }
 
     private mutating func emitUnexaminedResultIfNeeded(
-        key: LilaTypeChecker.VarKey,
+        resultID: ResultValueID,
         level: LilaStrictnessLevel,
         reason: String,
         suppress: Bool
     ) {
         guard !suppress, level == .laborious else { return }
-        // One report per `(scopeDepth, name)` binding lifecycle. The marker is cleared when the
-        // binding leaves scope (or is otherwise finalized) so a re-bound value can report again.
-        guard !reportedUnexaminedResults.contains(key) else { return }
-        reportedUnexaminedResults.insert(key)
+        // One report per Result value generation: early-exit and finalize paths observe the same
+        // generation through flow snapshots, while a rebound value has a fresh generation.
+        guard !reportedResultValues.contains(resultID) else { return }
+        markResultValueReported(resultID)
         errors.append(.strictnessUnexaminedResult(reason: reason))
     }
 
@@ -526,17 +593,17 @@ public struct LilaStrictnessTracker: Sendable {
         if let ret = excludingReturnedExpr {
             consumeResultValueIfVariable(ret, env: env)
         }
-        let candidates = Self.orderedKeys(
-            unexaminedResults.filter { $0.scopeDepth >= minScopeDepth }
+        let candidates = Self.orderedResultValueIDs(
+            unexaminedResultValues.filter { $0.key.scopeDepth >= minScopeDepth }
         )
-        for key in candidates {
-            // Unexamined keys only originate from `.laborious` bindings. Orphaned keys (entry
+        for id in candidates {
+            // Unexamined values only originate from `.laborious` bindings. Orphaned values (entry
             // already finalized) fall back to `.laborious` to preserve that invariant.
-            let level = trackedVariables[key]?.level ?? .laborious
+            let level = trackedVariables[id.key]?.level ?? .laborious
             emitUnexaminedResultIfNeeded(
-                key: key,
+                resultID: id,
                 level: level,
-                reason: "Result variable '\(key.name)' must be examined on all paths before exiting scope",
+                reason: "Result variable '\(id.key.name)' must be examined on all paths before exiting scope",
                 suppress: suppress
             )
         }
@@ -574,14 +641,12 @@ public struct LilaStrictnessTracker: Sendable {
 
         for key in keysToFinalize {
             guard let entry = trackedVariables.removeValue(forKey: key) else { continue }
-            let unexamined = unexaminedResults.remove(key) != nil
-            // Report markers are scoped to one binding lifecycle. Clear the marker as the
-            // binding is finalized so a later binding at the same (depth, name) can report.
-            reportedUnexaminedResults.remove(key)
+            let ids = removeUnexaminedResultValues(for: key)
+            let unexamined = !ids.isEmpty
 
-            if unexamined {
+            for id in ids {
                 emitUnexaminedResultIfNeeded(
-                    key: key,
+                    resultID: id,
                     level: entry.level,
                     reason: "Result variable '\(key.name)' goes out of scope without being examined",
                     suppress: suppress
@@ -597,6 +662,7 @@ public struct LilaStrictnessTracker: Sendable {
         }
 
         finalizeOrphanedUnexaminedResults(atOrAbove: minDepth, suppress: suppress)
+        pruneReportedResultValues(atOrAbove: minDepth)
     }
 
     /// Emits unused-parameter / unused-local / unnecessary-mutability diagnostics for a
@@ -700,16 +766,15 @@ public struct LilaStrictnessTracker: Sendable {
     /// entry was finalized in an earlier pass). Such keys can only originate in `.laborious`,
     /// so `.laborious` is the correct fallback severity.
     private mutating func finalizeOrphanedUnexaminedResults(atOrAbove minDepth: Int, suppress: Bool) {
-        let orphanKeys = Self.orderedKeys(
-            unexaminedResults.filter { $0.scopeDepth >= minDepth }
+        let orphanIDs = Self.orderedResultValueIDs(
+            unexaminedResultValues.filter { $0.key.scopeDepth >= minDepth }
         )
-        for key in orphanKeys {
-            unexaminedResults.remove(key)
-            reportedUnexaminedResults.remove(key)
+        for id in orphanIDs {
+            setUnexaminedResultValues(unexaminedResultValues.filter { $0 != id })
             emitUnexaminedResultIfNeeded(
-                key: key,
+                resultID: id,
                 level: .laborious,
-                reason: "Result variable '\(key.name)' goes out of scope without being examined",
+                reason: "Result variable '\(id.key.name)' goes out of scope without being examined",
                 suppress: suppress
             )
         }

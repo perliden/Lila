@@ -260,6 +260,10 @@ final class LilaPureReadConditionsAndStateEffectsTests: XCTestCase {
             "struct S { x: Int }\nvar g: S := S(x: 0)\n@sideEffects(Globals.Write) fn bad() { g.x := 1 }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g) }\nfn main() {}",
             "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { for mut x in g {} }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { for mut x in g.iterMut() {} }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { g[0] := 2 }\nfn main() {}",
+            "var g: Array<Int> := [1]\n@sideEffects(Globals.Write) fn bad() { let m: mut Array<Int> := mut g }\nfn main() {}",
+            "struct S { x: Array<Int> }\nvar g: S := S(x: [1])\n@sideEffects(none) fn touch(a: mut Array<Int>) {}\n@sideEffects(Globals.Write) fn bad() { touch(mut g.x) }\nfn main() {}",
             "object B { public let v: Int }\nvar g: Optional<single mut ptr B> := Some(B(v: 1))\n@sideEffects(Globals.Write) fn bad() { let _ := take g }\nfn main() {}",
         ]
         for src in stateWriteRejections {
