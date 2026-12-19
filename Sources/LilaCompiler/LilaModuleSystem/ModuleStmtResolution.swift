@@ -329,7 +329,7 @@ extension ModuleResolutionContext {
             throw LilaCompileError.moduleUsedAsValue(name)
         case .declaration(let decl):
             state.out.append(.assignment(name: decl.canonicalName, value: resVal))
-        case .unionVariants, .none:
+        case .unionVariants, .patternOrVariant, .none:
             state.out.append(.assignment(name: name, value: resVal))
         }
     }
@@ -498,9 +498,18 @@ extension ModuleResolutionContext {
         localScopes: [LocalScope]
     ) throws -> LilaMatchArm {
         var bound = Set<String>()
-        let resPat = try resolvePattern(arm.pattern, in: context.moduleID, openScopeID: context.openScopeID, localScopes: localScopes, boundNames: &bound)
+        var candidates: [String: [String]] = [:]
+        let resPat = try resolvePattern(
+            arm.pattern,
+            in: context.moduleID,
+            openScopeID: context.openScopeID,
+            localScopes: localScopes,
+            isTopLevel: true,
+            boundNames: &bound,
+            patternCandidates: &candidates
+        )
         var armScopes = localScopes
-        armScopes.append(LocalScope(valueLocals: bound))
+        armScopes.append(LocalScope(valueLocals: bound, patternCandidateLocals: candidates))
         let resGuard = try arm.guardExpr.map {
             try resolveExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: armScopes, activeTypeParams: context.activeTypeParams)
         }

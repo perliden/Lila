@@ -300,6 +300,8 @@ extension ModuleResolutionContext {
                 return .memberAccess(target: .variable(unionNames[0]), member: name)
             }
             return .variantCandidates(unionNames: unionNames, variant: name, args: nil)
+        case .patternOrVariant(let patternName, let unionNames):
+            return .variantCandidates(unionNames: unionNames, variant: patternName, args: nil)
         case .none:
             return .variable(name)
         }
@@ -327,6 +329,8 @@ extension ModuleResolutionContext {
                 return .methodCall(target: .variable(unionNames[0]), method: name, args: resArgs)
             }
             return .variantCandidates(unionNames: unionNames, variant: name, args: resArgs)
+        case .patternOrVariant(let patternName, let unionNames):
+            return .variantCandidates(unionNames: unionNames, variant: patternName, args: resArgs)
         case .none:
             return .call(name: name, args: resArgs)
         }
@@ -361,7 +365,7 @@ extension ModuleResolutionContext {
                 throw LilaCompileError.moduleUsedAsValue(name)
             case .declaration(let decl):
                 resolvedName = decl.canonicalName
-            case .localBinding, .unionVariants, .none:
+            case .localBinding, .unionVariants, .patternOrVariant, .none:
                 resolvedName = name
             }
         }
@@ -447,23 +451,35 @@ extension ModuleResolutionContext {
         }
     }
 
-    /// Best-effort lookup used only so open-usage tags are recorded for pattern
-    /// names that may refer to unqualified union variants. Ambiguity is ignored
-    /// intentionally because an unqualified pattern name may also be a binding.
-    private func recordPatternNameLookup(
+    /// Looks up visible union-variant candidates for a pattern identifier and records
+    /// open-usage tags. Ambiguous module references are ignored intentionally because
+    /// an unqualified pattern identifier may still resolve to a nested binding.
+    private func lookupPatternUnionCandidates(
         _ name: String,
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope]
-    ) {
-        _ = try? LilaModuleSystem.lookupUnqualified(
-            name,
-            in: moduleID,
-            openScopeID: openScopeID,
-            localScopes: localScopes,
-            tree: tree,
-            openTracker: openTracker
-        )
+    ) throws -> [String]? {
+        do {
+            switch try LilaModuleSystem.lookupUnqualified(
+                name,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes,
+                tree: tree,
+                openTracker: openTracker
+            ) {
+            case .unionVariants(var unionNames):
+                appendBuiltinUnionVariantCandidates(for: name, to: &unionNames)
+                return unionNames.isEmpty ? nil : unionNames
+            case .patternOrVariant(_, let unionNames):
+                return unionNames.isEmpty ? nil : unionNames
+            case .localBinding, .module, .declaration, .none:
+                return nil
+            }
+        } catch LilaCompileError.ambiguousName {
+            return nil
+        }
     }
 
     func resolvePattern(
@@ -471,7 +487,9 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        boundNames: inout Set<String>
+        isTopLevel: Bool,
+        boundNames: inout Set<String>,
+        patternCandidates: inout [String: [String]]
     ) throws -> LilaPattern {
         switch pattern {
         case .wildcard:
@@ -479,8 +497,20 @@ extension ModuleResolutionContext {
         case .intLiteral, .boolLiteral, .stringLiteral:
             return pattern
         case .identifier(let name):
-            recordPatternNameLookup(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
-            boundNames.insert(name)
+            let unionCandidates = try lookupPatternUnionCandidates(
+                name,
+                in: moduleID,
+                openScopeID: openScopeID,
+                localScopes: localScopes
+            )
+            if isTopLevel {
+                return .identifier(name)
+            }
+            if let candidates = unionCandidates {
+                patternCandidates[name] = candidates
+            } else {
+                boundNames.insert(name)
+            }
             return .identifier(name)
         case .binding(let name):
             boundNames.insert(name)
@@ -493,11 +523,24 @@ extension ModuleResolutionContext {
             if let tn = rawTypeName {
                 resTypeName = try resolveNamedTypeOrTypespec(tn, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
             } else {
-                recordPatternNameLookup(variantName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
+                _ = try lookupPatternUnionCandidates(
+                    variantName,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes
+                )
                 resTypeName = nil
             }
             let resSubs = try subs.map {
-                try resolvePattern($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, boundNames: &boundNames)
+                try resolvePattern(
+                    $0,
+                    in: moduleID,
+                    openScopeID: openScopeID,
+                    localScopes: localScopes,
+                    isTopLevel: false,
+                    boundNames: &boundNames,
+                    patternCandidates: &patternCandidates
+                )
             }
             return .variant(typeName: resTypeName, name: variantName, subpatterns: resSubs)
         }

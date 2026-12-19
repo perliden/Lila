@@ -780,7 +780,7 @@ extension ModuleResolutionContext {
             // Warning is best-effort; an ambiguous outer lookup must not fail compilation here.
             if let outerLookup = try? LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: checkOuterScopes, tree: tree) {
                 switch outerLookup {
-                case .localBinding, .declaration, .unionVariants:
+                case .localBinding, .declaration, .unionVariants, .patternOrVariant:
                     warnings.append(
                         LilaCompileWarning(
                             message: "'\(name)' in 'where' module of '\(enclosingDisplayName)' shadows an outer declaration"

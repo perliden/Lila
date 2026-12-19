@@ -958,6 +958,20 @@ extension LilaTypeChecker {
         tryErrHint: LilaType?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+        if ctx.program.env.lookupVariableWithDepth(variantName) != nil {
+            if let args = rawArgs {
+                let (e, t) = try checkCall(
+                    name: variantName,
+                    explicitTypeArgs: nil,
+                    args: args,
+                    expectedType: expectedType,
+                    tryErrorHint: tryErrHint,
+                    ctx: &ctx
+                )
+                return (e, t, nil)
+            }
+            return try checkExprFull(.variable(variantName), expectedType: expectedType, ctx: &ctx)
+        }
         var resolved: (unionDef: CheckedUnionDef, variant: LilaUnionVariant)?
         if let exp = expectedType {
             let baseUnionName: String?
@@ -974,6 +988,12 @@ extension LilaTypeChecker {
                let variant = uDef.variants.first(where: { $0.name == variantName }) {
                 resolved = (uDef, variant)
             }
+        }
+        if resolved == nil,
+           unionNames.count == 1,
+           let uDef = ctx.program.env.lookupUnion(unionNames[0]),
+           let variant = uDef.variants.first(where: { $0.name == variantName }) {
+            resolved = (uDef, variant)
         }
         if resolved == nil,
            expectedType == nil,

@@ -22,11 +22,13 @@ extension LilaTypeChecker {
         if isUntypedNumericExpr(lhsExpr) || isUntypedNumericExpr(rhsExpr) {
             return try checkNumericPairFull(lhsExpr, rhsExpr, expectedHint: nil, ctx: &ctx)
         }
+        let savedState = ctx.captureSpeculativeState()
         do {
             let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: nil, ctx: &ctx)
             let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: lType, ctx: &ctx)
             return (lExpr, lType, lIso, rExpr, rType, rIso)
         } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
+            ctx.restoreSpeculativeState(savedState)
             let (rExpr, rType, rIso) = try checkExprFull(rhsExpr, expectedType: nil, ctx: &ctx)
             let (lExpr, lType, lIso) = try checkExprFull(lhsExpr, expectedType: rType, ctx: &ctx)
             return (lExpr, lType, lIso, rExpr, rType, rIso)
@@ -389,6 +391,17 @@ extension LilaTypeChecker {
         }
     }
 
+    /// A union value only stores the selected variant's payload, so construction isolation
+    /// depends on whether that payload (after type-argument substitution) contains a link pointer.
+    private static func variantPayloadContainsLink(
+        _ fieldTypes: [LilaType],
+        ctx: CheckContext
+    ) -> Bool {
+        fieldTypes.contains {
+            containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
+        }
+    }
+
     private static func constructMonomorphicUnionVariant(
         unionDef: CheckedUnionDef,
         variant: LilaUnionVariant,
@@ -405,9 +418,7 @@ extension LilaTypeChecker {
                 actual: explicit.count
             )
         }
-        let variantContainsLink = variant.fields.contains(where: {
-            containsLinkPtr($0.type, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil
-        })
+        let variantContainsLink = variantPayloadContainsLink(variant.fields.map(\.type), ctx: ctx)
         try checkUnionConstructionIsolation(
             unionDef: unionDef,
             constructionContainsLink: variantContainsLink,
@@ -480,14 +491,13 @@ extension LilaTypeChecker {
         }
         try registerComptimeFunctions(in: typeArgs, ctx: &ctx)
         let instantiatedType = LilaType.generic(name: unionDef.name, args: typeArgs)
-        let containsLink = containsLinkPtr(
-            instantiatedType,
-            env: ctx.program.env,
-            activeTypeParams: ctx.callable.activeTypeParams
-        ) != nil
+        let variantFieldTypes = try variant.fields.map {
+            try substituteType($0.type, map: bindings, selfType: instantiatedType, ctx: ctx)
+        }
+        let variantContainsLink = variantPayloadContainsLink(variantFieldTypes, ctx: ctx)
         try checkUnionConstructionIsolation(
             unionDef: unionDef,
-            constructionContainsLink: containsLink,
+            constructionContainsLink: variantContainsLink,
             isInsideIsolatedObject: ctx.callable.isInsideIsolatedObject
         )
         try verifyTypeArgsAgainstParams(

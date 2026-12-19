@@ -61,6 +61,8 @@ public enum LilaTypeChecker {
         func get(_ key: Key) -> TypeCapabilities? { entries[key] }
         func set(_ value: TypeCapabilities, for key: Key) { entries[key] = value }
         func clear() { entries.removeAll(keepingCapacity: true) }
+        func snapshotEntries() -> [Key: TypeCapabilities] { entries }
+        func restoreEntries(_ snapshot: [Key: TypeCapabilities]) { entries = snapshot }
     }
 
     struct InitDefiniteState: Equatable {
@@ -256,6 +258,42 @@ public enum LilaTypeChecker {
             return try body(&self)
         }
 
+        /// Captures all type-checker state, including the reference-backed program/env state,
+        /// so a speculative expression check can be rolled back before retrying.
+        mutating func captureSpeculativeState() -> SpeculativeStateSnapshot {
+            SpeculativeStateSnapshot(
+                context: self,
+                env: program.env,
+                entryStrictness: program.entryStrictness,
+                declStrictness: program.declStrictness,
+                topLevelComptimeStrictness: program.topLevelComptimeStrictness,
+                strictness: program.strictness,
+                emittedMonoDeclsByDepth: program.emittedMonoDeclsByDepth,
+                activeMonoKeys: program.activeMonoKeys,
+                deferFunctionConstants: program.deferFunctionConstants,
+                didDeferInstantiation: program.didDeferInstantiation,
+                capabilitiesCacheEntries: program.capabilitiesCache.snapshotEntries(),
+                closureCounter: program.closureCounter,
+                unannotatedWhereHelperUsage: program.unannotatedWhereHelperUsage
+            )
+        }
+
+        mutating func restoreSpeculativeState(_ snapshot: SpeculativeStateSnapshot) {
+            self = snapshot.context
+            program.env = snapshot.env
+            program.entryStrictness = snapshot.entryStrictness
+            program.declStrictness = snapshot.declStrictness
+            program.topLevelComptimeStrictness = snapshot.topLevelComptimeStrictness
+            program.strictness = snapshot.strictness
+            program.emittedMonoDeclsByDepth = snapshot.emittedMonoDeclsByDepth
+            program.activeMonoKeys = snapshot.activeMonoKeys
+            program.deferFunctionConstants = snapshot.deferFunctionConstants
+            program.didDeferInstantiation = snapshot.didDeferInstantiation
+            program.capabilitiesCache.restoreEntries(snapshot.capabilitiesCacheEntries)
+            program.closureCounter = snapshot.closureCounter
+            program.unannotatedWhereHelperUsage = snapshot.unannotatedWhereHelperUsage
+        }
+
         mutating func withMonomorphizedBody<R>(_ body: (inout CheckContext) throws -> R) rethrows -> R {
             // `program` is a reference shared with saved contexts, so isolate the strictness
             // tracker while checking the generated body and restore it afterward.
@@ -275,6 +313,22 @@ public enum LilaTypeChecker {
                 return try body(&ctx)
             }
         }
+    }
+
+    struct SpeculativeStateSnapshot {
+        let context: CheckContext
+        let env: LilaTypeEnv
+        let entryStrictness: LilaStrictnessLevel
+        let declStrictness: [String: LilaStrictnessLevel]
+        let topLevelComptimeStrictness: [Int: LilaStrictnessLevel]
+        let strictness: LilaStrictnessTracker
+        let emittedMonoDeclsByDepth: [Int: [LilaStmt]]
+        let activeMonoKeys: [String]
+        let deferFunctionConstants: Bool
+        let didDeferInstantiation: Bool
+        let capabilitiesCacheEntries: [CapabilitiesCache.Key: TypeCapabilities]
+        let closureCounter: Int
+        let unannotatedWhereHelperUsage: [String: (usedEffects: LilaEffectSet, violatesPurity: Bool)]
     }
 
     static func persistWhereScopeSymbols(

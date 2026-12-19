@@ -184,10 +184,12 @@ extension LilaTypeChecker {
         }
         let instantiated = LilaType.generic(name: name, args: explicit)
         let savedMoved = ctx.flow.movedVariables
+        let savedStrictness = ctx.program.strictness
         let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
         let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
         guard ctx.program.env.isNewtypeDescendant(argType, of: instantiated) else {
             ctx.flow.movedVariables = savedMoved
+            ctx.program.strictness = savedStrictness
             return nil
         }
         if args[0].marker == .mut {
@@ -379,6 +381,7 @@ extension LilaTypeChecker {
                     continue
                 }
                 let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
+                let savedState = ctx.captureSpeculativeState()
                 do {
                     try checkInferredArgument(
                         index: i,
@@ -393,6 +396,7 @@ extension LilaTypeChecker {
                         ctx: &ctx
                     )
                 } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
+                    ctx.restoreSpeculativeState(savedState)
                     deferredIndices.append(i)
                 }
             }
@@ -429,6 +433,7 @@ extension LilaTypeChecker {
                     continue
                 }
                 let hint = inferredArgumentHint(subPat: subPat, isClos: isClos, paramNames: paramNames, ctx: ctx)
+                let savedState = ctx.captureSpeculativeState()
                 do {
                     try checkInferredArgument(
                         index: i,
@@ -444,6 +449,7 @@ extension LilaTypeChecker {
                     )
                     progressed = true
                 } catch LilaCompileError.cannotInferTypeArgument, LilaCompileError.ambiguousVariant {
+                    ctx.restoreSpeculativeState(savedState)
                     remaining.append(i)
                 }
             }
@@ -563,6 +569,7 @@ extension LilaTypeChecker {
         targetType: LilaType,
         typeName: String,
         args: [LilaCallArg],
+        genericUnion: (name: String, typeArgs: [LilaType], typeParams: [LilaTypeParam])? = nil,
         ctx: inout CheckContext
     ) throws -> (LilaExpr, LilaType)? {
         guard args.count == 1, args[0].label == nil, !isUntypedNumericExpr(args[0].expr) else {
@@ -586,6 +593,18 @@ extension LilaTypeChecker {
         }
         if let origin = argIso {
             throw DiagnosticBuilder.isolatedEscape(origin: origin, action: "cannot be unwrapped from newtype")
+        }
+        if let generic = genericUnion {
+            try verifyTypeArgsAgainstParams(
+                name: generic.name,
+                typeParams: generic.typeParams,
+                args: generic.typeArgs,
+                selfType: targetType,
+                ctx: ctx
+            )
+            if ctx.callable.activeTypeParams.isEmpty && generic.typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
+                try ensureTypeReady(targetType, ctx: &ctx)
+            }
         }
         let (finalArg, _, _) = try checkAndLowerPointerValueTransfer(
             rawValueExpr: rawArgExpr,
@@ -632,17 +651,14 @@ extension LilaTypeChecker {
             }
             if let uDef = ctx.program.env.lookupUnion(baseName),
                typeArgs.count == uDef.typeParams.count,
-               args.count == 1,
-               args[0].label == nil,
-               !isUntypedNumericExpr(args[0].expr) {
-                let (checkedArg, argType) = try checkExpr(args[0].expr, expectedType: nil, ctx: &ctx)
-                if ctx.program.env.isNewtypeDescendant(argType, of: targetType) {
-                    try verifyTypeArgsAgainstParams(name: baseName, typeParams: uDef.typeParams, args: typeArgs, selfType: targetType, ctx: ctx)
-                    if ctx.callable.activeTypeParams.isEmpty && typeArgs.allSatisfy({ isConcreteType($0, ctx: ctx) }) {
-                        try ensureTypeReady(targetType, ctx: &ctx)
-                    }
-                    return (checkedArg, targetType)
-                }
+               let converted = try tryNewtypeUnwrapConversion(
+                   targetType: targetType,
+                   typeName: targetType.descriptionName,
+                   args: args,
+                   genericUnion: (name: baseName, typeArgs: typeArgs, typeParams: uDef.typeParams),
+                   ctx: &ctx
+               ) {
+                return converted
             }
             throw LilaCompileError.undefinedType(targetType.descriptionName)
         }

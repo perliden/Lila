@@ -1613,4 +1613,96 @@ final class LilaStrictnessTests: XCTestCase {
         XCTAssertTrue(labMsgs.contains { $0.contains("[redundantSideEffects]") && $0.contains("duplicate side effect 'Time'") }, "msgs: \(labMsgs)")
         XCTAssertFalse(labMsgs.contains { $0.contains("'ioWrapper'") || $0.contains("'globalsWrapper'") }, "IO/Globals should not warn broad: \(labMsgs)")
     }
+
+
+    // MARK: - 11. Speculative Type-Checker Rollback
+
+    func testGenericNewtypeConversionProbeRollsBackStrictnessState() throws {
+        let source = """
+        newtype Id = Int
+        struct Box<T> { value: T }
+        @pure fn takeInt(v: Int) -> Int { return v }
+        fn main() {
+            let id: Id := Id(7)
+            let b := Box<Int>(takeInt(id))
+            println(b.value)
+        }
+        """
+        let warnings = try check(source, strictness: .moderate)
+        let implicit = warnings.filter { $0.description.contains("[implicitNewtypeConversion]") }
+        XCTAssertEqual(implicit.count, 1, "unexpected warnings: \(warnings)")
+        XCTAssertTrue(implicit[0].description.contains("from 'Id' to 'Int64'"), "got: \(implicit[0].description)")
+    }
+
+    func testSpeculativeEqualityRetryRollsBackCheckerState() throws {
+        let takeSource = """
+        struct Data { v: Int }
+        @pure fn consume<T>(take x: single mut ptr Data) -> T {
+            while true {}
+        }
+        fn main() {
+            let p: single mut ptr Data := Data(v: 1)
+            let rhs: Int := 5
+            let eq := (consume(take p) == rhs)
+            println(eq)
+        }
+        """
+        _ = try check(takeSource)
+
+        let warningSource = """
+        newtype Id = Int
+        @pure fn takeInt(v: Int) -> Int { return v }
+        @pure fn choose<T>(x: Int) -> T {
+            while true {}
+        }
+        fn main() {
+            let id: Id := Id(7)
+            let rhs: Int := 5
+            let eq := (choose(takeInt(id)) == rhs)
+            println(eq)
+        }
+        """
+        let warnings = try check(warningSource, strictness: .moderate)
+        let implicit = warnings.filter { $0.description.contains("[implicitNewtypeConversion]") }
+        XCTAssertEqual(implicit.count, 1, "unexpected warnings: \(warnings)")
+    }
+
+    func testSpeculativeInferenceRetryRollsBackCheckerState() throws {
+        let takeSource = """
+        struct Data { v: Int }
+        struct Box<T> { value: T }
+        @pure fn make<U>(take x: single mut ptr Data) -> Box<U> {
+            while true {}
+        }
+        @pure fn combine<T>(a: Box<T>, b: Box<T>) -> T {
+            return b.value
+        }
+        fn main() {
+            let p: single mut ptr Data := Data(v: 1)
+            let b: Box<Int> := Box(5)
+            let x := combine(make(take p), b)
+            println(x)
+        }
+        """
+        _ = try check(takeSource)
+
+        let warningSource = """
+        newtype Id = Int
+        @pure fn takeInt(v: Int) -> Int { return v }
+        @pure fn make<T>(x: Int) -> T {
+            while true {}
+        }
+        struct Box<T> { value: T }
+        @pure fn combine<T>(a: T, b: Box<T>) -> T { return a }
+        fn main() {
+            let id: Id := Id(7)
+            let b: Box<Int> := Box(5)
+            let x := combine(make(takeInt(id)), b)
+            println(x)
+        }
+        """
+        let warnings = try check(warningSource, strictness: .moderate)
+        let implicit = warnings.filter { $0.description.contains("[implicitNewtypeConversion]") }
+        XCTAssertEqual(implicit.count, 1, "unexpected warnings: \(warnings)")
+    }
 }
