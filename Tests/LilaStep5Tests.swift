@@ -1059,4 +1059,76 @@ final class LilaStep5Tests: XCTestCase {
         """
         try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: source), "42\nnum\nhi\nstr\n")
     }
+
+
+    // MARK: - 11. Generic Union Type-Call Newtype Conversion Policy
+
+    func testGenericAliasUnionNewtypeConversionPolicy() async throws {
+        let valid = """
+        newtype WrappedOpt = Optional<Int>
+        alias OptInt = Optional<Int>
+        fn main() {
+            let w := WrappedOpt(Some(1))
+            let x: OptInt := OptInt(w)
+            match x {
+                Some(v) => println(v)
+                None => println(0)
+            }
+        }
+        """
+        try await assertEqualAsync(try await LilaRunner.runAndCaptureOutput(source: valid), "1\n")
+
+        let mutMarker = """
+        newtype WrappedOpt = Optional<Int>
+        alias OptInt = Optional<Int>
+        fn main() {
+            let w := WrappedOpt(Some(1))
+            let x: OptInt := OptInt(mut w)
+        }
+        """
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: mutMarker)) { err in
+            XCTAssertEqual(
+                err as? LilaCompileError,
+                .pointerError("unexpected 'mut' marker in newtype unwrap to 'Optional<Int64>'")
+            )
+        }
+
+        let takeMarker = """
+        newtype WrappedOpt = Optional<Int>
+        alias OptInt = Optional<Int>
+        fn main() {
+            let w := WrappedOpt(Some(1))
+            let x: OptInt := OptInt(take w)
+        }
+        """
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: takeMarker)) { err in
+            XCTAssertEqual(
+                err as? LilaCompileError,
+                .pointerError("'take' applies only to 'single (const | mut) ptr' variables and 'Optional<single (const | mut) ptr>' places, found 'WrappedOpt'")
+            )
+        }
+
+        let isolatedOrigin = """
+        struct Data { v: Int }
+        newtype SecretOpt = Optional<single mut ptr Data>
+        alias OptData = Optional<single mut ptr Data>
+        object Holder {
+            isolated var secret: SecretOpt
+            public fn init() {
+                self.secret := SecretOpt(Optional<single mut ptr Data>.Some(Data(v: 1)))
+            }
+            public fn leak() {
+                let leaked := OptData(self.secret)
+            }
+        }
+        fn main() {}
+        """
+        await assertThrowsAsync(try await LilaRunner.runAndCaptureOutput(source: isolatedOrigin)) { err in
+            guard case let LilaCompileError.isolationError(msg) = err else {
+                XCTFail("Expected isolationError, got: \(err)")
+                return
+            }
+            XCTAssertTrue(msg.contains("cannot be unwrapped from newtype"), "got: \(msg)")
+        }
+    }
 }

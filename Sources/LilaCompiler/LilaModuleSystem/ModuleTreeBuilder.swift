@@ -1329,6 +1329,9 @@ extension LilaModuleSystem {
         var typeLocals: Set<String> = []
         var bindings: OpenBindings<Int> = OpenBindings()
         var whereDecls: [String: ModuleDeclEntry] = [:]
+        /// Pattern identifiers that may either bind a local or name a zero-arity union variant;
+        /// expression resolution keeps the candidate union names so type checking can decide.
+        var patternCandidateLocals: [String: [String]] = [:]
     }
 
     private enum ResolvedEntity: Equatable {
@@ -1480,6 +1483,7 @@ extension LilaModuleSystem {
         case module(ModuleID)
         case declaration(ModuleDeclEntry)
         case unionVariants([String])
+        case patternOrVariant(name: String, unionNames: [String])
     }
 
     private static func resolveCandidates(
@@ -1678,6 +1682,12 @@ extension LilaModuleSystem {
 
         // 1. Local scopes (innermost to outermost)
         for scope in localScopes.reversed() {
+            if !ignoreValueLocals,
+               let unionNames = scope.patternCandidateLocals[name],
+               !scope.valueLocals.contains(name),
+               !scope.typeLocals.contains(name) {
+                return .patternOrVariant(name: name, unionNames: unionNames)
+            }
             var candidates: [ResolvedEntity] = []
             var localTagIDs: [Int] = []
             collectLocalScopeCandidates(

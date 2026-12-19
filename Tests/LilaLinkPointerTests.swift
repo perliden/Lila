@@ -1112,4 +1112,111 @@ final class LilaLinkPointerTests: XCTestCase {
         let out = try await run(validSource)
         XCTAssertEqual(out, "true\nlink WorkerGraph.where.Node\ntrue\ntrue\nfalse\n42\n")
     }
+
+
+    // MARK: - Union Construction Link Isolation Consistency
+
+    func testUnionConstructionLinkIsolationConsistentAcrossGenericAndMonomorphicUnions() async throws {
+        let genericPayloadFree = """
+        union Gen<T> = | Empty | Val(v: T) {
+            public fn isEmpty() -> Bool {
+                match self {
+                    Empty => return true
+                    Val(_) => return false
+                }
+            }
+            public fn makeEmpty() -> Gen<T> {
+                return Empty
+            }
+        }
+        isolated object Box {
+            public fn init() {}
+            public fn run() -> Bool {
+                let g: Gen<link Node> := Gen<link Node>.Empty
+                let e := g.makeEmpty()
+                return g.isEmpty() and e.isEmpty()
+            }
+        } where {
+            struct Node { v: Int }
+        }
+        fn main() {
+            let b := Box()
+            println(b.run())
+        }
+        """
+        try await assertEqualAsync(try await run(genericPayloadFree), "true\n")
+
+        let genericLinkPayload = """
+        union Gen<T> = | Empty | Val(v: T) {
+            public fn wrap(v: T) -> Gen<T> {
+                return Val(v)
+            }
+        }
+        isolated object Box {
+            public fn init() {}
+            public fn run() -> Bool {
+                let g: Gen<link Node> := Gen<link Node>.Empty
+                return true
+            }
+        } where {
+            struct Node { v: Int }
+        }
+        fn main() {}
+        """
+        await assertCompileError(
+            genericLinkPayload,
+            matching: { if case .isolationError = $0 { return true }; return false },
+            expectedDescription: "isolationError",
+            containing: "cannot construct 'link'-bearing union 'Gen'"
+        )
+
+        let monomorphicSibling = """
+        isolated object Box {
+            public fn init() {}
+            public fn makeEmpty() -> Bool {
+                let u := Mono.Empty
+                match u {
+                    Empty => return true
+                    NodeVal(_) => return false
+                }
+            }
+            public mutating fn makeNode() -> Bool {
+                let u := Mono.NodeVal(n: Node(v: 1))
+                match u {
+                    Empty => return false
+                    NodeVal(n) => return n.v == 1
+                }
+            }
+        } where {
+            struct Node { v: Int }
+            union Mono = | Empty | NodeVal(n: link Node)
+        }
+        fn main() {
+            var b := Box()
+            println(b.makeEmpty())
+            println(b.makeNode())
+        }
+        """
+        try await assertEqualAsync(try await run(monomorphicSibling), "true\ntrue\n")
+
+        let monomorphicOutside = """
+        isolated object Box {
+            public fn init() {}
+        } where {
+            struct Node { v: Int }
+            union Mono = | Empty | NodeVal(n: link Node)
+            fn makeEmpty() -> Int {
+                let u := Mono.Empty
+                return 0
+            }
+        }
+        fn main() {}
+        """
+        await assertCompileError(
+            monomorphicOutside,
+            matching: { if case .isolationError = $0 { return true }; return false },
+            expectedDescription: "isolationError",
+            containing: "cannot construct 'link'-bearing union"
+        )
+    }
 }

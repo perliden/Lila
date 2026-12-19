@@ -232,7 +232,7 @@ extension ModuleResolutionContext {
             throw LilaCompileError.moduleUsedAsType(name)
         case .declaration(let decl):
             return decl.canonicalName
-        case .localBinding, .unionVariants, .none:
+        case .localBinding, .unionVariants, .patternOrVariant, .none:
             return name
         }
     }

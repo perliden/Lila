@@ -1541,4 +1541,74 @@ final class LilaModuleTests: XCTestCase {
         XCTAssertTrue(alignResult.warnings[0].message.contains("std.wrong"))
         XCTAssertTrue(alignResult.warnings[0].message.contains("std/right/wrong.lila"))
     }
+
+
+    // MARK: - 9. Pattern Identifier Scope Resolution
+
+    func testPatternVariantIdentifiersDoNotShadowArmReferences() async throws {
+        let library = ("Mod.lila", """
+        module Mod
+        public union Shape = | Dot | Circle(r: Int)
+        """)
+        let entry = ("main.lila", """
+        open Mod
+
+        union Outer = | Wrap(v: Shape) | Nothing
+
+        fn main() {
+            let s: Shape := Shape.Dot
+            match s {
+                Dot => {
+                    let other := Dot
+                    match other {
+                        Dot => println("top")
+                        Circle(r) => println(r)
+                    }
+                }
+                Circle(r) => { println(r) }
+            }
+
+            let o: Outer := Outer.Wrap(Shape.Dot)
+            match o {
+                Wrap(Dot) => {
+                    let other := Dot
+                    match other {
+                        Dot => println("nested")
+                        Circle(r) => println(r)
+                    }
+                }
+                Wrap(Circle(r)) => { println(r) }
+                Nothing => {}
+            }
+
+            let c: Shape := Shape.Circle(r: 7)
+            match c {
+                Circle(Dot) => { println(Dot + 1) }
+                Dot => {}
+            }
+        }
+        """)
+        try await assertEqualAsync(try await runFiles([library, entry]), "top\nnested\n8\n")
+
+        let ambiguous = ("main.lila", """
+        union Shape = | Dot | Circle(r: Int)
+        @pure fn Dot() -> Int = 42
+        fn main() {
+            let s: Shape := Shape.Dot
+            match s {
+                Dot => {
+                    let v := Dot()
+                    println(v)
+                }
+                Circle(r) => { println(r) }
+            }
+        }
+        """)
+        await assertCompileError([ambiguous]) { err in
+            XCTAssertEqual(
+                err,
+                .ambiguousName(name: "Dot", candidates: ["'Dot'", "variant of 'Shape'"])
+            )
+        }
+    }
 }
