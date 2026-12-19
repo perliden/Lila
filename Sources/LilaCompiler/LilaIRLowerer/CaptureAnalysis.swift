@@ -192,11 +192,16 @@ enum CaptureAnalyzer {
                 return false
             case .ifElse(let cond, let thenBranch, let elseBranch):
                 try walk(cond)
-                try withScope { _ = try $0.walkStatements(thenBranch) }
-                if let elseBranch {
-                    try withScope { _ = try $0.walkStatements(elseBranch) }
+                let thenTerminated = try withScope { visitor in
+                    try visitor.walkStatements(thenBranch)
                 }
-                return false
+                var elseTerminated = false
+                if let elseBranch {
+                    elseTerminated = try withScope { visitor in
+                        try visitor.walkStatements(elseBranch)
+                    }
+                }
+                return thenTerminated && elseBranch != nil && elseTerminated
             case .whileLoop(let cond, let body):
                 try walk(cond)
                 try withScope { _ = try $0.walkStatements(body) }
@@ -224,18 +229,22 @@ enum CaptureAnalyzer {
                 }
             case .matchStmt(let subject, let arms):
                 try walk(subject)
+                var allArmsTerminated = true
                 for arm in arms {
                     let depth = scopes.count
                     var armScope: [String: VarEntry] = [:]
                     collectPatternNames(arm.pattern, depth: depth, into: &armScope)
-                    try withScope(armScope) { visitor in
+                    let armTerminated = try withScope(armScope) { visitor in
                         if let g = arm.guardExpr {
                             try visitor.walk(g)
                         }
-                        _ = try visitor.walkStatements(arm.body)
+                        return try visitor.walkStatements(arm.body)
+                    }
+                    if !armTerminated {
+                        allArmsTerminated = false
                     }
                 }
-                return false
+                return allArmsTerminated
             case .structDecl, .unionDecl, .objectDecl:
                 return false
             case .expr(let expr):

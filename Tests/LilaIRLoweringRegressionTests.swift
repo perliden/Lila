@@ -787,4 +787,663 @@ final class LilaIRLoweringRegressionTests: XCTestCase {
         let holderID = try XCTUnwrap(lowerer.module.structIDByName["Holder"])
         XCTAssertEqual(lowerer.module.structs[holderID].fields.first?.irType, .objectType(arrayID))
     }
+
+    // MARK: - 8. Terminated merge blocks and capture termination mirroring (#9)
+
+    private func runSource(_ source: String) async throws -> String {
+        try await LilaRunner.runAndCaptureOutput(source: source)
+    }
+
+    private func runSourceExpectingError(
+        _ source: String,
+        check: (Error) -> Void
+    ) async -> String {
+        let box = OutputBox()
+        let interpreter = LilaRunner { text in box.append(text) }
+        await assertThrowsAsync(try await interpreter.run(source: source)) { error in
+            check(error)
+        }
+        return box.read()
+    }
+
+    func testAllTerminatingIfLeavesMergeUnreachableAndSkipsDeadStatements() async throws {
+        let gen = ExprFactory()
+        let cond = gen.expr(.boolean(true))
+        let ifStmt = LoweredStmt.ifElse(
+            cond: cond,
+            thenBranch: [.returnStmt(gen.expr(.int64(1)))],
+            elseBranch: [.returnStmt(gen.expr(.int64(2)))]
+        )
+        let deadReturn = LoweredStmt.returnStmt(gen.expr(.int64(3)))
+        let main = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "main",
+            params: [],
+            returnType: .int64,
+            body: [ifStmt, deadReturn]
+        )
+        let program = LoweredProgram(
+            statements: [main],
+            exprTypes: CheckedExprTypeTable(),
+            mainName: "main",
+            mainReturnType: .int64
+        )
+        let (ir, mainID) = try lower(program)
+        let fn = ir.functions[mainID]
+        let merge = try XCTUnwrap(fn.blocks.first(where: { $0.label == "if_end" }))
+        XCTAssertEqual(merge.terminator, .unreachable)
+        XCTAssertTrue(merge.instructions.isEmpty, "dead statements must not be lowered into a terminated merge block")
+
+        let (_, value) = try await runLoweredCapture(program)
+        XCTAssertEqual(value, .int64(1))
+    }
+
+    func testAllTerminatingMatchLeavesMergeUnreachableAndSkipsDeadStatements() async throws {
+        let gen = ExprFactory()
+        let unionDecl = LoweredStmt.unionDecl(
+            visibility: .private,
+            annotations: .empty,
+            name: "Choice",
+            variants: [
+                LilaUnionVariant(name: "A", fields: [LilaStructField(name: "x", type: .int64)]),
+                LilaUnionVariant(name: "B", fields: []),
+            ],
+            methods: []
+        )
+        let subject = gen.expr(.constructUnion(
+            typeName: "Choice",
+            variant: "A",
+            args: [LoweredCallArg(expr: gen.expr(.int64(7)))]
+        ))
+        let armA = LoweredMatchArm(
+            pattern: .variant(typeName: "Choice", name: "A", subpatterns: [.binding("v")]),
+            body: [.returnStmt(gen.expr(.variable("v")))]
+        )
+        let armB = LoweredMatchArm(
+            pattern: .variant(typeName: "Choice", name: "B", subpatterns: []),
+            body: [.returnStmt(gen.expr(.int64(0)))]
+        )
+        let matchStmt = LoweredStmt.matchStmt(subject: subject, arms: [armA, armB])
+        let deadReturn = LoweredStmt.returnStmt(gen.expr(.int64(99)))
+        let main = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "main",
+            params: [],
+            returnType: .int64,
+            body: [matchStmt, deadReturn]
+        )
+        let program = LoweredProgram(
+            statements: [unionDecl, main],
+            exprTypes: CheckedExprTypeTable(),
+            mainName: "main",
+            mainReturnType: .int64
+        )
+        let (ir, mainID) = try lower(program)
+        let fn = ir.functions[mainID]
+        let merge = try XCTUnwrap(fn.blocks.first(where: { $0.label == "match_end" }))
+        XCTAssertEqual(merge.terminator, .unreachable)
+        XCTAssertTrue(merge.instructions.isEmpty, "dead statements must not be lowered into a terminated match merge block")
+
+        let (_, value) = try await runLoweredCapture(program)
+        XCTAssertEqual(value, .int64(7))
+    }
+
+    func testCaptureAnalysisMirrorsTerminationInsideLoopBody() async throws {
+        let gen = ExprFactory()
+        let xDecl = LoweredStmt.letDecl(visibility: .private, name: "x", type: .int64, value: gen.expr(.int64(5)))
+        let yDecl = LoweredStmt.letDecl(visibility: .private, name: "y", type: .int64, value: gen.expr(.int64(42)))
+        let keepDecl = LoweredStmt.varDecl(name: "keepGoing", type: .bool, value: gen.expr(.boolean(false)))
+        let deadNested = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "deadInsideLoop",
+            params: [],
+            returnType: .int64,
+            body: [.returnStmt(gen.expr(.variable("x")))]
+        )
+        let terminatingIf = LoweredStmt.ifElse(
+            cond: gen.expr(.boolean(true)),
+            thenBranch: [.returnStmt(gen.expr(.variable("x")))],
+            elseBranch: [.returnStmt(gen.expr(.int64(0)))]
+        )
+        let loop = LoweredStmt.whileLoop(
+            cond: gen.expr(.variable("keepGoing")),
+            body: [terminatingIf, deadNested]
+        )
+        let liveNested = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "liveAfterLoop",
+            params: [],
+            returnType: .int64,
+            body: [.returnStmt(gen.expr(.variable("y")))]
+        )
+        let callLive = gen.expr(.call(name: "liveAfterLoop", args: []))
+        let main = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "main",
+            params: [],
+            returnType: .int64,
+            body: [xDecl, yDecl, keepDecl, loop, liveNested, .returnStmt(callLive)]
+        )
+        let program = LoweredProgram(
+            statements: [main],
+            exprTypes: CheckedExprTypeTable(),
+            mainName: "main",
+            mainReturnType: .int64
+        )
+        let (ir, _) = try lower(program)
+        XCTAssertFalse(
+            ir.functions.contains(where: { $0.name.contains("deadInsideLoop") }),
+            "dead nested function after terminating `if` must not be lowered"
+        )
+        let (_, value) = try await runLoweredCapture(program)
+        XCTAssertEqual(value, .int64(42))
+    }
+
+    // MARK: - 9. Temp frames, partial-temp guards, and intrinsic result temps (#10)
+
+    func testMemberAssignmentFlushesTargetTempsAfterStore() async throws {
+        let source = """
+        struct Data { v: Int }
+        struct Res {
+            id: Int
+            deinit { println("arg") }
+        }
+        @lifetime(mut slot)
+        fn select(slot: mut (single mut ptr Data), tag: Res) -> mut (single mut ptr Data) {
+            return slot
+        }
+        fn main() {
+            var p: single mut ptr Data := Data(v: 1)
+            select(mut p, Res(id: 1)).v := 41
+            println(p.v)
+        }
+        """
+        try await assertEqualAsync(try await runSource(source), "arg\n41\n")
+    }
+
+    func testMemberAssignmentValueGuardedAcrossTargetTryUnwind() async throws {
+        let source = """
+        struct Res {
+            id: Int
+            deinit { println("val") }
+        }
+        struct Holder {
+            r: Res
+        }
+        @lifetime(mut slot)
+        fn select(slot: mut Holder, n: Int) -> mut Holder {
+            return slot
+        }
+        fn makeRes(id: Int) -> Res = Res(id: id)
+        fn makeInt(fail: Bool) -> Result<Int, String> {
+            if fail { return Err("boom") }
+            return Ok(1)
+        }
+        fn use(fail: Bool) -> Result<Int, String> {
+            var h := Holder(r: makeRes(id: 1))
+            select(mut h, try makeInt(fail: fail)).r := makeRes(id: 2)
+            return Ok(h.r.id)
+        }
+        fn main() {
+            let _ := use(fail: true)
+            println("done")
+        }
+        """
+        try await assertEqualAsync(try await runSource(source), "val\nval\ndone\n")
+    }
+
+    func testObjectInitDefaultFieldGuardsAcrossTryUnwindAndRuntimeErrors() async throws {
+        let nonIsolatedTry = """
+        struct Res {
+            id: Int
+            deinit { println("res") }
+        }
+        object Holder {
+            let r: Res := Res(id: 1)
+            let n: Int
+            fn init(n: Int) { self.n := n }
+            public fn get() -> Int = self.n
+        }
+        fn makeInt(fail: Bool) -> Result<Int, String> {
+            if fail { return Err("boom") }
+            return Ok(1)
+        }
+        fn use(fail: Bool) -> Result<Int, String> {
+            let h := Holder(n: try makeInt(fail: fail))
+            return Ok(h.get())
+        }
+        fn main() {
+            let _ := use(fail: true)
+            println("done")
+        }
+        """
+        try await assertEqualAsync(try await runSource(nonIsolatedTry), "res\ndone\n")
+
+        let isolatedTry = """
+        struct Res {
+            id: Int
+            deinit { println("res") }
+        }
+        isolated object Holder {
+            var r: Res := Res(id: 1)
+            var n: Int
+            fn init(n: Int) { self.n := n }
+            public fn get() -> Int = self.n
+        }
+        fn makeInt(fail: Bool) -> Result<Int, String> {
+            if fail { return Err("boom") }
+            return Ok(1)
+        }
+        fn use(fail: Bool) -> Result<Int, String> {
+            let h := Holder(n: try makeInt(fail: fail))
+            return Ok(h.get())
+        }
+        fn main() {
+            let _ := use(fail: true)
+            println("done")
+        }
+        """
+        try await assertEqualAsync(try await runSource(isolatedTry), "res\ndone\n")
+
+        let runtimeError = """
+        struct Res {
+            id: Int
+            deinit { println("res") }
+        }
+        object Holder {
+            let r: Res := Res(id: 1)
+            let n: Int
+            fn init(n: Int) { self.n := n }
+        }
+        fn failNow() -> Int {
+            panic("boom")
+            return 0
+        }
+        fn main() {
+            let _ := Holder(n: failNow())
+        }
+        """
+        let output = await runSourceExpectingError(runtimeError) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .trap("boom"))
+        }
+        XCTAssertEqual(output, "res\n")
+
+        let memberwiseDefaults = """
+        struct Res {
+            id: Int
+            deinit { println("res") }
+        }
+        @pure fn makeRes() -> Res = Res(id: 1)
+        @pure fn boom() -> Res {
+            panic("boom")
+            return Res(id: 2)
+        }
+        object Auto {
+            let a: Res := makeRes()
+            let b: Res := boom()
+        }
+        fn main() {
+            let _ := Auto()
+        }
+        """
+        let memberwiseOutput = await runSourceExpectingError(memberwiseDefaults) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .trap("boom"))
+        }
+        XCTAssertEqual(memberwiseOutput, "res\n")
+    }
+
+    func testConstructObjectDirectPartialTempGuardsAcrossTryUnwind() async throws {
+        let gen = ExprFactory()
+        let resDecl = LoweredStmt.structDecl(
+            visibility: .private,
+            isLocal: false,
+            name: "Res",
+            fields: [LilaStructField(name: "id", type: .int64)],
+            deinitBody: [
+                .expr(gen.expr(.intrinsicCall(
+                    name: "__ioWriteLine",
+                    typeArgs: [],
+                    args: [gen.expr(.string("res"))]
+                ))),
+            ]
+        )
+        let resultDecl = LoweredStmt.unionDecl(
+            visibility: .private,
+            annotations: .empty,
+            name: "MyResult",
+            variants: [
+                LilaUnionVariant(name: "Ok", fields: [LilaStructField(name: "v", type: .int64)]),
+                LilaUnionVariant(name: "Err", fields: [LilaStructField(name: "e", type: .string)]),
+            ],
+            methods: []
+        )
+        let boxDecl = LoweredStmt.objectDecl(
+            visibility: .private,
+            annotations: .empty,
+            isSynchronized: false,
+            isIsolated: false,
+            isLocal: false,
+            name: "Box",
+            fields: [
+                LoweredObjectField(isMutable: false, name: "a", type: .custom("Res")),
+                LoweredObjectField(isMutable: false, name: "b", type: .int64),
+            ],
+            initializer: nil,
+            deinitDecl: nil,
+            methods: []
+        )
+        let errValue = gen.expr(.constructUnion(
+            typeName: "MyResult",
+            variant: "Err",
+            args: [LoweredCallArg(expr: gen.expr(.string("boom")))]
+        ))
+        let makeRes = gen.expr(.call(
+            name: "Res",
+            args: [LoweredCallArg(label: "id", expr: gen.expr(.int64(1)))]
+        ))
+        let tryValue = gen.expr(.tryExpr(gen.expr(.variable("r")), targetResultType: "MyResult"))
+        let constructBox = gen.expr(.constructObjectDirect(
+            typeName: "Box",
+            fields: [
+                LoweredFieldInit(name: "a", expr: makeRes),
+                LoweredFieldInit(name: "b", expr: tryValue),
+            ]
+        ))
+        let main = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "main",
+            params: [],
+            returnType: .custom("MyResult"),
+            body: [
+                .letDecl(visibility: .private, name: "r", type: .custom("MyResult"), value: errValue),
+                .letDecl(visibility: .private, name: "box", type: .custom("Box"), value: constructBox),
+                .returnStmt(gen.expr(.variable("r"))),
+            ]
+        )
+        let program = LoweredProgram(
+            statements: [resDecl, resultDecl, boxDecl, main],
+            exprTypes: CheckedExprTypeTable(),
+            mainName: "main",
+            mainReturnType: .custom("MyResult")
+        )
+        let (output, value) = try await runLoweredCapture(program)
+        XCTAssertEqual(output, "res\n")
+        guard case .unionVal(_, let variantIndex, _) = value else {
+            return XCTFail("expected Err union value, got \(value)")
+        }
+        XCTAssertEqual(variantIndex, 1)
+    }
+
+    func testExecuteAndJoinIntrinsicResultTempsAreDropped() async throws {
+        let executeSource = """
+        struct Res {
+            id: Int
+            deinit { println("done") }
+        }
+        @sideEffects(IO.Console)
+        fn makeRes() -> Res {
+            println("make")
+            return Res(id: 1)
+        }
+        fn main() {
+            execute(invocation makeRes())
+            println("after")
+        }
+        """
+        try await assertEqualAsync(try await runSource(executeSource), "make\ndone\nafter\n")
+
+        let joinSource = """
+        struct Res {
+            id: Int
+            deinit { println("joined") }
+        }
+        @sideEffects(IO.Console)
+        fn work() -> Res {
+            println("work")
+            return Res(id: 1)
+        }
+        fn main() {
+            let h := std.threads.launch(invocation work())
+            std.threads.join(take h)
+            println("after")
+        }
+        """
+        try await assertEqualAsync(try await runSource(joinSource), "work\njoined\nafter\n")
+    }
+
+    // MARK: - 10. Nested invocation captures and exact capture lookup (#11)
+
+    func testCreateInvocationNestedFunctionThreadsCaptures() async throws {
+        let gen = ExprFactory()
+        let xDecl = LoweredStmt.letDecl(visibility: .private, name: "x", type: .int64, value: gen.expr(.int64(5)))
+        let addBody = gen.expr(.binary(
+            op: .add,
+            lhs: gen.expr(.variable("x")),
+            rhs: gen.expr(.variable("y"))
+        ))
+        let addDecl = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "addX",
+            params: [LilaParam(name: "y", type: .int64)],
+            returnType: .int64,
+            body: [.returnStmt(addBody)]
+        )
+        let invType = LilaType.pointer(.single(isMutable: false), .invocation(returnType: .int64))
+        let invExpr = gen.expr(.createInvocation(
+            functionName: "addX",
+            args: [gen.expr(.int64(37))],
+            movedVars: []
+        ))
+        let invokeExpr = gen.expr(.intrinsicCall(
+            name: "__executeInvocation",
+            typeArgs: [.int64],
+            args: [gen.expr(.variable("inv"))]
+        ))
+        let main = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "main",
+            params: [],
+            returnType: .int64,
+            body: [
+                xDecl,
+                addDecl,
+                .letDecl(visibility: .private, name: "inv", type: invType, value: invExpr),
+                .returnStmt(invokeExpr),
+            ]
+        )
+        let program = LoweredProgram(
+            statements: [main],
+            exprTypes: CheckedExprTypeTable(),
+            mainName: "main",
+            mainReturnType: .int64
+        )
+        let (_, value) = try await runLoweredCapture(program)
+        XCTAssertEqual(value, .int64(42))
+    }
+
+    func testNestedCaptureLookupDistinguishesIncomingAndLocalSameNameCells() async throws {
+        let gen = ExprFactory()
+        let xDecl = LoweredStmt.letDecl(visibility: .private, name: "x", type: .int64, value: gen.expr(.int64(10)))
+        let getLocalBody = gen.expr(.variable("x"))
+        let getLocalDecl = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "getLocal",
+            params: [],
+            returnType: .int64,
+            body: [.returnStmt(getLocalBody)]
+        )
+        let callGetLocal = gen.expr(.call(name: "getLocal", args: []))
+        let sum = gen.expr(.binary(
+            op: .add,
+            lhs: gen.expr(.variable("a")),
+            rhs: callGetLocal
+        ))
+        let outer = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "outer",
+            params: [],
+            returnType: .int64,
+            body: [
+                .letDecl(visibility: .private, name: "a", type: .int64, value: gen.expr(.variable("x"))),
+                .letDecl(visibility: .private, name: "x", type: .int64, value: gen.expr(.int64(20))),
+                getLocalDecl,
+                .returnStmt(sum),
+            ]
+        )
+        let main = LoweredStmt.funcDecl(
+            visibility: .private,
+            annotations: .empty,
+            isComptime: false,
+            name: "main",
+            params: [],
+            returnType: .int64,
+            body: [
+                xDecl,
+                outer,
+                .returnStmt(gen.expr(.call(name: "outer", args: []))),
+            ]
+        )
+        let program = LoweredProgram(
+            statements: [main],
+            exprTypes: CheckedExprTypeTable(),
+            mainName: "main",
+            mainReturnType: .int64
+        )
+        let (_, value) = try await runLoweredCapture(program)
+        XCTAssertEqual(value, .int64(30))
+    }
+
+    // MARK: - 11. Match rvalue subject drops and multi-layer pointer deref (#12)
+
+    func testMatchRvalueSubjectDropsUnboundVariantFieldsPerArm() async throws {
+        let source = """
+        struct Res {
+            id: Int
+            deinit { println("d") }
+        }
+        union PairBox = Two(a: Res, b: Res) | Empty
+        fn mkPair() -> PairBox = Two(Res(id: 1), Res(id: 2))
+        fn main() {
+            match mkPair() {
+                Two(a, _) => { println("body") }
+                Empty => {}
+            }
+        }
+        """
+        try await assertEqualAsync(try await runSource(source), "d\nbody\nd\n")
+    }
+
+    func testMatchRvaluePointerSubjectDropsOwnedPointerAfterArm() async throws {
+        let source = """
+        struct Res {
+            id: Int
+            deinit { println("free") }
+        }
+        fn makeOpt() -> single mut ptr Optional<single const ptr Res> = Optional.Some(Res(id: 7))
+        fn main() {
+            match makeOpt() {
+                Some(p) => { println(p.id) }
+                None => {}
+            }
+        }
+        """
+        try await assertEqualAsync(try await runSource(source), "7\nfree\n")
+    }
+
+    func testMultiLayerPointerMutableRefUnwrapsAllLayers() async throws {
+        let source = """
+        struct Data { v: Int }
+        @lifetime(mut slot)
+        fn slotMut(slot: mut (single mut ptr Data)) -> mut (single mut ptr Data) {
+            return slot
+        }
+        fn main() {
+            var p: single mut ptr Data := Data(v: 1)
+            {
+                let m := slotMut(mut p)
+                m.v := 40
+            }
+            slotMut(mut p).v := 42
+            println(p.v)
+        }
+        """
+        try await assertEqualAsync(try await runSource(source), "42\n")
+    }
+
+    func testMultiLayerGlobalPointerMutableRefUnwrapsAllLayers() throws {
+        var module = IRModule()
+        module.structs.append(IRStructLayout(
+            id: 0,
+            name: "Data",
+            fields: [IRStructFieldLayout(name: "v", type: .int64, irType: .int64)]
+        ))
+        module.structIDByName["Data"] = 0
+        let ptrPtrLilaType: LilaType = .pointer(
+            .single(isMutable: true),
+            .pointer(.single(isMutable: true), .custom("Data"))
+        )
+        let ptrPtrIRType: IRType = .pointer(
+            .single(isMutable: true),
+            .pointer(.single(isMutable: true), .structType(0))
+        )
+        module.globals.append(IRGlobal(
+            id: 0,
+            name: "g",
+            type: ptrPtrLilaType,
+            irType: ptrPtrIRType,
+            isMutable: true
+        ))
+        module.globalIDByName["g"] = 0
+
+        let gen = ExprFactory()
+        let assignment = LoweredStmt.memberAssignment(
+            target: gen.expr(.variable("g")),
+            member: "v",
+            value: gen.expr(.int64(41))
+        )
+        let lowerer = LilaIRLowerer(existingModule: module)
+        let turn = try lowerer.lowerInteractiveTurn(
+            statements: [assignment],
+            exprTypes: CheckedExprTypeTable()
+        )
+        let entryID = try XCTUnwrap(turn.entryFuncID)
+        let fn = lowerer.module.functions[entryID]
+        var derefCount = 0
+        var refPointerCount = 0
+        for block in fn.blocks {
+            for inst in block.instructions {
+                switch inst {
+                case .derefPointer:
+                    derefCount += 1
+                case .refPointer:
+                    refPointerCount += 1
+                default:
+                    break
+                }
+            }
+        }
+        XCTAssertEqual(derefCount, 1, "two-layer global pointer must deref one layer before refPointer")
+        XCTAssertEqual(refPointerCount, 1)
+        try IRVerifier.verify(lowerer.module)
+    }
 }

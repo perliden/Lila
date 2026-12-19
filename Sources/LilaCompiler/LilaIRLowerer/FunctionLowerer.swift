@@ -29,6 +29,7 @@ final class FunctionLowerer {
     private let selfClosureName: String?
 
     private var blocks: [IRBasicBlock] = []
+    private var blockTerminated: [Bool] = []
     private var currentBlockID: IRBlockID = 0
     private var locals: [IRLocal] = []
     private var paramRegs: [IRReg] = []
@@ -49,6 +50,8 @@ final class FunctionLowerer {
     struct NestedFuncBinding {
         let reg: IRReg
         let funcID: IRFuncID
+        /// Capture-cell registers baked into this nested function's closure at declaration time.
+        let captureRegs: [IRReg]
     }
 
     struct ScopeFrame {
@@ -89,6 +92,7 @@ final class FunctionLowerer {
     func newBlock(label: String) -> IRBlockID {
         let id = blocks.count
         blocks.append(IRBasicBlock(id: id, label: label))
+        blockTerminated.append(false)
         return id
     }
 
@@ -102,17 +106,13 @@ final class FunctionLowerer {
 
     func terminate(_ term: IRTerminator) {
         blocks[currentBlockID].terminator = term
+        blockTerminated[currentBlockID] = true
     }
 
-    // Fresh `IRBasicBlock` instances initialize with `.unreachable`, which serves as
-    // the "not yet terminated" sentinel during lowering. Explicit `.unreachable` merge
-    // blocks (all branches/arms exited) are indistinguishable from fresh blocks here and
-    // are therefore treated as open as well; see docs/CODE_HEALTH.md #9.
+    /// Tracks explicit termination separately from the IR `.unreachable` terminator because
+    /// fresh blocks also start with `.unreachable` before lowering emits their terminator.
     var isCurrentBlockTerminated: Bool {
-        if case .unreachable = blocks[currentBlockID].terminator {
-            return false
-        }
-        return true
+        blockTerminated[currentBlockID]
     }
 
     init(
@@ -256,7 +256,11 @@ final class FunctionLowerer {
         if let selfClosureName {
             let selfFnReg = allocReg(name: selfClosureName, type: .function)
             emit(.makeClosure(dst: selfFnReg, funcID: funcID, captures: loadedCapRegs))
-            paramScope.nestedFuncs[selfClosureName] = NestedFuncBinding(reg: selfFnReg, funcID: funcID)
+            paramScope.nestedFuncs[selfClosureName] = NestedFuncBinding(
+                reg: selfFnReg,
+                funcID: funcID,
+                captureRegs: loadedCapRegs
+            )
         }
     }
 
@@ -438,6 +442,31 @@ final class FunctionLowerer {
             return dst
         }
         return slot.reg
+    }
+
+    /// Registers an owned temporary in the innermost lexical scope so scope cleanup
+    /// drops it on early `return`/`break`/`continue` paths. Returns its slot index so the
+    /// owner can emit the normal-path drop and remove the slot after its construct ends.
+    func bindHiddenDropSlot(irType: IRType, valueReg: IRReg) -> Int {
+        let frameIndex = scopeStack.count - 1
+        let slotIndex = scopeStack[frameIndex].vars.count
+        scopeStack[frameIndex].vars.append(VarSlot(
+            name: "",
+            lilaType: .void,
+            irType: irType,
+            reg: valueReg,
+            moveFlagReg: nil,
+            isCaptured: false,
+            needsDrop: true
+        ))
+        return slotIndex
+    }
+
+    func removeHiddenDropSlot(at slotIndex: Int) -> Bool {
+        let frameIndex = scopeStack.count - 1
+        guard slotIndex >= 0, slotIndex < scopeStack[frameIndex].vars.count else { return false }
+        scopeStack[frameIndex].vars.remove(at: slotIndex)
+        return true
     }
 
     func bindLocalSlot(

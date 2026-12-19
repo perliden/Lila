@@ -13,13 +13,21 @@ extension FunctionLowerer {
         let irType: IRType
     }
 
-    /// Lowered match subject (after a single pointer deref, if applicable) and whether
-    /// an owned rvalue subject must be dropped once an arm matches.
+    /// Lowered match subject (after multi-layer pointer deref, if applicable) plus
+    /// ownership metadata used to drop unconsumed rvalue subjects.
     private struct MatchSubject {
         let reg: IRReg
         let irType: IRType
         let lilaType: LilaType
+        /// True for a non-pointer rvalue union whose unbound fields must be dropped per matching arm.
         let dropUnusedRvalue: Bool
+        /// Rvalue pointer subject whose owned pointer storage must be dropped after the match.
+        let ownedPointerSubject: OwnedMatchPointerSubject?
+    }
+
+    private struct OwnedMatchPointerSubject {
+        let reg: IRReg
+        let irType: IRType
     }
 
     // MARK: - Statements
@@ -105,12 +113,16 @@ extension FunctionLowerer {
 
     private func lowerMemberAssignment(target: LoweredExpr, member: String, valueExpr: LoweredExpr) throws {
         pushTempFrame()
-        let (valReg, _) = try lowerExpr(valueExpr)
-        // Value temporaries are flushed before lowering `target`; see docs/CODE_HEALTH.md #10.
-        flushCurrentTempFrame(excludingReg: valReg)
+        let (valReg, valType) = try lowerExpr(valueExpr)
+        let savedPartial = activePartialTemps.count
+        // Keep the rvalue being stored guarded while the target expression evaluates;
+        // the target may unwind via `try` or fail at runtime.
+        pushPartialTempIfRvalue(valReg, expr: valueExpr, irType: valType)
         let (fieldRef, fieldLilaType) = try resolveMemberRef(target: target, member: member)
         let dropOld = fieldLilaType.map { lowerer.module.typeNeedsDrop($0) } ?? true
         emit(.storeRef(ref: fieldRef, src: valReg, dropOld: dropOld))
+        popPartialTemps(downTo: savedPartial)
+        flushCurrentTempFrame(excludingReg: valReg)
     }
 
     private func lowerVarBinding(name: String, type: LilaType, valueExpr: LoweredExpr, isLet: Bool) throws {
@@ -260,6 +272,13 @@ extension FunctionLowerer {
 
     private func lowerMatchStmt(subjectExpr: LoweredExpr, arms: [LoweredMatchArm]) throws {
         let subject = try lowerMatchSubject(subjectExpr)
+        // Store an owned pointer subject as a hidden drop slot in the enclosing scope so
+        // early return/break/continue cleanup drops it; the normal merge path drops it and
+        // removes the slot before continuing execution.
+        var hiddenSlotIndex: Int?
+        if let owned = subject.ownedPointerSubject {
+            hiddenSlotIndex = bindHiddenDropSlot(irType: owned.irType, valueReg: owned.reg)
+        }
         let mergeBlock = newBlock(label: "match_end")
         var allArmsTerminated = true
 
@@ -288,6 +307,14 @@ extension FunctionLowerer {
         switchToBlock(mergeBlock)
         if allArmsTerminated {
             terminate(.unreachable)
+        }
+        if let hiddenSlotIndex {
+            if !allArmsTerminated, let owned = subject.ownedPointerSubject {
+                emit(.dropValue(src: owned.reg))
+            }
+            guard removeHiddenDropSlot(at: hiddenSlotIndex) else {
+                throw LilaIRLowererError.unsupportedConstruct("internal match subject cleanup slot mismatch")
+            }
         }
     }
 
@@ -319,12 +346,14 @@ extension FunctionLowerer {
         switchToBlock(armMatchBlock)
         try enterMatchArmAndBind(
             labelPrefix: "match_arm\(armIdx)",
+            pattern: arm.pattern,
             bindings: bindings,
             borrowedBindings: arm.borrowedBindings,
             guardExpr: arm.guardExpr,
             failBlock: failBlock,
             dropUnusedRvalueSubject: subject.dropUnusedRvalue,
-            subjectReg: subject.reg
+            subjectReg: subject.reg,
+            subjectIRType: subject.irType
         )
         try lowerStatements(arm.body)
         let armTerminated = isCurrentBlockTerminated
@@ -397,7 +426,11 @@ extension FunctionLowerer {
                 needsDrop: false
             ))
         } else {
-            scopeStack[scopeStack.count - 1].nestedFuncs[name] = NestedFuncBinding(reg: closureReg, funcID: hoistedID)
+            scopeStack[scopeStack.count - 1].nestedFuncs[name] = NestedFuncBinding(
+                reg: closureReg,
+                funcID: hoistedID,
+                captureRegs: capCellRegs
+            )
         }
 
         // Lower the hoisted nested function immediately
@@ -418,12 +451,14 @@ extension FunctionLowerer {
 
     private func enterMatchArmAndBind(
         labelPrefix: String,
+        pattern: LilaPattern,
         bindings: [PatternBinding],
         borrowedBindings: [String: LilaType],
         guardExpr: LoweredExpr?,
         failBlock: IRBlockID,
         dropUnusedRvalueSubject: Bool,
-        subjectReg: IRReg
+        subjectReg: IRReg,
+        subjectIRType: IRType
     ) throws {
         pushScope()
         bindMatchArmBindings(bindings, borrowedBindings: borrowedBindings)
@@ -443,8 +478,12 @@ extension FunctionLowerer {
 
             switchToBlock(armBodyBlock)
         }
-        if bindings.isEmpty && dropUnusedRvalueSubject {
-            emit(.dropValue(src: subjectReg))
+        if dropUnusedRvalueSubject {
+            try emitUnusedRvaluePatternDrops(
+                pattern: pattern,
+                valueReg: subjectReg,
+                valueIRType: subjectIRType
+            )
         }
     }
 
@@ -533,6 +572,16 @@ extension FunctionLowerer {
         }
     }
 
+    private func resolvePatternUnionID(expectedTypeName: String?, valueIRType: IRType) throws -> IRTypeID {
+        if let expectedTypeName, let found = lowerer.module.unionIDByName[expectedTypeName] {
+            return found
+        }
+        if case .unionType(let id) = valueIRType {
+            return id
+        }
+        throw LilaIRLowererError.unsupportedConstruct("unknown union type in pattern")
+    }
+
     /// Emits the tag test and recursive field checks for a union variant pattern.
     /// Kept out of `emitPatternCheck` so the recursive pattern-check frame stays small.
     private func emitUnionVariantPatternCheck(
@@ -545,17 +594,7 @@ extension FunctionLowerer {
         onFail: IRBlockID,
         bindings: inout [PatternBinding]
     ) throws {
-        let uid: IRTypeID?
-        if let expectedTypeName, let found = lowerer.module.unionIDByName[expectedTypeName] {
-            uid = found
-        } else if case .unionType(let id) = valueIRType {
-            uid = id
-        } else {
-            uid = nil
-        }
-        guard let uid else {
-            throw LilaIRLowererError.unsupportedConstruct("unknown union type in pattern")
-        }
+        let uid = try resolvePatternUnionID(expectedTypeName: expectedTypeName, valueIRType: valueIRType)
         let uLayout = lowerer.module.unions[uid]
         guard let vIdx = uLayout.variantIndex(named: variantName) else {
             throw LilaIRLowererError.unsupportedConstruct("unknown variant '\(variantName)' in union '\(uLayout.name)'")
@@ -773,26 +812,82 @@ extension FunctionLowerer {
         pushTempFrame()
         let (rawReg, rawIRType) = try lowerExpr(subjectExpr)
         flushCurrentTempFrame(excludingReg: rawReg)
-        let rawLilaType = lowerer.exprTypes[subjectExpr.id].flatMap {
-            let unwrapped = $0.pointeeType ?? $0
-            return unwrapped != .void ? unwrapped : nil
-        }
-        if case .pointer(_, let innerIR) = rawIRType {
-            let derefReg = allocReg(type: innerIR)
-            emit(.derefPointer(dst: derefReg, ptr: rawReg))
+        let rawExprLilaType = lowerer.exprTypes[subjectExpr.id]
+        let isOwnedRvalue = !Self.isAddressableExpr(subjectExpr)
+        if case .pointer = rawIRType {
+            let (derefReg, derefIRType) = emitAutoDerefAll(reg: rawReg, irType: rawIRType)
+            let lilaType = Self.unwrapAllPointerLilaType(rawExprLilaType).flatMap {
+                $0 != .void ? $0 : nil
+            } ?? inferLilaType(from: derefIRType)
+            let ownedPointer: OwnedMatchPointerSubject?
+            if isOwnedRvalue && needsDropForIRType(rawIRType) {
+                ownedPointer = OwnedMatchPointerSubject(reg: rawReg, irType: rawIRType)
+            } else {
+                ownedPointer = nil
+            }
             return MatchSubject(
                 reg: derefReg,
-                irType: innerIR,
-                lilaType: rawLilaType ?? inferLilaType(from: innerIR),
-                dropUnusedRvalue: false
+                irType: derefIRType,
+                lilaType: lilaType,
+                dropUnusedRvalue: false,
+                ownedPointerSubject: ownedPointer
             )
         }
+        let lilaType = Self.unwrapAllPointerLilaType(rawExprLilaType).flatMap {
+            $0 != .void ? $0 : nil
+        } ?? inferLilaType(from: rawIRType)
         return MatchSubject(
             reg: rawReg,
             irType: rawIRType,
-            lilaType: rawLilaType ?? inferLilaType(from: rawIRType),
-            dropUnusedRvalue: !Self.isAddressableExpr(subjectExpr) && needsDropForIRType(rawIRType)
+            lilaType: lilaType,
+            dropUnusedRvalue: isOwnedRvalue && needsDropForIRType(rawIRType),
+            ownedPointerSubject: nil
         )
+    }
+
+    /// Drops the parts of an rvalue match subject that the matching pattern does not bind.
+    /// Bound parts transfer ownership to arm-slot bindings; wildcarded/nested-unused fields
+    /// are dropped here so partial patterns over multi-field unions do not leak.
+    private func emitUnusedRvaluePatternDrops(
+        pattern: LilaPattern,
+        valueReg: IRReg,
+        valueIRType: IRType
+    ) throws {
+        switch pattern {
+        case .wildcard:
+            if needsDropForIRType(valueIRType) {
+                emit(.dropValue(src: valueReg))
+            }
+        case .binding, .mutableBinding, .identifier:
+            break
+        case .intLiteral, .boolLiteral, .stringLiteral:
+            if needsDropForIRType(valueIRType) {
+                emit(.dropValue(src: valueReg))
+            }
+        case .variant(let expectedTypeName, let variantName, let subpatterns):
+            let uid = try resolvePatternUnionID(expectedTypeName: expectedTypeName, valueIRType: valueIRType)
+            let uLayout = lowerer.module.unions[uid]
+            guard let vIdx = uLayout.variantIndex(named: variantName) else {
+                throw LilaIRLowererError.unsupportedConstruct("unknown variant '\(variantName)' in union '\(uLayout.name)'")
+            }
+            let vFields = uLayout.variants[vIdx].fields
+            guard subpatterns.count == vFields.count else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "pattern for variant '\(variantName)' has \(subpatterns.count) fields, expected \(vFields.count)"
+                )
+            }
+            guard !vFields.isEmpty else { return }
+            for idx in stride(from: vFields.count - 1, through: 0, by: -1) {
+                let fLayout = vFields[idx]
+                let fReg = allocReg(type: fLayout.irType)
+                emit(.getUnionField(dst: fReg, target: valueReg, fieldIndex: idx))
+                try emitUnusedRvaluePatternDrops(
+                    pattern: subpatterns[idx],
+                    valueReg: fReg,
+                    valueIRType: fLayout.irType
+                )
+            }
+        }
     }
 
     private func emitMatchTrap() {
