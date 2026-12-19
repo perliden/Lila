@@ -106,6 +106,13 @@ public final class VMSynchronizedBox: @unchecked Sendable {
         defer { fieldsLock.unlock() }
         fields[index] = value
     }
+
+    /// Returns a consistent snapshot of field values for GC reachability scans.
+    func snapshotFields() -> [VMValue] {
+        fieldsLock.lock()
+        defer { fieldsLock.unlock() }
+        return fields
+    }
 }
 
 /// One-shot invocation payload. Sendability is unchecked because all metadata is
@@ -275,6 +282,16 @@ public final class VMThreadHandleBox: @unchecked Sendable {
         case .joining, .failed, .joined, .detached:
             return nil
         }
+    }
+
+    /// Returns the completed result while this handle still owns it (before join/detach).
+    func snapshotCompletedValue() -> VMValue? {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .completed(let value) = state {
+            return value
+        }
+        return nil
     }
 }
 
@@ -985,6 +1002,9 @@ public final class VMCallFrame: @unchecked Sendable {
     public var heldMonitors: [VMSynchronizedBox] = []
     public var guardedDropRegs: [IRReg] = []
     public var pushedRegionCount: Int = 0
+    /// Drop-stack boundary inherited from the innermost suspended deinit frame;
+    /// nested `drainDrops()` calls must not pop actions below this index.
+    var dropStackFloor: Int = 0
 
     // Return target metadata
     public let dstReg: IRReg?

@@ -13,8 +13,9 @@ private struct VMPointerParts {
 }
 
 /// Reachability marker for one region heap. All state is local to a single
-/// `collectRegion` call; the marker is never shared across tasks.
-private struct RegionGCMarker {
+/// `collectRegion` call; the marker is never shared across tasks. Internal so
+/// tests can exercise reachability over boxed payloads directly.
+struct RegionGCMarker {
     private enum GCWorkItem {
         case value(VMValue)
         case ref(VMRef)
@@ -29,6 +30,7 @@ private struct RegionGCMarker {
     private(set) var reachableSlots = Set<Int>()
     private var visitedForeignSlots = Set<ForeignSlotKey>()
     private var visitedBoxes = Set<ObjectIdentifier>()
+    private var visitedSyncBoxes = Set<ObjectIdentifier>()
     private var visitedCells = Set<ObjectIdentifier>()
     private var worklist: [GCWorkItem] = []
 
@@ -77,10 +79,19 @@ private struct RegionGCMarker {
 
     private mutating func markValue(_ val: VMValue) {
         switch val {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .float32, .float64,
+             .string, .bool, .void, .uninitialized,
+             .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+             .reflectType, .invocationInfo:
+            break
         case .structVal(_, let fields), .objectVal(_, let fields, _), .unionVal(_, _, let fields):
             for f in fields {
                 worklist.append(.value(f))
             }
+        case .syncObject(_, let box):
+            markSyncBox(box)
         case .buffer(let elems, _):
             for elem in elems {
                 if let elem {
@@ -108,10 +119,29 @@ private struct RegionGCMarker {
             case .ref(let r):
                 worklist.append(.ref(r))
             }
+        case .invocation(let invBox):
+            for cell in invBox.captures {
+                if visitedCells.insert(ObjectIdentifier(cell)).inserted {
+                    worklist.append(.value(cell.value))
+                }
+            }
+            for arg in invBox.args {
+                worklist.append(.value(arg))
+            }
+        case .threadHandle(let handleBox):
+            if let value = handleBox.snapshotCompletedValue() {
+                worklist.append(.value(value))
+            }
         case .ref(let r):
             worklist.append(.ref(r))
-        default:
-            break
+        }
+    }
+
+    private mutating func markSyncBox(_ box: VMSynchronizedBox) {
+        if visitedSyncBoxes.insert(ObjectIdentifier(box)).inserted {
+            for field in box.snapshotFields() {
+                worklist.append(.value(field))
+            }
         }
     }
 
@@ -135,8 +165,8 @@ private struct RegionGCMarker {
             }
         case .regionSlot(let slotRef):
             enqueueSlot(slotRef)
-        case .syncBoxField:
-            break
+        case .syncBoxField(let box, _):
+            markSyncBox(box)
         case .field(let parent, _), .bufferElement(let parent, _):
             worklist.append(.ref(parent))
         }
@@ -750,6 +780,9 @@ extension LilaVM {
             lazyGlobalID: lazyGlobalID,
             invocationBorrowedDrops: invocationBorrowedDrops
         )
+        // A deinit frame suspends all pending drops beneath its own boundary;
+        // ordinary frames inherit that boundary so nested drains cannot cross it.
+        newFrame.dropStackFloor = isDropFrame ? dropStack.count : (callStack.last?.dropStackFloor ?? 0)
         for (idx, reg) in fn.paramRegisters.enumerated() {
             newFrame.registers[reg] = args[idx]
         }
@@ -837,16 +870,19 @@ extension LilaVM {
     }
 
     func drainDrops() throws {
-        while let action = dropStack.popLast() {
+        let floor = callStack.last?.dropStackFloor ?? 0
+        guard floor <= dropStack.count else {
+            throw LilaRuntimeError.invalidControlFlow("drop stack below active frame boundary")
+        }
+        while dropStack.count > floor, let action = dropStack.popLast() {
             switch action {
             case .dropFieldsAfterDeinit(let box, let isStruct, let typeID):
-                switch box.value {
-                case .structVal(_, let fields) where isStruct:
-                    enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.type))
-                case .objectVal(_, let fields, _) where !isStruct:
+                if isStruct {
+                    if case .structVal(_, let fields) = box.value {
+                        enqueueDroppableFields(fields, fieldTypes: module.structs[typeID].fields.map(\.type))
+                    }
+                } else if case .objectVal(_, let fields, _) = box.value {
                     enqueueDroppableFields(fields, fieldTypes: module.objects[typeID].fields.map(\.type))
-                default:
-                    break
                 }
 
             case .disposeRegion(let region):
@@ -857,6 +893,20 @@ extension LilaVM {
 
             case .dropValue(let val):
                 switch val {
+                case .int8, .int16, .int32, .int64,
+                     .uint8, .uint16, .uint32, .uint64,
+                     .float32, .float64,
+                     .string, .bool, .void, .uninitialized,
+                     .reflectFieldInfo, .reflectVariantInfo, .reflectParamInfo,
+                     .reflectType, .invocationInfo,
+                     .ref, .captureCell:
+                    break
+
+                case .syncObject:
+                    // Synchronized object handles share monitor-guarded fields; a single
+                    // handle drop does not own or release those fields.
+                    break
+
                 case .pointer(let kind, let target):
                     guard case .single = kind, case .heapBox(let box) = target, !box.isCleanedUp else {
                         continue
@@ -911,9 +961,6 @@ extension LilaVM {
                     for cell in captures {
                         dropStack.append(.dropValue(cell.value))
                     }
-
-                default:
-                    break
                 }
             }
         }

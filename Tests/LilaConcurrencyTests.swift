@@ -6,6 +6,24 @@ final class LilaConcurrencyTests: XCTestCase {
         try await LilaRunner.runAndCaptureOutput(source: source)
     }
 
+    // `@unchecked Sendable`: all mutable state is guarded by `lock`.
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelCount = 0
+
+        func markCancelled() {
+            lock.lock()
+            cancelCount += 1
+            lock.unlock()
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelCount
+        }
+    }
+
     private func assertCompileError(
         _ source: String,
         containing substring: String? = nil,
@@ -950,5 +968,64 @@ final class LilaConcurrencyTests: XCTestCase {
             session: env
         )
         XCTAssertEqual(turn2.output, "42\n")
+    }
+
+    // MARK: - 7. Detached Task Cancellation Slot Registration
+
+    func testThreadCoordinatorLateRegistrationAfterCompletionLeavesNoStaleCancel() {
+        let coordinator = LilaThreadCoordinator()
+        let canceled = CancelFlag()
+        let (id, _) = coordinator.allocateThread()
+        // Simulate the detached task finishing before the parent registers the cancel closure.
+        coordinator.unregisterTask(id: id)
+        coordinator.registerCancelableTask(id: id) { canceled.markCancelled() }
+
+        coordinator.cancelAllRemaining()
+        XCTAssertEqual(canceled.count, 0)
+
+        let fatalCoordinator = LilaThreadCoordinator()
+        let fatalCanceled = CancelFlag()
+        let (fatalId, _) = fatalCoordinator.allocateThread()
+        fatalCoordinator.unregisterTask(id: fatalId)
+        fatalCoordinator.registerCancelableTask(id: fatalId) { fatalCanceled.markCancelled() }
+        fatalCoordinator.recordFatalError(LilaRuntimeError.trap("boom"))
+        XCTAssertEqual(fatalCanceled.count, 0)
+    }
+
+    func testThreadCoordinatorCancellationTracksRegisteredUnregisteredAndPendingTasks() {
+        let activeCoordinator = LilaThreadCoordinator()
+        let activeCanceled = CancelFlag()
+        let (activeId, _) = activeCoordinator.allocateThread()
+        activeCoordinator.registerCancelableTask(id: activeId) { activeCanceled.markCancelled() }
+        activeCoordinator.cancelAllRemaining()
+        XCTAssertEqual(activeCanceled.count, 1)
+
+        let unregisteredCoordinator = LilaThreadCoordinator()
+        let unregisteredCanceled = CancelFlag()
+        let (unregisteredId, _) = unregisteredCoordinator.allocateThread()
+        unregisteredCoordinator.registerCancelableTask(id: unregisteredId) { unregisteredCanceled.markCancelled() }
+        unregisteredCoordinator.unregisterTask(id: unregisteredId)
+        unregisteredCoordinator.cancelAllRemaining()
+        XCTAssertEqual(unregisteredCanceled.count, 0)
+
+        let pendingCoordinator = LilaThreadCoordinator()
+        let pendingCanceled = CancelFlag()
+        let (pendingId, _) = pendingCoordinator.allocateThread()
+        pendingCoordinator.cancelAllRemaining()
+        pendingCoordinator.registerCancelableTask(id: pendingId) { pendingCanceled.markCancelled() }
+        XCTAssertEqual(pendingCanceled.count, 1)
+    }
+
+    func testThreadCoordinatorFatalErrorCancelsReservedTaskOnRegistration() {
+        let coordinator = LilaThreadCoordinator()
+        let canceled = CancelFlag()
+        let (id, _) = coordinator.allocateThread()
+        coordinator.recordFatalError(LilaRuntimeError.trap("fatal"))
+
+        coordinator.registerCancelableTask(id: id) { canceled.markCancelled() }
+        XCTAssertEqual(canceled.count, 1)
+        XCTAssertThrowsError(try coordinator.checkFatalError()) { error in
+            XCTAssertEqual(error as? LilaRuntimeError, .trap("fatal"))
+        }
     }
 }
