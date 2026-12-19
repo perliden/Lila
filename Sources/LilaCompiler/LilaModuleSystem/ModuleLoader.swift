@@ -190,9 +190,14 @@ public enum LilaModuleLoader {
         freshEntries.reserveCapacity(diskRecords.count)
         for rec in diskRecords {
             let url = URL(fileURLWithPath: rec.path)
-            guard let data = try? Data(contentsOf: url),
-                  let source = String(data: data, encoding: .utf8) else {
-                continue
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch {
+                throw LilaSourceLoadError.unreadableFile(rec.path)
+            }
+            guard let source = String(data: data, encoding: .utf8) else {
+                throw LilaSourceLoadError.unreadableFile(rec.path)
             }
             let (stmts, spans, _) = try parseLilaWithSpans(source: source, fileName: rec.path)
             let parsed = LilaParsedFile(name: url.path, statements: stmts, filePath: rec.path, spans: spans)

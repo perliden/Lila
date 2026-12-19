@@ -36,6 +36,7 @@ final class ModuleResolutionContext {
     var canonicalAliasTargets: [String: String] = [:]
     var stdlibCanonicalNames: Set<String> = []
     var funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
+    var nominalReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
     var warnings: [LilaCompileWarning]
     var usedWherePrefixes: Set<String> = []
     var hasUserItems = false
@@ -135,6 +136,11 @@ final class ModuleResolutionContext {
         } else {
             hasUserItems = true
         }
+    }
+
+    func recordNominalReferences(for stmt: LilaStmt) {
+        guard let entry = LilaModuleSystem.collectNominalDeclarationReferences(in: stmt) else { return }
+        nominalReferencesByCanonical[entry.name] = entry.refs
     }
 
     private func resolveModule(_ moduleID: ModuleID, startItemIndex: Int = 0) throws {
@@ -431,7 +437,9 @@ final class ModuleResolutionContext {
         let resDeinit = try deinitBody.map {
             try resolveBlockStatements($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: deinitScopes, activeTypeParams: stParams, strictness: context.strictness)
         }
-        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, .structDecl(visibility: visibility, isLocal: isLocal, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)))
+        let resolved = LilaStmt.structDecl(visibility: visibility, isLocal: isLocal, name: canon, typeParams: resTp, conformances: resConf, fields: resFields, deinitBody: resDeinit)
+        recordNominalReferences(for: resolved)
+        otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolved))
     }
 
     private func resolveUnionDeclStmt(
@@ -466,6 +474,7 @@ final class ModuleResolutionContext {
             outerTypeParams: [],
             strictness: context.strictness
         )
+        recordNominalReferences(for: resolvedUnion)
         otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolvedUnion))
     }
 
@@ -506,6 +515,7 @@ final class ModuleResolutionContext {
             in: context.moduleID, openScopeID: context.openScopeID, localScopes: [], outerTypeParams: [],
             strictness: context.strictness
         )
+        recordNominalReferences(for: resolvedObj)
         otherDeclStmts.append((canon, context.isStdlib, context.moduleID, context.strictness, resolvedObj))
     }
 
@@ -680,7 +690,8 @@ final class ModuleResolutionContext {
         // Topologically sort module-level `let` constants and detect cycles.
         let sortedModuleConsts = try LilaModuleSystem.sortModuleConstants(
             finalConstStmts,
-            funcReferencesByCanonical: funcReferencesByCanonical
+            funcReferencesByCanonical: funcReferencesByCanonical,
+            nominalReferencesByCanonical: nominalReferencesByCanonical
         )
 
         let symbolIndex = ProgramSymbolIndex(

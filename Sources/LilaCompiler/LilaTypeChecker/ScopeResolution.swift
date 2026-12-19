@@ -660,13 +660,14 @@ extension LilaTypeChecker {
                 : .generic(name: unionName, args: resolvedTypeParams.map { .custom($0.name) })
             ctx.callable.selfType = selfType
 
+            let outerAssociatedTypes = ctx.callable.associatedTypes
             let assocMap = try resolveAssociatedTypes(
                 rawUnion.associatedTypes,
                 typeName: unionName,
                 rawLookup: rawLookup,
                 ctx: &ctx
             )
-            ctx.callable.associatedTypes = assocMap
+            ctx.callable.associatedTypes = outerAssociatedTypes.merging(assocMap) { _, own in own }
             let resolvedVariants = try resolveUnionVariants(
                 rawUnion: rawUnion,
                 unionName: unionName,
@@ -976,13 +977,14 @@ extension LilaTypeChecker {
                 : .generic(name: objectName, args: resolvedTypeParams.map { .custom($0.name) })
             ctx.callable.selfType = selfType
 
+            let outerAssociatedTypes = ctx.callable.associatedTypes
             let assocMap = try resolveAssociatedTypes(
                 rawObj.associatedTypes,
                 typeName: objectName,
                 rawLookup: rawLookup,
                 ctx: &ctx
             )
-            ctx.callable.associatedTypes = assocMap
+            ctx.callable.associatedTypes = outerAssociatedTypes.merging(assocMap) { _, own in own }
 
             var seenMembers = Set<String>()
             let resolvedFields = try resolveObjectFields(

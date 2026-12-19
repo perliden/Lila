@@ -274,9 +274,9 @@ public struct LilaModuleTree: Equatable, Sendable {
             if let fileID = node.ownerFileID {
                 return .restrictedToFile(fileID: fileID, moduleID: parentID)
             }
-            // A fileprivate module without an owning file cannot be file-scoped;
-            // preserve the existing fallback to the parent's effective visibility.
-            return effectiveVisibility(ofModule: parentID)
+            // A malformed fileprivate module without an owning file must never widen
+            // to its parent's visibility (isModuleVisible rejects it for every viewer).
+            return .restrictedTo(id)
         case .private:
             return .restrictedTo(parentID)
         case .public, .isolated:
@@ -312,8 +312,8 @@ public struct LilaModuleTree: Equatable, Sendable {
             return isDescendant(rMod, of: cMod)
         case (.restrictedToFile, .programWide), (.restrictedToFile, .restrictedTo):
             return false
-        case (.restrictedToFile(let cf, _), .restrictedToFile(let rf, _)):
-            return cf == rf
+        case (.restrictedToFile(let cf, let cMod), .restrictedToFile(let rf, let rMod)):
+            return cf == rf && isDescendant(rMod, of: cMod)
         }
     }
 }

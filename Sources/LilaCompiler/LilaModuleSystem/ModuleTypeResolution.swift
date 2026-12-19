@@ -436,8 +436,9 @@ extension ModuleResolutionContext {
         assocNames: Set<String>
     ) throws -> LilaType {
         if case .generic(let baseName, let args) = type {
-            // Alias generic targets preserve value-tolerant lookup flags
-            // (asType: false, ignoreValueLocals: false), unlike resolveType.
+            // Alias targets resolve in type position: local value bindings are
+            // ignored so they cannot mask a visible module/type (or generic
+            // function) declaration before canonicalization.
             return try resolveGenericType(
                 name: baseName,
                 args: args,
@@ -446,8 +447,8 @@ extension ModuleResolutionContext {
                 localScopes: localScopes,
                 activeTypeParams: activeTypeParams,
                 assocNames: assocNames,
-                asType: false,
-                ignoreValueLocals: false
+                asType: true,
+                ignoreValueLocals: true
             )
         }
         return try resolveType(type, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)

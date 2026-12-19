@@ -471,9 +471,95 @@ extension LilaModuleSystem {
         in stmts: [LilaStmt],
         into refs: inout (vars: Set<String>, calls: Set<String>)
     ) {
+        var nominalDecls: [(name: String, refs: (vars: Set<String>, calls: Set<String>))] = []
         for stmt in stmts {
-            collectExprReference(in: stmt, into: &refs)
+            if let nominal = collectNominalDeclarationReferences(in: stmt) {
+                nominalDecls.append(nominal)
+            } else {
+                collectExprReference(in: stmt, into: &refs)
+            }
         }
+        guard !nominalDecls.isEmpty else { return }
+        // A nominal declaration only contributes its member dependencies when
+        // the enclosing body actually references that nominal; walk to a fixed
+        // point so references between sibling nominals propagate.
+        var changed = true
+        while changed {
+            changed = false
+            for nominal in nominalDecls
+                where refs.vars.contains(nominal.name) || refs.calls.contains(nominal.name)
+            {
+                let beforeVars = refs.vars.count
+                let beforeCalls = refs.calls.count
+                refs.vars.formUnion(nominal.refs.vars)
+                refs.calls.formUnion(nominal.refs.calls)
+                if refs.vars.count != beforeVars || refs.calls.count != beforeCalls {
+                    changed = true
+                }
+            }
+        }
+    }
+
+    private static func collectCallableBodyReferences(
+        body: [LilaStmt],
+        whereDecls: [LilaStmt],
+        into refs: inout (vars: Set<String>, calls: Set<String>)
+    ) {
+        collectExprReferences(in: body, into: &refs)
+        collectExprReferences(in: whereDecls, into: &refs)
+    }
+
+    /// Collects the expressions owned by a nested nominal declaration's members
+    /// (field defaults, initializers, deinit, methods, operators, and where blocks).
+    static func collectNominalDeclarationReferences(
+        in stmt: LilaStmt
+    ) -> (name: String, refs: (vars: Set<String>, calls: Set<String>))? {
+        var refs = (vars: Set<String>(), calls: Set<String>())
+        let name: String
+        switch stmt.unwrappingDoc.stmt {
+        case .structDecl(_, _, let declName, _, _, _, let deinitBody):
+            name = declName
+            if let deinitBody {
+                collectExprReferences(in: deinitBody, into: &refs)
+            }
+        case .unionDecl(_, _, let declName, _, _, _, _, let methods, let operators):
+            name = declName
+            for m in methods {
+                collectCallableBodyReferences(body: m.body, whereDecls: m.whereDecls, into: &refs)
+            }
+            for op in operators {
+                collectCallableBodyReferences(body: op.body, whereDecls: op.whereDecls, into: &refs)
+            }
+        case .objectDecl(_, _, _, _, _, let declName, _, _, _, let fields,
+                         let initializer, let deinitDecl, let methods, let operators, let whereDecls):
+            name = declName
+            for f in fields {
+                if let defaultValue = f.defaultValue {
+                    collectExprReferences(defaultValue, into: &refs)
+                }
+            }
+            if let initializer {
+                collectCallableBodyReferences(body: initializer.body, whereDecls: initializer.whereDecls, into: &refs)
+            }
+            if let deinitDecl {
+                collectCallableBodyReferences(body: deinitDecl.body, whereDecls: deinitDecl.whereDecls, into: &refs)
+            }
+            for m in methods {
+                collectCallableBodyReferences(body: m.body, whereDecls: m.whereDecls, into: &refs)
+            }
+            for op in operators {
+                collectCallableBodyReferences(body: op.body, whereDecls: op.whereDecls, into: &refs)
+            }
+            collectExprReferences(in: whereDecls, into: &refs)
+        case .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+             .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop, .returnStmt,
+             .matchStmt, .funcDecl, .newtypeDecl, .aliasDecl, .aliasTypeDecl,
+             .genericAliasDecl, .typespecDecl, .comptimeBlock, .block, .closureDecl,
+             .stmtWithWhere, .moduleDecl, .expr, .strictnessDirective, .moduleHeader,
+             .openDecl, .breakStmt, .continueStmt, .documented:
+            return nil
+        }
+        return (name, refs)
     }
 
     private static func collectExprReference(
@@ -532,9 +618,10 @@ extension LilaModuleSystem {
         case .strictnessDirective, .moduleHeader, .openDecl, .breakStmt, .continueStmt,
              .structDecl, .unionDecl, .objectDecl, .newtypeDecl,
              .aliasDecl, .aliasTypeDecl, .genericAliasDecl, .typespecDecl:
-            // Nested nominal declarations are not walked: their method/deinit
-            // bodies belong to separate callables, and attributing them to the
-            // enclosing function could fabricate constant dependency cycles.
+            // Nested nominal declarations are handled by
+            // `collectNominalDeclarationReferences` so their member bodies are
+            // attributed to the nominal itself rather than unconditionally to
+            // the enclosing function.
             break
         }
     }
@@ -570,11 +657,14 @@ extension LilaModuleSystem {
         case .callValue(let c, let args):
             collectExprReferences(c, into: &refs)
             for a in args { collectExprReferences(a.expr, into: &refs) }
-        case .qualifiedVariant(_, _, _, let args):
+        case .qualifiedVariant(let typeName, _, _, let args):
+            refs.vars.insert(typeName)
             if let args { for a in args { collectExprReferences(a.expr, into: &refs) } }
-        case .variantCandidates(_, _, let args):
+        case .variantCandidates(let unionNames, _, let args):
+            for unionName in unionNames { refs.vars.insert(unionName) }
             if let args { for a in args { collectExprReferences(a.expr, into: &refs) } }
-        case .constructUnion(_, _, let args):
+        case .constructUnion(let typeName, _, let args):
+            refs.vars.insert(typeName)
             for a in args { collectExprReferences(a.expr, into: &refs) }
         case .arrayLiteral(let elems), .unopenedArrayLiteral(let elems), .constructBuffer(let elems, _):
             for e in elems { collectExprReferences(e, into: &refs) }
@@ -590,7 +680,8 @@ extension LilaModuleSystem {
             if let e { collectExprReferences(e, into: &refs) }
         case .intrinsicCall(_, _, let args), .reflectCall(_, _, let args):
             for a in args { collectExprReferences(a, into: &refs) }
-        case .constructObjectDirect(_, let fields):
+        case .constructObjectDirect(let typeName, let fields):
+            refs.vars.insert(typeName)
             for f in fields { collectExprReferences(f.expr, into: &refs) }
         case .createInvocation(let fnName, let args, _):
             refs.calls.insert(fnName)
@@ -609,13 +700,14 @@ extension LilaModuleSystem {
 
     static func sortModuleConstants(
         _ consts: [(canonicalName: String, stmt: LilaStmt)],
-        funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)]
+        funcReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)],
+        nominalReferencesByCanonical: [String: (vars: Set<String>, calls: Set<String>)] = [:]
     ) throws -> [LilaStmt] {
         guard !consts.isEmpty else { return [] }
         let constSet = Set(consts.map(\.canonicalName))
         let stmtByName = Dictionary(uniqueKeysWithValues: consts.map { ($0.canonicalName, $0.stmt) })
 
-        // Cache transitive constant deps per function. The iterative worklist
+        // Cache transitive constant deps per callable. The iterative worklist
         // keeps cyclic call graphs complete (a recursive DFS could cache a
         // partial result for a function whose callee was still on the stack).
         var funcCache: [String: Set<String>] = [:]
@@ -630,10 +722,25 @@ extension LilaModuleSystem {
                     deps.formUnion(cached)
                     continue
                 }
-                guard let refs = funcReferencesByCanonical[current] else { continue }
-                deps.formUnion(refs.vars.intersection(constSet))
-                for callee in refs.calls where !visited.contains(callee) {
-                    worklist.append(callee)
+                guard funcReferencesByCanonical[current] != nil || nominalReferencesByCanonical[current] != nil else {
+                    continue
+                }
+                func includeReferences(_ refs: (vars: Set<String>, calls: Set<String>)) {
+                    deps.formUnion(refs.vars.intersection(constSet))
+                    for callee in refs.calls where !visited.contains(callee) {
+                        worklist.append(callee)
+                    }
+                    for varName in refs.vars
+                        where nominalReferencesByCanonical[varName] != nil && !visited.contains(varName)
+                    {
+                        worklist.append(varName)
+                    }
+                }
+                if let refs = funcReferencesByCanonical[current] {
+                    includeReferences(refs)
+                }
+                if let refs = nominalReferencesByCanonical[current] {
+                    includeReferences(refs)
                 }
             }
             funcCache[fnName] = deps
@@ -646,7 +753,11 @@ extension LilaModuleSystem {
             var refs = (vars: Set<String>(), calls: Set<String>())
             collectExprReferences(val, into: &refs)
             var deps = refs.vars.intersection(constSet)
-            for fnName in refs.calls {
+            var followNames = refs.calls
+            for varName in refs.vars where nominalReferencesByCanonical[varName] != nil {
+                followNames.insert(varName)
+            }
+            for fnName in followNames {
                 if constSet.contains(fnName) {
                     deps.insert(fnName)
                 }

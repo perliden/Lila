@@ -32,7 +32,7 @@ extension LilaTypeChecker {
             let selfType: LilaType = def.typeParams.isEmpty
                 ? .custom(name)
                 : .generic(name: name, args: def.typeParams.map { .custom($0.name) })
-            ctx.callable.associatedTypes = def.associatedTypes
+            ctx.callable.associatedTypes = ctx.callable.associatedTypes.merging(def.associatedTypes) { _, own in own }
             ctx.callable.isInComptimeContext = false
 
             ctx.program.env.pushScope()
@@ -146,7 +146,7 @@ extension LilaTypeChecker {
             let selfType: LilaType = def.typeParams.isEmpty
                 ? .custom(name)
                 : .generic(name: name, args: def.typeParams.map { .custom($0.name) })
-            ctx.callable.associatedTypes = def.associatedTypes
+            ctx.callable.associatedTypes = ctx.callable.associatedTypes.merging(def.associatedTypes) { _, own in own }
             ctx.callable.isInComptimeContext = false
 
             var objWhereScopeIdx: Int? = nil
