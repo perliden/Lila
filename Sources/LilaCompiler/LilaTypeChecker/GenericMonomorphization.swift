@@ -544,8 +544,8 @@ extension LilaTypeChecker {
                 if baseName.hasPrefix(LilaStdlibNames.threadsPrefix) {
                     ctx.callable.isInsideStdThreadsModule = true
                 }
-                let isLinkBearingUnion = uDef.isIsolatedWhereType || ((uDef.isBuiltIn || ctx.program.env.stdlibCanonicalNames.contains(baseName))
-                    && args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil }))
+                let isLinkBearingUnion = uDef.isIsolatedWhereType
+                    || args.contains(where: { containsLinkPtr($0, env: ctx.program.env, activeTypeParams: ctx.callable.activeTypeParams) != nil })
                 ctx.callable.isInsideIsolatedObject = isLinkBearingUnion
                 ctx.callable.allowLinkInCurrentTypeDecl = isLinkBearingUnion
                 ctx.callable.strictness = ctx.program.declStrictness[baseName] ?? .easy
