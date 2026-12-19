@@ -183,13 +183,11 @@ extension LilaTypeChecker {
             return nil
         }
         let instantiated = LilaType.generic(name: name, args: explicit)
-        let savedMoved = ctx.flow.movedVariables
-        let savedStrictness = ctx.program.strictness
+        let savedState = ctx.captureSpeculativeState()
         let rawArgExpr: LilaExpr = (args[0].marker == .take) ? .take(args[0].expr) : args[0].expr
         let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
         guard ctx.program.env.isNewtypeDescendant(argType, of: instantiated) else {
-            ctx.flow.movedVariables = savedMoved
-            ctx.program.strictness = savedStrictness
+            ctx.restoreSpeculativeState(savedState)
             return nil
         }
         if args[0].marker == .mut {
@@ -575,14 +573,12 @@ extension LilaTypeChecker {
         guard args.count == 1, args[0].label == nil, !isUntypedNumericExpr(args[0].expr) else {
             return nil
         }
-        let savedMoved = ctx.flow.movedVariables
-        let savedStrictness = ctx.program.strictness
+        let savedState = ctx.captureSpeculativeState()
         let arg = args[0]
         let rawArgExpr: LilaExpr = (arg.marker == .take) ? .take(arg.expr) : arg.expr
         let (checkedArg, argType, argIso) = try checkExprFull(rawArgExpr, expectedType: nil, ctx: &ctx)
         guard ctx.program.env.isNewtypeDescendant(argType, of: targetType) else {
-            ctx.flow.movedVariables = savedMoved
-            ctx.program.strictness = savedStrictness
+            ctx.restoreSpeculativeState(savedState)
             return nil
         }
         if arg.marker == .mut {
