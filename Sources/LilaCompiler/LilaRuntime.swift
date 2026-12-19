@@ -75,15 +75,34 @@ public final class LilaReentrantMonitor: @unchecked Sendable {
 /// Safe as `@unchecked Sendable`: `lock` guards all mutable state, and cancel closures are invoked
 /// only after `lock` has been released.
 final class LilaThreadCoordinator: @unchecked Sendable {
+    private enum TaskState {
+        case reserved
+        case active(@Sendable () -> Void)
+        case cancelWhenRegistered
+        case completedBeforeRegistration
+    }
+
     private let lock = NSLock()
     private var nextThreadId: Int = 0
-    private var activeTaskCancels: [Int: @Sendable () -> Void] = [:]
+    private var taskStates: [Int: TaskState] = [:]
     private var fatalError: Error? = nil
 
-    /// Removes and returns all registered cancellations. Caller must hold `lock`.
+    /// Removes active cancellations and queues cancellation for reserved slots.
+    /// Caller must hold `lock`.
     private func takeCancelsLocked() -> [@Sendable () -> Void] {
-        let cancels = Array(activeTaskCancels.values)
-        activeTaskCancels.removeAll()
+        var cancels: [@Sendable () -> Void] = []
+        for id in taskStates.keys.sorted() {
+            guard let state = taskStates[id] else { continue }
+            switch state {
+            case .active(let cancel):
+                cancels.append(cancel)
+                taskStates.removeValue(forKey: id)
+            case .reserved:
+                taskStates[id] = .cancelWhenRegistered
+            case .cancelWhenRegistered, .completedBeforeRegistration:
+                break
+            }
+        }
         return cancels
     }
 
@@ -92,14 +111,27 @@ final class LilaThreadCoordinator: @unchecked Sendable {
         defer { lock.unlock() }
         nextThreadId += 1
         let id = nextThreadId
+        // Reserve the cancellation slot before the worker can run `unregisterTask(id:)`.
+        taskStates[id] = .reserved
         return (id, "LiThread-\(id)")
     }
 
     func registerCancelableTask(id: Int, cancel: @escaping @Sendable () -> Void) {
         lock.lock()
-        let shouldCancel = (fatalError != nil)
-        if !shouldCancel {
-            activeTaskCancels[id] = cancel
+        var shouldCancel = false
+        switch taskStates[id] {
+        case .reserved?, .active?, .none:
+            if fatalError != nil {
+                taskStates.removeValue(forKey: id)
+                shouldCancel = true
+            } else {
+                taskStates[id] = .active(cancel)
+            }
+        case .cancelWhenRegistered?:
+            taskStates.removeValue(forKey: id)
+            shouldCancel = true
+        case .completedBeforeRegistration?:
+            taskStates.removeValue(forKey: id)
         }
         lock.unlock()
         if shouldCancel {
@@ -109,7 +141,16 @@ final class LilaThreadCoordinator: @unchecked Sendable {
 
     func unregisterTask(id: Int) {
         lock.lock()
-        activeTaskCancels.removeValue(forKey: id)
+        if let state = taskStates[id] {
+            switch state {
+            case .reserved, .cancelWhenRegistered:
+                taskStates[id] = .completedBeforeRegistration
+            case .active:
+                taskStates.removeValue(forKey: id)
+            case .completedBeforeRegistration:
+                break
+            }
+        }
         lock.unlock()
     }
 

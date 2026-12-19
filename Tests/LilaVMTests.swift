@@ -418,4 +418,71 @@ final class LilaVMTests: XCTestCase {
             }
         }
     }
+
+    func testVMNestedDropDuringDeinitDoesNotDropOuterFieldsEarly() async throws {
+        let source = """
+        struct Plain {
+            id: Int
+        }
+
+        struct Inner {
+            id: Int
+            deinit { println(id) }
+        }
+
+        struct Outer {
+            inner: Inner
+            deinit {
+                println("outer-begin")
+                var scratch: single const ptr Plain := Plain(id: 1)
+                scratch := Plain(id: 2)
+                println("outer-end")
+            }
+        }
+
+        @sideEffects(IO.Console)
+        fn main() {
+            let o := Outer(inner: Inner(id: 7))
+            println("main")
+        }
+        """
+        try await assertVMOutput(source, expectedOutput: "main\nouter-begin\nouter-end\n7\n")
+    }
+
+    func testVMIsolatedDeinitRegionSurvivesNestedDrop() async throws {
+        let source = """
+        struct Scratch {
+            id: Int
+        }
+
+        @sideEffects(IO)
+        isolated object Engine {
+            var node: link Node
+
+            public fn init() {
+                self.node := Node(value: 42)
+            }
+
+            deinit {
+                println("begin")
+                println(self.node.value)
+                var scratch: single const ptr Scratch := Scratch(id: 1)
+                scratch := Scratch(id: 2)
+                println("after")
+                println(self.node.value)
+            }
+        } where {
+            struct Node {
+                value: Int
+            }
+        }
+
+        @sideEffects(IO)
+        fn main() {
+            let e := Engine()
+            println("main")
+        }
+        """
+        try await assertVMOutput(source, expectedOutput: "main\nbegin\n42\nafter\n42\n")
+    }
 }
