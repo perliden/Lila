@@ -44,7 +44,7 @@ public enum LoweredASTBuilder {
             allowComptimeNodes: allowComptimeNodes,
             nextExprID: startingExprID
         )
-        try builder.seedDecls(from: statements)
+        builder.seedDecls(from: statements)
         let lowered = try builder.convertStmts(statements)
         return (lowered, builder.exprTypes, builder.nextExprID)
     }
@@ -81,6 +81,17 @@ public enum LoweredASTBuilder {
         var functions: [String: LilaType] = [:]
         /// Lexical scope stack; `scopes[0]` holds globals and is never popped.
         var scopes: [[String: LilaType]] = [[:]]
+        private struct DeclSnapshot {
+            let function: LilaType?
+            let structFields: [String: LilaType]?
+            let objectFields: [String: LilaType]?
+            let objectMethods: [String: LilaType]?
+            let objectIsSynchronized: Bool?
+            let unionVariants: [String: [LilaStructField]]?
+            let unionMethods: [String: LilaType]?
+        }
+        /// Undo records for nominal/function declarations made in each lexical scope.
+        private var declUndoStack: [[(name: String, previous: DeclSnapshot)]] = [[]]
         var currentSelfType: LilaType? = nil
 
         init(
@@ -188,67 +199,124 @@ public enum LoweredASTBuilder {
             }
         }
 
-        /// Seeds forward-declaration tables from every declaration in `stmts` (including nested
-        /// ones) so calls can resolve declarations that appear later in the program.
-        mutating func seedDecls(from stmts: [LilaStmt]) throws {
-            struct Scanner: LilaASTVisitor {
-                var structFields: [String: [String: LilaType]] = [:]
-                var objectFields: [String: [String: LilaType]] = [:]
-                var objectMethods: [String: [String: LilaType]] = [:]
-                var objectIsSynchronized: [String: Bool] = [:]
-                var unionVariants: [String: [String: [LilaStructField]]] = [:]
-                var unionMethods: [String: [String: LilaType]] = [:]
-                var functions: [String: LilaType] = [:]
-
-                mutating func visitStmt(_ stmt: LilaStmt) throws -> Bool {
-                    switch stmt {
-                    case .structDecl(_, _, let name, let typeParams, _, let fields, _):
-                        if typeParams.isEmpty {
-                            structFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
-                        }
-                        return true
-                    case .unionDecl(_, _, let name, let typeParams, _, let variants, _, let methods, _):
-                        if typeParams.isEmpty {
-                            unionVariants[name] = Dictionary(uniqueKeysWithValues: variants.map { ($0.name, $0.fields) })
-                            unionMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
-                        }
-                        return true
-                    case .objectDecl(_, _, let isSync, _, _, let name, let typeParams, _, _, let fields, _, _, let methods, _, _):
-                        if typeParams.isEmpty {
-                            objectFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
-                            objectMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
-                            objectIsSynchronized[name] = isSync
-                        }
-                        return true
-                    case .funcDecl(_, let ann, _, let name, let typeParams, let params, let ret, _, _, _):
-                        if typeParams.isEmpty {
-                            functions[name] = .function(
-                                params: params.map(\.type),
-                                returnType: ret,
-                                effects: ann.effectiveEffects(default: name == "main" ? .all : .outside),
-                                isPure: ann.isPure
-                            )
-                        }
-                        return true
-                    case .strictnessDirective, .documented, .moduleHeader, .moduleDecl, .openDecl,
-                         .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
-                         .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
-                         .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
-                         .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
-                         .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
-                        return true
-                    }
-                }
+        /// Seeds forward-declaration tables from declarations directly in `stmts`.
+        /// Nested blocks/functions are never scanned here; each lexical scope seeds its own
+        /// direct declarations when entered, and `popScope` restores shadowed entries.
+        mutating func seedDecls(from stmts: [LilaStmt]) {
+            for stmt in stmts {
+                seedDirectDecl(stmt)
             }
-            var scanner = Scanner()
-            try scanner.walk(stmts)
-            structFields.merge(scanner.structFields) { _, new in new }
-            objectFields.merge(scanner.objectFields) { _, new in new }
-            objectMethods.merge(scanner.objectMethods) { _, new in new }
-            objectIsSynchronized.merge(scanner.objectIsSynchronized) { _, new in new }
-            unionVariants.merge(scanner.unionVariants) { _, new in new }
-            unionMethods.merge(scanner.unionMethods) { _, new in new }
-            functions.merge(scanner.functions) { _, new in new }
+        }
+
+        private mutating func seedDirectDecl(_ stmt: LilaStmt) {
+            switch stmt {
+            case .structDecl(_, _, let name, let typeParams, _, let fields, _):
+                if typeParams.isEmpty {
+                    declareStruct(name, fields: fields)
+                }
+            case .unionDecl(_, _, let name, let typeParams, _, let variants, _, let methods, _):
+                if typeParams.isEmpty {
+                    declareUnion(name, variants: variants, methods: methods)
+                }
+            case .objectDecl(
+                _, _, let isSynchronized, _, _, let name, let typeParams, _, _,
+                let fields, _, _, let methods, _, _
+            ):
+                if typeParams.isEmpty {
+                    declareObject(
+                        name,
+                        isSynchronized: isSynchronized,
+                        fields: fields,
+                        methods: methods
+                    )
+                }
+            case .funcDecl(_, let annotations, _, let name, let typeParams, let params, let ret, _, _, _):
+                if typeParams.isEmpty {
+                    declareFunction(name, type: .function(
+                        params: params.map(\.type),
+                        returnType: ret,
+                        effects: annotations.effectiveEffects(default: name == "main" ? .all : .outside),
+                        isPure: annotations.isPure
+                    ))
+                }
+            case .documented(_, let inner):
+                seedDirectDecl(inner)
+            case .strictnessDirective, .moduleHeader, .moduleDecl, .openDecl,
+                 .letDecl, .varDecl, .assignment, .memberAssignment, .subscriptAssignment,
+                 .ifElse, .whileLoop, .forLoop, .forRangeLoop, .forEachLoop,
+                 .breakStmt, .continueStmt, .returnStmt, .block, .matchStmt,
+                 .newtypeDecl, .aliasDecl, .aliasTypeDecl, .genericAliasDecl,
+                 .typespecDecl, .comptimeBlock, .closureDecl, .stmtWithWhere, .expr:
+                break
+            }
+        }
+
+        private func snapshotDecl(named name: String) -> DeclSnapshot {
+            DeclSnapshot(
+                function: functions[name],
+                structFields: structFields[name],
+                objectFields: objectFields[name],
+                objectMethods: objectMethods[name],
+                objectIsSynchronized: objectIsSynchronized[name],
+                unionVariants: unionVariants[name],
+                unionMethods: unionMethods[name]
+            )
+        }
+
+        private mutating func restoreDecl(_ snapshot: DeclSnapshot, named name: String) {
+            if let value = snapshot.function { functions[name] = value } else { functions.removeValue(forKey: name) }
+            if let value = snapshot.structFields { structFields[name] = value } else { structFields.removeValue(forKey: name) }
+            if let value = snapshot.objectFields { objectFields[name] = value } else { objectFields.removeValue(forKey: name) }
+            if let value = snapshot.objectMethods { objectMethods[name] = value } else { objectMethods.removeValue(forKey: name) }
+            if let value = snapshot.objectIsSynchronized { objectIsSynchronized[name] = value } else { objectIsSynchronized.removeValue(forKey: name) }
+            if let value = snapshot.unionVariants { unionVariants[name] = value } else { unionVariants.removeValue(forKey: name) }
+            if let value = snapshot.unionMethods { unionMethods[name] = value } else { unionMethods.removeValue(forKey: name) }
+        }
+
+        private mutating func beginDeclare(_ name: String) {
+            if declUndoStack.count > 1 {
+                let snapshot = snapshotDecl(named: name)
+                declUndoStack[declUndoStack.count - 1].append((name: name, previous: snapshot))
+            }
+            functions.removeValue(forKey: name)
+            structFields.removeValue(forKey: name)
+            objectFields.removeValue(forKey: name)
+            objectMethods.removeValue(forKey: name)
+            objectIsSynchronized.removeValue(forKey: name)
+            unionVariants.removeValue(forKey: name)
+            unionMethods.removeValue(forKey: name)
+        }
+
+        private mutating func declareFunction(_ name: String, type: LilaType) {
+            beginDeclare(name)
+            functions[name] = type
+        }
+
+        private mutating func declareStruct(_ name: String, fields: [LilaStructField]) {
+            beginDeclare(name)
+            structFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
+        }
+
+        private mutating func declareUnion(
+            _ name: String,
+            variants: [LilaUnionVariant],
+            methods: [LilaObjectMethod]
+        ) {
+            beginDeclare(name)
+            unionVariants[name] = Dictionary(uniqueKeysWithValues: variants.map { ($0.name, $0.fields) })
+            unionMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
+        }
+
+        private mutating func declareObject(
+            _ name: String,
+            isSynchronized: Bool,
+            fields: [LilaObjectField],
+            methods: [LilaObjectMethod]
+        ) {
+            beginDeclare(name)
+            objectFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
+            objectMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
+            objectIsSynchronized[name] = isSynchronized
         }
 
         private mutating func allocExpr(_ kind: LoweredExprKind, type: LilaType) -> LoweredExpr {
@@ -269,10 +337,15 @@ public enum LoweredASTBuilder {
 
         private mutating func pushScope() {
             scopes.append([:])
+            declUndoStack.append([])
         }
 
         private mutating func popScope() {
             scopes.removeLast()
+            let undos = declUndoStack.removeLast()
+            for undo in undos.reversed() {
+                restoreDecl(undo.previous, named: undo.name)
+            }
         }
 
         private mutating func bindVar(_ name: String, type: LilaType) {
@@ -312,6 +385,7 @@ public enum LoweredASTBuilder {
             for binding in bindings {
                 bindVar(binding.name, type: binding.type)
             }
+            seedDecls(from: stmts)
             return try convertStmts(stmts)
         }
 
@@ -532,7 +606,7 @@ public enum LoweredASTBuilder {
                 isPure: annotations.isPure
             )
             bindVar(name, type: fnType)
-            functions[name] = fnType
+            declareFunction(name, type: fnType)
             let loweredBody = try convertFunctionBody(
                 body,
                 bindings: params.map { ScopeBinding(name: $0.name, type: $0.type) },
@@ -560,7 +634,7 @@ public enum LoweredASTBuilder {
             guard typeParams.isEmpty else {
                 throw LilaIRLowererError.unsupportedConstruct("unlowered generic struct '\(name)'")
             }
-            structFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
+            declareStruct(name, fields: fields)
             let loweredDeinit = try deinitBody.map { body in
                 let fieldBindings = fields.map { ScopeBinding(name: $0.name, type: $0.type) }
                 return try convertFunctionBody(body, bindings: fieldBindings, selfType: .custom(name))
@@ -589,8 +663,7 @@ public enum LoweredASTBuilder {
             guard operators.isEmpty else {
                 throw LilaIRLowererError.unsupportedConstruct("unlowered operators on union '\(name)'")
             }
-            unionVariants[name] = Dictionary(uniqueKeysWithValues: variants.map { ($0.name, $0.fields) })
-            unionMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
+            declareUnion(name, variants: variants, methods: methods)
             let loweredMethods = try convertMethodsWithSelf(methods, selfType: .custom(name))
             return .unionDecl(
                 visibility: visibility,
@@ -625,9 +698,7 @@ public enum LoweredASTBuilder {
             guard whereDecls.isEmpty else {
                 throw LilaIRLowererError.unsupportedConstruct("unlowered 'where' clause on object '\(name)'")
             }
-            objectFields[name] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.type) })
-            objectMethods[name] = Dictionary(uniqueKeysWithValues: methods.map { ($0.name, $0.returnType) })
-            objectIsSynchronized[name] = isSynchronized
+            declareObject(name, isSynchronized: isSynchronized, fields: fields, methods: methods)
 
             let savedSelf = currentSelfType
             currentSelfType = isSynchronized ? .pointer(.sync(isMutable: true), .custom(name)) : .custom(name)
@@ -698,6 +769,7 @@ public enum LoweredASTBuilder {
             defer { popScope() }
             bindPattern(arm.pattern, subjectType: subjectType, borrowed: arm.borrowedBindings)
             let loweredGuard = try arm.guardExpr.map { try convertExpr($0) }
+            seedDecls(from: arm.body)
             let loweredBody = try convertStmts(arm.body)
             return LoweredMatchArm(
                 pattern: arm.pattern,
@@ -849,7 +921,8 @@ public enum LoweredASTBuilder {
 
             case .intrinsicCall(let name, let typeArgs, let args):
                 let loweredArgs = try args.map { try convertExpr($0) }
-                let resType = intrinsicReturnType(name: name, typeArgs: typeArgs)
+                let firstArgType = loweredArgs.first.flatMap { exprTypes[$0.id] }
+                let resType = try intrinsicReturnType(name: name, typeArgs: typeArgs, firstArgType: firstArgType)
                 return allocExpr(.intrinsicCall(name: name, typeArgs: typeArgs, args: loweredArgs), type: resType)
 
             case .constructBuffer(let elements, let capacity):
@@ -1039,20 +1112,19 @@ public enum LoweredASTBuilder {
             return .void
         }
 
-        private func intrinsicReturnType(name: String, typeArgs: [LilaType]) -> LilaType {
-            let elem = typeArgs.first ?? .void
-            switch name {
-            case "__bufAt": return .pointer(.local(isMutable: false), elem)
-            case "__bufAtMut": return .pointer(.local(isMutable: true), elem)
-            case "__bufMutDup": return .pointer(.local(isMutable: true), .buffer(elem))
-            case "__bufEmpty": return .pointer(.local(isMutable: false), .buffer(elem))
-            case "__bufGet", "__bufTake": return elem
-            case "__bufAlloc": return .buffer(elem)
-            case "__bufLen": return .int64
-            case "__threadLaunch": return .threadHandle(returnType: elem)
-            case "__threadJoin": return elem
-            default: return .void
+        private func intrinsicReturnType(
+            name: String,
+            typeArgs: [LilaType],
+            firstArgType: LilaType?
+        ) throws -> LilaType {
+            guard let op = IRIntrinsic(rawValue: name) else {
+                throw LilaIRLowererError.unsupportedConstruct("unknown intrinsic '\(name)'")
             }
+            var firstArgIsPointer = false
+            if let firstArgType, case .pointer = firstArgType {
+                firstArgIsPointer = true
+            }
+            return try op.resultLilaType(typeArgs: typeArgs, firstArgIsPointer: firstArgIsPointer)
         }
 
         private func reflectCallReturnType(_ method: String) -> LilaType {

@@ -52,8 +52,14 @@ final class FunctionLowerer {
     }
 
     struct ScopeFrame {
+        let id: Int
         var vars: [VarSlot] = []
         var nestedFuncs: [String: NestedFuncBinding] = [:]
+    }
+
+    enum LexicalBinding {
+        case variable(VarSlot)
+        case nestedFunc(NestedFuncBinding)
     }
 
     struct LoopContext {
@@ -63,6 +69,7 @@ final class FunctionLowerer {
     }
 
     var scopeStack: [ScopeFrame] = []
+    private var nextScopeID: Int = 1
     var loopStack: [LoopContext] = []
     private var stmtTempStack: [[IRReg]] = []
     var activePartialTemps: [IRReg] = []
@@ -195,11 +202,11 @@ final class FunctionLowerer {
     }
 
     private func setupPrologue(body: [LoweredStmt]) throws {
-        let analysis = try CaptureAnalyzer.analyze(params: params, body: body)
+        let analysis = try CaptureAnalyzer.analyze(params: params, scopeNamespace: funcID, body: body)
         self.capturedKeys = analysis.capturedKeys
         self.capturesByNestedFuncIndex = analysis.capturesByNestedFuncIndex
 
-        var paramScope = ScopeFrame()
+        var paramScope = ScopeFrame(id: allocateScopeID())
         setupSelfRegister()
         setupCapturePrologue(into: &paramScope)
         setupParamPrologue(into: &paramScope)
@@ -261,7 +268,7 @@ final class FunctionLowerer {
 
             // If this param is captured by a nested function, box it into a capture cell.
             // Params live in the depth-1 parameter scope frame, matching `CaptureVisitor`.
-            let capKey = CaptureKey(scopeDepth: 1, name: p.name)
+            let capKey = CaptureKey(scopeNamespace: funcID, scopeID: paramScope.id, scopeDepth: 1, name: p.name)
             let isCap = capturedKeys.contains(capKey)
             let storageReg: IRReg
             if isCap {
@@ -322,8 +329,14 @@ final class FunctionLowerer {
 
     // MARK: - Scope & Temp Helpers
 
+    private func allocateScopeID() -> Int {
+        let id = nextScopeID
+        nextScopeID += 1
+        return id
+    }
+
     func pushScope() {
-        scopeStack.append(ScopeFrame())
+        scopeStack.append(ScopeFrame(id: allocateScopeID()))
     }
 
     func popScope(emitCleanup: Bool) {
@@ -435,9 +448,15 @@ final class FunctionLowerer {
         needsDrop: Bool,
         reuseUnownedReg: Bool = false
     ) {
-        // 1-based depth matches `CaptureVisitor.scopes.count - 1`.
+        // 1-based depth matches `CaptureVisitor` frame index.
         let depth = scopeStack.count
-        let isCap = capturedKeys.contains(CaptureKey(scopeDepth: depth, name: name))
+        let frame = scopeStack[scopeStack.count - 1]
+        let isCap = capturedKeys.contains(CaptureKey(
+            scopeNamespace: funcID,
+            scopeID: frame.id,
+            scopeDepth: depth,
+            name: name
+        ))
         // Captured locals transfer ownership to the heap capture cell, so they are not scope-dropped or move-flagged.
         let effectiveNeedsDrop = !isCap && needsDrop
         let storageReg: IRReg
@@ -468,22 +487,46 @@ final class FunctionLowerer {
         ))
     }
 
-    func lookupVar(_ name: String) -> VarSlot? {
+    /// Resolves a name through the lexical scope stack, treating variables and nested
+    /// functions as one binding namespace so inner declarations shadow outer ones across kinds.
+    func lookupBinding(_ name: String) -> LexicalBinding? {
         for frame in scopeStack.reversed() {
             if let v = frame.vars.last(where: { $0.name == name }) {
-                return v
+                return .variable(v)
+            }
+            if let fn = frame.nestedFuncs[name] {
+                return .nestedFunc(fn)
             }
         }
         return nil
     }
 
-    func lookupNestedFunc(_ name: String) -> NestedFuncBinding? {
-        for frame in scopeStack.reversed() {
-            if let fn = frame.nestedFuncs[name] {
-                return fn
-            }
+    func lookupVar(_ name: String) -> VarSlot? {
+        if case .variable(let slot) = lookupBinding(name) {
+            return slot
         }
         return nil
+    }
+
+    func lookupNestedFunc(_ name: String) -> NestedFuncBinding? {
+        if case .nestedFunc(let fn) = lookupBinding(name) {
+            return fn
+        }
+        return nil
+    }
+
+    /// Resolves a capture descriptor key exactly, preferring a boxed binding in the
+    /// matching local lexical scope over an incoming capture cell from an enclosing function.
+    func captureCellReg(for key: CaptureKey) -> IRReg? {
+        if key.scopeNamespace == funcID, key.scopeDepth > 0 {
+            let frameIndex = key.scopeDepth - 1
+            if frameIndex >= 0, frameIndex < scopeStack.count,
+               scopeStack[frameIndex].id == key.scopeID,
+               let slot = scopeStack[frameIndex].vars.last(where: { $0.name == key.name && $0.isCaptured }) {
+                return slot.reg
+            }
+        }
+        return captureRegByKey[key]
     }
 
 }

@@ -6,11 +6,6 @@
 import Foundation
 
 extension FunctionLowerer {
-    private enum BufferFirstArgMode {
-        case comptimeSafeMutRef
-        case localPtr(isMutable: Bool)
-    }
-
     // MARK: - Expressions
 
     func lowerExpr(_ expr: LoweredExpr, recordIfTemp: Bool = false) throws -> (reg: IRReg, irType: IRType) {
@@ -146,11 +141,13 @@ extension FunctionLowerer {
         if let desc = lowerer.comptimeInvocationLiterals[name] {
             return (emitConst(.invocationInfo(desc), type: .invocationInfo), .invocationInfo)
         }
-        if let v = lookupVar(name) {
+        switch lookupBinding(name) {
+        case .variable(let v):
             return (emitLoadVar(v), v.irType)
-        }
-        if let nested = lookupNestedFunc(name) {
+        case .nestedFunc(let nested):
             return (nested.reg, .function)
+        case nil:
+            break
         }
         if let gid = lowerer.module.globalIDByName[name] {
             let g = lowerer.module.globals[gid]
@@ -260,7 +257,8 @@ extension FunctionLowerer {
         guard case .variable(let varName) = inner.kind else {
             throw LilaIRLowererError.unsupportedConstruct("'take' requires a variable")
         }
-        if let v = lookupVar(varName) {
+        switch lookupBinding(varName) {
+        case .variable(let v):
             if v.isCaptured {
                 let dst = allocReg(type: v.irType)
                 emit(.loadCell(dst: dst, cell: v.reg))
@@ -273,6 +271,10 @@ extension FunctionLowerer {
             let dst = allocReg(type: v.irType)
             emit(.copy(dst: dst, src: v.reg))
             return (dst, v.irType)
+        case .nestedFunc:
+            throw LilaIRLowererError.unsupportedConstruct("'take' target '\(varName)' is a nested function")
+        case nil:
+            break
         }
         if let gid = lowerer.module.globalIDByName[varName] {
             let g = lowerer.module.globals[gid]
@@ -437,7 +439,8 @@ extension FunctionLowerer {
     }
 
     private func lowerNamedCall(name: String, args: [LoweredCallArg], recordIfTemp: Bool) throws -> (reg: IRReg, irType: IRType) {
-        if let nested = lookupNestedFunc(name) {
+        switch lookupBinding(name) {
+        case .nestedFunc(let nested):
             let fn = lowerer.module.functions[nested.funcID]
             return try emitIndirectCall(
                 calleeReg: nested.reg,
@@ -446,9 +449,7 @@ extension FunctionLowerer {
                 returnType: fn.returnType,
                 recordIfTemp: recordIfTemp
             )
-        }
-
-        if let v = lookupVar(name) {
+        case .variable(let v):
             let calleeReg = emitLoadVar(v)
             let (paramTypes, retLilaType) = Self.extractCallableSignature(from: v.lilaType)
             return try emitIndirectCall(
@@ -458,6 +459,8 @@ extension FunctionLowerer {
                 returnType: retLilaType,
                 recordIfTemp: recordIfTemp
             )
+        case nil:
+            break
         }
 
         if let sid = lowerer.module.structIDByName[name] {
@@ -678,126 +681,101 @@ extension FunctionLowerer {
         guard let op = IRIntrinsic(rawValue: name) else {
             throw LilaIRLowererError.unsupportedConstruct("unknown intrinsic '\(name)'")
         }
+        let descriptor = op.descriptor
         let savedPartial = activePartialTemps.count
         var argRegs: [IRReg] = []
         var argTypes: [IRType] = []
         argRegs.reserveCapacity(args.count)
         argTypes.reserveCapacity(args.count)
-        let firstArgMode = Self.bufferIntrinsicFirstArgMode(for: op)
 
-        for (idx, a) in args.enumerated() {
-            if idx == 0, let firstArgMode, !isPointerTypedExpr(a), Self.isAddressableExpr(a) {
-                let refReg = try resolveMutableRef(a)
-                switch firstArgMode {
-                case .comptimeSafeMutRef:
-                    argRegs.append(refReg)
-                    argTypes.append(.ref(.buffer(.any)))
-                case .localPtr(let isMutable):
-                    let ptrKind: LilaPointerKind = .local(isMutable: isMutable)
-                    let (ptrReg, ptrIR) = emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: .any, kind: ptrKind)
-                    argRegs.append(ptrReg)
-                    argTypes.append(ptrIR)
-                }
+        for (idx, arg) in args.enumerated() {
+            if idx == 0, let bufferMode = descriptor.bufferArgumentMode {
+                let (reg, irType) = try lowerBufferIntrinsicFirstArgument(arg, mode: bufferMode)
+                argRegs.append(reg)
+                argTypes.append(irType)
             } else {
-                let (r, t) = try lowerExpr(a)
-                argRegs.append(r)
-                argTypes.append(t)
-                pushPartialTempIfRvalue(r, expr: a, irType: t)
+                let (reg, irType) = try lowerExpr(arg)
+                argRegs.append(reg)
+                argTypes.append(irType)
+                pushPartialTempIfRvalue(reg, expr: arg, irType: irType)
             }
         }
         popPartialTemps(downTo: savedPartial)
 
-        let resType = intrinsicResultType(for: op, typeArgs: typeArgs, argTypes: argTypes)
+        let resType = try intrinsicResultType(for: op, typeArgs: typeArgs, argTypes: argTypes)
         let dst = allocReg(type: resType)
         emit(.intrinsic(dst: dst, op: op, args: argRegs))
-        if recordIfTemp && (op == .spawnUnchecked || op == .executeInvocation || op == .joinThread),
-           needsDropForIRType(resType) {
+        if recordIfTemp && needsDropForIRType(resType) {
             recordTemp(dst, needsDrop: true)
         }
         return (dst, resType)
     }
 
-    private static func bufferIntrinsicFirstArgMode(for op: IRIntrinsic) -> BufferFirstArgMode? {
-        switch op {
-        case .bufSwap, .bufTake, .bufShiftRight, .bufShiftLeft, .bufSetMut, .bufClearMut, .bufResize:
-            return .comptimeSafeMutRef
-        case .bufAt:
-            return .localPtr(isMutable: false)
-        case .bufAtMut, .bufMutDup:
-            return .localPtr(isMutable: true)
-        case .trap, .bufAlloc, .bufGet, .bufSet, .bufClear, .bufLen, .bufEmpty, .formatValue,
-             .builtinCompare, .builtinHash, .executeInvocation, .spawnUnchecked, .joinThread,
-             .strLen, .strByteLen, .strCharAt, .strSlice, .strValidateUtf8Range, .strByteSlice,
-             .strCodePointAt, .strFromCodePoint, .strIndexOf, .strLastIndexOf,
-             .strToLower, .strToUpper, .strTrim, .strTrimStart, .strTrimEnd,
-             .floatToString, .parseFloatValid, .parseFloatValue,
-             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan,
-             .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
-             .mathExp, .mathLn, .mathLog10, .mathLog2, .mathFloor, .mathCeil,
-             .mathRound, .mathTrunc, .mathFmod, .mathIsNaN, .mathIsInfinite, .mathIsFinite,
-             .rngNext, .rngMix, .rngToUnitFloat,
-             .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioReadLine, .ioFlush,
-             .fsReadText, .fsWriteText, .fsAppendText, .fsExists, .fsIsFile, .fsIsDir,
-             .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
-             .envGet, .envSet, .envUnset, .envArgs, .envCwd, .envSetCwd,
-             .timeNowUnixNanos, .timeMonotonicNanos, .timeSleepMillis, .randUInt64:
-            return nil
+    /// Lowers the first argument of buffer-view/mutation intrinsics to a pointer/ref.
+    /// Non-addressable buffer rvalues are materialized in an owned temporary local so the
+    /// intrinsic never sees a bare buffer value where the VM requires an indirection.
+    private func lowerBufferIntrinsicFirstArgument(
+        _ expr: LoweredExpr,
+        mode: IntrinsicBufferArgumentMode
+    ) throws -> (reg: IRReg, irType: IRType) {
+        if isPointerTypedExpr(expr) {
+            let (reg, irType) = try lowerExpr(expr)
+            guard case .pointer = irType else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "intrinsic buffer argument expected a pointer, found \(irType.displayName)"
+                )
+            }
+            return (reg, irType)
+        }
+        if Self.isAddressableExpr(expr) {
+            let refReg = try resolveMutableRef(expr)
+            return wrapBufferIntrinsicRef(refReg: refReg, mode: mode)
+        }
+        let (rawReg, rawType) = try lowerExpr(expr)
+        if case .pointer = rawType {
+            return (rawReg, rawType)
+        }
+        guard case .buffer(let elementIR) = rawType else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "intrinsic buffer argument must be __Buffer or local pointer, found \(rawType.displayName)"
+            )
+        }
+        let needsDrop = needsDropForIRType(rawType)
+        let tempReg = allocReg(name: "__buf_tmp", type: rawType, needsDrop: needsDrop)
+        emit(.copy(dst: tempReg, src: rawReg))
+        recordTemp(tempReg, needsDrop: needsDrop)
+        let refReg = allocReg(type: .ref(.buffer(elementIR)))
+        emit(.refLocal(dst: refReg, target: tempReg))
+        return wrapBufferIntrinsicRef(refReg: refReg, mode: mode)
+    }
+
+    private func wrapBufferIntrinsicRef(
+        refReg: IRReg,
+        mode: IntrinsicBufferArgumentMode
+    ) -> (reg: IRReg, irType: IRType) {
+        switch mode {
+        case .comptimeSafeMutRef:
+            return (refReg, .ref(.buffer(.any)))
+        case .localPointer(let isMutable):
+            let pointerKind: LilaPointerKind = .local(isMutable: isMutable)
+            return emitMakeLocalPtrFromRef(refReg: refReg, pointeeIR: .any, kind: pointerKind)
         }
     }
 
-    private func intrinsicResultType(for op: IRIntrinsic, typeArgs: [LilaType], argTypes: [IRType]) -> IRType {
-        let elemIR = typeArgs.first.map { lowerer.module.lowerType($0) } ?? .any
-        switch op {
-        case .trap, .strValidateUtf8Range, .ioWrite, .ioWriteLine, .ioWriteErr, .ioWriteErrLine, .ioFlush, .timeSleepMillis,
-             .bufSwap, .bufShiftRight, .bufShiftLeft, .bufSetMut, .bufClearMut, .bufResize:
-            return .void
-        case .bufAt:
-            return .pointer(.local(isMutable: false), elemIR)
-        case .bufAtMut:
-            return .pointer(.local(isMutable: true), elemIR)
-        case .bufMutDup:
-            return argTypes.first ?? .pointer(.local(isMutable: true), .buffer(elemIR))
-        case .bufEmpty:
-            return .pointer(.local(isMutable: false), .buffer(elemIR))
-        case .bufTake:
-            return elemIR
-        case .bufSet:
-            if let firstType = argTypes.first, case .pointer = firstType {
-                return .void
-            }
-            return .buffer(.any)
-        case .bufAlloc, .bufClear,
-             .ioReadLine,
-             .fsReadText, .fsWriteText, .fsAppendText, .fsRemoveFile, .fsRemoveDir, .fsCreateDirAll, .fsListDir,
-             .envGet, .envArgs, .envCwd, .envSetCwd:
-            return .buffer(.any)
-        case .bufGet:
-            return .any
-        case .bufLen, .builtinCompare,
-             .strLen, .strByteLen, .strCodePointAt, .strIndexOf, .strLastIndexOf,
-             .timeNowUnixNanos, .timeMonotonicNanos:
-            return .int64
-        case .builtinHash, .rngNext, .rngMix, .randUInt64:
-            return .uint64
-        case .formatValue,
-             .strCharAt, .strSlice, .strByteSlice, .strFromCodePoint, .strToLower, .strToUpper, .strTrim, .strTrimStart, .strTrimEnd,
-             .floatToString:
-            return .string
-        case .parseFloatValue,
-             .mathSqrt, .mathCbrt, .mathPow, .mathSin, .mathCos, .mathTan, .mathAsin, .mathAcos, .mathAtan, .mathAtan2, .mathHypot,
-             .mathExp, .mathLn, .mathLog10, .mathLog2, .mathFloor, .mathCeil, .mathRound, .mathTrunc, .mathFmod,
-             .rngToUnitFloat:
-            return .float64
-        case .parseFloatValid,
-             .mathIsNaN, .mathIsInfinite, .mathIsFinite,
-             .fsExists, .fsIsFile, .fsIsDir,
-             .envSet, .envUnset:
-            return .bool
-        case .executeInvocation, .joinThread:
-            return .any
-        case .spawnUnchecked:
-            return .pointer(.single(isMutable: false), .threadHandle)
+    private func intrinsicResultType(
+        for op: IRIntrinsic,
+        typeArgs: [LilaType],
+        argTypes: [IRType]
+    ) throws -> IRType {
+        var firstArgIsPointer = false
+        if let firstType = argTypes.first, case .pointer = firstType {
+            firstArgIsPointer = true
         }
+        let resultLilaType = try op.resultLilaType(
+            typeArgs: typeArgs,
+            firstArgIsPointer: firstArgIsPointer
+        )
+        return lowerer.module.lowerType(resultLilaType)
     }
 
     private func lowerCreateInvocation(
@@ -809,16 +787,21 @@ extension FunctionLowerer {
         let fid: IRFuncID
         let captureRegs: [IRReg]
         let paramTypes: [LilaType]
-        if let nested = lookupNestedFunc(fnName) {
+        switch lookupBinding(fnName) {
+        case .nestedFunc(let nested):
             fid = nested.funcID
             captureRegs = []
             paramTypes = lowerer.module.functions[fid].params.map(\.lilaType)
-        } else if let found = lowerer.module.funcIDByName[fnName] {
-            fid = found
-            captureRegs = []
-            paramTypes = lowerer.module.functions[fid].params.map(\.lilaType)
-        } else {
-            throw LilaIRLowererError.unsupportedConstruct("unknown invocation target '\(fnName)'")
+        case .variable:
+            throw LilaIRLowererError.unsupportedConstruct("invocation target '\(fnName)' is a variable, not a function")
+        case nil:
+            if let found = lowerer.module.funcIDByName[fnName] {
+                fid = found
+                captureRegs = []
+                paramTypes = lowerer.module.functions[fid].params.map(\.lilaType)
+            } else {
+                throw LilaIRLowererError.unsupportedConstruct("unknown invocation target '\(fnName)'")
+            }
         }
 
         let movedIndices = Set(movedVars.map(\.index))
@@ -853,13 +836,18 @@ extension FunctionLowerer {
         // Mark moved variables only after all argument expressions have lowered cleanly so a `try`
         // unwind in a later argument does not falsely mark an earlier variable moved before cleanup.
         for moved in movedVars {
-            if let v = lookupVar(moved.varName) {
+            switch lookupBinding(moved.varName) {
+            case .variable(let v):
                 if let flag = v.moveFlagReg {
                     emit(.checkNotMoved(flag: flag, name: moved.varName))
                     emit(.markMoved(flag: flag))
                 }
-            } else if let gid = lowerer.module.globalIDByName[moved.varName] {
-                emit(.markGlobalMoved(globalID: gid, name: moved.varName))
+            case .nestedFunc:
+                throw LilaIRLowererError.unsupportedConstruct("cannot move nested function '\(moved.varName)' with 'take'")
+            case nil:
+                if let gid = lowerer.module.globalIDByName[moved.varName] {
+                    emit(.markGlobalMoved(globalID: gid, name: moved.varName))
+                }
             }
         }
 
@@ -903,7 +891,12 @@ extension FunctionLowerer {
             emit(.allocCell(dst: cellReg, initial: capValReg))
             capCellRegs.append(cellReg)
             capDescriptors.append(CaptureDescriptor(
-                key: CaptureKey(scopeDepth: 0, name: cap.name),
+                key: CaptureKey(
+                    scopeNamespace: hoistedID,
+                    scopeID: 0,
+                    scopeDepth: 0,
+                    name: cap.name
+                ),
                 irType: capIR,
                 lilaType: cap.type
             ))
@@ -929,34 +922,53 @@ extension FunctionLowerer {
 
     private func lowerTryExpr(inner: LoweredExpr, targetResultType: String?) throws -> (reg: IRReg, irType: IRType) {
         let (innerReg, innerType) = try lowerExpr(inner)
-        let innerUnionID: IRTypeID?
-        if case .unionType(let id) = innerType {
-            innerUnionID = id
-        } else {
-            innerUnionID = nil
+        guard case .unionType(let innerUnionID) = innerType else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "'try' operand must be a Result union, found \(innerType.displayName)"
+            )
         }
-        let targetUnionID: IRTypeID? = targetResultType.flatMap { lowerer.module.unionIDByName[$0] } ?? innerUnionID
+        let innerLayout = lowerer.module.unions[innerUnionID]
+        guard let okIdx = innerLayout.variantIndex(named: "Ok") else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "'try' operand union '\(innerLayout.name)' is missing 'Ok' variant"
+            )
+        }
+        guard innerLayout.variantIndex(named: "Err") != nil else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "'try' operand union '\(innerLayout.name)' is missing 'Err' variant"
+            )
+        }
+        let okVariant = innerLayout.variants[okIdx]
+        guard okVariant.fields.count <= 1 else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "'try' operand union '\(innerLayout.name)'.Ok has \(okVariant.fields.count) fields"
+            )
+        }
+        let okHasField = !okVariant.fields.isEmpty
+        let okFieldType: IRType = okVariant.fields.first?.irType ?? .void
 
-        let okIdx: Int
-        let errIdx: Int
-        let okHasField: Bool
-        let okFieldType: IRType
-        if let innerUnionID {
-            let uLayout = lowerer.module.unions[innerUnionID]
-            okIdx = uLayout.variantIndex(named: "Ok") ?? 0
-            errIdx = uLayout.variantIndex(named: "Err") ?? 1
-            if okIdx < uLayout.variants.count, let firstF = uLayout.variants[okIdx].fields.first {
-                okHasField = true
-                okFieldType = firstF.irType
-            } else {
-                okHasField = false
-                okFieldType = .void
+        let targetUnionID: IRTypeID
+        if let targetResultType {
+            guard let resolved = lowerer.module.unionIDByName[targetResultType] else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "unknown target Result union '\(targetResultType)' in 'try'"
+                )
             }
+            targetUnionID = resolved
         } else {
-            okIdx = 0
-            errIdx = 1
-            okHasField = true
-            okFieldType = .any
+            targetUnionID = innerUnionID
+        }
+        let targetLayout = lowerer.module.unions[targetUnionID]
+        guard let targetErrIdx = targetLayout.variantIndex(named: "Err") else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "target Result union '\(targetLayout.name)' is missing 'Err' variant"
+            )
+        }
+        let targetErrVariant = targetLayout.variants[targetErrIdx]
+        guard targetErrVariant.fields.count == 1 else {
+            throw LilaIRLowererError.unsupportedConstruct(
+                "target Result union '\(targetLayout.name)'.Err has \(targetErrVariant.fields.count) fields"
+            )
         }
 
         let tagReg = allocReg(type: .int64)
@@ -970,22 +982,10 @@ extension FunctionLowerer {
 
         // Err path: construct target Err union, clean up partial temps, stmt temps, scopes, monitors, and return
         switchToBlock(errBlock)
-        let errOutReg: IRReg
-        if let targetUnionID {
-            let targetU = lowerer.module.unions[targetUnionID]
-            let tErrIdx = targetU.variantIndex(named: "Err") ?? errIdx
-            guard tErrIdx < targetU.variants.count else {
-                throw LilaIRLowererError.unsupportedConstruct("missing 'Err' variant on '\(targetU.name)'")
-            }
-            let errFieldIR = targetU.variants[tErrIdx].fields.first?.irType ?? .any
-            let payloadReg = allocReg(type: errFieldIR)
-            emit(.getUnionField(dst: payloadReg, target: innerReg, fieldIndex: 0))
-            let constructed = allocReg(type: .unionType(targetUnionID))
-            emit(.constructUnion(dst: constructed, typeID: targetUnionID, variantIndex: tErrIdx, fields: [payloadReg]))
-            errOutReg = constructed
-        } else {
-            errOutReg = innerReg
-        }
+        let payloadReg = allocReg(type: targetErrVariant.fields[0].irType)
+        emit(.getUnionField(dst: payloadReg, target: innerReg, fieldIndex: 0))
+        let errOutReg = allocReg(type: .unionType(targetUnionID))
+        emit(.constructUnion(dst: errOutReg, typeID: targetUnionID, variantIndex: targetErrIdx, fields: [payloadReg]))
         emitUnwindCleanup(excludingReg: errOutReg)
         terminate(.returnValue(errOutReg))
 
@@ -1437,7 +1437,8 @@ extension FunctionLowerer {
         _ name: String,
         allowShallowPointerDeref: Bool
     ) throws -> (refReg: IRReg, targetIRType: IRType, targetLilaType: LilaType?) {
-        if let v = lookupVar(name) {
+        switch lookupBinding(name) {
+        case .variable(let v):
             if allowShallowPointerDeref, case .pointer(_, var pointeeIR) = v.irType {
                 var ptrValReg = emitLoadVar(v)
                 var ptrLila = v.lilaType.pointeeType
@@ -1460,6 +1461,10 @@ extension FunctionLowerer {
             let refReg = allocReg(type: .ref(v.irType))
             emit(.refLocal(dst: refReg, target: v.reg))
             return (refReg, v.irType, v.lilaType)
+        case .nestedFunc:
+            throw LilaIRLowererError.unsupportedConstruct("cannot take mutable reference to nested function '\(name)'")
+        case nil:
+            break
         }
         if let gid = lowerer.module.globalIDByName[name] {
             let g = lowerer.module.globals[gid]
@@ -1507,7 +1512,20 @@ extension FunctionLowerer {
         }
         switch expr.kind {
         case .variable(let name):
-            if let v = lookupVar(name) { return v.lilaType }
+            switch lookupBinding(name) {
+            case .variable(let v):
+                return v.lilaType
+            case .nestedFunc(let nested):
+                let fn = lowerer.module.functions[nested.funcID]
+                return .function(
+                    params: fn.params.map(\.lilaType),
+                    returnType: fn.returnType,
+                    effects: fn.effects,
+                    isPure: fn.isPure
+                )
+            case nil:
+                break
+            }
             if let gid = lowerer.module.globalIDByName[name] { return lowerer.module.globals[gid].type }
             return nil
         case .selfRef:
@@ -1596,16 +1614,18 @@ extension FunctionLowerer {
             }
             return nil
         case .variable(let name):
-            if let nested = lookupNestedFunc(name) {
+            switch lookupBinding(name) {
+            case .nestedFunc(let nested):
                 let fn = lowerer.module.functions[nested.funcID]
                 return (fn.params.map(\.lilaType), fn.returnType)
-            }
-            if let v = lookupVar(name) {
+            case .variable(let v):
                 let base = v.lilaType.pointeeType ?? v.lilaType
                 if case .function(let pTypes, let rType, _, _) = base {
                     return (pTypes, rType)
                 }
                 return nil
+            case nil:
+                break
             }
             if let gid = lowerer.module.globalIDByName[name] {
                 let g = lowerer.module.globals[gid]

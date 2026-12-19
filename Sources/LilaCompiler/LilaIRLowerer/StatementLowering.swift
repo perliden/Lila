@@ -134,7 +134,8 @@ extension FunctionLowerer {
         pushTempFrame()
         let (valReg, _) = try lowerExpr(valueExpr)
         flushCurrentTempFrame(excludingReg: valReg)
-        if let v = lookupVar(name) {
+        switch lookupBinding(name) {
+        case .variable(let v):
             if v.isCaptured {
                 emit(.storeCell(cell: v.reg, src: valReg, dropOld: lowerer.module.typeNeedsDrop(v.lilaType)))
             } else if v.needsDrop {
@@ -151,16 +152,20 @@ extension FunctionLowerer {
             } else {
                 emit(.copy(dst: v.reg, src: valReg))
             }
-        } else if let gid = lowerer.module.globalIDByName[name] {
-            let g = lowerer.module.globals[gid]
-            if lowerer.module.typeNeedsDrop(g.type) {
-                let oldReg = allocReg(type: g.irType)
-                emit(.loadGlobal(dst: oldReg, globalID: gid))
-                emit(.dropValue(src: oldReg))
+        case .nestedFunc:
+            throw LilaIRLowererError.unsupportedConstruct("cannot assign to nested function '\(name)'")
+        case nil:
+            if let gid = lowerer.module.globalIDByName[name] {
+                let g = lowerer.module.globals[gid]
+                if lowerer.module.typeNeedsDrop(g.type) {
+                    let oldReg = allocReg(type: g.irType)
+                    emit(.loadGlobal(dst: oldReg, globalID: gid))
+                    emit(.dropValue(src: oldReg))
+                }
+                emit(.storeGlobal(globalID: gid, src: valReg))
+            } else {
+                throw LilaIRLowererError.unsupportedConstruct("undefined variable '\(name)' in assignment")
             }
-            emit(.storeGlobal(globalID: gid, src: valReg))
-        } else {
-            throw LilaIRLowererError.unsupportedConstruct("undefined variable '\(name)' in assignment")
         }
     }
 
@@ -356,23 +361,30 @@ extension FunctionLowerer {
             isComptimeOnly: isComptime
         )
 
-        // Resolve capture cell registers from current scope stack
+        // Resolve capture cell registers by exact lexical key so sibling/outer
+        // captures with the same name or depth cannot alias this binding.
         var capCellRegs: [IRReg] = []
         capCellRegs.reserveCapacity(capList.count)
         for cap in capList {
-            if let v = lookupVar(cap.key.name), v.isCaptured {
-                capCellRegs.append(v.reg)
-            } else if let cReg = captureRegByKey[cap.key] {
-                capCellRegs.append(cReg)
-            } else {
-                throw LilaIRLowererError.unsupportedConstruct("missing capture cell for '\(cap.key.name)'")
+            guard let cReg = captureCellReg(for: cap.key) else {
+                throw LilaIRLowererError.unsupportedConstruct(
+                    "missing capture cell for '\(cap.key.name)' at scope depth \(cap.key.scopeDepth) (scope \(cap.key.scopeID))"
+                )
             }
+            capCellRegs.append(cReg)
         }
 
         let closureReg = allocReg(name: name, type: .function)
         emit(.makeClosure(dst: closureReg, funcID: hoistedID, captures: capCellRegs))
         let fnDepth = scopeStack.count
-        if capturedKeys.contains(CaptureKey(scopeDepth: fnDepth, name: name)) {
+        let currentFrame = scopeStack[scopeStack.count - 1]
+        let fnKey = CaptureKey(
+            scopeNamespace: funcID,
+            scopeID: currentFrame.id,
+            scopeDepth: fnDepth,
+            name: name
+        )
+        if capturedKeys.contains(fnKey) {
             let cellReg = allocReg(name: "\(name)_cell", type: .captureCell(.function))
             emit(.allocCell(dst: cellReg, initial: closureReg))
             scopeStack[scopeStack.count - 1].vars.append(VarSlot(

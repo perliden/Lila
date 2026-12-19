@@ -8,6 +8,10 @@ import Foundation
 // MARK: - Capture Analysis (Option 4A)
 
 struct CaptureKey: Hashable {
+    /// Function lowering instantiation that owns the lexical scope, so incoming
+    /// capture keys from an enclosing function cannot alias locals of this function.
+    let scopeNamespace: IRFuncID
+    let scopeID: Int
     let scopeDepth: Int
     let name: String
 }
@@ -34,14 +38,20 @@ enum CaptureAnalyzer {
         var capturesByNestedFuncIndex: [Int: [CaptureDescriptor]] = [:]
         var nextNestedIndex = 0
         var scopes: [[String: VarEntry]]
+        /// Parallel to `scopes`; root scopes use positive IDs from `nextRootScopeID`,
+        /// nested-function walk scopes use negative synthetic IDs and are never emitted.
+        var scopeIDs: [Int]
+        var nextRootScopeID = 2
+        var nextNestedScopeID = -1
         var freeVars = Set<CaptureKey>()
+        let scopeNamespace: IRFuncID
         var enclosingFuncDepth: Int
         var selfFuncName: String? = nil
         /// Nesting level of the function body currently being walked; `0` is the analyzed function.
         /// Only direct child `funcDecl`s consume root indices and record descriptors.
         var nestingLevel = 0
 
-        init(params: [LilaParam]) {
+        init(params: [LilaParam], scopeNamespace: IRFuncID) {
             var initialScope: [String: VarEntry] = [:]
             let paramDepth = 1
             for p in params {
@@ -50,22 +60,33 @@ enum CaptureAnalyzer {
             // Dummy bottom frame makes `scopes.count - 1` match `FunctionLowerer.scopeStack.count`
             // (1-based depth) so `CaptureKey.scopeDepth` aligns across both passes.
             self.scopes = [[:], initialScope]
+            self.scopeIDs = [0, 1]
+            self.scopeNamespace = scopeNamespace
             self.enclosingFuncDepth = paramDepth
         }
 
-        private func lookupVar(_ name: String) -> VarEntry? {
-            for s in scopes.reversed() {
-                if let entry = s[name] { return entry }
+        private func lookupVar(_ name: String) -> (entry: VarEntry, scopeID: Int)? {
+            var idx = scopes.count - 1
+            while idx >= 0 {
+                if let entry = scopes[idx][name] {
+                    return (entry, scopeIDs[idx])
+                }
+                idx -= 1
             }
             return nil
         }
 
         private mutating func recordIdent(_ name: String) {
             if name == selfFuncName { return }
-            if let entry = lookupVar(name), entry.depth < enclosingFuncDepth {
-                let key = CaptureKey(scopeDepth: entry.depth, name: name)
+            if let found = lookupVar(name), found.entry.depth < enclosingFuncDepth {
+                let key = CaptureKey(
+                    scopeNamespace: scopeNamespace,
+                    scopeID: found.scopeID,
+                    scopeDepth: found.entry.depth,
+                    name: name
+                )
                 freeVars.insert(key)
-                if entry.isRootOwned {
+                if found.entry.isRootOwned {
                     capturedKeys.insert(key)
                 }
             }
@@ -127,13 +148,29 @@ enum CaptureAnalyzer {
             return false
         }
 
+        private mutating func allocateScopeID() -> Int {
+            if nestingLevel == 0 {
+                let id = nextRootScopeID
+                nextRootScopeID += 1
+                return id
+            }
+            let id = nextNestedScopeID
+            nextNestedScopeID -= 1
+            return id
+        }
+
         /// Pushes a scope frame for the duration of `body` (including on thrown errors).
         private mutating func withScope<T>(
             _ initial: [String: VarEntry] = [:],
             _ body: (inout CaptureVisitor) throws -> T
         ) rethrows -> T {
+            let id = allocateScopeID()
             scopes.append(initial)
-            defer { scopes.removeLast() }
+            scopeIDs.append(id)
+            defer {
+                scopes.removeLast()
+                scopeIDs.removeLast()
+            }
             return try body(&self)
         }
 
@@ -266,8 +303,10 @@ enum CaptureAnalyzer {
             selfFuncName = name
             nestingLevel += 1
             scopes.append(paramScope)
+            scopeIDs.append(allocateScopeID())
             defer {
                 scopes.removeLast()
+                scopeIDs.removeLast()
                 nestingLevel -= 1
                 freeVars = savedFreeVars
                 enclosingFuncDepth = savedEnclosingDepth
@@ -278,12 +317,19 @@ enum CaptureAnalyzer {
         }
 
         private func captureDescriptors(for keys: Set<CaptureKey>) throws -> [CaptureDescriptor] {
-            let sortedKeys = keys.sorted { ($0.scopeDepth, $0.name) < ($1.scopeDepth, $1.name) }
+            let sortedKeys = keys.sorted { lhs, rhs in
+                if lhs.scopeDepth != rhs.scopeDepth { return lhs.scopeDepth < rhs.scopeDepth }
+                if lhs.name != rhs.name { return lhs.name < rhs.name }
+                if lhs.scopeID != rhs.scopeID { return lhs.scopeID < rhs.scopeID }
+                return lhs.scopeNamespace < rhs.scopeNamespace
+            }
             return try sortedKeys.map { key in
-                guard key.scopeDepth >= 0, key.scopeDepth < scopes.count,
+                guard key.scopeNamespace == scopeNamespace,
+                      key.scopeDepth >= 0, key.scopeDepth < scopes.count,
+                      scopeIDs[key.scopeDepth] == key.scopeID,
                       let info = scopes[key.scopeDepth][key.name] else {
                     throw LilaIRLowererError.unsupportedConstruct(
-                        "missing capture metadata for '\(key.name)' at scope depth \(key.scopeDepth)"
+                        "missing capture metadata for '\(key.name)' at scope depth \(key.scopeDepth) (scope \(key.scopeID))"
                     )
                 }
                 return CaptureDescriptor(key: key, irType: info.irType, lilaType: info.type)
@@ -296,9 +342,10 @@ enum CaptureAnalyzer {
     /// 2. `capturesByNestedFuncIndex`: for each nested `funcDecl` (keyed by pre-order visit index).
     static func analyze(
         params: [LilaParam],
+        scopeNamespace: IRFuncID,
         body: [LoweredStmt]
     ) throws -> (capturedKeys: Set<CaptureKey>, capturesByNestedFuncIndex: [Int: [CaptureDescriptor]]) {
-        var visitor = CaptureVisitor(params: params)
+        var visitor = CaptureVisitor(params: params, scopeNamespace: scopeNamespace)
         _ = try visitor.walkStatements(body)
         return (visitor.capturedKeys, visitor.capturesByNestedFuncIndex)
     }
