@@ -117,7 +117,7 @@ public final class LilaIRLowerer {
         module.unionIDByName[name] = id
     }
 
-    private func registerBuiltInReflectArrayLayouts() {
+    private func registerBuiltInReflectArrayLayouts(declaredNominalNames: Set<String>) {
         let reflectArrayElementTypes: [LilaType] = [
             .string,
             .custom("ReflectSideEffect"),
@@ -127,7 +127,8 @@ public final class LilaIRLowerer {
         ]
         for elemType in reflectArrayElementTypes {
             let typeName = LilaTypeChecker.mangleType(.generic(name: LilaStdlibNames.array, args: [elemType]))
-            guard module.objectIDByName[typeName] == nil else { continue }
+            guard module.objectIDByName[typeName] == nil,
+                  !declaredNominalNames.contains(typeName) else { continue }
             let id = module.objects.count
             let fields = [
                 IRObjectFieldLayout(name: "storage", type: .buffer(elemType), irType: .buffer(.any), isMutable: true, visibility: .private),
@@ -285,32 +286,40 @@ public final class LilaIRLowerer {
         return try lowerInteractiveTurn(statements: converted.statements, exprTypes: converted.exprTypes)
     }
 
-    /// Registers comptime declarations/functions from lowered AST onto the shared `IRModule`.
-    public func registerComptimeEnvironment(
-        declarations: [LoweredStmt],
-        exprTypes: CheckedExprTypeTable,
-        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
-    ) throws {
-        mergeExprTypes(exprTypes)
-        try registerTopLevelAndNestedTypes(in: declarations, includeTopLevelFunctions: true)
-        registerBuiltInReflectArrayLayouts()
-        for g in externalGlobals where module.globalIDByName[g.name] == nil {
-            _ = appendGlobal(name: g.name, type: g.type, isMutable: g.isMutable)
+    /// Collects every nominal declaration name in the statement tree so synthetic
+    /// reflect-array layouts never shadow a real monomorphized declaration.
+    private struct DeclaredNominalNameScanner: LoweredASTVisitor {
+        var names = Set<String>()
+
+        mutating func visitStmt(_ stmt: LoweredStmt) throws -> Bool {
+            switch stmt {
+            case .structDecl(_, _, let name, _, _):
+                names.insert(name)
+            case .unionDecl(_, _, let name, _, _):
+                names.insert(name)
+            case .objectDecl(_, _, _, _, _, let name, _, _, _, _):
+                names.insert(name)
+            case .letDecl, .varDecl, .assignment, .memberAssignment, .ifElse, .whileLoop,
+                 .forRangeLoop, .breakStmt, .continueStmt, .funcDecl, .returnStmt,
+                 .block, .matchStmt, .comptimeBlock, .expr:
+                break
+            }
+            return true
         }
-        try lowerAllPending()
     }
 
-    /// Registers comptime declarations/functions from a `LilaTypeEnv` and lowers them onto the shared `IRModule`.
-    public func registerComptimeEnvironment(
-        declarations: [LilaStmt],
-        comptimeFunctions: [String: CheckedFunctionSig],
-        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
-    ) throws {
-        var extraDecls: [LilaStmt] = []
-        // Sort by canonical name so function IDs and emitted IR stay deterministic.
+    private func declaredNominalNames(in declarations: [LoweredStmt]) throws -> Set<String> {
+        var scanner = DeclaredNominalNameScanner()
+        try scanner.walk(declarations)
+        return scanner.names
+    }
+
+    /// Builds deterministic `.funcDecl` nodes for comptime functions in canonical-name order.
+    static func comptimeFunctionDecls(from comptimeFunctions: [String: CheckedFunctionSig]) -> [LilaStmt] {
+        var decls: [LilaStmt] = []
         for (canonical, sig) in comptimeFunctions.sorted(by: { $0.key < $1.key }) {
             if let body = sig.comptimeBody {
-                extraDecls.append(.funcDecl(
+                decls.append(.funcDecl(
                     visibility: .private,
                     annotations: sig.annotations,
                     isComptime: true,
@@ -324,6 +333,35 @@ public final class LilaIRLowerer {
                 ))
             }
         }
+        return decls
+    }
+
+    /// Registers comptime declarations/functions from lowered AST onto the shared `IRModule`.
+    public func registerComptimeEnvironment(
+        declarations: [LoweredStmt],
+        exprTypes: CheckedExprTypeTable,
+        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
+    ) throws {
+        mergeExprTypes(exprTypes)
+        // Pre-register only missing synthetic reflect-array layouts before skeleton
+        // population/lowering so declaration signatures lower to real object types.
+        let declaredNames = try declaredNominalNames(in: declarations)
+        registerBuiltInReflectArrayLayouts(declaredNominalNames: declaredNames)
+        try registerTopLevelAndNestedTypes(in: declarations, includeTopLevelFunctions: true)
+        for g in externalGlobals where module.globalIDByName[g.name] == nil {
+            _ = appendGlobal(name: g.name, type: g.type, isMutable: g.isMutable)
+        }
+        try lowerAllPending()
+    }
+
+    /// Registers comptime declarations/functions from a `LilaTypeEnv` and lowers them onto the shared `IRModule`.
+    public func registerComptimeEnvironment(
+        declarations: [LilaStmt],
+        comptimeFunctions: [String: CheckedFunctionSig],
+        externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = []
+    ) throws {
+        // Shared sorted builder keeps function IDs and emitted IR deterministic.
+        let extraDecls = Self.comptimeFunctionDecls(from: comptimeFunctions)
         let converted = try LoweredASTBuilder.lowerStatements(
             declarations + extraDecls,
             existingModule: module,

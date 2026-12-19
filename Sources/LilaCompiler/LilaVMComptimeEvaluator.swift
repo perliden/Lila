@@ -686,23 +686,7 @@ public enum LilaVMComptimeEvaluator {
                 .sorted(by: { $0.key < $1.key })
                 .map(\.value)
             let allDecls = monoDecls + typeEnv.cachedComptimeDecls + statements
-            var comptimeDecls: [LilaStmt] = []
-            for (canonical, sig) in typeEnv.comptimeFunctions.sorted(by: { $0.key < $1.key }) {
-                if let body = sig.comptimeBody {
-                    comptimeDecls.append(.funcDecl(
-                        visibility: .private,
-                        annotations: sig.annotations,
-                        isComptime: true,
-                        name: canonical,
-                        typeParams: [],
-                        params: sig.params,
-                        returnType: sig.returnType,
-                        isSingleExprBody: sig.isSingleExprBody,
-                        body: body,
-                        whereDecls: []
-                    ))
-                }
-            }
+            let comptimeDecls = LilaIRLowerer.comptimeFunctionDecls(from: typeEnv.comptimeFunctions)
             let externalGlobals: [(name: String, type: LilaType, isMutable: Bool)] = (typeEnv.scopes.first?.variables ?? [:])
                 .sorted(by: { $0.key < $1.key })
                 .map { (name: $0.key, type: $0.value.type, isMutable: $0.value.isMutable) }
