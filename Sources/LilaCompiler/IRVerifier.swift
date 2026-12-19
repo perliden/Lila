@@ -16,6 +16,7 @@ public enum IRVerificationError: Error, Equatable, Sendable, CustomStringConvert
     case undefinedRegisterUse(funcID: IRFuncID, name: String, blockID: IRBlockID, reg: IRReg)
     case unbalancedDropGuard(funcID: IRFuncID, name: String, blockID: IRBlockID, detail: String)
     case unbalancedMonitor(funcID: IRFuncID, name: String, blockID: IRBlockID, detail: String)
+    case unbalancedRegion(funcID: IRFuncID, name: String, blockID: IRBlockID, detail: String)
 
     public var description: String {
         switch self {
@@ -40,6 +41,8 @@ public enum IRVerificationError: Error, Equatable, Sendable, CustomStringConvert
             return "IR verification error: unbalanced drop guard in '\(name)' (#\(funcID)) at bb\(blockID): \(detail)"
         case .unbalancedMonitor(let funcID, let name, let blockID, let detail):
             return "IR verification error: unbalanced monitor lock in '\(name)' (#\(funcID)) at bb\(blockID): \(detail)"
+        case .unbalancedRegion(let funcID, let name, let blockID, let detail):
+            return "IR verification error: unbalanced region in '\(name)' (#\(funcID)) at bb\(blockID): \(detail)"
         }
     }
 }
@@ -322,6 +325,7 @@ public enum IRVerifier {
         var defined: Set<IRReg>
         let dropGuardDepth: Int
         let monitorStack: [IRReg]
+        let regionDepth: Int
     }
 
     private static func undefinedUseError(
@@ -343,7 +347,8 @@ public enum IRVerifier {
         fn: IRFunction,
         defined: inout Set<IRReg>,
         dropGuardDepth: inout Int,
-        monitorStack: inout [IRReg]
+        monitorStack: inout [IRReg],
+        regionDepth: inout Int
     ) throws {
         let (uses, defs) = regsUsedAndDefined(inst)
         for reg in uses where !defined.contains(reg) {
@@ -376,6 +381,18 @@ public enum IRVerifier {
                 )
             }
             monitorStack.removeLast()
+        case .pushRegion:
+            regionDepth += 1
+        case .popRegion:
+            guard regionDepth > 0 else {
+                throw IRVerificationError.unbalancedRegion(
+                    funcID: fn.id,
+                    name: fn.name,
+                    blockID: blockID,
+                    detail: "popRegion with active region depth 0"
+                )
+            }
+            regionDepth -= 1
         case .loadConst, .copy, .unary, .binary, .numericConvert,
              .loadGlobal, .storeGlobal, .takeGlobal, .markGlobalMoved,
              .allocCell, .loadCell, .storeCell, .makeClosure, .loadCapture,
@@ -385,7 +402,7 @@ public enum IRVerifier {
              .loadRef, .storeRef, .swapRef, .makeLocalPtrFromRef,
              .allocPointer, .convertPointer, .derefPointer,
              .initMoveFlag, .markMoved, .markLive, .checkNotMoved,
-             .dropValue, .dropIfLive, .pushRegion, .popRegion,
+             .dropValue, .dropIfLive,
              .callDirect, .callIndirect, .createInvocation, .intrinsic,
              .compileError, .reflect, .reflectMethod:
             break
@@ -400,7 +417,8 @@ public enum IRVerifier {
         fn: IRFunction,
         defined: Set<IRReg>,
         dropGuardDepth: Int,
-        monitorStack: [IRReg]
+        monitorStack: [IRReg],
+        regionDepth: Int
     ) throws -> [IRBlockID] {
         switch terminator {
         case .jump(let target):
@@ -435,6 +453,14 @@ public enum IRVerifier {
                     detail: "return with \(monitorStack.count) active monitor lock(s)"
                 )
             }
+            if regionDepth != 0 {
+                throw IRVerificationError.unbalancedRegion(
+                    funcID: fn.id,
+                    name: fn.name,
+                    blockID: blockID,
+                    detail: "return with regionDepth \(regionDepth) (expected 0)"
+                )
+            }
             return []
         case .unreachable:
             return []
@@ -446,7 +472,8 @@ public enum IRVerifier {
         entryStates[0] = BlockEntryState(
             defined: Set(fn.paramRegs),
             dropGuardDepth: 0,
-            monitorStack: []
+            monitorStack: [],
+            regionDepth: 0
         )
 
         var worklist: [IRBlockID] = [0]
@@ -460,6 +487,7 @@ public enum IRVerifier {
             var defined = entry.defined
             var dropGuardDepth = entry.dropGuardDepth
             var monitorStack = entry.monitorStack
+            var regionDepth = entry.regionDepth
 
             let block = fn.blocks[blockID]
             for inst in block.instructions {
@@ -469,7 +497,8 @@ public enum IRVerifier {
                     fn: fn,
                     defined: &defined,
                     dropGuardDepth: &dropGuardDepth,
-                    monitorStack: &monitorStack
+                    monitorStack: &monitorStack,
+                    regionDepth: &regionDepth
                 )
             }
 
@@ -479,7 +508,8 @@ public enum IRVerifier {
                 fn: fn,
                 defined: defined,
                 dropGuardDepth: dropGuardDepth,
-                monitorStack: monitorStack
+                monitorStack: monitorStack,
+                regionDepth: regionDepth
             )
 
             for succ in successors {
@@ -500,18 +530,28 @@ public enum IRVerifier {
                             detail: "predecessor bb\(blockID) monitor stack mismatch"
                         )
                     }
+                    if existing.regionDepth != regionDepth {
+                        throw IRVerificationError.unbalancedRegion(
+                            funcID: fn.id,
+                            name: fn.name,
+                            blockID: succ,
+                            detail: "predecessor bb\(blockID) has region depth \(regionDepth), expected \(existing.regionDepth)"
+                        )
+                    }
                     let narrowed = existing.defined.intersection(defined)
                     guard narrowed != existing.defined else { continue }
                     entryStates[succ] = BlockEntryState(
                         defined: narrowed,
                         dropGuardDepth: existing.dropGuardDepth,
-                        monitorStack: existing.monitorStack
+                        monitorStack: existing.monitorStack,
+                        regionDepth: existing.regionDepth
                     )
                 } else {
                     entryStates[succ] = BlockEntryState(
                         defined: defined,
                         dropGuardDepth: dropGuardDepth,
-                        monitorStack: monitorStack
+                        monitorStack: monitorStack,
+                        regionDepth: regionDepth
                     )
                 }
                 if inWorklist.insert(succ).inserted {

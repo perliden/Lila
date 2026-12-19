@@ -933,13 +933,7 @@ extension LilaTypeChecker {
             )
         }
         let varName = takeKey.name
-        if ctx.callable.isInStructDeinit
-            && takeKey.scopeDepth == ctx.callable.structDeinitFieldScopeDepth
-            && ctx.callable.structDeinitFields.contains(varName) {
-            throw LilaCompileError.pointerError(
-                "'take' cannot move out of field '\(varName)'"
-            )
-        }
+        try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
         try forbidTakeOfClosureCapturedVariable(varName, includeRepeatReason: true, ctx: ctx)
         let effectiveValType = effectiveCallArgType(valType, paramType: param.type, ctx: ctx)
         let srcKind = sourceKind(for: arg.expr, type: effectiveValType, ctx: ctx)
@@ -1103,6 +1097,7 @@ extension LilaTypeChecker {
                     "'take' can only be applied to a whole variable of 'single const ptr' or 'single mut ptr' type"
                 )
             }
+            try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
             try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: ctx)
             try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
             guard case .pointer(.single, _) = valType else {
@@ -1207,6 +1202,7 @@ extension LilaTypeChecker {
                     "'take' can only be applied to a whole variable of 'single mut ptr' type"
                 )
             }
+            try forbidTakeOfStructDeinitField(takeKey, ctx: ctx)
             try forbidTakeOfClosureCapturedVariable(takeKey.name, includeRepeatReason: false, ctx: ctx)
             try verifyCallArgBaseType(valType, param: param, ctx: &ctx)
             guard case .pointer(.single(isMutable: true), _) = valType else {
@@ -1445,6 +1441,20 @@ extension LilaTypeChecker {
             return nil
         }
         return VarKey(scopeDepth: depth, name: mangledName)
+    }
+
+    private static func forbidTakeOfStructDeinitField(
+        _ takeKey: VarKey,
+        ctx: CheckContext
+    ) throws {
+        guard ctx.callable.isInStructDeinit,
+              takeKey.scopeDepth == ctx.callable.structDeinitFieldScopeDepth,
+              ctx.callable.structDeinitFields.contains(takeKey.name) else {
+            return
+        }
+        throw LilaCompileError.pointerError(
+            "'take' cannot move out of field '\(takeKey.name)'"
+        )
     }
 
     private static func forbidTakeOfClosureCapturedVariable(

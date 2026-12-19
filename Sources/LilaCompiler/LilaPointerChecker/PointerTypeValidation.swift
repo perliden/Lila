@@ -1676,6 +1676,11 @@ extension LilaTypeChecker {
                 }
                 switch info {
                 case .activeTypeParam, .none:
+                    // Unresolved generic information cannot account for its arguments
+                    // through nominal field types, so descend them directly.
+                    if case .generic = current {
+                        return .descend(nonConstantGenericArgs(of: current))
+                    }
                     return .descend(children)
                 case .alias(let aliasT):
                     children.append(aliasT)
