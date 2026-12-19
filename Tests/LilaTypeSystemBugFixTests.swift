@@ -175,4 +175,82 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(source), "7\n")
     }
+
+    // MARK: - Comptime-parameter call lifetime validation
+
+    func testComptimeParameterCallRejectsSyncMutPtrLifetimeBorrow() async {
+        let source = """
+        synchronized object Counter {
+            isolated var count: Int := 0
+            public fn init() {}
+            @sideEffects(none) public fn get() -> Int { return self.count }
+        }
+        @sideEffects(none)
+        fn makeCounter() -> sync mut ptr Counter { return Counter() }
+        @lifetime(p)
+        fn peek<comptime N: Int>(p: sync mut ptr Counter) -> view Int { panic("unused") }
+        fn main() {
+            let c := makeCounter()
+            let _ := peek<1>(c)
+        }
+        """
+        await assertCompileError(source) { error in
+            XCTAssertEqual(error, .pointerError("cannot derive a borrowed view through 'sync mut ptr' parameter 'p'"))
+        }
+    }
+
+    // MARK: - Closure annotation validation in eager statement-where
+
+    func testEagerStatementWhereClosureRejectsGlobalsAnnotation() async {
+        let source = """
+        fn main() {
+            let _ := f()
+            where @sideEffects(Globals) fn f() -> Int = 1
+        }
+        """
+        await assertCompileError(source) { error in
+            XCTAssertEqual(error, .closureError("closures in v1 cannot declare 'Globals' side effects"))
+        }
+    }
+
+    // MARK: - Variable resolution shortcuts
+
+    func testCapturedSelfClosureStillCompilesAndRuns() async throws {
+        let source = """
+        object Holder {
+            public let value: Int
+            public fn init(value: Int) { self.value := value }
+            public fn make() -> @pure () -> Int {
+                return @pure fn [self] () -> Int = self.value
+            }
+        }
+        fn main() {
+            let h := Holder(value: 7)
+            let f := h.make()
+            println(f())
+        }
+        """
+        try await assertEqualAsync(try await run(source), "7\n")
+    }
+
+    func testTakeVariableInWhereHelperRespectsCaptureGuard() async {
+        let source = """
+        struct Box { v: Int }
+        @sideEffects(none)
+        fn outer() -> Int {
+            var p: single mut ptr Box := Box(v: 5)
+            return helper()
+            where {
+                @sideEffects(none) fn helper() -> Int {
+                    let q := take p
+                    return q.v
+                }
+            }
+        }
+        fn main() { println(outer()) }
+        """
+        await assertCompileError(source) { error in
+            XCTAssertEqual(error, .cannotCaptureLocalVariable(name: "p", whereContext: "<statement where>"))
+        }
+    }
 }

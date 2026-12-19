@@ -234,7 +234,7 @@ extension LilaTypeChecker {
             return try checkCallValueExpr(calleeExpr: calleeExpr, args: args, ctx: &ctx)
 
         case .selfRef:
-            return try checkSelfRefExpr(ctx: &ctx)
+            return try checkSelfRefExpr(expectedType: expectedType, tryErrHint: tryErrHint, ctx: &ctx)
 
         case .unary(let op, let operandExpr):
             return try checkUnaryExpr(op: op, operandExpr: operandExpr, expectedType: expectedType, ctx: &ctx)
@@ -766,12 +766,19 @@ extension LilaTypeChecker {
         return (.callValue(callee: loweredCallee, args: loweredArgs), returnType, nil)
     }
 
-    private static func checkSelfRefExpr(ctx: inout CheckContext) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
+    private static func checkSelfRefExpr(
+        expectedType: LilaType?,
+        tryErrHint: LilaType?,
+        ctx: inout CheckContext
+    ) throws -> (expr: LilaExpr, type: LilaType, isolation: IsolationOrigin?) {
         if ctx.callable.selfMode == nil {
-            if let synName = ctx.closureCapturedPaths[["self"]],
-               let (binding, depth) = ctx.program.env.lookupVariableWithDepth(synName) {
-                ctx.program.strictness.markVariableRead(scopeDepth: depth, name: synName)
-                return (.variable(synName), binding.type, nil)
+            if let synName = ctx.closureCapturedPaths[["self"]] {
+                return try checkVariableExpr(
+                    name: synName,
+                    expectedType: expectedType,
+                    tryErrHint: tryErrHint,
+                    ctx: &ctx
+                )
             }
             if ctx.callable.enclosingLocalSelfContext {
                 throw LilaCompileError.pointerError("nested function cannot capture 'self' from 'init' or 'deinit'"
@@ -1160,6 +1167,8 @@ extension LilaTypeChecker {
             let (optExpr, optType) = try checkOptionalTake(targetExpr: inner, expectedType: expectedType, ctx: &ctx)
             return (optExpr, optType, nil)
         }
+        try checkWhereCaptureAllowed(name: varName, depth: depth, ctx: ctx)
+        ctx.program.strictness.markVariableRead(scopeDepth: depth, name: varName)
         if ctx.callable.isInStructDeinit, depth == ctx.callable.structDeinitFieldScopeDepth, ctx.callable.structDeinitFields.contains(varName) {
             throw LilaCompileError.pointerError("'take' can only be applied to a whole variable of 'single (const | mut) ptr' type or an 'Optional<single (const | mut) ptr>' place"
             )
@@ -1212,6 +1221,21 @@ extension LilaTypeChecker {
         ctx.lastExprInvocationOrigin = binding.invocationOrigin
         ctx.lastExprContainsLocalAccess = binding.containsLocalAccess
         ctx.lastExprIsAbstractComptimeInvocation = binding.isAbstractComptimeInvocation
+        ctx.lastExprDerivedThroughLink = binding.derivedThroughLink || (binding.type.pointerKind?.isLink == true)
+        if !binding.localProvenance.isEmpty {
+            ctx.lastExprProvenance = binding.localProvenance
+        } else if containsLocalType(binding.type, ctx: ctx),
+                  (depth == ctx.callable.paramScopeDepth || binding.localOrigin != nil) {
+            let mode: BorrowLockMode = (binding.isMutable && isLocalCompositeType(binding.type, env: ctx.program.env))
+                || containsMutableLocal(binding.type, ctx: ctx)
+                ? .exclusive
+                : .read
+            ctx.lastExprProvenance = TwoComponentProvenance(
+                inherited: [ProvenanceRoot(path: AccessPath(rootScopeDepth: depth, rootName: varName, fields: []), mode: mode)]
+            )
+        } else {
+            ctx.lastExprProvenance = .empty
+        }
         return (.take(.variable(varName)), binding.type, origin)
     }
 

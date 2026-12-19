@@ -1301,6 +1301,13 @@ extension LilaTypeChecker {
             ctx: &ctx
         )
         let lifetimeSources = nonMethodLifetimeSources(sig: sig, returnType: specializedRet, ctx: ctx)
+        try checkLifetimeArgsNotMultipleMut(
+            lifetimeSources: lifetimeSources,
+            params: sig.params,
+            targetExpr: nil,
+            args: args,
+            ctx: ctx
+        )
         applyNonMethodCallProvenance(
             params: sig.params,
             returnType: specializedRet,

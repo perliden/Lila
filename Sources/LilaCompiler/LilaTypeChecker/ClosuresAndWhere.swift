@@ -731,6 +731,21 @@ extension LilaTypeChecker {
         )
     }
 
+    private static func validateClosureAnnotations(
+        _ annotations: LilaAnnotations
+    ) throws {
+        if let badAnnotation = annotations.rawNames.first(where: { $0 != "pure" && $0 != "sideEffects" }) {
+            throw LilaCompileError.closureError(
+                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@pure' and '@sideEffects(...)'"
+            )
+        }
+        if let se = annotations.sideEffects, se.hasAnyGlobals {
+            throw LilaCompileError.closureError(
+                "closures in v1 cannot declare 'Globals' side effects"
+            )
+        }
+    }
+
     static func checkClosureExpr(
         annotations: LilaAnnotations,
         captures: [LilaCaptureSpec],
@@ -744,16 +759,7 @@ extension LilaTypeChecker {
         nameHint: String?,
         ctx: inout CheckContext
     ) throws -> (expr: LilaExpr, type: LilaType) {
-        if let badAnnotation = annotations.rawNames.first(where: { $0 != "pure" && $0 != "sideEffects" }) {
-            throw LilaCompileError.closureError(
-                "unsupported annotation '@\(badAnnotation)' on closure; v1 supports only '@pure' and '@sideEffects(...)'"
-            )
-        }
-        if let se = annotations.sideEffects, se.hasAnyGlobals {
-            throw LilaCompileError.closureError(
-                "closures in v1 cannot declare 'Globals' side effects"
-            )
-        }
+        try validateClosureAnnotations(annotations)
         ctx.program.strictness.checkRedundantSideEffects(
             annotations: annotations,
             level: ctx.callable.strictness,
@@ -1130,6 +1136,7 @@ extension LilaTypeChecker {
         for decl in whereDecls {
             switch decl {
             case .closureDecl(let annotations, let name, let captures, let params, let returnType, let isSingleExprBody, let body, let nestedWhere):
+                try validateClosureAnnotations(annotations)
                 guard seenNames.insert(name).inserted else {
                     throw LilaCompileError.duplicateDeclaration(name)
                 }

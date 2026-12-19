@@ -1044,13 +1044,18 @@ extension LilaTypeChecker {
     ) throws -> LilaStmt {
         let (checkedStart, startType) = try checkExpr(startExpr, expectedType: nil, ctx: &ctx)
         let (checkedEnd, _) = try checkExpr(endExpr, expectedType: startType, ctx: &ctx)
-        ctx.program.env.pushScope()
-        defer { ctx.popScope() }
-        let scopeIdx = ctx.program.env.scopes.count - 1
-        ctx.program.env.scopes[scopeIdx].variables[varName] = CheckedVarBinding(type: startType, isMutable: false)
-        ctx.flow.loopDepth += 1
-        defer { ctx.flow.loopDepth -= 1 }
-        let loweredBody = try checkStatementList(body, ctx: &ctx)
+        let loweredBody = try checkLoopBody(body: body, ctx: &ctx) { ctx, scopeIdx in
+            ctx.program.env.scopes[scopeIdx].variables[varName] = CheckedVarBinding(type: startType, isMutable: false)
+            ctx.program.strictness.registerLocal(
+                scopeDepth: scopeIdx,
+                name: varName,
+                isMutable: false,
+                isEntryGlobal: false,
+                type: startType,
+                level: ctx.callable.strictness,
+                trackUnexaminedResult: false
+            )
+        }
         return .forRangeLoop(varName: varName, start: checkedStart, end: checkedEnd, isInclusive: isInclusive, body: loweredBody)
     }
 
