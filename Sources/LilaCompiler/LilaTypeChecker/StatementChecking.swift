@@ -1849,6 +1849,22 @@ extension LilaTypeChecker {
         )
     }
 
+    private static func resolveLocalAnnotationType(
+        _ rawType: LilaType,
+        ctx: CheckContext
+    ) throws -> LilaType {
+        var provider = CommittedScopeLookup(env: ctx.program.env)
+        let options = TypeResolutionOptions(
+            typeParamNames: Set(ctx.callable.activeTypeParams.keys),
+            assocNames: Set(ctx.callable.associatedTypes.keys),
+            boundAssociatedTypes: ctx.callable.associatedTypes,
+            allowSelf: true,
+            allowUnappliedGeneric: false,
+            allowInternalBuffer: ctx.callable.isInsideStdlib
+        )
+        return try LilaTypeResolver.resolve(rawType, options: options, lookup: &provider)
+    }
+
     static func checkVarBinding(
         name: String,
         rawType: LilaType?,
@@ -1867,7 +1883,7 @@ extension LilaTypeChecker {
             throw LilaCompileError.duplicateVariable(name)
         }
         let resolvedAnnotation: LilaType? = try rawType.map { rawT in
-            let r = try ctx.program.env.resolveType(rawT, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
+            let r = try resolveLocalAnnotationType(rawT, ctx: ctx)
             let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
             let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
             return try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)

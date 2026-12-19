@@ -633,7 +633,7 @@ extension LilaModuleSystem {
                     throw LilaCompileError.duplicateDeclaration(seg)
                 }
                 try validateNewInlineModuleName(seg, under: curParent, viewerFileID: fid, in: tree)
-                let created = createInlineModule(
+                let created = try createInlineModule(
                     name: seg,
                     parentID: curParent,
                     parentOpenScopeID: curOpenScope,
@@ -672,7 +672,7 @@ extension LilaModuleSystem {
                     throw LilaCompileError.duplicateDeclaration(seg)
                 }
                 try validateNewInlineModuleName(seg, under: curParent, viewerFileID: effectiveFileID, in: tree)
-                let created = createInlineModule(
+                let created = try createInlineModule(
                     name: seg,
                     parentID: curParent,
                     parentOpenScopeID: curOpenScope,
@@ -717,7 +717,10 @@ extension LilaModuleSystem {
         hasDoc: Bool,
         strictness: LilaStrictnessLevel,
         tree: inout LilaModuleTree
-    ) -> InlineModuleTarget {
+    ) throws -> InlineModuleTarget {
+        if visibility == .fileprivate && ownerFileID == nil {
+            throw LilaCompileError.fileprivateNotAllowed("inline module '\(name)'")
+        }
         let newID = tree.nodes.count
         let parentNode = tree.nodes[parentID]
         let prefix = parentNode.canonicalMemberName(name, visibility: visibility, fileID: ownerFileID)
@@ -777,6 +780,9 @@ extension LilaModuleSystem {
     ) throws {
         try validateModuleSegmentName(name)
         let fileID = tree.openScopes[openScopeID].fileID
+        if visibility == .fileprivate && fileID == nil {
+            throw LilaCompileError.fileprivateNotAllowed("declaration '\(name)'")
+        }
         if tree.nodes[moduleID].declarations[name] != nil || tree.nodes[moduleID].childModules[name] != nil {
             throw LilaCompileError.duplicateDeclaration(name)
         }
@@ -803,7 +809,10 @@ extension LilaModuleSystem {
             unionVariantNames: unionVariants,
             hasDocComment: hasDocComment
         )
-        if visibility == .fileprivate, let fid = fileID {
+        if visibility == .fileprivate {
+            guard let fid = fileID else {
+                throw LilaCompileError.fileprivateNotAllowed("declaration '\(name)'")
+            }
             tree.nodes[moduleID].fileprivateDeclarations[fid, default: [:]][name] = entry
         } else {
             tree.nodes[moduleID].declarations[name] = entry

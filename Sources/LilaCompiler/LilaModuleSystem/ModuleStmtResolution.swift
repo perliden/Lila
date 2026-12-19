@@ -10,6 +10,7 @@ private struct BlockResolutionContext {
     let moduleID: ModuleID
     let openScopeID: OpenScopeID?
     let activeTypeParams: Set<String>
+    let activeAssocNames: Set<String>
     let strictness: LilaStrictnessLevel
 
     func withActiveTypeParams(_ activeTypeParams: Set<String>) -> BlockResolutionContext {
@@ -17,6 +18,7 @@ private struct BlockResolutionContext {
             moduleID: moduleID,
             openScopeID: openScopeID,
             activeTypeParams: activeTypeParams,
+            activeAssocNames: activeAssocNames,
             strictness: strictness
         )
     }
@@ -35,12 +37,14 @@ extension ModuleResolutionContext {
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         activeTypeParams: Set<String>,
+        activeAssocNames: Set<String> = [],
         strictness: LilaStrictnessLevel
     ) throws -> [LilaStmt] {
         let context = BlockResolutionContext(
             moduleID: moduleID,
             openScopeID: openScopeID,
             activeTypeParams: activeTypeParams,
+            activeAssocNames: activeAssocNames,
             strictness: strictness
         )
         return try resolveBlock(stmts, in: context, localScopes: localScopes)
@@ -291,7 +295,7 @@ extension ModuleResolutionContext {
     ) throws {
         try validateLocalVisibility(visibility, kind: "'let'", name: name, nonPrivateMessage: "visibility modifier in function/block body")
         let scopes = state.scopes
-        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: []) }
+        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames) }
         let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
         state.scopes[state.scopes.count - 1].valueLocals.insert(name)
         state.out.append(.letDecl(visibility: .private, name: name, type: resType, value: resVal))
@@ -305,7 +309,7 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: []) }
+        let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames) }
         let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
         state.scopes[state.scopes.count - 1].valueLocals.insert(name)
         state.out.append(.varDecl(name: name, type: resType, value: resVal))
@@ -521,8 +525,8 @@ extension ModuleResolutionContext {
         try validateLocalVisibility(visibility, kind: "function", name: name)
         let scopes = state.scopes
         let (resTp, fnTypeParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, outerTypeParams: context.activeTypeParams)
-        let resParams = try resolveParams(params, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: [])
-        let resRet = try resolveType(returnType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: [])
+        let resParams = try resolveParams(params, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: context.activeAssocNames)
+        let resRet = try resolveType(returnType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: fnTypeParams, assocNames: context.activeAssocNames)
         let fnComptimes = Set(resTp.filter(\.isComptime).map(\.name))
         let fnParamNames = Set(params.map(\.name))
         let resWhere: [LilaStmt]
@@ -537,7 +541,7 @@ extension ModuleResolutionContext {
                 enclosingParamNames: fnParamNames,
                 enclosingComptimeNames: fnComptimes,
                 enclosingTypeParamNames: fnTypeParams,
-                enclosingAssocNames: [],
+                enclosingAssocNames: context.activeAssocNames,
                 enclosingBody: body,
                 outerScopes: scopes,
                 in: context.moduleID,
@@ -587,7 +591,7 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         try validateLocalVisibility(visibility, kind: "alias", name: name)
-        let resTarget = try resolveAliasTargetType(targetType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: [])
+        let resTarget = try resolveAliasTargetType(targetType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.out.append(.aliasTypeDecl(visibility: .private, name: name, targetType: resTarget))
     }
 
@@ -602,7 +606,7 @@ extension ModuleResolutionContext {
         try validateLocalVisibility(visibility, kind: "alias", name: name)
         let scopes = state.scopes
         let (resTp, gaParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, outerTypeParams: context.activeTypeParams)
-        let resTarget = try resolveAliasTargetType(targetType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: gaParams, assocNames: [])
+        let resTarget = try resolveAliasTargetType(targetType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: gaParams, assocNames: context.activeAssocNames)
         state.out.append(.genericAliasDecl(visibility: .private, name: name, typeParams: resTp, targetType: resTarget))
     }
 
@@ -622,7 +626,7 @@ extension ModuleResolutionContext {
         let (resTp, stParams) = try resolveTypeParams(typeParams, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, outerTypeParams: context.activeTypeParams)
         let resConf = try resolveConformances(conformances, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: stParams)
         let resFields = try fields.map {
-            LilaStructField(name: $0.name, type: try resolveType($0.type, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: stParams, assocNames: []))
+            LilaStructField(name: $0.name, type: try resolveType($0.type, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: stParams, assocNames: context.activeAssocNames))
         }
         var deinitScopes = scopes
         deinitScopes.append(LocalScope(valueLocals: Set(resFields.map(\.name))))
@@ -670,6 +674,7 @@ extension ModuleResolutionContext {
             openScopeID: context.openScopeID,
             localScopes: scopes,
             outerTypeParams: context.activeTypeParams,
+            outerAssocNames: context.activeAssocNames,
             strictness: context.strictness
         )
         state.out.append(resolved)
@@ -702,6 +707,7 @@ extension ModuleResolutionContext {
             fields: fields, initializer: initializer, deinitDecl: deinitDecl,
             methods: methods, operators: operators, whereDecls: whereDecls,
             in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, outerTypeParams: context.activeTypeParams,
+            outerAssocNames: context.activeAssocNames,
             strictness: context.strictness
         )
         state.out.append(resolved)
@@ -717,7 +723,7 @@ extension ModuleResolutionContext {
     ) throws {
         try validateLocalVisibility(visibility, kind: "newtype", name: name)
         let scopes = state.scopes
-        let resU = try resolveType(underlyingType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: [])
+        let resU = try resolveType(underlyingType, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resConf = try resolveConformances(conformances, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
         state.out.append(.newtypeDecl(visibility: .private, name: name, underlyingType: resU, conformances: resConf))
     }

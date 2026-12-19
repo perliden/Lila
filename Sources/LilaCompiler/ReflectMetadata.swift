@@ -148,6 +148,7 @@ public struct ReflectMetadataTable: Equatable, Sendable {
     public let newtypes: [String: ReflectNewtypeMeta]
     public let typeAliases: [String: LilaType]
     public let functions: [String: ReflectFunctionMeta]
+    private let functionsByCanonical: [String: ReflectFunctionMeta]
 
     public init(
         structs: [String: ReflectStructMeta] = [:],
@@ -155,7 +156,8 @@ public struct ReflectMetadataTable: Equatable, Sendable {
         unions: [String: ReflectUnionMeta] = [:],
         newtypes: [String: ReflectNewtypeMeta] = [:],
         typeAliases: [String: LilaType] = [:],
-        functions: [String: ReflectFunctionMeta] = [:]
+        functions: [String: ReflectFunctionMeta] = [:],
+        functionsByCanonical: [String: ReflectFunctionMeta]? = nil
     ) {
         self.structs = structs
         self.objects = objects
@@ -163,6 +165,17 @@ public struct ReflectMetadataTable: Equatable, Sendable {
         self.newtypes = newtypes
         self.typeAliases = typeAliases
         self.functions = functions
+        if let functionsByCanonical {
+            self.functionsByCanonical = functionsByCanonical
+        } else {
+            var canonicalLookup: [String: ReflectFunctionMeta] = [:]
+            for key in functions.keys.sorted() {
+                guard let meta = functions[key] else { continue }
+                canonicalLookup[key] = meta
+                canonicalLookup[meta.canonicalName] = meta
+            }
+            self.functionsByCanonical = canonicalLookup
+        }
     }
 
     public func lookupStruct(_ name: String) -> ReflectStructMeta? {
@@ -186,7 +199,7 @@ public struct ReflectMetadataTable: Equatable, Sendable {
     }
 
     public func lookupFunctionByCanonical(_ name: String) -> ReflectFunctionMeta? {
-        functions[name]
+        functionsByCanonical[name]
     }
 
     public func eraseToRuntimeType(_ type: LilaType) -> LilaType {
@@ -455,6 +468,26 @@ extension LilaTypeEnv {
         var typeAliases: [String: LilaType] = [:]
         var functionsByCanonical: [String: ReflectFunctionMeta] = [:]
         var functionsByKey: [String: ReflectFunctionMeta] = [:]
+        var canonicalByFunctionKey: [String: String] = [:]
+
+        func removeFunctionKey(_ name: String) {
+            guard let canonical = canonicalByFunctionKey.removeValue(forKey: name) else {
+                return
+            }
+            functionsByKey.removeValue(forKey: name)
+            if !canonicalByFunctionKey.values.contains(canonical) {
+                functionsByCanonical.removeValue(forKey: canonical)
+            }
+        }
+
+        func setFunction(_ name: String, _ meta: ReflectFunctionMeta) {
+            if canonicalByFunctionKey[name] != nil {
+                removeFunctionKey(name)
+            }
+            functionsByKey[name] = meta
+            canonicalByFunctionKey[name] = meta.canonicalName
+            functionsByCanonical[meta.canonicalName] = meta
+        }
 
         func clearDeclarationNamed(_ name: String) {
             structs.removeValue(forKey: name)
@@ -462,6 +495,7 @@ extension LilaTypeEnv {
             unions.removeValue(forKey: name)
             newtypes.removeValue(forKey: name)
             typeAliases.removeValue(forKey: name)
+            removeFunctionKey(name)
         }
 
         func makeStructMeta(_ s: CheckedStructDef) -> ReflectStructMeta {
@@ -536,7 +570,7 @@ extension LilaTypeEnv {
             declaredNames.formUnion(scope.typespecAliases.keys)
             declaredNames.formUnion(scope.genericAliases.keys)
             declaredNames.formUnion(scope.genericFunctionAliases.keys)
-            for name in declaredNames {
+            for name in declaredNames.sorted() {
                 clearDeclarationNamed(name)
             }
 
@@ -546,13 +580,16 @@ extension LilaTypeEnv {
             for (name, n) in scope.newtypes { newtypes[name] = makeNewtypeMeta(n) }
             for (name, t) in scope.typeAliases { typeAliases[name] = t }
 
-            for (name, f) in scope.functions {
+            for name in scope.functions.keys.sorted() {
+                guard let f = scope.functions[name] else { continue }
                 let meta = makeFuncMeta(f)
-                functionsByKey[name] = meta
-                functionsByCanonical[f.canonicalName] = meta
+                setFunction(name, meta)
             }
-            for (name, f) in scope.functionAliases {
-                functionsByKey[name] = makeFuncMeta(f)
+            for name in scope.functionAliases.keys.sorted() {
+                guard let f = scope.functionAliases[name] else { continue }
+                // The alias metadata carries the target function's canonical name,
+                // so canonical lookup resolves the underlying function explicitly.
+                setFunction(name, makeFuncMeta(f))
             }
         }
 
@@ -561,17 +598,23 @@ extension LilaTypeEnv {
         for (name, o) in instantiatedObjects { objects[name] = makeObjectMeta(o) }
         for (name, u) in instantiatedUnions { unions[name] = makeUnionMeta(u) }
 
-        // Declared-key entries override canonical-name entries; comptime and
-        // instantiated signatures then take precedence over both.
-        var functions = functionsByCanonical
-        for (name, meta) in functionsByKey {
-            functions[name] = meta
+        // Comptime and instantiated signatures take precedence over declared
+        // and canonical entries, while canonical lookup remains its own table.
+        for name in comptimeFunctions.keys.sorted() {
+            guard let f = comptimeFunctions[name] else { continue }
+            let meta = makeFuncMeta(f)
+            functionsByCanonical[name] = meta
+            if f.canonicalName != name {
+                functionsByCanonical[f.canonicalName] = meta
+            }
         }
-        for (name, f) in comptimeFunctions {
-            functions[name] = makeFuncMeta(f)
-        }
-        for (name, f) in instantiatedFunctions {
-            functions[name] = makeFuncMeta(f)
+        for name in instantiatedFunctions.keys.sorted() {
+            guard let f = instantiatedFunctions[name] else { continue }
+            let meta = makeFuncMeta(f)
+            functionsByCanonical[name] = meta
+            if f.canonicalName != name {
+                functionsByCanonical[f.canonicalName] = meta
+            }
         }
 
         return ReflectMetadataTable(
@@ -580,7 +623,8 @@ extension LilaTypeEnv {
             unions: unions,
             newtypes: newtypes,
             typeAliases: typeAliases,
-            functions: functions
+            functions: functionsByKey,
+            functionsByCanonical: functionsByCanonical
         )
     }
 }
