@@ -69,6 +69,46 @@ final class LilaIRVerifierAndLayoutTests: XCTestCase {
         XCTAssertFalse(bc.typeNeedsDrop(.custom("PlainObj")))
     }
 
+    // MARK: - Bytecode Constant Interning
+
+    func testBytecodeConstantInterningPreservesSignedZeroAndDeduplicatesNaN() {
+        var module = BytecodeModule()
+        let zero = module.internConstant(.float64(0.0))
+        let negZero = module.internConstant(.float64(-0.0))
+        XCTAssertNotEqual(zero, negZero)
+        XCTAssertEqual(module.internConstant(.float64(0.0)), zero)
+        XCTAssertEqual(module.internConstant(.float64(-0.0)), negZero)
+
+        let nan = module.internConstant(.float64(Double.nan))
+        let payloadNaN = module.internConstant(.float64(Double(bitPattern: 0x7ff8000000000001)))
+        XCTAssertEqual(nan, payloadNaN)
+
+        let float32Zero = module.internConstant(.float32(0.0))
+        let float32NegZero = module.internConstant(.float32(-0.0))
+        XCTAssertNotEqual(float32Zero, float32NegZero)
+        let float32NaN = module.internConstant(.float32(Float.nan))
+        let float32PayloadNaN = module.internConstant(.float32(Float(bitPattern: 0x7fc00001)))
+        XCTAssertEqual(float32NaN, float32PayloadNaN)
+
+        let string1 = module.internConstant(.string("shared"))
+        let string2 = module.internConstant(.string("shared"))
+        XCTAssertEqual(string1, string2)
+
+        XCTAssertEqual(module.constants.count, 7)
+        guard case .float64(let storedNegZero) = module.constants[negZero] else {
+            return XCTFail("Expected float64 constant")
+        }
+        XCTAssertEqual(storedNegZero.bitPattern, Double(-0.0).bitPattern)
+        guard case .float32(let storedFloat32NegZero) = module.constants[float32NegZero] else {
+            return XCTFail("Expected float32 constant")
+        }
+        XCTAssertEqual(storedFloat32NegZero.bitPattern, Float(-0.0).bitPattern)
+        guard case .float64(let storedNaN) = module.constants[nan] else {
+            return XCTFail("Expected float64 NaN constant")
+        }
+        XCTAssertTrue(storedNaN.isNaN)
+    }
+
     // MARK: - IRVerifier Acceptance & Rejection
 
     private func makeSingleBlockModule(

@@ -402,14 +402,20 @@ private struct PostfixParser: Parser {
             try Symbol("]").parse(&input)
             return .rangeSlice(target: target, start: nil, end: endExpr, isInclusive: true)
         }
-        let indexExpr = try ExpressionParser(
+        var indexParser = ExpressionParser(
             multiline: true,
             allowOpenClosedRangeBeforeBracket: true
-        ).parse(&input)
+        )
+        var openEndedRangeStart: LilaExpr? = nil
+        indexParser.onOpenEndedRange = { start in
+            openEndedRangeStart = start
+        }
+        let indexExpr = try indexParser.parse(&input)
         try Spaces(includesLineBreaks: true).parse(&input)
         try Symbol("]").parse(&input)
-        if case .rangeSlice(_, let openStart, nil, true) = indexExpr {
-            return .rangeSlice(target: target, start: openStart, end: nil, isInclusive: true)
+        if let start = openEndedRangeStart,
+           case .rangeSlice(.int64(0), _, nil, true) = indexExpr {
+            return .rangeSlice(target: target, start: start, end: nil, isInclusive: true)
         }
         return .subscriptAccess(target: target, index: indexExpr)
     }
@@ -631,6 +637,7 @@ where Operand.Input == Substring, Operand.Output == LilaExpr {
 private struct RangeParser: Parser {
     var multiline = false
     var allowOpenClosedRangeBeforeBracket = false
+    var onOpenEndedRange: ((LilaExpr) -> Void)? = nil
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
         let multiplicative = LeftAssociative(
@@ -684,6 +691,7 @@ private struct RangeParser: Parser {
             try Spaces(includesLineBreaks: multiline).parse(&closeProbe)
             if closeProbe.first == "]" {
                 input = closeProbe
+                onOpenEndedRange?(lhs)
                 return .rangeSlice(target: .int64(0), start: lhs, end: nil, isInclusive: true)
             }
         }
@@ -704,9 +712,14 @@ private struct RangeParser: Parser {
 private struct ComparisonParser: Parser {
     var multiline = false
     var allowOpenClosedRangeBeforeBracket = false
+    var onOpenEndedRange: ((LilaExpr) -> Void)? = nil
 
     func parse(_ input: inout Substring) throws -> LilaExpr {
-        let range = RangeParser(multiline: multiline, allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket)
+        let range = RangeParser(
+            multiline: multiline,
+            allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket,
+            onOpenEndedRange: onOpenEndedRange
+        )
         let lhs = try range.parse(&input)
         if case .rangeSlice = lhs {
             return lhs
@@ -735,6 +748,9 @@ private struct ComparisonParser: Parser {
 public struct ExpressionParser: Parser {
     public var multiline = false
     public var allowOpenClosedRangeBeforeBracket = false
+    /// Parser-only hook reporting an open-ended `start..]` range so bracket parsing
+    /// does not need to overload the `.rangeSlice` sentinel AST node.
+    fileprivate var onOpenEndedRange: ((LilaExpr) -> Void)? = nil
 
     public init(multiline: Bool = false, allowOpenClosedRangeBeforeBracket: Bool = false) {
         self.multiline = multiline
@@ -744,7 +760,8 @@ public struct ExpressionParser: Parser {
     public func parse(_ input: inout Substring) throws -> LilaExpr {
         let comparison = ComparisonParser(
             multiline: multiline,
-            allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket
+            allowOpenClosedRangeBeforeBracket: allowOpenClosedRangeBeforeBracket,
+            onOpenEndedRange: onOpenEndedRange
         )
         let logicalAnd = LeftAssociative(
             operand: comparison,

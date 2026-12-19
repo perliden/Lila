@@ -33,21 +33,37 @@ public struct SourceSpan: Equatable, Hashable, Sendable, CustomStringConvertible
     public let endColumn: Int
     public let utf8Offset: Int
 
+    /// Creates a zero-length span at a single position.
+    public init(
+        file: String? = nil,
+        line: Int,
+        column: Int,
+        utf8Offset: Int = 0
+    ) {
+        self.file = file
+        self.line = line
+        self.column = column
+        self.length = 0
+        self.endLine = line
+        self.endColumn = column
+        self.utf8Offset = max(0, utf8Offset)
+    }
+
     public init(
         file: String? = nil,
         line: Int,
         column: Int,
         length: Int = 0,
-        endLine: Int? = nil,
-        endColumn: Int? = nil,
+        endLine: Int,
+        endColumn: Int,
         utf8Offset: Int = 0
     ) {
         self.file = file
         self.line = line
         self.column = column
         self.length = max(0, length)
-        self.endLine = endLine ?? line
-        self.endColumn = endColumn ?? (column + max(0, length))
+        self.endLine = endLine
+        self.endColumn = endColumn
         self.utf8Offset = max(0, utf8Offset)
     }
 
@@ -167,6 +183,7 @@ public struct SourceLineIndex: Sendable {
     }
 
     /// Builds a `SourceSpan` between two `String.Index` positions in `source`.
+    /// Reversed ranges (`end` before `start`) collapse to a zero-length span at `start`.
     public func span(
         from start: String.Index,
         to end: String.Index,
@@ -175,12 +192,19 @@ public struct SourceLineIndex: Sendable {
     ) -> SourceSpan {
         let startPos = position(at: start, in: source)
         let endPos = position(at: end, in: source)
-        let length = max(0, endPos.utf8Offset - startPos.utf8Offset)
+        guard endPos.utf8Offset >= startPos.utf8Offset else {
+            return SourceSpan(
+                file: file,
+                line: startPos.line,
+                column: startPos.column,
+                utf8Offset: startPos.utf8Offset
+            )
+        }
         return SourceSpan(
             file: file,
             line: startPos.line,
             column: startPos.column,
-            length: length,
+            length: endPos.utf8Offset - startPos.utf8Offset,
             endLine: endPos.line,
             endColumn: endPos.column,
             utf8Offset: startPos.utf8Offset

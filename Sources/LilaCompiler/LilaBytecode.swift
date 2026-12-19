@@ -158,6 +158,28 @@ public struct BytecodeFunction: Equatable, Sendable {
     }
 }
 
+/// Hashable cache key for bytecode constant interning.
+/// Float constants are keyed by bit pattern so `-0.0` and `0.0` stay distinct,
+/// while NaN payloads canonicalize to one key so repeated NaN constants are shared.
+private enum BytecodeConstantKey: Hashable {
+    case nonFloat(IRConst)
+    case float32(UInt32)
+    case float64(UInt64)
+
+    init(_ constant: IRConst) {
+        switch constant {
+        case .int8, .int16, .int32, .int64,
+             .uint8, .uint16, .uint32, .uint64,
+             .string, .bool, .void, .uninitialized, .invocationInfo:
+            self = .nonFloat(constant)
+        case .float32(let value):
+            self = .float32(value.isNaN ? Float.nan.bitPattern : value.bitPattern)
+        case .float64(let value):
+            self = .float64(value.isNaN ? Double.nan.bitPattern : value.bitPattern)
+        }
+    }
+}
+
 public struct BytecodeModule: Equatable, Sendable {
     public var layouts = IRLayoutTable()
     public var functions: [BytecodeFunction] = []
@@ -166,7 +188,7 @@ public struct BytecodeModule: Equatable, Sendable {
 
     // Intern cache derived from `constants`; must be updated only through `internConstant`
     // so it stays authoritative for subsequent incremental compilations.
-    fileprivate var constantIndexMap: [IRConst: Int] = [:]
+    fileprivate var constantIndexMap: [BytecodeConstantKey: Int] = [:]
 
     /// Excludes the derived `constantIndexMap` so equality reflects module contents only.
     public static func == (lhs: BytecodeModule, rhs: BytecodeModule) -> Bool {
@@ -228,12 +250,13 @@ public struct BytecodeModule: Equatable, Sendable {
     }
 
     mutating func internConstant(_ constant: IRConst) -> Int {
-        if let idx = constantIndexMap[constant] {
+        let key = BytecodeConstantKey(constant)
+        if let idx = constantIndexMap[key] {
             return idx
         }
         let idx = constants.count
         constants.append(constant)
-        constantIndexMap[constant] = idx
+        constantIndexMap[key] = idx
         return idx
     }
 }

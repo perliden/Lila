@@ -184,7 +184,7 @@ public enum LilaLexer {
                 var sub = cursor
                 LilaLexicon.skipLineComment(&sub)
                 let end = sub.startIndex
-                if let body = lineDocCommentBody(source[start..<end]) {
+                if let body = LilaLexicon.lineDocCommentBody(source[start..<end]) {
                     appendToken(.docComment(body), start: start, end: end)
                 }
                 cursor = sub
@@ -199,7 +199,7 @@ public enum LilaLexer {
                     throw LilaParseError(message: "unterminated block comment", span: errSpan)
                 }
                 let end = sub.startIndex
-                if let body = blockDocCommentBody(source[start..<end]) {
+                if let body = LilaLexicon.blockDocCommentBody(source[start..<end]) {
                     appendToken(.docComment(body), start: start, end: end)
                 }
                 cursor = sub
@@ -277,35 +277,6 @@ public enum LilaLexer {
         let eofSpan = lineIndex.span(from: source.endIndex, to: source.endIndex, in: source, file: fileName)
         tokens.append(LilaToken(kind: .eof, lexeme: "", span: eofSpan, hadLeadingSpace: hadLeadingSpace))
         return tokens
-    }
-
-    /// Extracts the body of a `///` doc comment (stripping one leading space) or
-    /// returns `nil` for `////` divider comments and non-doc line comments.
-    private static func lineDocCommentBody(_ comment: Substring) -> String? {
-        guard comment.hasPrefix("///") else { return nil }
-        let afterThree = comment.utf8.index(comment.startIndex, offsetBy: 3)
-        if afterThree < comment.endIndex && comment.utf8[afterThree] == 0x2F {
-            return nil
-        }
-        var body = comment[afterThree...]
-        if body.first == " " {
-            body = body.dropFirst()
-        }
-        return String(body)
-    }
-
-    /// Extracts the raw inner text of a `/** ... */` doc comment, or returns `nil`
-    /// for `/***` banners and empty `/**/` comments.
-    private static func blockDocCommentBody(_ comment: Substring) -> String? {
-        guard comment.hasPrefix("/**"), comment.hasSuffix("*/"), comment.utf8.count >= 5 else {
-            return nil
-        }
-        let innerStart = comment.utf8.index(comment.startIndex, offsetBy: 3)
-        if comment.utf8[innerStart] == 0x2A {
-            return nil
-        }
-        let innerEnd = comment.utf8.index(comment.endIndex, offsetBy: -2)
-        return String(comment[innerStart..<innerEnd])
     }
 
     private static func singleCharDelimiterKind(_ ch: Character) -> LilaTokenKind? {
