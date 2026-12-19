@@ -64,6 +64,7 @@ extension ModuleResolutionContext {
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
         activeTypeParams: Set<String>,
+        assocNames: Set<String> = [],
         strictness: LilaStrictnessLevel,
         registerLocalName: String? = nil
     ) throws -> (params: [LilaParam], returnType: LilaType?, body: [LilaStmt]) {
@@ -73,11 +74,11 @@ extension ModuleResolutionContext {
             openScopeID: openScopeID,
             localScopes: localScopes,
             activeTypeParams: activeTypeParams,
-            assocNames: [],
+            assocNames: assocNames,
             preserveInferred: true
         )
         let resRet: LilaType? = try retType.map { rt in
-            rt == .inferred ? .inferred : try resolveType(rt, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+            rt == .inferred ? .inferred : try resolveType(rt, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         }
         var bodyScopes = localScopes
         if let registerLocalName {
@@ -101,7 +102,7 @@ extension ModuleResolutionContext {
             }
         }
         bodyScopes.append(LocalScope(valueLocals: closureLocals))
-        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, strictness: strictness)
+        let resBody = try resolveBlockStatements(body, in: moduleID, openScopeID: openScopeID, localScopes: bodyScopes, activeTypeParams: activeTypeParams, activeAssocNames: assocNames, strictness: strictness)
         return (resParams, resRet, resBody)
     }
 
@@ -110,7 +111,8 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaExpr {
         switch expr {
         case .intLiteral, .floatLiteral, .int8, .int16, .int32, .int64,
@@ -120,52 +122,52 @@ extension ModuleResolutionContext {
 
         case .numericConvert(let target, let inner):
             return .numericConvert(
-                target: try resolveType(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: []),
-                expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                target: try resolveType(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
         case .variable(let name):
-            return try resolveVariableExpr(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            return try resolveVariableExpr(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
         case .unary(let op, let inner):
-            return .unary(op: op, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .unary(op: op, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .binary(let op, let lhs, let rhs):
             return .binary(
                 op: op,
-                lhs: try resolveExpr(lhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                rhs: try resolveExpr(rhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                lhs: try resolveExpr(lhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                rhs: try resolveExpr(rhs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
         case .call(let name, let args):
-            return try resolveCallExpr(name, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            return try resolveCallExpr(name, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
         case .genericCall(let name, let typeArgs, let args):
-            return try resolveGenericCallExpr(name, typeArgs: typeArgs, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            return try resolveGenericCallExpr(name, typeArgs: typeArgs, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
         case .qualifiedVariant(let typeName, let typeArgs, let variant, let args):
-            let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             let resArgs = try args.map {
-                try resolveCallArguments($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                try resolveCallArguments($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             }
             let resolvedUnion = try resolveNamedTypeOrTypespec(typeName, in: moduleID, openScopeID: openScopeID, localScopes: localScopes)
             return .qualifiedVariant(typeName: resolvedUnion, typeArgs: resTypeArgs, variant: variant, args: resArgs)
 
         case .memberAccess(let target, let member):
-            return try resolveMemberAccessExpr(target: target, member: member, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            return try resolveMemberAccessExpr(target: target, member: member, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
         case .methodCall(let target, let method, let args):
-            return try resolveMethodCallExpr(target: target, method: method, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+            return try resolveMethodCallExpr(target: target, method: method, args: args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
 
         case .callValue(let callee, let args):
             return .callValue(
-                callee: try resolveExpr(callee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                args: try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                callee: try resolveExpr(callee, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                args: try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
         case .arrayLiteral(let elems):
             let resElems = try elems.map {
-                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             }
             if case .declaration(let decl) = try LilaModuleSystem.lookupUnqualified("Array", in: moduleID, openScopeID: openScopeID, localScopes: localScopes, ignoreValueLocals: true, tree: tree, openTracker: openTracker),
                decl.canonicalName == LilaStdlibNames.array {
@@ -175,88 +177,88 @@ extension ModuleResolutionContext {
 
         case .unopenedArrayLiteral(let elems):
             return .unopenedArrayLiteral(try elems.map {
-                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             })
 
         case .subscriptAccess(let target, let index):
             return .subscriptAccess(
-                target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                index: try resolveExpr(index, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                index: try resolveExpr(index, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
 
         case .rangeExpr(let start, let end, let isInclusive):
             return .rangeExpr(
-                start: try resolveExpr(start, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                end: try resolveExpr(end, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                start: try resolveExpr(start, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                end: try resolveExpr(end, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                 isInclusive: isInclusive
             )
 
         case .rangeSlice(let target, let start, let end, let isInclusive):
             return .rangeSlice(
-                target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
-                start: try start.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
-                end: try end.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
+                start: try start.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
+                end: try end.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
                 isInclusive: isInclusive
             )
 
         case .intrinsicCall(let name, let typeArgs, let args):
             return .intrinsicCall(
                 name: name,
-                typeArgs: try typeArgs.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: []) },
-                args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) }
+                typeArgs: try typeArgs.map { try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
+                args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) }
             )
 
         case .constructBuffer(let elems, let cap):
             return .constructBuffer(
-                elements: try elems.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                elements: try elems.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
                 capacity: cap
             )
 
         case .comptimeExpr(let inner):
-            return .comptimeExpr(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .comptimeExpr(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .compileError(let msg):
-            return .compileError(try resolveExpr(msg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .compileError(try resolveExpr(msg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .reflectCall(let method, let rawTargetType, let args):
             let resTarget = try rawTargetType.map {
-                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+                try resolveType($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             }
             let resArgs = try args.map {
-                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             }
             return .reflectCall(method: method, targetType: resTarget, args: resArgs)
 
         case .take(let inner):
-            return .take(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .take(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .mutBorrow(let inner):
-            return .mutBorrow(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .mutBorrow(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .allocPointer(let kind, let val):
-            return .allocPointer(kind: kind, value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .allocPointer(kind: kind, value: try resolveExpr(val, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .optionalTake(let target, let unionType):
-            let resTarget = try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
-            let resUnion = try resolveType(unionType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+            let resTarget = try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+            let resUnion = try resolveType(unionType, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             return .optionalTake(target: resTarget, unionType: resUnion)
 
         case .convertPointer(let kind, let inner):
-            return .convertPointer(kind: kind, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .convertPointer(kind: kind, expr: try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .invocation(let inner):
-            return .invocation(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams))
+            return .invocation(try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames))
 
         case .createInvocation(let fnName, let args, let movedVars):
             return .createInvocation(
                 functionName: fnName,
-                args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams) },
+                args: try args.map { try resolveExpr($0, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames) },
                 movedVars: movedVars
             )
 
         case .tryExpr(let inner, let targetResultType):
             return .tryExpr(
-                try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+                try resolveExpr(inner, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
                 targetResultType: targetResultType
             )
 
@@ -271,6 +273,7 @@ extension ModuleResolutionContext {
                 openScopeID: openScopeID,
                 localScopes: localScopes,
                 activeTypeParams: activeTypeParams,
+                assocNames: assocNames,
                 strictness: closureStrictness
             )
             return .closureExpr(annotations: annotations, captures: captures, params: resolved.params, returnType: resolved.returnType, isSingleExprBody: isSingleExprBody, body: resolved.body)
@@ -285,7 +288,8 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaExpr {
         switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
         case .localBinding:
@@ -313,9 +317,10 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaExpr {
-        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         switch try LilaModuleSystem.lookupUnqualified(name, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, tree: tree, openTracker: openTracker) {
         case .localBinding:
             return .call(name: name, args: resArgs)
@@ -343,10 +348,11 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaExpr {
-        let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
-        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        let resTypeArgs = try resolveTypeArguments(typeArgs, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         let resolvedName: String
         if name.contains(".") {
             resolvedName = try LilaModuleSystem.resolveDottedDeclName(
@@ -378,14 +384,15 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaExpr {
         if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
            let resolved = try resolveModulePrefixedExprChain(prefixChain + [member], in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
             return buildMemberChainExpr(from: resolved.canonicalName, members: resolved.remaining[...])
         }
         return .memberAccess(
-            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
             member: member
         )
     }
@@ -397,9 +404,10 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> LilaExpr {
-        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+        let resArgs = try resolveCallArguments(args, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
            let resolved = try resolveModulePrefixedExprChain(prefixChain + [method], in: moduleID, openScopeID: openScopeID, localScopes: localScopes) {
             guard let lastMember = resolved.remaining.last else {
@@ -409,7 +417,7 @@ extension ModuleResolutionContext {
             return .methodCall(target: chainTarget, method: lastMember, args: resArgs)
         }
         return .methodCall(
-            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams),
+            target: try resolveExpr(target, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames),
             method: method,
             args: resArgs
         )
@@ -428,13 +436,14 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> [LilaCallArg] {
         try args.map { arg in
             LilaCallArg(
                 label: arg.label,
                 marker: arg.marker,
-                expr: try resolveExpr(arg.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams)
+                expr: try resolveExpr(arg.expr, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
             )
         }
     }
@@ -444,10 +453,11 @@ extension ModuleResolutionContext {
         in moduleID: ModuleID,
         openScopeID: OpenScopeID?,
         localScopes: [LocalScope],
-        activeTypeParams: Set<String>
+        activeTypeParams: Set<String>,
+        assocNames: Set<String> = []
     ) throws -> [LilaType] {
         try typeArgs.map { typeArg in
-            try resolveType(typeArg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: [])
+            try resolveType(typeArg, in: moduleID, openScopeID: openScopeID, localScopes: localScopes, activeTypeParams: activeTypeParams, assocNames: assocNames)
         }
     }
 

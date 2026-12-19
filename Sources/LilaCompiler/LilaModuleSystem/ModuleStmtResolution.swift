@@ -296,7 +296,7 @@ extension ModuleResolutionContext {
         try validateLocalVisibility(visibility, kind: "'let'", name: name, nonPrivateMessage: "visibility modifier in function/block body")
         let scopes = state.scopes
         let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames) }
-        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.scopes[state.scopes.count - 1].valueLocals.insert(name)
         state.out.append(.letDecl(visibility: .private, name: name, type: resType, value: resVal))
     }
@@ -310,7 +310,7 @@ extension ModuleResolutionContext {
     ) throws {
         let scopes = state.scopes
         let resType = try rawType.map { try resolveType($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames) }
-        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.scopes[state.scopes.count - 1].valueLocals.insert(name)
         state.out.append(.varDecl(name: name, type: resType, value: resVal))
     }
@@ -321,7 +321,7 @@ extension ModuleResolutionContext {
         in context: BlockResolutionContext,
         state: inout BlockResolutionState
     ) throws {
-        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         switch try LilaModuleSystem.lookupUnqualified(name, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, tree: tree, openTracker: openTracker) {
         case .localBinding:
             state.out.append(.assignment(name: name, value: resVal))
@@ -341,7 +341,7 @@ extension ModuleResolutionContext {
         in context: BlockResolutionContext,
         state: inout BlockResolutionState
     ) throws {
-        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         if let prefixChain = LilaModuleSystem.extractDottedExprChain(target),
            let resolved = try resolveModulePrefixedExprChain(prefixChain + [member], in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes) {
             if let lastMember = resolved.remaining.last {
@@ -355,7 +355,7 @@ extension ModuleResolutionContext {
             }
             return
         }
-        let resTarget = try resolveExpr(target, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
+        let resTarget = try resolveExpr(target, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.out.append(.memberAssignment(target: resTarget, member: member, value: resVal))
     }
 
@@ -366,9 +366,9 @@ extension ModuleResolutionContext {
         in context: BlockResolutionContext,
         state: inout BlockResolutionState
     ) throws {
-        let resTarget = try resolveExpr(target, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
-        let resIndex = try resolveExpr(index, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
-        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
+        let resTarget = try resolveExpr(target, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
+        let resIndex = try resolveExpr(index, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
+        let resVal = try resolveExpr(value, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.out.append(.subscriptAssignment(target: resTarget, index: resIndex, value: resVal))
     }
 
@@ -381,7 +381,7 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resCond = try resolveExpr(cond, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resCond = try resolveExpr(cond, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resThen = try resolveBlock(thenBranch, in: context, localScopes: scopes)
         let resElse = try elseBranch.map {
             try resolveBlock($0, in: context, localScopes: scopes)
@@ -396,7 +396,7 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resCond = try resolveExpr(cond, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resCond = try resolveExpr(cond, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resBody = try resolveBlock(body, in: context, localScopes: scopes)
         state.out.append(.whileLoop(cond: resCond, body: resBody))
     }
@@ -421,8 +421,8 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resStart = try resolveExpr(start, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
-        let resEnd = try resolveExpr(end, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resStart = try resolveExpr(start, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
+        let resEnd = try resolveExpr(end, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resBody = try resolveLoopBody(body, variable: varName, in: context, localScopes: scopes)
         state.out.append(.forLoop(varName: varName, start: resStart, end: resEnd, body: resBody))
     }
@@ -437,8 +437,8 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resStart = try resolveExpr(start, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
-        let resEnd = try resolveExpr(end, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resStart = try resolveExpr(start, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
+        let resEnd = try resolveExpr(end, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resBody = try resolveLoopBody(body, variable: varName, in: context, localScopes: scopes)
         state.out.append(.forRangeLoop(varName: varName, start: resStart, end: resEnd, isInclusive: isInclusive, body: resBody))
     }
@@ -452,7 +452,7 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resColl = try resolveExpr(collection, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resColl = try resolveExpr(collection, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resBody = try resolveLoopBody(body, variable: varName, in: context, localScopes: scopes)
         state.out.append(.forEachLoop(varName: varName, mode: mode, collection: resColl, body: resBody))
     }
@@ -464,7 +464,7 @@ extension ModuleResolutionContext {
     ) throws {
         let scopes = state.scopes
         let resExpr = try expr.map {
-            try resolveExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+            try resolveExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         }
         state.out.append(.returnStmt(resExpr))
     }
@@ -485,7 +485,7 @@ extension ModuleResolutionContext {
         state: inout BlockResolutionState
     ) throws {
         let scopes = state.scopes
-        let resSub = try resolveExpr(subject, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams)
+        let resSub = try resolveExpr(subject, in: context.moduleID, openScopeID: context.openScopeID, localScopes: scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         let resArms: [LilaMatchArm] = try arms.map {
             try resolveLocalMatchArm($0, in: context, localScopes: scopes)
         }
@@ -511,7 +511,7 @@ extension ModuleResolutionContext {
         var armScopes = localScopes
         armScopes.append(LocalScope(valueLocals: bound, patternCandidateLocals: candidates))
         let resGuard = try arm.guardExpr.map {
-            try resolveExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: armScopes, activeTypeParams: context.activeTypeParams)
+            try resolveExpr($0, in: context.moduleID, openScopeID: context.openScopeID, localScopes: armScopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         }
         let resBody = try resolveBlock(arm.body, in: context, localScopes: armScopes)
         return LilaMatchArm(pattern: resPat, guardExpr: resGuard, body: resBody)
@@ -791,6 +791,7 @@ extension ModuleResolutionContext {
             openScopeID: context.openScopeID,
             localScopes: state.scopes,
             activeTypeParams: context.activeTypeParams,
+            assocNames: context.activeAssocNames,
             strictness: context.strictness,
             registerLocalName: name
         )
@@ -843,7 +844,7 @@ extension ModuleResolutionContext {
         in context: BlockResolutionContext,
         state: inout BlockResolutionState
     ) throws {
-        let resExpr = try resolveExpr(expr, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams)
+        let resExpr = try resolveExpr(expr, in: context.moduleID, openScopeID: context.openScopeID, localScopes: state.scopes, activeTypeParams: context.activeTypeParams, assocNames: context.activeAssocNames)
         state.out.append(.expr(resExpr))
     }
 }

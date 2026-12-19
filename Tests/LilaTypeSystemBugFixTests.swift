@@ -267,4 +267,19 @@ final class LilaTypeSystemBugFixTests: XCTestCase {
         """
         try await assertEqualAsync(try await run(source), "3\n")
     }
+
+    func testLocalClosureCanUseEnclosingAssociatedType() async throws {
+        let source = """
+        object Holder {
+            type Item = Int
+            public fn init() {}
+            public fn make() -> Int {
+                let f := @pure fn (x: Item) -> Item = x
+                return f(4)
+            }
+        }
+        fn main() { println(Holder().make()) }
+        """
+        try await assertEqualAsync(try await run(source), "4\n")
+    }
 }

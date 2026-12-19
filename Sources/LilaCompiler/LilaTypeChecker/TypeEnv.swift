@@ -1365,11 +1365,15 @@ public struct LilaTypeEnv: Equatable, Sendable {
     func resolveType(
         _ type: LilaType,
         activeTypeParams: [String: LilaTypespecExpr?] = [:],
-        allowInternalBuffer: Bool = false
+        allowInternalBuffer: Bool = false,
+        assocNames: Set<String> = [],
+        boundAssociatedTypes: [String: LilaType] = [:]
     ) throws -> LilaType {
         var provider = CommittedScopeLookup(env: self)
         let options = TypeResolutionOptions(
             typeParamNames: Set(activeTypeParams.keys),
+            assocNames: assocNames,
+            boundAssociatedTypes: boundAssociatedTypes,
             allowSelf: true,
             allowUnappliedGeneric: false,
             allowInternalBuffer: allowInternalBuffer

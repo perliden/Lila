@@ -253,7 +253,13 @@ extension LilaTypeChecker {
 
     // Resolve a type annotation written on a closure/where helper, substituting self and associated types.
     private static func resolveClosureAnnotationType(_ raw: LilaType, ctx: CheckContext) throws -> LilaType {
-        let r = try ctx.program.env.resolveType(raw, activeTypeParams: ctx.callable.activeTypeParams, allowInternalBuffer: ctx.callable.isInsideStdlib)
+        let r = try ctx.program.env.resolveType(
+            raw,
+            activeTypeParams: ctx.callable.activeTypeParams,
+            allowInternalBuffer: ctx.callable.isInsideStdlib,
+            assocNames: Set(ctx.callable.associatedTypes.keys),
+            boundAssociatedTypes: ctx.callable.associatedTypes
+        )
         let selfResolved = try resolveSelfTypeIfValid(r, ctx: ctx)
         let assocResolved = try resolveAssociatedType(selfResolved, ctx: ctx)
         return try substituteType(assocResolved, map: [:], selfType: ctx.callable.selfType, ctx: ctx)
