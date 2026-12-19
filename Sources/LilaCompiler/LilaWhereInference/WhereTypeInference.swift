@@ -1814,17 +1814,21 @@ extension LilaTypeChecker {
         for i in args.indices {
             let currentParamSlot = inferredFuncs[calleeName]?.paramSlots[i] ?? .unknown
             let argExp: WhereSlotState
+            let wasConcrete: Bool
             if case .concrete(let pt) = currentParamSlot {
                 argExp = .concrete(pt.pointeeType ?? pt)
+                wasConcrete = true
             } else {
                 argExp = currentParamSlot
+                wasConcrete = false
             }
             let argSlot = try inferWalkExpr(args[i].expr, expected: argExp, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             if argSlot != .unknown {
                 try unifyFunctionParam(fnName: calleeName, paramIndex: i, with: argSlot, inferredFuncs: &inferredFuncs, changed: &changed)
             }
-            if let updatedSlot = inferredFuncs[calleeName]?.paramSlots[i], updatedSlot.isKnownConcrete {
-                _ = try inferWalkExpr(args[i].expr, expected: updatedSlot, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
+            if !wasConcrete, let updatedType = inferredFuncs[calleeName]?.paramSlots[i].concreteType {
+                let rewalkExpected: WhereSlotState = .concrete(updatedType.pointeeType ?? updatedType)
+                _ = try inferWalkExpr(args[i].expr, expected: rewalkExpected, localVars: localVars, currentFnName: currentFnName, inferredFuncs: &inferredFuncs, changed: &changed, ctx: &ctx)
             }
         }
         if expected != .unknown {
@@ -1853,7 +1857,7 @@ extension LilaTypeChecker {
                     returnType: gfa.targetFunction.returnType,
                     args: args,
                     typeMap: map,
-                    resolveReturn: false,
+                    resolveReturn: true,
                     localVars: localVars,
                     currentFnName: currentFnName,
                     inferredFuncs: &inferredFuncs,
@@ -1871,7 +1875,7 @@ extension LilaTypeChecker {
                 returnType: fn.returnType,
                 args: args,
                 typeMap: map,
-                resolveReturn: false,
+                resolveReturn: true,
                 localVars: localVars,
                 currentFnName: currentFnName,
                 inferredFuncs: &inferredFuncs,
